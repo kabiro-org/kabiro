@@ -191,10 +191,9 @@ async function isolatedFixture() {
               WHERE id=(attempt.binding_intent->>'promotionID')::uuid
                 AND replacement_runtime_attempt_id=attempt.id
                 AND state='starting')
-            ELSE EXISTS(SELECT 1 FROM kabiro.operation
-              WHERE kind='delivery.staging_preview' AND scope_type='project'
-                AND scope_id=attempt.project_id::text
-                AND payload->>'runtimeAttemptId'=attempt.id::text) END AS linked,
+            ELSE EXISTS(SELECT 1 FROM kabiro.project_staging_preview
+              WHERE project_id=attempt.project_id
+                AND runtime_attempt_id=attempt.id) END AS linked,
             CASE WHEN isolated.kind='staging' THEN (
               SELECT declaration=isolated.intent->'declaration' FROM kabiro.runtime_staging_configuration
               WHERE attempt_id=attempt.id) ELSE true END AS exact_declaration
@@ -399,7 +398,7 @@ test("native Staging initial Resume capacity refusal projects failure without re
     ).toEqual(facts);
     expect(
       await f.database.client`
-        SELECT * FROM kabiro.operation WHERE kind='runtime.compute_wait'`,
+        SELECT * FROM kabiro.runtime_compute_wait`,
     ).toHaveLength(0);
     expect(owned.creates.get("Actor")).toBe(1);
     expect(owned.counts()).toEqual({ resumes: 1, deletes: 0 });
@@ -525,7 +524,7 @@ test.each([
       }
       expect(
         await f.database.client`
-          SELECT * FROM kabiro.operation WHERE kind='runtime.compute_wait'`,
+          SELECT * FROM kabiro.runtime_compute_wait`,
       ).toHaveLength(0);
       expect(owned.creates.get("Actor")).toBe(1);
       expect(owned.counts()).toEqual({ resumes: 1, deletes: 0 });
@@ -1041,7 +1040,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         expect(
           (
             await f.database
-              .client`SELECT payload->>'runtimeAttemptId' AS runtime_attempt_id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}`
+              .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
           )[0]?.["runtime_attempt_id"],
         ).toBe(original.id);
         return;
@@ -1099,7 +1098,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         expect(
           (
             await f.database
-              .client`SELECT payload->>'runtimeAttemptId' AS runtime_attempt_id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}`
+              .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
           )[0]?.["runtime_attempt_id"],
         ).toBe(original.id);
         expect((await runtime.get(original.id))?.state).toBe("starting");
@@ -1165,7 +1164,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       expect(
         (
           await f.database
-            .client`SELECT payload->>'runtimeAttemptId' AS runtime_attempt_id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}`
+            .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
         )[0]?.["runtime_attempt_id"],
       ).toBe(original.id);
       await runtime.status(replacement.id, "ready");
@@ -1179,7 +1178,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       expect(
         (
           await f.database
-            .client`SELECT payload->>'runtimeAttemptId' AS runtime_attempt_id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}`
+            .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
         )[0]?.["runtime_attempt_id"],
       ).toBe(replacement.id);
       expect(

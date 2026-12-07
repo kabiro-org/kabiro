@@ -17,18 +17,18 @@ import {
   change,
   changeAgentSession,
   changeCommitOperation,
-  operation as operationTable,
   project,
+  projectDeliveryQueue,
   requirementApproval,
   requirementRevision,
   runtimeAttempt,
   ticket,
 } from "#db/schema";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
 import { CommandError, plainErrorMessage } from "../command-error";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
 
 type Operation = {
@@ -154,19 +154,10 @@ export function createChangeIntegration(
               eq(originalAttempt.id, changeCommitOperation.runtimeAttemptId),
             )
             .innerJoin(
-              operationTable,
+              projectDeliveryQueue,
               and(
-                eq(operationTable.kind, "project.delivery_queue"),
-                eq(operationTable.scopeType, "project"),
-                eq(operationTable.scopeId, query<string>`${change.projectId}::text`),
-                eq(
-                  operationTable.idempotencyKey,
-                  query<string>`'project.delivery_queue:' || ${change.projectId}::text`,
-                ),
-                eq(
-                  operationTable.activeKey,
-                  query<string>`'project.delivery_queue.change:' || ${change.id}::text`,
-                ),
+                eq(projectDeliveryQueue.projectId, change.projectId),
+                eq(projectDeliveryQueue.changeId, change.id),
               ),
             )
             .where(
@@ -294,16 +285,7 @@ export function createChangeIntegration(
         })
         .from(change)
         .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
-        .innerJoin(
-          operationTable,
-          and(
-            eq(operationTable.kind, "project.delivery_queue"),
-            eq(
-              operationTable.activeKey,
-              query<string>`'project.delivery_queue.change:' || ${change.id}::text`,
-            ),
-          ),
-        )
+        .innerJoin(projectDeliveryQueue, eq(projectDeliveryQueue.changeId, change.id))
         .where(
           and(
             eq(change.id, changeID),

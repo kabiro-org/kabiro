@@ -1,12 +1,11 @@
-import { and, desc, eq, sql as expression } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { operation, runtimeAttempt } from "#db/schema";
+import { runtimeAttempt, runtimeComputeWait } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/api";
+import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 
 const UNUSABLE_ATTEMPT_STATES = new Set([
   "stopped",
@@ -153,19 +152,14 @@ export function createWorkspaceComputeAccess(
       .select({
         id: runtimeAttempt.id,
         state: runtimeAttempt.state,
-        computeWait: expression<string | null>`${operation.payload}->>'reason'`,
+        computeWait: runtimeComputeWait.reason,
       })
       .from(runtimeAttempt)
       .leftJoin(
-        operation,
+        runtimeComputeWait,
         and(
-          eq(operation.kind, "runtime.compute_wait"),
-          eq(operation.scopeType, "runtime_attempt"),
-          eq(operation.scopeId, expression`${runtimeAttempt.id}::text`),
-          eq(
-            operation.idempotencyKey,
-            expression`'runtime.compute_wait:' || ${runtimeAttempt.id}::text`,
-          ),
+          eq(runtimeComputeWait.attemptId, runtimeAttempt.id),
+          eq(runtimeComputeWait.state, "waiting"),
         ),
       )
       .where(eq(runtimeAttempt.workspaceId, workspaceID))

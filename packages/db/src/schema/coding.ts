@@ -433,3 +433,50 @@ export const agentTurnAttachmentContext = kabiroSchema.table(
     ),
   ],
 );
+
+export const agentTurnCodingPause = kabiroSchema.table(
+  "agent_turn_coding_pause",
+  {
+    turnId: uuid("turn_id").primaryKey().notNull(),
+    state: text("state").$type<"paused" | "resumed">().default("paused").notNull(),
+    reason: text("reason")
+      .$type<"accounting-incomplete" | "coding-budget-used" | "finish-reserve-used">()
+      .notNull(),
+    resumedByTurnId: uuid("resumed_by_turn_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("agent_turn_coding_pause_resumed_by_turn_id_idx").using(
+      "btree",
+      table.resumedByTurnId.asc().nullsLast(),
+    ),
+    foreignKey({
+      columns: [table.turnId],
+      foreignColumns: [agentTurn.id],
+      name: "agent_turn_coding_pause_turn_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.resumedByTurnId],
+      foreignColumns: [agentTurn.id],
+      name: "agent_turn_coding_pause_resumed_by_turn_id_fkey",
+    }).onDelete("set null"),
+    check(
+      "agent_turn_coding_pause_state_check",
+      sql`${table.state} = ANY (ARRAY['paused'::text, 'resumed'::text])`,
+    ),
+    check(
+      "agent_turn_coding_pause_reason_check",
+      sql`${table.reason} = ANY (ARRAY['accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text])`,
+    ),
+    check(
+      "agent_turn_coding_pause_resumed_check",
+      sql`((${table.state} = 'paused'::text) AND (${table.resumedByTurnId} IS NULL)) OR ((${table.state} = 'resumed'::text) AND (${table.resumedByTurnId} IS NOT NULL))`,
+    ),
+    check(
+      "agent_turn_coding_pause_completed_check",
+      sql`(${table.state} = 'paused'::text) = (${table.completedAt} IS NULL)`,
+    ),
+  ],
+);

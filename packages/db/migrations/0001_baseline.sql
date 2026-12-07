@@ -1216,13 +1216,12 @@ BEGIN
           THEN RAISE EXCEPTION 'Native Staging replacement requires its approved exact-commit promotion'; END IF;
       ELSE
         IF NEW.owner_id<>kabiro.deterministic_uuid('staging:'||NEW.project_id::text||':1') OR NOT EXISTS(
-          SELECT 1 FROM kabiro.operation preview
-          WHERE preview.kind='delivery.staging_preview' AND preview.scope_type='project'
-            AND preview.scope_id=NEW.project_id::text
-            AND preview.payload->>'revision'=NEW.intent->>'revision'
-            AND (preview.payload->>'runtimeAttemptId' IS NULL
+          SELECT 1 FROM kabiro.project_staging_preview preview
+          WHERE preview.project_id=NEW.project_id
+            AND preview.revision=NEW.intent->>'revision'
+            AND (preview.runtime_attempt_id IS NULL
               OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt predecessor
-                WHERE predecessor.id::text=preview.payload->>'runtimeAttemptId'
+                WHERE predecessor.id=preview.runtime_attempt_id
                   AND predecessor.state='stopped' AND predecessor.deleted_at IS NOT NULL)))
           OR (NEW.generation>1 AND NOT EXISTS(
             SELECT 1 FROM kabiro.substrate_provision previous JOIN kabiro.runtime_attempt predecessor ON predecessor.id=previous.runtime_attempt_id
@@ -1390,20 +1389,23 @@ BEGIN
       RETURN NULL;
     END IF;
   END IF;
+  IF TG_TABLE_NAME='change_editing_request' THEN
+    change := (record->>'change_id')::uuid;
+    audience := record->>'owner_id';
+  END IF;
+  IF TG_TABLE_NAME='agent_turn_coding_pause' THEN
+    SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'turn_id')::uuid;
+  END IF;
+  IF TG_TABLE_NAME='runtime_compute_wait' THEN
+    SELECT project_id,change_id INTO project,change FROM kabiro.runtime_attempt WHERE id=(record->>'attempt_id')::uuid;
+  END IF;
   IF TG_TABLE_NAME='operation' THEN
     IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='access.change_editing_request' AND record->>'scope_type'='change' THEN
-      change := (record->>'scope_id')::uuid;
-      audience := record->'payload'->>'ownerId';
-    ELSIF record->>'kind' IN ('project.delivery_queue','delivery.staging_preview','knowledge.generation') AND record->>'scope_type'='project' THEN
+    ELSIF record->>'kind'='knowledge.generation' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='tickets.implementation_order' AND record->>'scope_type'='ticket' THEN
       ticket := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='usage.coding_pause' AND record->>'scope_type'='agent_turn' THEN
-      SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='runtime.compute_wait' AND record->>'scope_type'='runtime_attempt' THEN
-      SELECT project_id,change_id INTO project,change FROM kabiro.runtime_attempt WHERE id=(record->>'scope_id')::uuid;
     ELSE
       RETURN NULL;
     END IF;
@@ -1441,13 +1443,13 @@ BEGIN
   IF change IS NOT NULL THEN
     PERFORM kabiro.touch_read_version(project,'review',change,audience);
   END IF;
-  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
-    'change_agent_session','change_writer',
-    'delivery_approval','staging_promotion',
+  IF TG_TABLE_NAME IN ('change','runtime_attempt','runtime_compute_wait','verification','candidate_review',
+    'change_agent_session','change_writer','agent_turn_coding_pause',
+    'delivery_approval','staging_promotion','project_delivery_queue','project_staging_preview',
     'review_feedback','review_media','review_message','review_scenario')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','tickets.implementation_order')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
   IF TG_TABLE_NAME='project' THEN
@@ -1645,6 +1647,20 @@ CREATE TABLE "kabiro"."agent_turn_attachment_context" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "agent_turn_attachment_context_pkey" PRIMARY KEY("turn_id","source"),
 	CONSTRAINT "agent_turn_attachment_context_source_check" CHECK ("kabiro"."agent_turn_attachment_context"."source" = ANY (ARRAY['admission'::text, 'feedback'::text]))
+);
+
+CREATE TABLE "kabiro"."agent_turn_coding_pause" (
+	"turn_id" uuid PRIMARY KEY NOT NULL,
+	"state" text DEFAULT 'paused' NOT NULL,
+	"reason" text NOT NULL,
+	"resumed_by_turn_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "agent_turn_coding_pause_state_check" CHECK ("kabiro"."agent_turn_coding_pause"."state" = ANY (ARRAY['paused'::text, 'resumed'::text])),
+	CONSTRAINT "agent_turn_coding_pause_reason_check" CHECK ("kabiro"."agent_turn_coding_pause"."reason" = ANY (ARRAY['accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text])),
+	CONSTRAINT "agent_turn_coding_pause_resumed_check" CHECK ((("kabiro"."agent_turn_coding_pause"."state" = 'paused'::text) AND ("kabiro"."agent_turn_coding_pause"."resumed_by_turn_id" IS NULL)) OR (("kabiro"."agent_turn_coding_pause"."state" = 'resumed'::text) AND ("kabiro"."agent_turn_coding_pause"."resumed_by_turn_id" IS NOT NULL))),
+	CONSTRAINT "agent_turn_coding_pause_completed_check" CHECK (("kabiro"."agent_turn_coding_pause"."state" = 'paused'::text) = ("kabiro"."agent_turn_coding_pause"."completed_at" IS NULL))
 );
 
 CREATE TABLE "kabiro"."agent_turn_mcp" (
@@ -1958,6 +1974,24 @@ CREATE TABLE "kabiro"."change_commit_operation" (
 	CONSTRAINT "change_commit_operation_observed_remote_sha_check" CHECK (("kabiro"."change_commit_operation"."observed_remote_sha" IS NULL) OR ("kabiro"."change_commit_operation"."observed_remote_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)),
 	CONSTRAINT "change_commit_operation_sequence_check" CHECK ("kabiro"."change_commit_operation"."sequence" > 0),
 	CONSTRAINT "change_commit_operation_source_check" CHECK ((("kabiro"."change_commit_operation"."source")::text = ANY (ARRAY['agent'::text, 'integration'::text, 'workspace'::text])) AND ("kabiro"."change_commit_operation"."runtime_attempt_id" IS NOT NULL))
+);
+
+CREATE TABLE "kabiro"."change_editing_request" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"change_id" uuid NOT NULL,
+	"requester_id" uuid NOT NULL,
+	"owner_id" uuid NOT NULL,
+	"writer_epoch" integer NOT NULL,
+	"state" text DEFAULT 'requested' NOT NULL,
+	"decided_by" uuid,
+	"decided_at" timestamp with time zone,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "change_editing_request_state_check" CHECK ("kabiro"."change_editing_request"."state" = ANY (ARRAY['requested'::text, 'accepted'::text, 'superseded'::text])),
+	CONSTRAINT "change_editing_request_writer_epoch_check" CHECK ("kabiro"."change_editing_request"."writer_epoch" > 0),
+	CONSTRAINT "change_editing_request_completed_check" CHECK (("kabiro"."change_editing_request"."state" = 'requested'::text) = ("kabiro"."change_editing_request"."completed_at" IS NULL))
 );
 
 CREATE TABLE "kabiro"."change_writer" (
@@ -2761,6 +2795,16 @@ CREATE TABLE "kabiro"."project_agent_run" (
 	CONSTRAINT "project_agent_run_feedback_score_check" CHECK (("kabiro"."project_agent_run"."feedback_score" IS NULL) OR (("kabiro"."project_agent_run"."feedback_score" >= 0) AND ("kabiro"."project_agent_run"."feedback_score" <= 1)))
 );
 
+CREATE TABLE "kabiro"."project_delivery_queue" (
+	"project_id" uuid PRIMARY KEY NOT NULL,
+	"change_id" uuid,
+	"state" text DEFAULT 'idle' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "project_delivery_queue_change_id_key" UNIQUE("change_id"),
+	CONSTRAINT "project_delivery_queue_state_check" CHECK ("kabiro"."project_delivery_queue"."state" = ANY (ARRAY['idle'::text, 'active'::text]))
+);
+
 CREATE TABLE "kabiro"."project_environment" (
 	"project_id" uuid NOT NULL,
 	"environment" text NOT NULL,
@@ -2846,6 +2890,16 @@ CREATE TABLE "kabiro"."project_setup_readiness" (
 	CONSTRAINT "project_setup_readiness_task_check" CHECK ("kabiro"."project_setup_readiness"."task" = ANY (ARRAY['configuration'::text, 'development-secrets'::text, 'preview-secrets'::text, 'protection'::text, 'hook'::text, 'wiki'::text, 'main-preview'::text])),
 	CONSTRAINT "project_setup_readiness_state_check" CHECK ("kabiro"."project_setup_readiness"."state" = ANY (ARRAY['pending'::text, 'running'::text, 'ready'::text, 'failed'::text])),
 	CONSTRAINT "project_setup_readiness_payload_check" CHECK (jsonb_typeof("kabiro"."project_setup_readiness"."payload") = 'object'::text)
+);
+
+CREATE TABLE "kabiro"."project_staging_preview" (
+	"project_id" uuid PRIMARY KEY NOT NULL,
+	"state" text DEFAULT 'pending' NOT NULL,
+	"revision" text NOT NULL,
+	"runtime_attempt_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "project_staging_preview_state_check" CHECK ("kabiro"."project_staging_preview"."state" = ANY (ARRAY['pending'::text, 'attached'::text]))
 );
 
 CREATE TABLE "kabiro"."release_access_grant" (
@@ -3020,6 +3074,17 @@ CREATE TABLE "kabiro"."runtime_attempt" (
           OR ("kabiro"."runtime_attempt"."isolated_kind" = ANY (ARRAY['staging'::isolated_runtime_kind, 'publication'::isolated_runtime_kind]) AND "kabiro"."runtime_attempt"."verification_id" IS NULL)
         ))
       ) IS TRUE)
+);
+
+CREATE TABLE "kabiro"."runtime_compute_wait" (
+	"attempt_id" uuid PRIMARY KEY NOT NULL,
+	"state" text DEFAULT 'waiting' NOT NULL,
+	"reason" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "runtime_compute_wait_state_check" CHECK ("kabiro"."runtime_compute_wait"."state" = ANY (ARRAY['waiting'::text, 'cleared'::text])),
+	CONSTRAINT "runtime_compute_wait_reason_check" CHECK ("kabiro"."runtime_compute_wait"."reason" = ANY (ARRAY['compute-capacity'::text, 'accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text]))
 );
 
 CREATE TABLE "kabiro"."runtime_environment_intent" (
@@ -3620,6 +3685,8 @@ ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_created_by_fkey" FO
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn_attachment_context" ADD CONSTRAINT "agent_turn_attachment_context_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn_coding_pause" ADD CONSTRAINT "agent_turn_coding_pause_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn_coding_pause" ADD CONSTRAINT "agent_turn_coding_pause_resumed_by_turn_id_fkey" FOREIGN KEY ("resumed_by_turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn_mcp" ADD CONSTRAINT "agent_turn_mcp_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn_skill" ADD CONSTRAINT "agent_turn_skill_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn_skill" ADD CONSTRAINT "agent_turn_skill_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."skill_revision"("id") ON DELETE no action ON UPDATE no action;
@@ -3657,6 +3724,11 @@ ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_tur
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_runtime_change_fk" FOREIGN KEY ("runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change_editing_request" ADD CONSTRAINT "change_editing_request_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."change_editing_request" ADD CONSTRAINT "change_editing_request_requester_id_fkey" FOREIGN KEY ("requester_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."change_editing_request" ADD CONSTRAINT "change_editing_request_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."change_editing_request" ADD CONSTRAINT "change_editing_request_decided_by_fkey" FOREIGN KEY ("decided_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "kabiro"."change_editing_request" ADD CONSTRAINT "change_editing_request_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_fence_attempt_id_fkey" FOREIGN KEY ("fence_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_requested_by_fkey" FOREIGN KEY ("requested_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -3772,6 +3844,8 @@ ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_cre
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_agent_id_fkey" FOREIGN KEY ("agent_id") REFERENCES "kabiro"."project_agent"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."project_delivery_queue" ADD CONSTRAINT "project_delivery_queue_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."project_delivery_queue" ADD CONSTRAINT "project_delivery_queue_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."project_environment" ADD CONSTRAINT "project_environment_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_environment" ADD CONSTRAINT "project_environment_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
@@ -3783,6 +3857,8 @@ ALTER TABLE "kabiro"."project_setup_draft" ADD CONSTRAINT "project_setup_draft_u
 ALTER TABLE "kabiro"."project_setup_draft" ADD CONSTRAINT "project_setup_draft_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."project_setup_readiness" ADD CONSTRAINT "project_setup_readiness_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_setup_readiness" ADD CONSTRAINT "project_setup_readiness_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "kabiro"."project_staging_preview" ADD CONSTRAINT "project_staging_preview_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."project_staging_preview" ADD CONSTRAINT "project_staging_preview_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."release_access_grant" ADD CONSTRAINT "release_access_grant_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."release_access_grant" ADD CONSTRAINT "release_access_grant_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."requirement_approval" ADD CONSTRAINT "requirement_approval_approved_by_fkey" FOREIGN KEY ("approved_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -3811,6 +3887,7 @@ ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_project_i
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_verification_id_fkey" FOREIGN KEY ("verification_id") REFERENCES "kabiro"."verification"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_change_fk" FOREIGN KEY ("workspace_id","change_id") REFERENCES "kabiro"."development_workspace"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."runtime_attempt" ADD CONSTRAINT "runtime_attempt_workspace_project_fk" FOREIGN KEY ("workspace_id","project_id") REFERENCES "kabiro"."development_workspace"("id","project_id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."runtime_compute_wait" ADD CONSTRAINT "runtime_compute_wait_attempt_id_fkey" FOREIGN KEY ("attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."runtime_environment_intent" ADD CONSTRAINT "runtime_environment_intent_attempt_id_fkey" FOREIGN KEY ("attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."runtime_staging_configuration" ADD CONSTRAINT "runtime_staging_configuration_attempt_id_fkey" FOREIGN KEY ("attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."runtime_staging_configuration" ADD CONSTRAINT "runtime_staging_configuration_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
@@ -3896,6 +3973,7 @@ CASE
 END) text_ops) WHERE ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state]));
 CREATE INDEX "agent_turn_recovery_idx" ON "kabiro"."agent_turn" USING btree ("state","owner_expires_at") WHERE ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state, 'uncertain'::agent_turn_state]));
 CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."agent_turn" USING btree ("project_id","ticket_id") WHERE (("kabiro"."agent_turn"."change_id" IS NOT NULL) AND ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state, 'uncertain'::agent_turn_state])));
+CREATE INDEX "agent_turn_coding_pause_resumed_by_turn_id_idx" ON "kabiro"."agent_turn_coding_pause" USING btree ("resumed_by_turn_id");
 CREATE INDEX "agent_turn_skill_revision_id_idx" ON "kabiro"."agent_turn_skill" USING btree ("revision_id");
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" USING btree ("project_id","state");
 CREATE INDEX "attachment_draft_user_id_idx" ON "kabiro"."attachment_draft" USING btree ("user_id");
@@ -3914,6 +3992,12 @@ CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['branch-pending'::change_state, 'starting'::change_state, 'active'::change_state, 'cancelling'::change_state]));
 CREATE UNIQUE INDEX "change_agent_opencode_session_uidx" ON "kabiro"."change_agent_session" USING btree ("opencode_session_id") WHERE ("kabiro"."change_agent_session"."opencode_session_id" IS NOT NULL);
 CREATE UNIQUE INDEX "change_commit_one_active_uidx" ON "kabiro"."change_commit_operation" USING btree ("change_id") WHERE ("kabiro"."change_commit_operation"."state" <> ALL (ARRAY['succeeded'::change_commit_state, 'failed'::change_commit_state]));
+CREATE UNIQUE INDEX "change_editing_request_active_uidx" ON "kabiro"."change_editing_request" USING btree ("change_id","requester_id","writer_epoch") WHERE "kabiro"."change_editing_request"."completed_at" IS NULL;
+CREATE INDEX "change_editing_request_change_id_idx" ON "kabiro"."change_editing_request" USING btree ("change_id","created_at");
+CREATE INDEX "change_editing_request_requester_id_idx" ON "kabiro"."change_editing_request" USING btree ("requester_id");
+CREATE INDEX "change_editing_request_owner_id_idx" ON "kabiro"."change_editing_request" USING btree ("owner_id");
+CREATE INDEX "change_editing_request_decided_by_idx" ON "kabiro"."change_editing_request" USING btree ("decided_by");
+CREATE INDEX "change_editing_request_created_by_idx" ON "kabiro"."change_editing_request" USING btree ("created_by");
 CREATE UNIQUE INDEX "conversation_context_original" ON "kabiro"."conversation_context" USING btree ("conversation_id") WHERE "kabiro"."conversation_context"."original";
 CREATE UNIQUE INDEX "conversation_entry_question_answer_uidx" ON "kabiro"."conversation_entry" USING btree ("in_reply_to_entry_id") WHERE (("kabiro"."conversation_entry"."kind" = 'answer'::conversation_entry_kind) AND ("kabiro"."conversation_entry"."in_reply_to_entry_id" IS NOT NULL));
 CREATE UNIQUE INDEX "conversation_entry_requirement_uidx" ON "kabiro"."conversation_entry" USING btree ("requirement_revision_id") WHERE ("kabiro"."conversation_entry"."requirement_revision_id" IS NOT NULL);
@@ -3980,6 +4064,7 @@ CREATE UNIQUE INDEX "project_setup_draft_one_active_per_user" ON "kabiro"."proje
 CREATE INDEX "project_setup_draft_user_idx" ON "kabiro"."project_setup_draft" USING btree ("user_id","created_at" DESC NULLS FIRST);
 CREATE INDEX "project_setup_readiness_project_id_idx" ON "kabiro"."project_setup_readiness" USING btree ("project_id");
 CREATE INDEX "project_setup_readiness_created_by_idx" ON "kabiro"."project_setup_readiness" USING btree ("created_by");
+CREATE INDEX "project_staging_preview_runtime_attempt_id_idx" ON "kabiro"."project_staging_preview" USING btree ("runtime_attempt_id");
 CREATE INDEX "release_access_grant_project_idx" ON "kabiro"."release_access_grant" USING btree ("project_id","created_at" DESC NULLS FIRST);
 CREATE INDEX "release_access_grant_created_by_idx" ON "kabiro"."release_access_grant" USING btree ("created_by");
 CREATE INDEX "requirement_research_idx" ON "kabiro"."requirement_revision" USING gin (research_vector(''::text, canonical_content) tsvector_ops);
@@ -4204,104 +4289,63 @@ CREATE TRIGGER verification_job_binding BEFORE UPDATE ON kabiro.verification FOR
 -- Native 62-projections-triggers.sql.
 -- Projections triggers. Run after all Drizzle tables, indexes and foreign keys.
 
+-- Core read invalidation triggers (lock-free pg_notify via kabiro.invalidate_kabiro_reads).
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.account_access DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.agent_turn DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.agent_turn_coding_pause DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT ON kabiro.audit_event DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((NEW.kind = 'tickets.responsibility_event' AND NEW.scope_type = 'ticket') OR (NEW.kind = 'access.change_editing_decision' AND NEW.scope_type = 'change')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.candidate_review DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_agent_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_editing_request DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_writer DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_context DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_entry DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.delivery_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.staging_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_feedback DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_media DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_message DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_scenario DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.inbox_receipt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_follower DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','knowledge.generation','tickets.implementation_order')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','knowledge.generation','tickets.implementation_order')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_delivery_queue DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_staging_preview DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_feedback DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_media DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_message DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_scenario DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.runtime_attempt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.runtime_compute_wait DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.staging_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.technical_design_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_conversation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_document_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_follower DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.verification DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER settings_read_version_mcp_choice AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_choice DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_connection DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_library DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.deploy_target DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
+-- Settings/system/agents invalidation triggers (via kabiro.invalidate_settings_reads).
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.deploy_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.deploy_target DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_mcp_choice AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_choice DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_connection DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_library DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 CREATE CONSTRAINT TRIGGER settings_read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('releases.attempt','project.setup_inspection')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
 CREATE CONSTRAINT TRIGGER settings_read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('releases.attempt','project.setup_inspection')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version_project_setup_readiness AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_setup_readiness DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version_release_access_grant AFTER INSERT OR DELETE OR UPDATE ON kabiro.release_access_grant DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_release DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent_eval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent_run DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
-
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_release DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_project_setup_readiness AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_setup_readiness DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_release_access_grant AFTER INSERT OR DELETE OR UPDATE ON kabiro.release_access_grant DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.workspace_coding_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
 -- Native 70-delivery-view.sql.
@@ -4379,5 +4423,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload)
 VALUES('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'2e0a251ee6b8bc2b801742175e6e0535e059dd0910c0d1cd5619004dd8ada2c0');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'a551d92ec56272e57cbcd901f669bbdf77dcf1cc9529824d2762badf875e03b2');
 COMMIT;

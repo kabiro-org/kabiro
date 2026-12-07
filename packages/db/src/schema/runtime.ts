@@ -348,6 +348,39 @@ export const runtimeStagingConfiguration = kabiroSchema.table(
   ],
 );
 
+export type RuntimeComputeWaitReason =
+  | "compute-capacity"
+  | "accounting-incomplete"
+  | "coding-budget-used"
+  | "finish-reserve-used";
+
+export const runtimeComputeWait = kabiroSchema.table(
+  "runtime_compute_wait",
+  {
+    attemptId: uuid("attempt_id").primaryKey().notNull(),
+    state: text("state").$type<"waiting" | "cleared">().default("waiting").notNull(),
+    reason: text("reason").$type<RuntimeComputeWaitReason>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.attemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "runtime_compute_wait_attempt_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "runtime_compute_wait_state_check",
+      sql`${table.state} = ANY (ARRAY['waiting'::text, 'cleared'::text])`,
+    ),
+    check(
+      "runtime_compute_wait_reason_check",
+      sql`${table.reason} = ANY (ARRAY['compute-capacity'::text, 'accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text])`,
+    ),
+  ],
+);
+
 export const runtimeWorkerCapacity = kabiroSchema.table(
   "runtime_worker_capacity",
   {

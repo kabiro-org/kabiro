@@ -18,11 +18,11 @@ import {
   runtimeAttempt,
   substrateSource,
 } from "#db/schema";
+import { retainedSourcePreparationIn } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
 import { createAgentTurnStore } from "../agent/api";
 import { CommandError } from "../command-error";
-import { retainedSourcePreparationIn } from "../access/api";
 
 export const substrateBootstrapContinuationBlocked =
   "Initial startup has an unsettled outcome with Source retained in its original Actor. Reconcile the startup outcome before continuing; no Feature or lifecycle hook was repeated.";
@@ -340,10 +340,8 @@ export async function substrateWorkspaceGrantIn(
       JOIN kabiro.change_agent_session session ON session.change_id=c.id
       JOIN kabiro.agent_turn completed ON completed.id=session.active_turn_id
       JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
-      JOIN kabiro.operation queue ON queue.kind='project.delivery_queue'
-        AND queue.scope_type='project' AND queue.scope_id=c.project_id::text
-        AND queue.idempotency_key='project.delivery_queue:'||c.project_id::text
-        AND queue.active_key='project.delivery_queue.change:'||c.id::text
+      JOIN kabiro.project_delivery_queue queue ON queue.project_id=c.project_id
+        AND queue.change_id=c.id
       WHERE c.id=${workspace.changeID} AND c.project_id=${workspace.projectID}
         AND c.state='active' AND c.cancel_requested_at IS NULL
         AND operation.source='integration' AND operation.state IN ('commit-intended','push-intended')

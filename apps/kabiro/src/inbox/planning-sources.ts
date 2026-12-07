@@ -2,9 +2,9 @@ import { and, eq, gt, inArray, isNotNull, isNull, max, notExists, or, sql } from
 import { alias } from "drizzle-orm/pg-core";
 import {
   agentTurn,
+  agentTurnCodingPause,
   change,
   conversationEntry,
-  operation,
   requirementApproval,
   technicalDesignRevision,
   ticket,
@@ -165,15 +165,13 @@ export async function collectPlanningSources(
         or(isNotNull(agentTurn.ticketId), eq(agentTurn.createdBy, userID)),
         notExists(
           db
-            .select({ id: operation.id })
-            .from(operation)
+            .select({ turnId: agentTurnCodingPause.turnId })
+            .from(agentTurnCodingPause)
             .where(
               and(
-                eq(operation.kind, "usage.coding_pause"),
-                eq(operation.scopeType, "agent_turn"),
-                eq(operation.scopeId, sql`${agentTurn.id}::text`),
-                eq(operation.state, "paused"),
-                sql`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+                eq(agentTurnCodingPause.turnId, agentTurn.id),
+                eq(agentTurnCodingPause.state, "paused"),
+                isNull(agentTurnCodingPause.resumedByTurnId),
               ),
             ),
         ),

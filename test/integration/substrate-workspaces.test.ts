@@ -312,8 +312,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       ".kabiro/system.json is required for Staging",
     );
     expect(
-      await f.database
-        .client`SELECT scope_id AS project_id FROM kabiro.operation WHERE kind='delivery.staging_preview'`,
+      await f.database.client`SELECT project_id FROM kabiro.project_staging_preview`,
     ).toHaveLength(0);
     expect(creates.size).toBe(0);
     await f.database
@@ -1110,10 +1109,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
     await f.database.client.begin(async (sql) => {
       const refusals = [
         () =>
-          sql`UPDATE kabiro.operation
-            SET active_key=NULL, state='idle',
-              payload=jsonb_build_object('projectId', ${f.projectID}::text, 'changeId', NULL)
-            WHERE kind='project.delivery_queue' AND idempotency_key=${`project.delivery_queue:${f.projectID}`}`,
+          sql`UPDATE kabiro.project_delivery_queue
+            SET change_id=NULL, state='idle', updated_at=now()
+            WHERE project_id=${f.projectID}`,
         () =>
           sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=true,stop_id=${crypto.randomUUID()} WHERE change_id=${f.changeID}`,
         () =>

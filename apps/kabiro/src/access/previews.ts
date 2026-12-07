@@ -1,5 +1,4 @@
-import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -7,10 +6,10 @@ import {
   authUser,
   change,
   developmentWorkspace,
-  operation,
   project,
   projectMembership,
   projectSetupReadiness,
+  projectStagingPreview,
   runtimeAttempt,
   ticket,
   workspaceShare,
@@ -78,33 +77,22 @@ export function createProjectAppPreviews(
   return async (projectID: string, userID: string) => {
     await access.requireProject(userID, projectID);
     const db = drizzleTransaction(database.client);
-    const stagingPreview = alias(operation, "staging_preview");
     const [staging] = await db
       .select({
         repositoryURL: project.repositoryUrl,
         defaultBranch: project.defaultBranch,
-        revision: sql<string | null>`${stagingPreview.payload}->>'revision'`,
+        revision: projectStagingPreview.revision,
         attemptID: runtimeAttempt.id,
         state: runtimeAttempt.state,
       })
       .from(project)
-      .leftJoin(
-        stagingPreview,
-        and(
-          eq(stagingPreview.kind, "delivery.staging_preview"),
-          eq(stagingPreview.scopeType, "project"),
-          eq(stagingPreview.scopeId, sql`${project.id}::text`),
-        ),
-      )
-      .leftJoin(
-        runtimeAttempt,
-        eq(sql`${runtimeAttempt.id}::text`, sql`${stagingPreview.payload}->>'runtimeAttemptId'`),
-      )
+      .leftJoin(projectStagingPreview, eq(projectStagingPreview.projectId, project.id))
+      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, projectStagingPreview.runtimeAttemptId))
       .where(
         and(
           eq(project.id, projectID),
           or(
-            sql`(${stagingPreview.payload}->>'runtimeAttemptId') IS NOT NULL`,
+            isNotNull(projectStagingPreview.runtimeAttemptId),
             exists(
               db
                 .select({ id: projectSetupReadiness.id })

@@ -21,6 +21,7 @@ import {
   changeWriter,
   deliveryApproval,
   operation as operationTable,
+  projectDeliveryQueue,
   reviewFeedback,
   ticket,
 } from "#db/schema";
@@ -46,36 +47,27 @@ async function reclaimDeliveryQueueSlotIn(tx: ApprovalTx, projectID: string, cha
   // A waiting reconciler may release our first claim during Forge reads.
   // Reclaim only a vacant slot, then keep it locked through admission.
   // Queue-before-Change matches claim's foreign-key lock order.
-  const queueKey = `project.delivery_queue:${projectID}`;
-  const changeKey = `project.delivery_queue.change:${changeID}`;
   await tx
-    .update(operationTable)
+    .update(projectDeliveryQueue)
     .set({
-      activeKey: changeKey,
+      changeId: changeID,
       state: "active",
-      payload: { projectId: projectID, changeId: changeID },
       updatedAt: query`now()`,
     })
     .where(
       and(
-        eq(operationTable.kind, "project.delivery_queue"),
-        eq(operationTable.scopeType, "project"),
-        eq(operationTable.scopeId, projectID),
-        eq(operationTable.idempotencyKey, queueKey),
-        isNull(operationTable.activeKey),
-        eq(operationTable.state, "idle"),
+        eq(projectDeliveryQueue.projectId, projectID),
+        isNull(projectDeliveryQueue.changeId),
+        eq(projectDeliveryQueue.state, "idle"),
       ),
     );
   const [slot] = await tx
-    .select({ projectId: operationTable.scopeId })
-    .from(operationTable)
+    .select({ projectId: projectDeliveryQueue.projectId })
+    .from(projectDeliveryQueue)
     .where(
       and(
-        eq(operationTable.kind, "project.delivery_queue"),
-        eq(operationTable.scopeType, "project"),
-        eq(operationTable.scopeId, projectID),
-        eq(operationTable.idempotencyKey, queueKey),
-        eq(operationTable.activeKey, changeKey),
+        eq(projectDeliveryQueue.projectId, projectID),
+        eq(projectDeliveryQueue.changeId, changeID),
       ),
     )
     .for("share");

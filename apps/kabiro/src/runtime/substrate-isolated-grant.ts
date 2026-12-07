@@ -74,14 +74,13 @@ export async function substrateIsolatedAuthorityIn(
         AND verification.change_id=change.id AND verification.commit_sha=merge.payload->>'commitSha' AND verification.state='succeeded'
       JOIN kabiro.candidate_review review ON review.id=approval.candidate_review_id AND review.verification_id=verification.id
         AND review.change_id=change.id AND review.commit_sha=merge.payload->>'commitSha' AND review.state='passed'
-      LEFT JOIN kabiro.operation preview ON preview.kind='delivery.staging_preview' AND preview.scope_type='project'
-        AND preview.scope_id=promotion.project_id::text
+      LEFT JOIN kabiro.project_staging_preview preview ON preview.project_id=promotion.project_id
       WHERE promotion.id=${owner.promotionID}
         AND promotion.project_id=${projectID} AND change.project_id=${projectID}
         AND ticket.trashed_at IS NULL AND EXISTS(SELECT 1 FROM kabiro.current_promotion WHERE id=promotion.id)
         AND ((promotion.state IN ('pending','starting','switching') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
-          OR (promotion.state='succeeded' AND change.state='delivered' AND preview.payload->>'runtimeAttemptId'=${attemptID}
-            AND preview.payload->>'revision'=promotion.commit_sha))
+          OR (promotion.state='succeeded' AND change.state='delivered' AND preview.runtime_attempt_id=${attemptID}
+            AND preview.revision=promotion.commit_sha))
         AND (promotion.replacement_runtime_attempt_id IS NULL OR promotion.replacement_runtime_attempt_id=${attemptID})
       FOR UPDATE OF promotion,change,ticket`;
     if (!scope)
@@ -94,13 +93,13 @@ export async function substrateIsolatedAuthorityIn(
   if (owner.isolatedID !== substrateStagingOwner(projectID))
     throw new CommandError("conflict", "Initial Staging execution identity is invalid");
   const [scope] = await sql<SubstrateIsolatedScope[]>`
-    SELECT preview.payload->>'revision' AS revision,project.repository_url AS repository,project.actor_template_path AS "actorTemplatePath",
+    SELECT preview.revision AS revision,project.repository_url AS repository,project.actor_template_path AS "actorTemplatePath",
       NULL::text AS "runnerUUID",NULL::text AS "runnerToken",NULL::text AS "jobHandle",NULL::text AS version
-    FROM kabiro.operation preview JOIN kabiro.project project ON project.id::text=preview.scope_id
-    WHERE preview.kind='delivery.staging_preview' AND preview.scope_type='project' AND preview.scope_id=${projectID}
-      AND ((preview.payload->>'runtimeAttemptId') IS NULL OR preview.payload->>'runtimeAttemptId'=${attemptID}
+    FROM kabiro.project_staging_preview preview JOIN kabiro.project project ON project.id=preview.project_id
+    WHERE preview.project_id=${projectID}
+      AND (preview.runtime_attempt_id IS NULL OR preview.runtime_attempt_id=${attemptID}
       OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt predecessor
-        WHERE predecessor.id::text=preview.payload->>'runtimeAttemptId'
+        WHERE predecessor.id=preview.runtime_attempt_id
           AND predecessor.state='stopped' AND predecessor.deleted_at IS NOT NULL))
     FOR UPDATE OF preview`;
   if (!scope)

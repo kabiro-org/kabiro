@@ -117,12 +117,10 @@ export async function claimAgentWriterIn(
   if (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== turnID) {
     const [settled] = await sql<{ requiresFence: boolean | null }[]>`SELECT previous.id,
         ((session.state='failed' AND previous.state='failed' AND NOT EXISTS(
-          SELECT 1 FROM kabiro.operation pause
-          WHERE pause.kind='usage.coding_pause'
-            AND pause.scope_type='agent_turn'
-            AND pause.scope_id=previous.id::text
+          SELECT 1 FROM kabiro.agent_turn_coding_pause pause
+          WHERE pause.turn_id=previous.id
             AND pause.state='paused'
-            AND pause.payload->>'resumedByTurnId' IS NULL))
+            AND pause.resumed_by_turn_id IS NULL))
           OR (session.change_id IS NOT NULL AND intent.runtime_attempt_id IS NULL
             AND previous.state IN ('failed','stopped'))
           OR (session.state='waiting' AND previous.state='completed')) AS "requiresFence"

@@ -1,6 +1,6 @@
-import { and, eq, exists, sql as expression, inArray } from "drizzle-orm";
+import { and, eq, exists, sql as expression, inArray, isNull } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { agentTurn, candidateReview, changeAgentSession, operation } from "#db/schema";
+import { agentTurn, agentTurnCodingPause, candidateReview, changeAgentSession } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
@@ -169,15 +169,13 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     error: unknown,
   ) {
     const pause = await database.db
-      .select({ id: operation.id })
-      .from(operation)
+      .select({ turnId: agentTurnCodingPause.turnId })
+      .from(agentTurnCodingPause)
       .where(
         and(
-          eq(operation.kind, "usage.coding_pause"),
-          eq(operation.scopeType, "agent_turn"),
-          eq(operation.scopeId, turnID),
-          eq(operation.state, "paused"),
-          expression`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+          eq(agentTurnCodingPause.turnId, turnID),
+          eq(agentTurnCodingPause.state, "paused"),
+          isNull(agentTurnCodingPause.resumedByTurnId),
         ),
       );
     await usageJournal.settle(

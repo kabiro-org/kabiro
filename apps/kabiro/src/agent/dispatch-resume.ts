@@ -2,10 +2,10 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnCodingPause,
   auditEvent,
   changeAgentTurnIntent,
   change as changeTable,
-  operation,
 } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
@@ -52,7 +52,7 @@ export async function resumePausedTurn(
     })
     .from(agentTurn)
     .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
-    .innerJoin(operation, activeCodingPausePredicate(expression`${agentTurn.id}::text`))
+    .innerJoin(agentTurnCodingPause, activeCodingPausePredicate(agentTurn.id))
     .where(and(eq(agentTurn.id, pausedTurnID), eq(agentTurn.changeId, changeID)));
   const [project] = await database.db
     .select({ id: changeTable.projectId })
@@ -119,8 +119,8 @@ export async function resumePausedTurn(
     await projectAuthorityIn(sql, userID, currentProject.id);
     const [paused] = await db
       .select({ state: agentTurn.state })
-      .from(operation)
-      .innerJoin(agentTurn, eq(expression`${agentTurn.id}::text`, operation.scopeId))
+      .from(agentTurnCodingPause)
+      .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
       .where(and(activeCodingPausePredicate(pausedTurnID), eq(agentTurn.changeId, changeID)))
       .for("update");
     if (!paused) throw new CommandError("conflict", "This Coding pause is no longer current");

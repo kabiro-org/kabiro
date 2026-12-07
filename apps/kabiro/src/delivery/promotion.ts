@@ -3,7 +3,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   change as changeModel,
-  operation as operationTable,
+  projectStagingPreview,
   runtimeAttempt,
   stagingPromotion,
   ticket,
@@ -108,24 +108,14 @@ export function createDeliveryPromotion(
         .set({ state: "switching", updatedAt: query`now()` })
         .where(and(eq(stagingPromotion.id, promotion.id), eq(stagingPromotion.state, "starting")));
       await db
-        .update(operationTable)
+        .update(projectStagingPreview)
         .set({
           state: promotion.replacementAttemptID ? "attached" : "pending",
-          payload: query`jsonb_build_object(
-            'projectId', ${change.projectID}::text,
-            'revision', ${promotion.commitSHA}::text,
-            'runtimeAttemptId', ${promotion.replacementAttemptID}::text
-          )`,
+          revision: promotion.commitSHA,
+          runtimeAttemptId: promotion.replacementAttemptID,
           updatedAt: query`now()`,
         })
-        .where(
-          and(
-            eq(operationTable.kind, "delivery.staging_preview"),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, change.projectID),
-            eq(operationTable.idempotencyKey, `delivery.staging_preview:${change.projectID}`),
-          ),
-        );
+        .where(eq(projectStagingPreview.projectId, change.projectID));
       await db
         .update(stagingPromotion)
         .set({

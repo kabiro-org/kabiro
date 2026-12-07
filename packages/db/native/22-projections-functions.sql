@@ -80,20 +80,23 @@ BEGIN
       RETURN NULL;
     END IF;
   END IF;
+  IF TG_TABLE_NAME='change_editing_request' THEN
+    change := (record->>'change_id')::uuid;
+    audience := record->>'owner_id';
+  END IF;
+  IF TG_TABLE_NAME='agent_turn_coding_pause' THEN
+    SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'turn_id')::uuid;
+  END IF;
+  IF TG_TABLE_NAME='runtime_compute_wait' THEN
+    SELECT project_id,change_id INTO project,change FROM kabiro.runtime_attempt WHERE id=(record->>'attempt_id')::uuid;
+  END IF;
   IF TG_TABLE_NAME='operation' THEN
     IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='access.change_editing_request' AND record->>'scope_type'='change' THEN
-      change := (record->>'scope_id')::uuid;
-      audience := record->'payload'->>'ownerId';
-    ELSIF record->>'kind' IN ('project.delivery_queue','delivery.staging_preview','knowledge.generation') AND record->>'scope_type'='project' THEN
+    ELSIF record->>'kind'='knowledge.generation' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='tickets.implementation_order' AND record->>'scope_type'='ticket' THEN
       ticket := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='usage.coding_pause' AND record->>'scope_type'='agent_turn' THEN
-      SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='runtime.compute_wait' AND record->>'scope_type'='runtime_attempt' THEN
-      SELECT project_id,change_id INTO project,change FROM kabiro.runtime_attempt WHERE id=(record->>'scope_id')::uuid;
     ELSE
       RETURN NULL;
     END IF;
@@ -131,13 +134,13 @@ BEGIN
   IF change IS NOT NULL THEN
     PERFORM kabiro.touch_read_version(project,'review',change,audience);
   END IF;
-  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
-    'change_agent_session','change_writer',
-    'delivery_approval','staging_promotion',
+  IF TG_TABLE_NAME IN ('change','runtime_attempt','runtime_compute_wait','verification','candidate_review',
+    'change_agent_session','change_writer','agent_turn_coding_pause',
+    'delivery_approval','staging_promotion','project_delivery_queue','project_staging_preview',
     'review_feedback','review_media','review_message','review_scenario')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','tickets.implementation_order')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
   IF TG_TABLE_NAME='project' THEN

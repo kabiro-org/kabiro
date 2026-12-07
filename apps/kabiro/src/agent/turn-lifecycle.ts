@@ -1,5 +1,5 @@
-import { and, eq, sql as expression, type SQL } from "drizzle-orm";
-import { operation } from "#db/schema";
+import { and, eq, isNull, type SQL, type SQLWrapper } from "drizzle-orm";
+import { agentTurnCodingPause } from "#db/schema";
 import type {
   AgentActivity,
   AgentAdmission,
@@ -92,12 +92,10 @@ export async function connectTurnBrowserAndSources(params: {
     await connectOpenCodeSources(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
 }
 
-export function activeCodingPausePredicate(scopeId?: string | SQL) {
+export function activeCodingPausePredicate(turnId?: string | SQL | SQLWrapper) {
   return and(
-    eq(operation.kind, "usage.coding_pause"),
-    eq(operation.scopeType, "agent_turn"),
-    scopeId !== undefined ? eq(operation.scopeId, scopeId) : undefined,
-    eq(operation.state, "paused"),
-    expression`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+    turnId !== undefined ? eq(agentTurnCodingPause.turnId, turnId) : undefined,
+    eq(agentTurnCodingPause.state, "paused"),
+    isNull(agentTurnCodingPause.resumedByTurnId),
   );
 }

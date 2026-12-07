@@ -1,5 +1,4 @@
 import { and, desc, eq, exists, inArray, notInArray, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import {
   type DatabaseTransaction,
   drizzleTransaction,
@@ -9,6 +8,7 @@ import {
   change as changeTable,
   deliveryApproval,
   operation as operationTable,
+  projectStagingPreview,
   stagingPromotion,
 } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
@@ -30,7 +30,6 @@ import { verificationWorkflowPath } from "./verification";
 const DELIVERY_PULL_REQUEST_KIND = "delivery.pull_request";
 const DELIVERY_MERGE_KIND = "delivery.merge";
 const DELIVERY_PROMOTION_KIND = "delivery.promotion";
-const DELIVERY_STAGING_PREVIEW_KIND = "delivery.staging_preview";
 
 export async function recoverDeliveryOperations(db: DrizzleDB) {
   await db
@@ -248,38 +247,22 @@ export async function reconcileMerge(
       eq(operationTable.kind, DELIVERY_MERGE_KIND),
       eq(operationTable.state, "succeeded"),
     );
-    const previewKey = `${DELIVERY_STAGING_PREVIEW_KIND}:${change.projectID}`;
     await tx
-      .insert(operationTable)
+      .insert(projectStagingPreview)
       .select(
         tx
           .select({
-            id: query<string>`${crypto.randomUUID()}::uuid`.as("id"),
-            kind: query<string>`${DELIVERY_STAGING_PREVIEW_KIND}::text`.as("kind"),
-            scopeType: query<string>`'project'::text`.as("scope_type"),
-            scopeId: query<string>`${change.projectID}::text`.as("scope_id"),
-            idempotencyKey: query<string>`${previewKey}::text`.as("idempotency_key"),
-            activeKey: query<null>`NULL::text`.as("active_key"),
-            state: query<string>`'pending'::text`.as("state"),
-            payload: query<Record<string, unknown>>`jsonb_build_object(
-              'projectId', ${change.projectID}::text,
-              'revision', ${operation.commitSHA}::text,
-              'runtimeAttemptId', NULL::text
-            )`.as("payload"),
-            result: query<null>`NULL::jsonb`.as("result"),
-            error: query<null>`NULL::text`.as("error"),
-            createdBy: query<null>`NULL::uuid`.as("created_by"),
-            leaseOwner: query<null>`NULL::text`.as("lease_owner"),
-            leaseExpiresAt: query<null>`NULL::timestamptz`.as("lease_expires_at"),
+            projectId: query<string>`${change.projectID}::uuid`.as("project_id"),
+            state: query<"pending">`'pending'::text`.as("state"),
+            revision: query<string>`${operation.commitSHA}::text`.as("revision"),
+            runtimeAttemptId: query<null>`NULL::uuid`.as("runtime_attempt_id"),
             createdAt: query<Date>`now()`.as("created_at"),
             updatedAt: query<Date>`now()`.as("updated_at"),
-            completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
           })
           .from(operationTable)
           .where(confirmedMerge),
       )
-      .onConflictDoNothing({ target: operationTable.idempotencyKey });
-    const preview = alias(operationTable, "staging_preview");
+      .onConflictDoNothing({ target: projectStagingPreview.projectId });
     await tx
       .insert(stagingPromotion)
       .select(
@@ -292,9 +275,7 @@ export async function reconcileMerge(
             commitSha: query<string>`${operation.commitSHA}::text`.as("commit_sha"),
             previousRuntimeAttemptId: query<
               string | null
-            >`NULLIF(${preview.payload}->>'runtimeAttemptId', '')::uuid`.as(
-              "previous_runtime_attempt_id",
-            ),
+            >`${projectStagingPreview.runtimeAttemptId}`.as("previous_runtime_attempt_id"),
             replacementRuntimeAttemptId: query<null>`NULL::uuid`.as(
               "replacement_runtime_attempt_id",
             ),
@@ -313,13 +294,10 @@ export async function reconcileMerge(
             updatedAt: query<Date>`now()`.as("updated_at"),
             completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
           })
-          .from(preview)
+          .from(projectStagingPreview)
           .where(
             and(
-              eq(preview.kind, DELIVERY_STAGING_PREVIEW_KIND),
-              eq(preview.scopeType, "project"),
-              eq(preview.scopeId, change.projectID),
-              eq(preview.idempotencyKey, previewKey),
+              eq(projectStagingPreview.projectId, change.projectID),
               exists(
                 tx.select({ id: operationTable.id }).from(operationTable).where(confirmedMerge),
               ),

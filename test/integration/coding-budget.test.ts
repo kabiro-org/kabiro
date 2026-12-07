@@ -30,13 +30,11 @@ test.each(["retained session", "before session"] as const)(
       );
       await owned.database.client`UPDATE kabiro.runtime_attempt SET state='starting'
       WHERE id=${owned.attemptID}`;
-      await owned.database
-        .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'runtime.compute_wait','runtime_attempt',${owned.attemptID},
-        ${`runtime.compute_wait:${owned.attemptID}`},'waiting',${JSON.stringify({ reason: "compute-capacity" })}::jsonb)`;
+      await owned.database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
+      VALUES(${owned.attemptID},'waiting','compute-capacity')`;
       const before = await owned.database.client`
-        SELECT * FROM kabiro.operation
-        WHERE kind='runtime.compute_wait' AND scope_type='runtime_attempt' AND scope_id=${owned.attemptID}`;
+        SELECT * FROM kabiro.runtime_compute_wait
+        WHERE attempt_id=${owned.attemptID}`;
       expect((await controller.get(owned.changeID, undefined, false, false)).computeWait).toBe(
         "compute-capacity",
       );
@@ -51,8 +49,8 @@ test.each(["retained session", "before session"] as const)(
       expect(failed.computeWait).toBeNull();
       expect(
         await owned.database.client`
-          SELECT * FROM kabiro.operation
-          WHERE kind='runtime.compute_wait' AND scope_type='runtime_attempt' AND scope_id=${owned.attemptID}`,
+          SELECT * FROM kabiro.runtime_compute_wait
+          WHERE attempt_id=${owned.attemptID}`,
       ).toEqual(before);
       expect((await store.get(leased.id))?.state).toBe("failed");
       expect(owned.requests()).toBe(0);
@@ -163,7 +161,7 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
     expect(calls).toBe(1);
     expect(
       (
-        await database.client`SELECT payload->>'reason' AS reason FROM kabiro.operation WHERE kind='usage.coding_pause' AND scope_type='agent_turn' AND scope_id=${actor.id}`
+        await database.client`SELECT reason FROM kabiro.agent_turn_coding_pause WHERE turn_id=${actor.id}`
       )[0]?.["reason"],
     ).toBe("finish-reserve-used");
     // A separately admitted pending turn waits without losing input or silently restarting.
@@ -219,12 +217,10 @@ test("controller resume preserves pending identity, replays one command and reje
     });
     await owned.writers.prepareAgent(owned.changeID, accepted.turn.id);
     await database.client`UPDATE kabiro.runtime_attempt SET state='create-intended' WHERE id=${owned.attemptID}`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'runtime.compute_wait','runtime_attempt',${owned.attemptID},
-        ${`runtime.compute_wait:${owned.attemptID}`},'waiting',${JSON.stringify({ reason: "compute-capacity" })}::jsonb)`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'usage.coding_pause','agent_turn',${accepted.turn.id},${`usage.coding_pause:${accepted.turn.id}`},'paused',
-        ${JSON.stringify({ turnId: accepted.turn.id, reason: "finish-reserve-used", resumedByTurnId: null })}::jsonb)`;
+    await database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
+      VALUES(${owned.attemptID},'waiting','compute-capacity')`;
+    await database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
+      VALUES(${accepted.turn.id},'paused','finish-reserve-used')`;
     await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
       VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
     controller = owned.controller();
@@ -278,7 +274,7 @@ test("automatic repair at an exhausted reserve retains one paused input for expl
     expect((await admission.admit(owned.changeID, owned.userID, input)).turn.id).toBe(work.turn.id);
     expect(await createAgentTurnStore(database).claimPending(work.turn.id)).toBeNull();
     expect(
-      await database.client`SELECT payload->>'reason' AS reason FROM kabiro.operation WHERE kind='usage.coding_pause' AND scope_type='agent_turn' AND scope_id=${work.turn.id}`,
+      await database.client`SELECT reason FROM kabiro.agent_turn_coding_pause WHERE turn_id=${work.turn.id}`,
     ).toHaveLength(1);
   } finally {
     await database.client.end();

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, exists, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { operation, runtimeAttempt } from "#db/schema";
+import { runtimeAttempt, runtimeComputeWait } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import {
   nativeActor,
@@ -228,13 +228,10 @@ export async function observe(
     ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state)
   ) {
     const db = drizzleTransaction(sql);
-    await db.delete(operation).where(
+    await db.delete(runtimeComputeWait).where(
       and(
-        eq(operation.kind, "runtime.compute_wait"),
-        eq(operation.scopeType, "runtime_attempt"),
-        eq(operation.scopeId, ctx.attemptID),
-        eq(operation.idempotencyKey, `runtime.compute_wait:${ctx.attemptID}`),
-        expression`${operation.payload}->>'reason' = 'compute-capacity'`,
+        eq(runtimeComputeWait.attemptId, ctx.attemptID),
+        eq(runtimeComputeWait.reason, "compute-capacity"),
         exists(
           db
             .select({ id: runtimeAttempt.id })

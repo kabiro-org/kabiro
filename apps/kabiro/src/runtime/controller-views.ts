@@ -13,13 +13,13 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import {
+  accountAccess,
   developmentWorkspace,
-  operation as operationTable,
   projectMembership,
+  projectStagingPreview,
   runtimeAttempt,
   substrateProvision,
   workspaceShare,
-  accountAccess,
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
@@ -28,8 +28,6 @@ import type { RuntimeHub } from "./hub";
 import type { RuntimeAttemptView } from "./types";
 
 type Database = ReturnType<typeof createDatabase>;
-
-const stagingPreview = alias(operationTable, "staging_preview");
 
 // The public inventory uses the driver's existing text timestamps/bigints.
 // Keep one projection for saved list state and explicit native get observation.
@@ -45,7 +43,7 @@ const runtimeAttemptFields = {
   runtimeKind: query<
     RuntimeAttemptView["runtimeKind"]
   >`coalesce(${runtimeAttempt.isolatedKind}::text, ${developmentWorkspace.kind}::text)`,
-  currentStaging: query<boolean>`coalesce((${stagingPreview.payload}->>'runtimeAttemptId') = ${runtimeAttempt.id}::text, false)`,
+  currentStaging: query<boolean>`coalesce(${projectStagingPreview.runtimeAttemptId} = ${runtimeAttempt.id}, false)`,
   state: runtimeAttempt.state,
   failure: runtimeAttempt.failure,
   createdAt: query<string>`${runtimeAttempt.createdAt}`,
@@ -84,14 +82,7 @@ export async function getRuntimeAttempt<Native extends { state: string }>(
     .select(runtimeAttemptFields)
     .from(runtimeAttempt)
     .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(
-      stagingPreview,
-      and(
-        eq(stagingPreview.kind, "delivery.staging_preview"),
-        eq(stagingPreview.scopeType, "project"),
-        eq(stagingPreview.scopeId, query<string>`${runtimeAttempt.projectId}::text`),
-      ),
-    )
+    .leftJoin(projectStagingPreview, eq(projectStagingPreview.projectId, runtimeAttempt.projectId))
     .where(eq(runtimeAttempt.id, attemptID));
   return attempt ? observeRuntimeAttempt(database, observeNative, attempt) : null;
 }
@@ -107,14 +98,7 @@ export async function listRuntimeAttempts(
     .select(runtimeAttemptFields)
     .from(runtimeAttempt)
     .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(
-      stagingPreview,
-      and(
-        eq(stagingPreview.kind, "delivery.staging_preview"),
-        eq(stagingPreview.scopeType, "project"),
-        eq(stagingPreview.scopeId, query<string>`${runtimeAttempt.projectId}::text`),
-      ),
-    )
+    .leftJoin(projectStagingPreview, eq(projectStagingPreview.projectId, runtimeAttempt.projectId))
     .where(
       and(
         projectID === undefined ? undefined : eq(runtimeAttempt.projectId, projectID),
@@ -171,10 +155,7 @@ export async function listRuntimeAttempts(
           ? undefined
           : or(
               notInArray(runtimeAttempt.state, ["stopped", "failed"]),
-              eq(
-                query<string>`${stagingPreview.payload}->>'runtimeAttemptId'`,
-                query<string>`${runtimeAttempt.id}::text`,
-              ),
+              eq(projectStagingPreview.runtimeAttemptId, runtimeAttempt.id),
               inArray(
                 runtimeAttempt.id,
                 database.db

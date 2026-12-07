@@ -211,7 +211,7 @@ test.each([
       }
       const [preview] = await database.client<
         { id: string }[]
-      >`SELECT payload->>'runtimeAttemptId' AS id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id = ${owned.projectID}`;
+      >`SELECT runtime_attempt_id AS id FROM kabiro.project_staging_preview WHERE project_id = ${owned.projectID}`;
       expect(preview?.id).toBe(stagingAttemptID);
       if (boundary === "workflow") expect(verifications).toHaveLength(0);
     } finally {

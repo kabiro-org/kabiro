@@ -1,12 +1,7 @@
 import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import {
-  operation as operationTable,
-  project,
-  runtimeAttempt,
-  substrateProvision,
-} from "#db/schema";
+import { project, projectStagingPreview, runtimeAttempt, substrateProvision } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import type { SystemContract } from "#domain/system-contract/system-contract";
 import { projectAuthorityIn } from "../access/authority";
@@ -148,26 +143,13 @@ export async function ensureStagingPreviewDecision(options: {
   await sql.begin((tx) => projectAuthorityIn(tx, userID, projectID));
   if (promotionID) return { action: "provision" };
   const db = drizzleTransaction(sql);
-  const [previewRow] = await db
-    .select({ payload: operationTable.payload })
-    .from(operationTable)
-    .where(
-      and(
-        eq(operationTable.kind, "delivery.staging_preview"),
-        eq(operationTable.scopeType, "project"),
-        eq(operationTable.scopeId, projectID),
-        eq(operationTable.idempotencyKey, `delivery.staging_preview:${projectID}`),
-      ),
-    );
-  const preview = previewRow
-    ? {
-        revision: String(previewRow.payload["revision"] ?? ""),
-        attemptID:
-          typeof previewRow.payload["runtimeAttemptId"] === "string"
-            ? previewRow.payload["runtimeAttemptId"]
-            : null,
-      }
-    : undefined;
+  const [preview] = await db
+    .select({
+      revision: projectStagingPreview.revision,
+      attemptID: projectStagingPreview.runtimeAttemptId,
+    })
+    .from(projectStagingPreview)
+    .where(eq(projectStagingPreview.projectId, projectID));
   if (preview?.attemptID) {
     const [current] = await db
       .select({ state: runtimeAttempt.state })
@@ -191,18 +173,14 @@ export async function ensureStagingPreviewDecision(options: {
     await sql.begin(async (tx) => {
       await projectAuthorityIn(tx, userID, projectID);
       await drizzleTransaction(tx)
-        .insert(operationTable)
+        .insert(projectStagingPreview)
         .values({
-          id: crypto.randomUUID(),
-          kind: "delivery.staging_preview",
-          scopeType: "project",
-          scopeId: projectID,
-          idempotencyKey: `delivery.staging_preview:${projectID}`,
-          activeKey: null,
+          projectId: projectID,
           state: "pending",
-          payload: { projectId: projectID, revision, runtimeAttemptId: null },
+          revision,
+          runtimeAttemptId: null,
         })
-        .onConflictDoNothing({ target: operationTable.idempotencyKey });
+        .onConflictDoNothing({ target: projectStagingPreview.projectId });
     });
   }
   return { action: "provision" };

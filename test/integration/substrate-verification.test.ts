@@ -16,8 +16,8 @@ import {
   substrateVerificationSourceIn,
 } from "../../apps/kabiro/src/runtime/substrate-verification-grant";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
 import { envForgejoClient } from "../fixtures/env-forge-client";
+import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
 import { substrateFixture } from "../fixtures/substrate";
 
 test("native Verification continues initial capacity rejection on its exact-job Actor, never canonical Source or legacy capacity", async () => {
@@ -381,9 +381,8 @@ test("native Verification continues initial capacity rejection on its exact-job 
     });
     const capacityWait = [
       ...(await f.database.client<{ reason: string }[]>`
-        SELECT payload->>'reason' AS reason FROM kabiro.operation
-        WHERE kind='runtime.compute_wait' AND scope_type='runtime_attempt'
-          AND scope_id=${attemptID}`),
+        SELECT reason FROM kabiro.runtime_compute_wait
+        WHERE attempt_id=${attemptID}`),
     ];
     // The pinned native workflow rejected assignment before advancing the Actor.
     // A current exact-job commission continues that same idempotent native Resume,
@@ -398,9 +397,8 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect(capacityWait).toEqual([{ reason: "compute-capacity" }]);
     expect([
       ...(await f.database.client<{ reason: string }[]>`
-        SELECT payload->>'reason' AS reason FROM kabiro.operation
-        WHERE kind='runtime.compute_wait' AND scope_type='runtime_attempt'
-          AND scope_id=${attemptID}`),
+        SELECT reason FROM kabiro.runtime_compute_wait
+        WHERE attempt_id=${attemptID}`),
     ]).toEqual([]);
     const [completedResume] = await f.database.client`
       SELECT payload->>'actorUid' AS actor_uid,

@@ -291,9 +291,8 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
             AND (previous.state='stopped' OR (previous.state='paused'))
         )))
         AND (turn.owner_token IS NULL OR turn.owner_expires_at<=clock_timestamp())
-        AND NOT EXISTS(SELECT 1 FROM kabiro.operation
-          WHERE kind='usage.coding_pause' AND scope_type='agent_turn' AND scope_id=turn.id::text
-            AND state='paused' AND payload->>'resumedByTurnId' IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn_coding_pause
+          WHERE turn_id=turn.id AND state='paused' AND resumed_by_turn_id IS NULL)
       ORDER BY turn.created_at LIMIT 16`;
     for (const turn of pending) activity.run(execute(turn.id));
   }

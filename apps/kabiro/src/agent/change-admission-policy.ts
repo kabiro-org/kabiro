@@ -1,11 +1,11 @@
-import { and, eq, notInArray, sql as query } from "drizzle-orm";
+import { and, eq, isNull, notInArray, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnCodingPause,
   changeCommitOperation,
   conversationContext,
   modelConnectionVersion,
-  operation,
 } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
@@ -62,15 +62,13 @@ async function assertCodingNotPausedIn(
   isResumePrompt: boolean,
 ) {
   const paused = await db
-    .select({ turnID: query<string>`(${operation.scopeId})::uuid` })
-    .from(operation)
-    .innerJoin(agentTurn, eq(query`${agentTurn.id}::text`, operation.scopeId))
+    .select({ turnID: agentTurnCodingPause.turnId })
+    .from(agentTurnCodingPause)
+    .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
     .where(
       and(
-        eq(operation.kind, "usage.coding_pause"),
-        eq(operation.scopeType, "agent_turn"),
-        eq(operation.state, "paused"),
-        query`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+        eq(agentTurnCodingPause.state, "paused"),
+        isNull(agentTurnCodingPause.resumedByTurnId),
         eq(agentTurn.changeId, changeID),
         query`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${contextID}`,
       ),

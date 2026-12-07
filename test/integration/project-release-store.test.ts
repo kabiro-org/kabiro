@@ -98,10 +98,8 @@ test("release admission commits frozen intent before dispatch and rolls back con
       await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
         VALUES(${changeID},${f.projectID},${ticketID},${approvalID},
           ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${sha},'active',${f.userID})`;
-      await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-        VALUES(${crypto.randomUUID()},'delivery.staging_preview','project',${f.projectID},
-          ${`delivery.staging_preview:${f.projectID}`},'pending',
-          ${JSON.stringify({ projectId: f.projectID, revision: sha, runtimeAttemptId: null })}::jsonb)`;
+      await sql`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
+        VALUES(${f.projectID},'pending',${sha},NULL)`;
     });
     jobs = await nativeJobsFixture(f.database, f.projectID);
     const staging = await jobs.startStaging(f.userID);

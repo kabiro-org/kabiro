@@ -3,11 +3,11 @@ import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnCodingPause,
   change,
   changeAgentSession,
   changeAgentTurnIntent,
   changeWriter,
-  operation,
   requirementRevision,
   runtimeAttempt,
 } from "#db/schema";
@@ -74,39 +74,29 @@ export async function recordAdmissionSideEffectsIn(params: {
       reason !== "finish-reserve-used"
     )
       throw new Error("Coding allowance denial has no valid pause reason");
-    await db.insert(operation).values({
-      id: crypto.randomUUID(),
-      kind: "usage.coding_pause",
-      scopeType: "agent_turn",
-      scopeId: record.id,
-      idempotencyKey: `usage.coding_pause:${record.id}`,
-      activeKey: null,
+    await db.insert(agentTurnCodingPause).values({
+      turnId: record.id,
       state: "paused",
-      payload: {
-        turnId: record.id,
-        reason,
-        resumedByTurnId: null,
-      },
+      reason,
+      resumedByTurnId: null,
     });
   }
   if (input.kind === "change-prompt" && input.resume === true)
     await db
-      .update(operation)
+      .update(agentTurnCodingPause)
       .set({
         state: "resumed",
-        payload: query`${operation.payload} || ${JSON.stringify({ resumedByTurnId: record.id })}::jsonb`,
+        resumedByTurnId: record.id,
         updatedAt: query`now()`,
         completedAt: query`now()`,
       })
       .from(agentTurn)
       .where(
         and(
-          eq(operation.kind, "usage.coding_pause"),
-          eq(operation.scopeType, "agent_turn"),
-          eq(operation.scopeId, query`${agentTurn.id}::text`),
+          eq(agentTurnCodingPause.turnId, agentTurn.id),
           eq(agentTurn.changeId, changeID),
-          eq(operation.state, "paused"),
-          query`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+          eq(agentTurnCodingPause.state, "paused"),
+          isNull(agentTurnCodingPause.resumedByTurnId),
         ),
       );
   const userPrompt =

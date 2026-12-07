@@ -14,13 +14,14 @@ import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnCodingPause,
   changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
   change as changeTable,
   conversationContext,
-  operation,
   runtimeAttempt,
+  runtimeComputeWait,
   ticketConversation,
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -338,26 +339,13 @@ export function createAgentViews(deps: AgentViewsDeps) {
 
   async function readComputeWaitReason(changeID: string) {
     const [waiting] = await database.db
-      .select({
-        reason: expression<
-          | "compute-capacity"
-          | "accounting-incomplete"
-          | "coding-budget-used"
-          | "finish-reserve-used"
-          | null
-        >`${operation.payload}->>'reason'`,
-      })
-      .from(operation)
+      .select({ reason: runtimeComputeWait.reason })
+      .from(runtimeComputeWait)
       .innerJoin(
         changeTable,
         and(
-          eq(operation.kind, "runtime.compute_wait"),
-          eq(operation.scopeType, "runtime_attempt"),
-          eq(operation.scopeId, expression`${changeTable.runtimeAttemptId}::text`),
-          eq(
-            operation.idempotencyKey,
-            expression`'runtime.compute_wait:' || ${changeTable.runtimeAttemptId}::text`,
-          ),
+          eq(runtimeComputeWait.attemptId, changeTable.runtimeAttemptId),
+          eq(runtimeComputeWait.state, "waiting"),
         ),
       )
       .where(eq(changeTable.id, changeID));
@@ -398,17 +386,15 @@ export function createAgentViews(deps: AgentViewsDeps) {
   async function readActiveCodingPause(changeID: string) {
     const [pause] = await database.db
       .select({
-        reason: expression<string>`${operation.payload}->>'reason'`,
-        turnID: expression<string>`(${operation.scopeId})::uuid`,
+        reason: agentTurnCodingPause.reason,
+        turnID: agentTurnCodingPause.turnId,
       })
-      .from(operation)
-      .innerJoin(agentTurn, eq(expression`${agentTurn.id}::text`, operation.scopeId))
+      .from(agentTurnCodingPause)
+      .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
       .where(
         and(
-          eq(operation.kind, "usage.coding_pause"),
-          eq(operation.scopeType, "agent_turn"),
-          eq(operation.state, "paused"),
-          expression`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+          eq(agentTurnCodingPause.state, "paused"),
+          isNull(agentTurnCodingPause.resumedByTurnId),
           eq(agentTurn.changeId, changeID),
           inArray(agentTurn.state, ["pending", "dispatching", "running", "failed"]),
           notExists(
@@ -427,7 +413,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ),
         ),
       )
-      .orderBy(desc(operation.createdAt))
+      .orderBy(desc(agentTurnCodingPause.createdAt))
       .limit(1);
     return pause ?? null;
   }

@@ -271,10 +271,8 @@ test.each([
               })}::jsonb)`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
           await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
-          await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-            VALUES(${crypto.randomUUID()},'runtime.compute_wait','runtime_attempt',${attemptID},
-              ${`runtime.compute_wait:${attemptID}`},'waiting',
-              ${JSON.stringify({ reason: kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete" })}::jsonb)`;
+          await sql`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
+            VALUES(${attemptID},'waiting',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"})`;
         });
       }
       let claims = 0;

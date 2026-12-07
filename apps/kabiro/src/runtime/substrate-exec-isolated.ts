@@ -15,6 +15,7 @@ import {
   change,
   changeCommitOperation,
   operation as operationTable,
+  projectStagingPreview,
   runtimeAttempt,
   runtimeStagingConfiguration,
   stagingPromotion,
@@ -226,28 +227,25 @@ export async function createIsolatedStartIntentIn(
   } else {
     const predecessor = alias(runtimeAttempt, "predecessor");
     const linked = await db
-      .update(operationTable)
+      .update(projectStagingPreview)
       .set({
         state: "attached",
-        payload: expression`jsonb_set(${operationTable.payload}, '{runtimeAttemptId}', to_jsonb(${ctx.attemptID}::text))`,
+        runtimeAttemptId: ctx.attemptID,
         updatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(operationTable.kind, "delivery.staging_preview"),
-          eq(operationTable.scopeType, "project"),
-          eq(operationTable.scopeId, ctx.config.projectID),
-          eq(operationTable.idempotencyKey, `delivery.staging_preview:${ctx.config.projectID}`),
-          expression`${operationTable.payload}->>'revision' = ${grant.revision}`,
+          eq(projectStagingPreview.projectId, ctx.config.projectID),
+          eq(projectStagingPreview.revision, grant.revision),
           or(
-            expression`(${operationTable.payload}->>'runtimeAttemptId') IS NULL`,
+            isNull(projectStagingPreview.runtimeAttemptId),
             exists(
               db
                 .select({ id: predecessor.id })
                 .from(predecessor)
                 .where(
                   and(
-                    expression`${predecessor.id}::text = ${operationTable.payload}->>'runtimeAttemptId'`,
+                    eq(predecessor.id, projectStagingPreview.runtimeAttemptId),
                     eq(predecessor.state, "stopped"),
                     isNotNull(predecessor.deletedAt),
                   ),
@@ -256,7 +254,7 @@ export async function createIsolatedStartIntentIn(
           ),
         ),
       )
-      .returning({ projectID: operationTable.scopeId });
+      .returning({ projectID: projectStagingPreview.projectId });
     if (linked.length !== 1) throw new Error("Staging Preview changed before binding");
   }
   if (isolated.isolatedKind === "staging") {

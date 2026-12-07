@@ -3,10 +3,10 @@ import { and, desc, eq, sql as expression, gt, inArray, isNull, not } from "driz
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnCodingPause,
   change,
   changeAgentSession,
   changeAgentTurnIntent,
-  operation,
   runtimeAttempt,
   workspaceCodingSession,
 } from "#db/schema";
@@ -15,8 +15,8 @@ import {
   modelConnectionReference,
 } from "#domain/conversation/model-connection";
 import { runtimeModelToken } from "#domain/runtime/identity";
-import { createAgentTurnAuthority } from "../turn-authority/api";
 import { json } from "../http";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { codingAllowanceDenial, codingBudgetIn } from "../usage/api";
 import { createModelConnections } from "./connections";
 import { ModelRequestError, readModelRequest } from "./request";
@@ -284,24 +284,20 @@ async function recordCodingPauseIn(
     reason !== "finish-reserve-used"
   )
     throw new Error("Coding allowance denial has no valid pause reason");
-  const pausePayload = { turnId: turnID, reason, resumedByTurnId: null };
   await db
-    .insert(operation)
+    .insert(agentTurnCodingPause)
     .values({
-      id: crypto.randomUUID(),
-      kind: "usage.coding_pause",
-      scopeType: "agent_turn",
-      scopeId: turnID,
-      idempotencyKey: `usage.coding_pause:${turnID}`,
-      activeKey: null,
+      turnId: turnID,
       state: "paused",
-      payload: pausePayload,
+      reason,
+      resumedByTurnId: null,
     })
     .onConflictDoUpdate({
-      target: operation.idempotencyKey,
+      target: agentTurnCodingPause.turnId,
       set: {
         state: "paused",
-        payload: pausePayload,
+        reason,
+        resumedByTurnId: null,
         createdAt: expression`now()`,
         updatedAt: expression`now()`,
         completedAt: null,
@@ -353,15 +349,13 @@ async function dispatchAdmittedBuildRequest(params: {
       if (!current) return;
       const budget = await codingBudgetIn(sql, params.active.projectID, true);
       const hold = await db
-        .select({ id: operation.id })
-        .from(operation)
+        .select({ turnId: agentTurnCodingPause.turnId })
+        .from(agentTurnCodingPause)
         .where(
           and(
-            eq(operation.kind, "usage.coding_pause"),
-            eq(operation.scopeType, "agent_turn"),
-            eq(operation.scopeId, params.active.id),
-            eq(operation.state, "paused"),
-            expression`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+            eq(agentTurnCodingPause.turnId, params.active.id),
+            eq(agentTurnCodingPause.state, "paused"),
+            isNull(agentTurnCodingPause.resumedByTurnId),
           ),
         );
       if (!budget.allowed || hold.length) {

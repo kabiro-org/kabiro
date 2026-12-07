@@ -966,10 +966,8 @@ test.each(["failed", "stopped"] as const)(
     );
     try {
       const turn = await f.activeReview();
-      await f.database
-        .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-        VALUES(${crypto.randomUUID()},'usage.coding_pause','agent_turn',${turn.id},${`usage.coding_pause:${turn.id}`},'paused',
-          ${JSON.stringify({ turnId: turn.id, reason: "finish-reserve-used", resumedByTurnId: null })}::jsonb)`;
+      await f.database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
+        VALUES(${turn.id},'paused','finish-reserve-used')`;
       if (state === "failed") {
         await f.turns.settle(
           turn.id,
@@ -986,7 +984,7 @@ test.each(["failed", "stopped"] as const)(
       await f.controller.retryReview(f.changeID, f.userID, crypto.randomUUID(), f.reviewID);
       const [pause] = await f.database.client<
         { resumed: string }[]
-      >`SELECT (payload->>'resumedByTurnId')::uuid AS resumed FROM kabiro.operation WHERE kind='usage.coding_pause' AND scope_type='agent_turn' AND scope_id=${turn.id}`;
+      >`SELECT resumed_by_turn_id AS resumed FROM kabiro.agent_turn_coding_pause WHERE turn_id=${turn.id}`;
       expect(pause?.resumed).toBe(f.reviews[0]);
       const fresh = await f.turns.get(fixtureValue(f.reviews[0], "f.reviews[0]"));
       expect(fresh?.command.kind).toBe("change-review");

@@ -439,3 +439,63 @@ export const stagingPromotion = kabiroSchema.table(
     check("staging_promotion_ordinal_check", sql`${table.ordinal} >= 1`),
   ],
 );
+
+export const projectDeliveryQueue = kabiroSchema.table(
+  "project_delivery_queue",
+  {
+    projectId: uuid("project_id").primaryKey().notNull(),
+    changeId: uuid("change_id"),
+    state: text("state").$type<"idle" | "active">().default("idle").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "project_delivery_queue_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.changeId],
+      foreignColumns: [change.id],
+      name: "project_delivery_queue_change_id_fkey",
+    }).onDelete("set null"),
+    unique("project_delivery_queue_change_id_key").on(table.changeId),
+    check(
+      "project_delivery_queue_state_check",
+      sql`${table.state} = ANY (ARRAY['idle'::text, 'active'::text])`,
+    ),
+  ],
+);
+
+export const projectStagingPreview = kabiroSchema.table(
+  "project_staging_preview",
+  {
+    projectId: uuid("project_id").primaryKey().notNull(),
+    state: text("state").$type<"pending" | "attached">().default("pending").notNull(),
+    revision: text("revision").notNull(),
+    runtimeAttemptId: uuid("runtime_attempt_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("project_staging_preview_runtime_attempt_id_idx").using(
+      "btree",
+      table.runtimeAttemptId.asc().nullsLast(),
+    ),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "project_staging_preview_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.runtimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "project_staging_preview_runtime_attempt_id_fkey",
+    }).onDelete("set null"),
+    check(
+      "project_staging_preview_state_check",
+      sql`${table.state} = ANY (ARRAY['pending'::text, 'attached'::text])`,
+    ),
+  ],
+);

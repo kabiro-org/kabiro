@@ -9,8 +9,6 @@ const TRANSIENT_COMPLETED_OPERATION_KINDS = [
   "workspace.file_op",
   "mcp.oauth_flow",
   "runtime.actor_rpc",
-  "runtime.compute_wait",
-  "access.change_editing_request",
 ] as const;
 
 const RETENTION_DAYS = 30;

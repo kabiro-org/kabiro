@@ -153,10 +153,8 @@ test("runtime environment freezes version, authenticates parent generation, isol
       version: 0,
       variables: [variable("PREVIEW_ONLY", false)],
     });
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'delivery.staging_preview','project',${owned.projectID},
-        ${`delivery.staging_preview:${owned.projectID}`},'pending',
-        ${JSON.stringify({ projectId: owned.projectID, revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb)`;
+    await database.client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
+      VALUES(${owned.projectID},'pending',${"a".repeat(40)},NULL)`;
     const stagingAttempt = await native.startStaging(owned.userID);
     const stagingToken = native.tokens(stagingAttempt, 1).parent;
     expect(await freezeRuntimeEnvironment(database.client, stagingAttempt)).toMatchObject({

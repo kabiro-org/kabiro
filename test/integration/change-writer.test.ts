@@ -5,12 +5,12 @@ import {
   lockChangeWriterIn,
   workspaceWriteAuthorityIn,
 } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
@@ -136,9 +136,9 @@ test("editing approval rechecks its exact request epoch after real Change lock c
       canWrite: false,
       actor: { user: { id: requesterID } },
     });
-    const requests = await owned.database.client`SELECT id,state FROM kabiro.operation
-      WHERE kind='access.change_editing_request' AND scope_type='change' AND scope_id=${owned.changeID}
-      ORDER BY (payload->>'writerEpoch')::bigint`;
+    const requests = await owned.database.client`SELECT id,state FROM kabiro.change_editing_request
+      WHERE change_id=${owned.changeID}
+      ORDER BY writer_epoch`;
     expect([...requests]).toEqual([
       { id: requestID, state: "superseded" },
       { id: currentRequestID, state: "accepted" },

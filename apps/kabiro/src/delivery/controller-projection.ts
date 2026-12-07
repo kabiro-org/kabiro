@@ -228,11 +228,10 @@ export async function getDeliveryView(database: Database, changeID: string) {
       CASE WHEN verification.state IN ('pending','runner-starting')
         AND verification_runtime.state IN ('create-intended','starting')
         THEN left(nullif(verification_runtime.failure,''),1000) END AS "verificationPreparationFailure",
-      EXISTS(SELECT 1 FROM kabiro.operation waiting
-        WHERE waiting.kind='runtime.compute_wait' AND waiting.scope_type='runtime_attempt'
-          AND waiting.scope_id=verification_runtime.id::text
-          AND waiting.idempotency_key='runtime.compute_wait:' || verification_runtime.id::text
-          AND waiting.payload->>'reason'='compute-capacity'
+      EXISTS(SELECT 1 FROM kabiro.runtime_compute_wait waiting
+        WHERE waiting.attempt_id=verification_runtime.id
+          AND waiting.state='waiting'
+          AND waiting.reason='compute-capacity'
           AND verification_runtime.verification_id=verification.id
           AND verification_runtime.state='starting' AND nullif(verification_runtime.failure,'') IS NULL
           AND verification_runtime.ready_at IS NULL AND verification_runtime.stop_intended_at IS NULL

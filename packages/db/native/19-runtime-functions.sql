@@ -380,13 +380,12 @@ BEGIN
           THEN RAISE EXCEPTION 'Native Staging replacement requires its approved exact-commit promotion'; END IF;
       ELSE
         IF NEW.owner_id<>kabiro.deterministic_uuid('staging:'||NEW.project_id::text||':1') OR NOT EXISTS(
-          SELECT 1 FROM kabiro.operation preview
-          WHERE preview.kind='delivery.staging_preview' AND preview.scope_type='project'
-            AND preview.scope_id=NEW.project_id::text
-            AND preview.payload->>'revision'=NEW.intent->>'revision'
-            AND (preview.payload->>'runtimeAttemptId' IS NULL
+          SELECT 1 FROM kabiro.project_staging_preview preview
+          WHERE preview.project_id=NEW.project_id
+            AND preview.revision=NEW.intent->>'revision'
+            AND (preview.runtime_attempt_id IS NULL
               OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt predecessor
-                WHERE predecessor.id::text=preview.payload->>'runtimeAttemptId'
+                WHERE predecessor.id=preview.runtime_attempt_id
                   AND predecessor.state='stopped' AND predecessor.deleted_at IS NOT NULL)))
           OR (NEW.generation>1 AND NOT EXISTS(
             SELECT 1 FROM kabiro.substrate_provision previous JOIN kabiro.runtime_attempt predecessor ON predecessor.id=previous.runtime_attempt_id

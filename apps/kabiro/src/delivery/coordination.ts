@@ -22,16 +22,13 @@ import {
   changeWriter,
   deliveryPolicy,
   operation as operationTable,
+  projectDeliveryQueue,
   reviewFeedback,
   ticket,
 } from "#db/schema";
 import { deliveryDelegationInput } from "#domain/change/delivery";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-
-const DELIVERY_QUEUE_KIND = "project.delivery_queue";
-const deliveryQueueKey = (projectID: string) => `${DELIVERY_QUEUE_KIND}:${projectID}`;
-const deliveryQueueChangeKey = (changeID: string) => `${DELIVERY_QUEUE_KIND}.change:${changeID}`;
 
 async function isRevocationReplay(
   db: ReturnType<typeof drizzleTransaction>,
@@ -108,33 +105,20 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
     );
   return {
     async claim(projectID: string, changeID: string) {
-      const queueKey = deliveryQueueKey(projectID);
       return database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await db
-          .insert(operationTable)
+          .insert(projectDeliveryQueue)
           .values({
-            id: crypto.randomUUID(),
-            kind: DELIVERY_QUEUE_KIND,
-            scopeType: "project",
-            scopeId: projectID,
-            idempotencyKey: queueKey,
-            activeKey: null,
+            projectId: projectID,
+            changeId: null,
             state: "idle",
-            payload: { projectId: projectID, changeId: null },
           })
-          .onConflictDoNothing({ target: operationTable.idempotencyKey });
+          .onConflictDoNothing({ target: projectDeliveryQueue.projectId });
         const [slot] = await db
-          .select({ changeID: query<string | null>`${operationTable.payload}->>'changeId'` })
-          .from(operationTable)
-          .where(
-            and(
-              eq(operationTable.kind, DELIVERY_QUEUE_KIND),
-              eq(operationTable.scopeType, "project"),
-              eq(operationTable.scopeId, projectID),
-              eq(operationTable.idempotencyKey, queueKey),
-            ),
-          )
+          .select({ changeID: projectDeliveryQueue.changeId })
+          .from(projectDeliveryQueue)
+          .where(eq(projectDeliveryQueue.projectId, projectID))
           .for("update");
         const [promotion] = await db
           .select({ changeID: change.id })
@@ -201,55 +185,43 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           if (!blocked) return false;
         }
         await db
-          .update(operationTable)
+          .update(projectDeliveryQueue)
           .set({
-            activeKey: deliveryQueueChangeKey(changeID),
+            changeId: changeID,
             state: "active",
-            payload: { projectId: projectID, changeId: changeID },
             updatedAt: query`now()`,
           })
           .where(
             and(
-              eq(operationTable.kind, DELIVERY_QUEUE_KIND),
-              eq(operationTable.scopeType, "project"),
-              eq(operationTable.scopeId, projectID),
-              eq(operationTable.idempotencyKey, queueKey),
-              query`(${operationTable.payload}->>'changeId') IS DISTINCT FROM ${changeID}`,
+              eq(projectDeliveryQueue.projectId, projectID),
+              query`${projectDeliveryQueue.changeId} IS DISTINCT FROM ${changeID}`,
             ),
           );
         return true;
       });
     },
     async release(changeID: string) {
-      const changeKey = deliveryQueueChangeKey(changeID);
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const [slot] = await db
-          .select({ id: operationTable.id, projectID: operationTable.scopeId })
-          .from(operationTable)
-          .where(
-            and(
-              eq(operationTable.kind, DELIVERY_QUEUE_KIND),
-              eq(operationTable.activeKey, changeKey),
-            ),
-          )
+          .select({ projectID: projectDeliveryQueue.projectId })
+          .from(projectDeliveryQueue)
+          .where(eq(projectDeliveryQueue.changeId, changeID))
           .for("update");
         if (!slot) return;
         // A concurrent approval can persist its merge intent while this waits.
         // Check that intent in a fresh statement after acquiring the slot.
         await db
-          .update(operationTable)
+          .update(projectDeliveryQueue)
           .set({
-            activeKey: null,
+            changeId: null,
             state: "idle",
-            payload: { projectId: slot.projectID, changeId: null },
             updatedAt: query`now()`,
           })
           .where(
             and(
-              eq(operationTable.id, slot.id),
-              eq(operationTable.kind, DELIVERY_QUEUE_KIND),
-              eq(operationTable.activeKey, changeKey),
+              eq(projectDeliveryQueue.projectId, slot.projectID),
+              eq(projectDeliveryQueue.changeId, changeID),
               notExists(
                 db
                   .select({ id: mergeOp.id })

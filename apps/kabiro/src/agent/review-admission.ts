@@ -2,12 +2,12 @@ import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnCodingPause,
   candidateReview,
   changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
   change as changes,
-  operation,
   reviewFeedback,
   reviewMessage,
 } from "#db/schema";
@@ -150,10 +150,10 @@ async function persistAdmittedReviewIntentIn(
     comments: evidence,
   });
   await db
-    .update(operation)
+    .update(agentTurnCodingPause)
     .set({
       state: "resumed",
-      payload: query`${operation.payload} || ${JSON.stringify({ resumedByTurnId: recordID })}::jsonb`,
+      resumedByTurnId: recordID,
       updatedAt: query`now()`,
       completedAt: query`now()`,
     })
@@ -165,11 +165,9 @@ async function persistAdmittedReviewIntentIn(
         eq(candidateReview.changeId, changeID),
         eq(candidateReview.turnId, agentTurn.id),
         inArray(agentTurn.state, ["failed", "stopped"]),
-        eq(operation.kind, "usage.coding_pause"),
-        eq(operation.scopeType, "agent_turn"),
-        eq(operation.scopeId, query`${candidateReview.turnId}::text`),
-        eq(operation.state, "paused"),
-        query`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+        eq(agentTurnCodingPause.turnId, candidateReview.turnId),
+        eq(agentTurnCodingPause.state, "paused"),
+        isNull(agentTurnCodingPause.resumedByTurnId),
       ),
     );
   const policy = buildReviewPolicyText(change);

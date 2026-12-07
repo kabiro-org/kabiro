@@ -209,10 +209,8 @@ async function isolatedEntryFixture(
           VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,
             ${runnerUUID},'owned-runner-token','owned-entry-job',${f.userID})`;
       else if (kind === "staging")
-        await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-          VALUES(${crypto.randomUUID()},'delivery.staging_preview','project',${f.projectID},
-            ${`delivery.staging_preview:${f.projectID}`},'pending',
-            ${JSON.stringify({ projectId: f.projectID, revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb)`;
+        await sql`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
+          VALUES(${f.projectID},'pending',${"a".repeat(40)},NULL)`;
       else {
         const attemptCommandID = crypto.randomUUID();
         await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,created_by)
@@ -290,10 +288,9 @@ async function isolatedEntryFixture(
           SET payload=jsonb_set(payload,'{runtimeAttemptId}',to_jsonb(${attemptID}::text)), updated_at=now()
           WHERE id=${ownerID} AND kind='releases.attempt'`;
       else
-        await sql`UPDATE kabiro.operation
-          SET state='attached', payload=jsonb_set(payload,'{runtimeAttemptId}',to_jsonb(${attemptID}::text)), updated_at=now()
-          WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}
-            AND idempotency_key=${`delivery.staging_preview:${f.projectID}`}`;
+        await sql`UPDATE kabiro.project_staging_preview
+          SET state='attached', runtime_attempt_id=${attemptID}, updated_at=now()
+          WHERE project_id=${f.projectID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
     });
     let connected = true;
@@ -859,10 +856,9 @@ test.each(["verification", "staging", "publication"] as const)(
         await f.database.client`UPDATE kabiro.verification SET state='cancelled',completed_at=now()
           WHERE id=${f.ownerID}`;
       else if (kind === "staging")
-        await f.database.client`UPDATE kabiro.operation
-          SET payload=jsonb_set(payload,'{revision}',to_jsonb(${"b".repeat(40)}::text)), updated_at=now()
-          WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}
-            AND idempotency_key=${`delivery.staging_preview:${f.projectID}`}`;
+        await f.database.client`UPDATE kabiro.project_staging_preview
+          SET revision=${"b".repeat(40)}, updated_at=now()
+          WHERE project_id=${f.projectID}`;
       else if (kind === "publication")
         await f.database
           .client`UPDATE kabiro.operation SET state='failed', updated_at=now() WHERE id=${f.ownerID} AND kind='releases.attempt'`;

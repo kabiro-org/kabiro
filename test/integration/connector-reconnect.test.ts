@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import upstream from "../../upstream.json";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { controlledForgeProtection } from "../fixtures/forge-protection";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeBuildProcessFixture } from "../fixtures/native-build-process";
 import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
 import { callKabiroFunction } from "../fixtures/server-functions";
@@ -40,10 +40,8 @@ test.each(["Build", "Staging"] as const)(
       ownedFixture = owned;
       if (target === "Staging") {
         // Use an independent Staging attempt; the Ticket runtime remains untouched.
-        await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-          VALUES(${crypto.randomUUID()},'delivery.staging_preview','project',${owned.projectID},
-            ${`delivery.staging_preview:${owned.projectID}`},'pending',
-            ${JSON.stringify({ projectId: owned.projectID, revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb)`;
+        await database.client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
+          VALUES(${owned.projectID},'pending',${"a".repeat(40)},NULL)`;
         await peer.startStaging(owned.projectID, owned.userID, {
           version: 1,
           primaryApp: "web",
@@ -420,7 +418,7 @@ test.each(["Build", "Staging"] as const)(
       } else {
         const [preview] = await database.client<
           { id: string }[]
-        >`SELECT payload->>'runtimeAttemptId' AS id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id = ${owned.projectID}`;
+        >`SELECT runtime_attempt_id AS id FROM kabiro.project_staging_preview WHERE project_id = ${owned.projectID}`;
         expect(preview?.id).toBe(attempt.id);
       }
       expect(promptCalls).toBe(target === "Build" ? 1 : 0);

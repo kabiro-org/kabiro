@@ -1,16 +1,22 @@
 import { and, eq, sql as expression, notExists } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, changeWriter, operation, ticket, ticketConversation } from "#db/schema";
+import {
+  agentTurn,
+  agentTurnCodingPause,
+  change,
+  changeWriter,
+  ticket,
+  ticketConversation,
+} from "#db/schema";
 import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
-import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/api";
+import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { lockConversation } from "../conversations/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {
   type BuildTurnAuthority,
   type BuildTurnCommand,
-  CODING_PAUSE_KIND,
   type CodingPauseReason,
   type CodingPauseState,
   classifyTurnScope,
@@ -207,24 +213,20 @@ export async function pauseCodingTurnIn(
   turnID: string,
   reason: CodingPauseReason,
 ): Promise<Extract<CodingPauseState, { kind: "paused" }>> {
-  const payload = { turnId: turnID, reason, resumedByTurnId: null };
   await db
-    .insert(operation)
+    .insert(agentTurnCodingPause)
     .values({
-      id: crypto.randomUUID(),
-      kind: CODING_PAUSE_KIND,
-      scopeType: "agent_turn",
-      scopeId: turnID,
-      idempotencyKey: `${CODING_PAUSE_KIND}:${turnID}`,
-      activeKey: null,
+      turnId: turnID,
       state: "paused",
-      payload,
+      reason,
+      resumedByTurnId: null,
     })
     .onConflictDoUpdate({
-      target: operation.idempotencyKey,
+      target: agentTurnCodingPause.turnId,
       set: {
         state: "paused",
-        payload,
+        reason,
+        resumedByTurnId: null,
         createdAt: expression`now()`,
         updatedAt: expression`now()`,
         completedAt: null,
@@ -234,7 +236,7 @@ export async function pauseCodingTurnIn(
     .update(agentTurn)
     .set({ ownerToken: null, ownerExpiresAt: null, updatedAt: expression`now()` })
     .where(eq(agentTurn.id, turnID));
-  return { kind: "paused", ...payload };
+  return { kind: "paused", turnId: turnID, reason, resumedByTurnId: null };
 }
 
 export async function resumeCodingTurnIn(
@@ -242,10 +244,10 @@ export async function resumeCodingTurnIn(
   turnID: string,
 ): Promise<Extract<CodingPauseState, { kind: "resumed" }>> {
   await db
-    .update(operation)
+    .update(agentTurnCodingPause)
     .set({
       state: "resumed",
-      payload: expression`${operation.payload} || ${JSON.stringify({ resumedByTurnId: turnID })}::jsonb`,
+      resumedByTurnId: turnID,
       updatedAt: expression`now()`,
       completedAt: expression`now()`,
     })
@@ -256,8 +258,8 @@ export async function resumeCodingTurnIn(
 export function notPausedCodingTurn(database: Database, turnID: string) {
   return notExists(
     database.db
-      .select({ id: operation.id })
-      .from(operation)
+      .select({ turnId: agentTurnCodingPause.turnId })
+      .from(agentTurnCodingPause)
       .where(unresumedCodingPauseWhere(turnID)),
   );
 }

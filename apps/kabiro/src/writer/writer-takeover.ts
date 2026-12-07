@@ -1,14 +1,19 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, change, changeWriter, monitoringIncident, operation } from "#db/schema";
+import {
+  auditEvent,
+  change,
+  changeEditingRequest,
+  changeWriter,
+  monitoringIncident,
+} from "#db/schema";
 import { forgeUsername } from "#forge/access";
-import { CommandError } from "../command-error";
-import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/api";
+import { projectDevelopmentAuthorityIn } from "../access/authority";
+import { CommandError } from "../command-error";
 import {
   beginWriterHandoff,
   CHANGE_EDITING_DECISION_KIND,
-  CHANGE_EDITING_REQUEST_KIND,
   changeEditingDecisionDedupeKey,
   type HumanTransfer,
   recordEditingDecision,
@@ -85,19 +90,17 @@ async function authorizeHumanTransferIn(
   if (humanTransfer.approverID && humanTransfer.requestID) {
     await projectDevelopmentAuthorityIn(sql, humanTransfer.approverID, writer.projectID);
     const [request] = await db
-      .select({ id: operation.id })
-      .from(operation)
+      .select({ id: changeEditingRequest.id })
+      .from(changeEditingRequest)
       .where(
         and(
-          eq(operation.id, humanTransfer.requestID),
-          eq(operation.kind, CHANGE_EDITING_REQUEST_KIND),
-          eq(operation.scopeType, "change"),
-          eq(operation.scopeId, changeID),
-          eq(query<string>`${operation.payload}->>'requesterId'`, userID),
-          eq(query<string>`${operation.payload}->>'ownerId'`, humanTransfer.approverID),
-          eq(query<string>`${operation.payload}->>'ownerId'`, writer.userID),
-          eq(query<string>`${operation.payload}->>'writerEpoch'`, writer.epoch),
-          eq(operation.state, "requested"),
+          eq(changeEditingRequest.id, humanTransfer.requestID),
+          eq(changeEditingRequest.changeId, changeID),
+          eq(changeEditingRequest.requesterId, userID),
+          eq(changeEditingRequest.ownerId, humanTransfer.approverID),
+          eq(changeEditingRequest.ownerId, writer.userID),
+          eq(changeEditingRequest.writerEpoch, Number(writer.epoch)),
+          eq(changeEditingRequest.state, "requested"),
         ),
       )
       .for("update");
@@ -112,20 +115,16 @@ async function acceptEditingRequestIn(
   requestID: string,
   decidedBy: string,
 ) {
-  const decidedAt = new Date().toISOString();
   await db
-    .update(operation)
+    .update(changeEditingRequest)
     .set({
       state: "accepted",
-      activeKey: null,
-      payload: query`${operation.payload} || ${JSON.stringify({
-        decidedBy,
-        decidedAt,
-      })}::jsonb`,
+      decidedBy,
+      decidedAt: query`now()`,
       completedAt: query`now()`,
       updatedAt: query`now()`,
     })
-    .where(and(eq(operation.id, requestID), eq(operation.kind, CHANGE_EDITING_REQUEST_KIND)));
+    .where(eq(changeEditingRequest.id, requestID));
 }
 
 async function validateHumanWriterTakeoverIn(

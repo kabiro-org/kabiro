@@ -58,7 +58,7 @@ test("native Staging refuses missing App declaration before retaining a Preview 
     );
     expect(
       await f.database
-        .client`SELECT scope_id AS project_id FROM kabiro.operation WHERE kind='delivery.staging_preview' AND scope_type='project' AND scope_id=${f.projectID}`,
+        .client`SELECT project_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`,
     ).toHaveLength(0);
     expect(f.calls.filter((call) => call.method.startsWith("Create"))).toHaveLength(0);
   } finally {

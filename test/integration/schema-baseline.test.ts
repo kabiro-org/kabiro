@@ -227,10 +227,8 @@ for (const kind of ["staging", "publication", "verification"] as const)
           (project_id,environment,version,manifest,secret_key)
           VALUES(${projectID},${environment},7,${tx.json(manifest)},${secretKey})`;
         if (kind === "staging") {
-          await tx`INSERT INTO kabiro.operation
-            (id,kind,scope_type,scope_id,idempotency_key,state,payload)
-            VALUES(${crypto.randomUUID()},'delivery.staging_preview','project',${projectID},${`delivery.staging_preview:${projectID}`},'pending',
-              ${tx.json({ projectId: projectID, revision, runtimeAttemptId: null })})`;
+          await tx`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
+            VALUES(${projectID},'pending',${revision},NULL)`;
         } else if (kind === "publication") {
           const releaseID = crypto.randomUUID();
           const attemptCommandID = crypto.randomUUID();

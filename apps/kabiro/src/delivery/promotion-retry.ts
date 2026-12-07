@@ -4,8 +4,8 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   change as changeTable,
-  operation as operationTable,
   project,
+  projectStagingPreview,
   stagingPromotion,
   ticket,
 } from "#db/schema";
@@ -35,20 +35,11 @@ export async function retryPromotion(
   const headSHA = await defaultHead(target.repositoryURL);
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    // Lock delivery.staging_preview before change, ticket to match promotion.ts lock order.
+    // Lock project_staging_preview before change, ticket to match promotion.ts lock order.
     const [staging] = await db
-      .select({
-        attemptID: query<string | null>`${operationTable.payload}->>'runtimeAttemptId'`,
-      })
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, "delivery.staging_preview"),
-          eq(operationTable.scopeType, "project"),
-          eq(operationTable.scopeId, target.projectID),
-          eq(operationTable.idempotencyKey, `delivery.staging_preview:${target.projectID}`),
-        ),
-      )
+      .select({ attemptID: projectStagingPreview.runtimeAttemptId })
+      .from(projectStagingPreview)
+      .where(eq(projectStagingPreview.projectId, target.projectID))
       .for("update");
     const lockedChange = alias(changeTable, "change");
     const lockedTicket = alias(ticket, "ticket");

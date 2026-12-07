@@ -1,22 +1,19 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, type drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { auditEvent, change, changeWriter, developmentWorkspace, operation } from "#db/schema";
+import {
+  auditEvent,
+  change,
+  changeEditingRequest,
+  changeWriter,
+  developmentWorkspace,
+} from "#db/schema";
+import type { SourceRoleFence, WriterActivity } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
-import type { SourceRoleFence } from "../access/api";
-import type { WriterActivity } from "../access/api";
 
 export const CHANGE_EDITING_DECISION_KIND = "access.change_editing_decision";
 export const changeEditingDecisionDedupeKey = (commandID: string) =>
   `${CHANGE_EDITING_DECISION_KIND}:${commandID}`;
-
-export const CHANGE_EDITING_REQUEST_KIND = "access.change_editing_request";
-export const changeEditingRequestKey = (id: string) => `${CHANGE_EDITING_REQUEST_KIND}:${id}`;
-export const changeEditingRequestActiveKey = (
-  changeID: string,
-  requesterID: string,
-  writerEpoch: string | number,
-) => `${CHANGE_EDITING_REQUEST_KIND}:${changeID}:${requesterID}:${writerEpoch}`;
 
 export const ACTIVE_AGENT_TURN_STATES: ("pending" | "dispatching" | "running" | "uncertain")[] = [
   "pending",
@@ -157,22 +154,15 @@ export async function beginWriterHandoff(
 }
 
 export async function supersedeEditingRequests(db: WriterTransactionDB, changeID: string) {
-  const decidedAt = new Date().toISOString();
   await db
-    .update(operation)
+    .update(changeEditingRequest)
     .set({
       state: "superseded",
-      activeKey: null,
-      payload: query`${operation.payload} || ${JSON.stringify({ decidedAt })}::jsonb`,
+      decidedAt: query`now()`,
       completedAt: query`now()`,
       updatedAt: query`now()`,
     })
     .where(
-      and(
-        eq(operation.kind, CHANGE_EDITING_REQUEST_KIND),
-        eq(operation.scopeType, "change"),
-        eq(operation.scopeId, changeID),
-        eq(operation.state, "requested"),
-      ),
+      and(eq(changeEditingRequest.changeId, changeID), eq(changeEditingRequest.state, "requested")),
     );
 }

@@ -1,6 +1,14 @@
-import { and, eq, inArray, notExists, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notExists, notInArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { agentTurn, authUser, change, changeWriter, operation, reviewFeedback } from "#db/schema";
+import {
+  agentTurn,
+  agentTurnCodingPause,
+  authUser,
+  change,
+  changeEditingRequest,
+  changeWriter,
+  reviewFeedback,
+} from "#db/schema";
 import type { AttentionCapability } from "#domain/ticket/attention";
 import { type AttentionSource, type InboxQueryContext, plainPreview } from "./attention-types";
 
@@ -44,25 +52,23 @@ export async function collectChangeSources(context: InboxQueryContext): Promise<
   const newerTurn = alias(agentTurn, "newer_turn");
   const pauses = await db
     .select({
-      id: sql<string>`'pause:'||${operation.scopeId}`,
-      eventId: sql<string>`(${operation.scopeId})::uuid`,
+      id: sql<string>`'pause:'||${agentTurnCodingPause.turnId}::text`,
+      eventId: agentTurnCodingPause.turnId,
       projectId: change.projectId,
       ticketId: change.ticketId,
       title: sql<string>`'Coding is paused'`,
-      preview: sql<string>`${operation.payload}->>'reason'`,
+      preview: agentTurnCodingPause.reason,
       createdAt: agentTurn.updatedAt,
       target: sql<AttentionSource["target"]>`'ticket'`,
       capability: sql<AttentionCapability>`'contribute'`,
     })
-    .from(operation)
-    .innerJoin(agentTurn, eq(sql`${agentTurn.id}::text`, operation.scopeId))
+    .from(agentTurnCodingPause)
+    .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
     .innerJoin(change, eq(change.id, agentTurn.changeId))
     .where(
       and(
-        eq(operation.kind, "usage.coding_pause"),
-        eq(operation.scopeType, "agent_turn"),
-        eq(operation.state, "paused"),
-        sql`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+        eq(agentTurnCodingPause.state, "paused"),
+        isNull(agentTurnCodingPause.resumedByTurnId),
         inArray(change.projectId, projectIDs),
         notInArray(change.state, ["cancelled", "delivered"]),
         notExists(
@@ -108,30 +114,28 @@ export async function collectChangeSources(context: InboxQueryContext): Promise<
 
   const editing = await db
     .select({
-      id: sql<string>`'editing:'||${operation.id}::text`,
-      eventId: operation.id,
+      id: sql<string>`'editing:'||${changeEditingRequest.id}::text`,
+      eventId: changeEditingRequest.id,
       projectId: change.projectId,
       ticketId: change.ticketId,
       title: sql<string>`'Editing transfer requested'`,
       preview: sql<string>`${authUser.name}||' would like to edit this Ticket Workspace.'`,
-      createdAt: operation.createdAt,
+      createdAt: changeEditingRequest.createdAt,
       target: sql<AttentionSource["target"]>`'ticket'`,
       capability: sql<AttentionCapability>`'develop'`,
-      addressedTo: sql<string>`${operation.payload}->>'ownerId'`,
+      addressedTo: changeEditingRequest.ownerId,
     })
-    .from(operation)
-    .innerJoin(change, eq(sql`${change.id}::text`, operation.scopeId))
+    .from(changeEditingRequest)
+    .innerJoin(change, eq(change.id, changeEditingRequest.changeId))
     .innerJoin(changeWriter, eq(changeWriter.changeId, change.id))
-    .innerJoin(authUser, eq(authUser.id, operation.createdBy))
+    .innerJoin(authUser, eq(authUser.id, changeEditingRequest.requesterId))
     .where(
       and(
-        eq(operation.kind, "access.change_editing_request"),
-        eq(operation.scopeType, "change"),
         inArray(change.projectId, projectIDs),
-        eq(operation.state, "requested"),
-        sql<boolean>`${operation.payload}->>'ownerId' = ${userID}`,
-        sql<boolean>`${changeWriter.userId}::text = ${operation.payload}->>'ownerId'`,
-        sql<boolean>`${changeWriter.epoch}::text = ${operation.payload}->>'writerEpoch'`,
+        eq(changeEditingRequest.state, "requested"),
+        eq(changeEditingRequest.ownerId, userID),
+        eq(changeWriter.userId, changeEditingRequest.ownerId),
+        eq(changeWriter.epoch, changeEditingRequest.writerEpoch),
         eq(changeWriter.state, "human"),
       ),
     );
