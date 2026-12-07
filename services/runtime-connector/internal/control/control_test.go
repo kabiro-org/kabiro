@@ -402,3 +402,10 @@ func TestControlKeepaliveHasHeadroomInsideTheNativeProxyIdleWindow(t *testing.T)
 		t.Fatal("keepalive headroom changed the normal half-open read deadline")
 	}
 }
+
+func TestControlCloseIsNilSafe(t *testing.T) {
+	var conn *Connection
+	if err := conn.Close(); err != nil {
+		t.Fatalf("nil Connection.Close() returned error: %v", err)
+	}
+}

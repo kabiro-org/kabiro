@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func ownedCommandManager(t *testing.T, send func(protocol.Message) error) *Manager {
@@ -146,5 +147,57 @@ func TestCompletedCommandOutputEvictionKeepsExecutionIdentity(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(manager.assignment.WorkspaceFolder, "effect"))
 	if err != nil || len(content) != 130 {
 		t.Fatal("retired command was replayed", err)
+	}
+}
+
+func TestCommandStartReleasesMutexDuringStartNativeWriter(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	ctx, cancel := context.WithCancel(context.Background())
+	gate := writergate.NewGate(nil)
+	assignment := protocol.Assignment{WorkspaceFolder: t.TempDir()}
+	assignment.SetNativeWriters(gate)
+	manager := NewManager(ctx, assignment, nil)
+	t.Cleanup(func() { cancel(); manager.Close() })
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	gateDone := make(chan struct{})
+	go func() {
+		defer close(gateDone)
+		_ = gate.Start(func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	id := "10000000-0000-4000-8000-000000000099"
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := manager.Start(protocol.CommandRequest{ID: id, Digest: strings.Repeat("f", 64), Command: "printf ok"})
+		startDone <- err
+	}()
+
+	// Wait until command enters the map as "starting" (meaning Start passed lock and entered StartNativeWriter).
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if view, err := manager.Read(protocol.CommandRead{ID: id}); err == nil && view.State == "starting" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if count := manager.ActiveCount(); count != 1 {
+		close(release)
+		t.Fatalf("expected 1 active command while StartNativeWriter blocked, got %d", count)
+	}
+	close(release)
+	<-gateDone
+	if err := <-startDone; err != nil {
+		t.Fatalf("Start failed after writer gate released: %v", err)
+	}
+	view := waitCommand(t, manager, id)
+	if view.State != "exited" || string(view.Stdout) != "ok" {
+		t.Fatalf("unexpected command result: %+v", view)
 	}
 }

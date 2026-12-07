@@ -1,7 +1,6 @@
 package browser
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,22 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
+
+const (
+	desktopDriverMaxStdoutBytes = nativeBrowserMaxFrame
+	desktopDriverMaxStderrBytes = 64 << 10
+)
+
+func validDesktopArg(value string, maxLen int) bool {
+	if value == "" || len(value) > maxLen || strings.HasPrefix(value, "-") {
+		return false
+	}
+	return !strings.ContainsAny(value, "\x00\r\n")
+}
 
 // desktopDriver abstracts the underlying desktop automation engine so Kabiro
 // stays insulated from upstream driver changes (agent-desktop default,
@@ -69,9 +83,15 @@ func desktopSnapshotArgs(base []string, raw json.RawMessage) ([]string, error) {
 	}
 	args := append(base, "snapshot")
 	if a.App != "" {
+		if !validDesktopArg(a.App, 256) {
+			return nil, errors.New("invalid desktop_snapshot app argument")
+		}
 		args = append(args, "--app", a.App)
 	}
 	if a.WindowID != "" {
+		if !validDesktopArg(a.WindowID, 256) {
+			return nil, errors.New("invalid desktop_snapshot windowId argument")
+		}
 		args = append(args, "--window-id", a.WindowID)
 	}
 	if a.InteractiveOnly == nil || *a.InteractiveOnly {
@@ -91,7 +111,13 @@ func desktopClickArgs(base []string, raw json.RawMessage) ([]string, error) {
 	if json.Unmarshal(raw, &a) != nil {
 		return nil, errors.New("invalid desktop_click arguments")
 	}
+	if a.Button != "" && a.Button != "left" && a.Button != "right" && a.Button != "middle" {
+		return nil, errors.New("invalid desktop_click button argument")
+	}
 	if a.Ref != "" {
+		if !validDesktopArg(a.Ref, 256) {
+			return nil, errors.New("invalid desktop_click ref argument")
+		}
 		cmd := "click"
 		if a.Double {
 			cmd = "double-click"
@@ -100,8 +126,8 @@ func desktopClickArgs(base []string, raw json.RawMessage) ([]string, error) {
 		}
 		return append(base, cmd, a.Ref), nil
 	}
-	if a.X == nil || a.Y == nil {
-		return nil, errors.New("desktop_click requires ref or x/y coordinates")
+	if a.X == nil || a.Y == nil || *a.X < 0 || *a.Y < 0 {
+		return nil, errors.New("desktop_click requires ref or non-negative x/y coordinates")
 	}
 	args := append(base, "mouse-click", "--xy", fmt.Sprintf("%d,%d", *a.X, *a.Y))
 	if a.Button == "right" || a.Button == "middle" {
@@ -116,14 +142,25 @@ func desktopScrollArgs(base []string, raw json.RawMessage) ([]string, error) {
 		Amount    int    `json:"amount"`
 		Ref       string `json:"ref"`
 	}
-	if json.Unmarshal(raw, &a) != nil || a.Direction == "" {
+	if json.Unmarshal(raw, &a) != nil {
 		return nil, errors.New("invalid desktop_scroll arguments")
+	}
+	switch a.Direction {
+	case "up", "down", "left", "right":
+	default:
+		return nil, errors.New("invalid desktop_scroll direction")
 	}
 	if a.Amount <= 0 {
 		a.Amount = 3
 	}
+	if a.Amount > 100 {
+		a.Amount = 100
+	}
 	args := append(base, "scroll")
 	if a.Ref != "" {
+		if !validDesktopArg(a.Ref, 256) {
+			return nil, errors.New("invalid desktop_scroll ref argument")
+		}
 		args = append(args, a.Ref)
 	}
 	return append(args, "--direction", a.Direction, "--amount", strconv.Itoa(a.Amount)), nil
@@ -132,6 +169,9 @@ func desktopScrollArgs(base []string, raw json.RawMessage) ([]string, error) {
 func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool string, raw json.RawMessage) ([]string, error) {
 	base := []string{"--headed"}
 	if state.AgentSessionID != "" {
+		if !desktopAgentSessionIDPattern.MatchString(state.AgentSessionID) {
+			return nil, errors.New("invalid desktop agent session identity")
+		}
 		base = append(base, "--session", state.AgentSessionID)
 	}
 	switch tool {
@@ -144,10 +184,16 @@ func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool stri
 			Text string `json:"text"`
 			Ref  string `json:"ref"`
 		}
-		if json.Unmarshal(raw, &a) != nil || a.Text == "" {
+		if json.Unmarshal(raw, &a) != nil || a.Text == "" || strings.ContainsRune(a.Text, 0) {
 			return nil, errors.New("invalid desktop_type arguments")
 		}
 		args := append(base, "type")
+		if a.Ref != "" && !validDesktopArg(a.Ref, 256) {
+			return nil, errors.New("invalid desktop_type ref argument")
+		}
+		if strings.HasPrefix(a.Text, "-") {
+			args = append(args, "--")
+		}
 		if a.Ref != "" {
 			args = append(args, a.Ref)
 		}
@@ -156,7 +202,7 @@ func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool stri
 		var a struct {
 			Key string `json:"key"`
 		}
-		if json.Unmarshal(raw, &a) != nil || a.Key == "" {
+		if json.Unmarshal(raw, &a) != nil || !validDesktopArg(a.Key, 64) || strings.ContainsAny(a.Key, " \t") {
 			return nil, errors.New("invalid desktop_press_key arguments")
 		}
 		return append(base, "press", a.Key), nil
@@ -171,6 +217,9 @@ func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool stri
 		}
 		args := append(base, "screenshot")
 		if a.WindowID != "" {
+			if !validDesktopArg(a.WindowID, 256) {
+				return nil, errors.New("invalid desktop_screenshot windowId argument")
+			}
 			args = append(args, "--window-id", a.WindowID)
 		} else {
 			args = append(args, "--screen", "0")
@@ -181,11 +230,14 @@ func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool stri
 			App  string   `json:"app"`
 			Args []string `json:"args"`
 		}
-		if json.Unmarshal(raw, &a) != nil || a.App == "" {
+		if json.Unmarshal(raw, &a) != nil || !validDesktopArg(a.App, 256) {
 			return nil, errors.New("invalid desktop_launch arguments")
 		}
 		args := append(base, "launch", a.App)
 		for _, extra := range a.Args {
+			if strings.ContainsRune(extra, 0) {
+				return nil, errors.New("invalid desktop_launch extra argument")
+			}
 			args = append(args, "--arg="+extra)
 		}
 		return args, nil
@@ -208,15 +260,27 @@ func (d *agentDesktopDriver) Execute(ctx context.Context, tool string, raw json.
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, d.binary, args...)
+	if err := prepareDesktopProcess(cmd); err != nil {
+		return nil, err
+	}
+	cmd.Cancel = func() error {
+		procutil.StopAssignedProcess(cmd)
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = state.env()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &cappedWriter{limit: desktopDriverMaxStdoutBytes}
+	stderr := &cappedWriter{limit: desktopDriverMaxStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		if stdout.Len() > 0 {
+		if stdout.Len() > 0 && !stdout.Truncated() {
 			return stdout.Bytes(), nil
 		}
-		return nil, fmt.Errorf("agent-desktop %s failed: %s", tool, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("agent-desktop %s failed: %s", tool, strings.TrimSpace(string(stderr.Bytes())))
+	}
+	if stdout.Truncated() {
+		return nil, fmt.Errorf("agent-desktop %s output exceeded bound", tool)
 	}
 	return stdout.Bytes(), nil
 }

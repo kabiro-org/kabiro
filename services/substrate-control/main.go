@@ -6,11 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,13 +19,15 @@ import (
 
 	ate "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+const maxServeConcurrency = 64
 
 var grpcKeepalive = grpc.WithKeepaliveParams(keepalive.ClientParameters{
 	Time:                5 * time.Minute,
@@ -58,60 +56,18 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
-type pooledConn struct {
-	caHash [32]byte
-	conn   *grpc.ClientConn
-}
-
-type connPool struct {
-	mu    sync.Mutex
-	conns map[string]*pooledConn
-}
-
-func newConnPool() *connPool {
-	return &connPool{conns: make(map[string]*pooledConn)}
-}
-
-func (p *connPool) get(endpoint, serverName, caFile string, ca []byte) (*grpc.ClientConn, error) {
-	hash := sha256.Sum256(ca)
-	key := endpoint + "\x00" + serverName + "\x00" + caFile
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if existing, ok := p.conns[key]; ok {
-		if existing.caHash == hash {
-			return existing.conn, nil
-		}
-		// CA rotated on disk: close the old channel cleanly and dial with the new trust root.
-		_ = existing.conn.Close()
-		delete(p.conns, key)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca) {
-		return nil, errors.New("invalid serving CA")
-	}
-	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-		MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName,
-	})), grpc.WithDisableRetry(), grpcKeepalive)
-	if err != nil {
-		return nil, err
-	}
-	p.conns[key] = &pooledConn{caHash: hash, conn: conn}
-	return conn, nil
-}
-
-func (p *connPool) closeAll() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for k, entry := range p.conns {
-		_ = entry.conn.Close()
-		delete(p.conns, k)
-	}
+func invalidArg(message string) error {
+	return status.Error(codes.InvalidArgument, message)
 }
 
 var kabiroAtespace = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var kabiroEditor = regexp.MustCompile(`^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$`)
 var kabiroTemplate = regexp.MustCompile(`^(?:runtime|runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
 var kabiroDeletableTemplate = regexp.MustCompile(`^(?:runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
+
+func validActorIdentity(atespace, name string) bool {
+	return kabiroAtespace.MatchString(atespace) && kabiroAtespace.MatchString(name)
+}
 
 func commandContext(parent context.Context, method string) (context.Context, context.CancelFunc) {
 	// Substrate bounds checkpoint/upload and wakeup work. A separate three-minute
@@ -128,7 +84,7 @@ func call(ctx context.Context, c command) (proto.Message, error) {
 
 func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message, error) {
 	if c.Endpoint == "" || c.ServerName != "api.ate-system.svc" || c.CAFile == "" || c.TokenFile == "" {
-		return nil, errors.New("explicit endpoint, serving name api.ate-system.svc and projected CA/token files required")
+		return nil, invalidArg("explicit endpoint, serving name api.ate-system.svc and projected CA/token files required")
 	}
 	// Each invocation reopens the projected files (including Kubernetes symlink
 	// rotation). Neither bootstrap credentials nor an insecure TLS mode exist.
@@ -141,147 +97,203 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 		return nil, fmt.Errorf("read projected token: %w", err)
 	}
 	if strings.TrimSpace(string(token)) == "" {
-		return nil, errors.New("empty projected token")
+		return nil, invalidArg("empty projected token")
 	}
 	var conn *grpc.ClientConn
 	if pool != nil {
-		conn, err = pool.get(c.Endpoint, c.ServerName, c.CAFile, ca)
+		entry, err := pool.acquire(c.Endpoint, c.ServerName, c.CAFile, ca)
 		if err != nil {
 			return nil, err
 		}
+		defer pool.release(entry)
+		conn = entry.conn
 	} else {
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(ca) {
-			return nil, errors.New("invalid serving CA")
-		}
-		conn, err = grpc.NewClient(c.Endpoint, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-			MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: c.ServerName,
-		})), grpc.WithDisableRetry(), grpcKeepalive)
+		conn, err = dialSubstrateClient(c.Endpoint, c.ServerName, ca)
 		if err != nil {
 			return nil, err
 		}
 		defer func() { _ = conn.Close() }()
 	}
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+strings.TrimSpace(string(token)))
-	client := ate.NewControlClient(conn)
-	decode := func(m proto.Message) error { return protojson.Unmarshal(c.Request, m) }
+	return dispatchRPC(ctx, ate.NewControlClient(conn), c)
+}
+
+func decodeRequest(raw json.RawMessage, m proto.Message) error {
+	if err := protojson.Unmarshal(raw, m); err != nil {
+		return invalidArg(err.Error())
+	}
+	return nil
+}
+
+func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (proto.Message, error) {
 	switch c.Method {
 	case "CreateAtespace":
 		r := &ate.CreateAtespaceRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		if !kabiroAtespace.MatchString(r.GetAtespace().GetMetadata().GetName()) {
-			return nil, errors.New("deterministic Kabiro atespace name required")
+			return nil, invalidArg("deterministic Kabiro atespace name required")
 		}
 		return client.CreateAtespace(ctx, r)
 	case "GetAtespaceAccessPolicy":
 		r := &ate.GetAtespaceAccessPolicyRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		return client.GetAtespaceAccessPolicy(ctx, r)
 	case "CreateAtespaceAccessPolicy":
 		r := &ate.CreateAtespaceAccessPolicyRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		p := r.GetAccessPolicy()
 		if !kabiroAtespace.MatchString(r.GetAtespace().GetName()) || p.GetMetadata().GetName() != "default" || p.GetMetadata().GetAtespace() != "" || len(p.GetBindings()) != 1 || p.GetBindings()[0].GetRole() != "editor" || len(p.GetBindings()[0].GetMembers()) != 1 || !kabiroEditor.MatchString(p.GetBindings()[0].GetMembers()[0]) {
-			return nil, errors.New("one deterministic Kabiro atespace editor grant required")
+			return nil, invalidArg("one deterministic Kabiro atespace editor grant required")
 		}
 		return client.CreateAtespaceAccessPolicy(ctx, r)
 	case "CreateActorTemplate":
 		r := &ate.CreateActorTemplateRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		t := r.GetActorTemplate()
 		fidelity := t.GetSnapshotConfig().GetPreferredFidelity()
 		goldenMode := t.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
 		if !kabiroAtespace.MatchString(t.GetMetadata().GetAtespace()) || !kabiroTemplate.MatchString(t.GetMetadata().GetName()) || (fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS) || (goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED && goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED) {
-			return nil, errors.New("Kabiro MEMORY or ROOTFS runtime template with explicit golden snapshot mode required")
+			return nil, invalidArg("Kabiro MEMORY or ROOTFS runtime template with explicit golden snapshot mode required")
 		}
 		return client.CreateActorTemplate(ctx, r)
 	case "GetAtespace":
 		r := &ate.GetAtespaceRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		return client.GetAtespace(ctx, r)
 	case "GetActorTemplate":
 		r := &ate.GetActorTemplateRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		return client.GetActorTemplate(ctx, r)
 	case "DeleteActorTemplate":
 		r := &ate.DeleteActorTemplateRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		if !kabiroAtespace.MatchString(r.GetActorTemplate().GetAtespace()) || !kabiroDeletableTemplate.MatchString(r.GetActorTemplate().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
-			return nil, errors.New("owned runtime or Browser template with delete UID and version preconditions required")
+			return nil, invalidArg("owned runtime or Browser template with delete UID and version preconditions required")
 		}
 		return client.DeleteActorTemplate(ctx, r)
+	default:
+		return dispatchActorRPC(ctx, client, c)
+	}
+}
+
+func dispatchActorRPC(ctx context.Context, client ate.ControlClient, c command) (proto.Message, error) {
+	switch c.Method {
 	case "GetActor":
 		r := &ate.GetActorRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		return client.GetActor(ctx, r)
 	case "GetActorEgressPolicy":
 		r := &ate.GetActorEgressPolicyRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
 		return client.GetActorEgressPolicy(ctx, r)
 	case "CreateActorEgressPolicy":
 		r := &ate.CreateActorEgressPolicyRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
+		}
+		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) ||
+			r.GetEgressPolicy().GetMetadata().GetAtespace() != r.GetActor().GetAtespace() ||
+			r.GetEgressPolicy().GetMetadata().GetName() != "default" {
+			return nil, invalidArg("deterministic Kabiro actor identity and default egress policy required")
 		}
 		return client.CreateActorEgressPolicy(ctx, r)
 	case "CreateActor":
 		r := &ate.CreateActorRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
+		}
+		if !validActorIdentity(r.GetActor().GetMetadata().GetAtespace(), r.GetActor().GetMetadata().GetName()) {
+			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
 		}
 		return client.CreateActor(ctx, r)
 	case "ResumeActor":
 		r := &ate.ResumeActorRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
+		}
+		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
+			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
 		}
 		return client.ResumeActor(ctx, r)
 	case "RevertActor":
 		r := &ate.RevertActorRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
+		}
+		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
+			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
 		}
 		return client.RevertActor(ctx, r)
 	case "SuspendActor":
 		r := &ate.SuspendActorRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
+		}
+		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) {
+			return nil, invalidArg("deterministic Kabiro atespace and actor name required")
 		}
 		mode := r.GetOptions().GetMode()
 		if mode != ate.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS && mode != ate.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS {
-			return nil, errors.New("explicit synchronous or asynchronous durability mode required")
+			return nil, invalidArg("explicit synchronous or asynchronous durability mode required")
 		}
 		return client.SuspendActor(ctx, r)
 	case "DeleteActor":
 		r := &ate.DeleteActorRequest{}
-		if err := decode(r); err != nil {
+		if err := decodeRequest(c.Request, r); err != nil {
 			return nil, err
 		}
-		if r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
-			return nil, errors.New("delete UID and version preconditions required")
+		if !validActorIdentity(r.GetActor().GetAtespace(), r.GetActor().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
+			return nil, invalidArg("deterministic Kabiro actor identity with delete UID and version preconditions required")
 		}
 		return client.DeleteActor(ctx, r)
 	default:
-		return nil, errors.New("unsupported Kabiro native operation")
+		return nil, invalidArg("unsupported Kabiro native operation")
 	}
+}
+
+type scanLine struct {
+	raw []byte
+	err error
+	eof bool
+}
+
+func readLines(ctx context.Context, in io.Reader) <-chan scanLine {
+	lines := make(chan scanLine)
+	go func() {
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(make([]byte, 64<<10), 2<<20)
+		for scanner.Scan() {
+			raw := append([]byte(nil), bytes.TrimSpace(scanner.Bytes())...)
+			select {
+			case lines <- scanLine{raw: raw}:
+			case <-ctx.Done():
+				return
+			}
+		}
+		select {
+		case lines <- scanLine{err: scanner.Err(), eof: true}:
+		case <-ctx.Done():
+		}
+	}()
+	return lines
 }
 
 func serve(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -301,57 +313,71 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		writeMu.Unlock()
 	}
 
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 64<<10), 2<<20)
+	lines := readLines(ctx, in)
+	sem := make(chan struct{}, maxServeConcurrency)
 	var wg sync.WaitGroup
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		raw := append([]byte(nil), line...)
-		var c command
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&c); err != nil {
-			writeResponse(serveResponse{
-				ID:    c.ID,
-				Error: &rpcError{Code: status.Code(err).String(), Message: err.Error()},
-			})
-			continue
-		}
-		if c.ID == "" {
-			writeResponse(serveResponse{
-				Error: &rpcError{Code: "InvalidArgument", Message: "request id is required in serve mode"},
-			})
-			continue
-		}
-		wg.Add(1)
-		go func(req command) {
-			defer wg.Done()
-			reqCtx, cancel := commandContext(ctx, req.Method)
-			defer cancel()
-			result, err := callWithPool(reqCtx, req, pool)
-			if err != nil {
-				writeResponse(serveResponse{
-					ID:    req.ID,
-					Error: &rpcError{Code: status.Code(err).String(), Message: err.Error()},
-				})
-				return
+	var scanErr error
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case item := <-lines:
+			if item.eof {
+				scanErr = item.err
+				break loop
 			}
-			b, err := protojson.Marshal(result)
-			if err != nil {
-				writeResponse(serveResponse{
-					ID:    req.ID,
-					Error: &rpcError{Code: "Internal", Message: "encode native response failed"},
-				})
-				return
+			if len(item.raw) == 0 {
+				continue
 			}
-			writeResponse(serveResponse{ID: req.ID, Result: json.RawMessage(b)})
-		}(c)
+			var c command
+			d := json.NewDecoder(bytes.NewReader(item.raw))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&c); err != nil {
+				writeResponse(serveResponse{
+					ID:    c.ID,
+					Error: &rpcError{Code: codes.InvalidArgument.String(), Message: err.Error()},
+				})
+				continue
+			}
+			if c.ID == "" {
+				writeResponse(serveResponse{
+					Error: &rpcError{Code: codes.InvalidArgument.String(), Message: "request id is required in serve mode"},
+				})
+				continue
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				break loop
+			}
+			wg.Add(1)
+			go func(req command) {
+				defer func() { <-sem; wg.Done() }()
+				reqCtx, cancel := commandContext(ctx, req.Method)
+				defer cancel()
+				result, err := callWithPool(reqCtx, req, pool)
+				if err != nil {
+					writeResponse(serveResponse{
+						ID:    req.ID,
+						Error: &rpcError{Code: status.Code(err).String(), Message: err.Error()},
+					})
+					return
+				}
+				b, err := protojson.Marshal(result)
+				if err != nil {
+					writeResponse(serveResponse{
+						ID:    req.ID,
+						Error: &rpcError{Code: "Internal", Message: "encode native response failed"},
+					})
+					return
+				}
+				writeResponse(serveResponse{ID: req.ID, Result: json.RawMessage(b)})
+			}(c)
+		}
 	}
 	wg.Wait()
-	return scanner.Err()
+	return scanErr
 }
 
 func main() {
@@ -368,6 +394,9 @@ func main() {
 	d := json.NewDecoder(io.LimitReader(os.Stdin, 2<<20))
 	d.DisallowUnknownFields()
 	err := d.Decode(&c)
+	if err != nil {
+		err = invalidArg(err.Error())
+	}
 	var result proto.Message
 	if err == nil {
 		ctx, cancel := commandContext(parent, c.Method)

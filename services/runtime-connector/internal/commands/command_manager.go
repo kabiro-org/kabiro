@@ -130,7 +130,12 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 	process.Stderr = commandOutputWriter{manager: manager, command: command, stderr: true}
 	// Keep the execution key before Start. Kabiro separately records dispatch intent durably.
 	manager.commands[input.ID] = command
-	if err := manager.assignment.StartNativeWriter(process.Start); err != nil {
+	manager.mutex.Unlock()
+
+	err = manager.assignment.StartNativeWriter(process.Start)
+
+	manager.mutex.Lock()
+	if err != nil {
 		command.view.State = "failed"
 		command.process = nil
 		command.view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -143,10 +148,14 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 	command.view.State = "running"
 	command.view.PID = process.Process.Pid
 	command.view.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if command.cancelled || manager.ctx.Err() != nil {
+		command.cancelled = true
+		procutil.StopAssignedProcess(process)
+	}
 	view := manager.snapshot(command, protocol.CommandRead{})
 	manager.mutex.Unlock()
 	manager.publish(view)
-	go manager.wait(command)
+	go manager.wait(command, process)
 	return view, nil
 }
 
@@ -191,10 +200,10 @@ func (manager *Manager) Read(input protocol.CommandRead) (protocol.CommandView, 
 	return manager.snapshot(command, input), nil
 }
 
-func (manager *Manager) wait(command *workspaceCommand) {
-	_ = command.process.Wait()
+func (manager *Manager) wait(command *workspaceCommand, process *exec.Cmd) {
+	_ = process.Wait()
 	manager.mutex.Lock()
-	code := command.process.ProcessState.ExitCode()
+	code := process.ProcessState.ExitCode()
 	command.view.ExitCode = &code
 	command.view.State = "exited"
 	if command.cancelled || manager.ctx.Err() != nil {
@@ -224,6 +233,8 @@ func (manager *Manager) Cancel(id string) (protocol.CommandView, error) {
 	if command.view.State == "running" {
 		command.cancelled = true
 		procutil.StopAssignedProcess(command.process)
+	} else if command.view.State == "starting" {
+		command.cancelled = true
 	}
 	view := manager.snapshot(command, protocol.CommandRead{})
 	manager.mutex.Unlock()
@@ -271,6 +282,8 @@ func (manager *Manager) Close() {
 		if command.view.State == "running" {
 			command.cancelled = true
 			procutil.StopAssignedProcess(command.process)
+		} else if command.view.State == "starting" {
+			command.cancelled = true
 		}
 		commands = append(commands, command)
 	}

@@ -275,13 +275,18 @@ func (control *Connection) Write(message protocol.Message) error {
 }
 
 func (control *Connection) Close() error {
+	if control == nil {
+		return nil
+	}
 	var err error
 	control.closeOnce.Do(func() {
 		close(control.done)
 		if control.cancelSource != nil {
 			control.cancelSource()
 		}
-		err = control.connection.Close()
+		if control.connection != nil {
+			err = control.connection.Close()
+		}
 	})
 	return err
 }

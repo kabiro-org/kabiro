@@ -43,8 +43,10 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 		return nil
 	}
 	fail := func(err error) error {
-		_ = control.Write(Message{Type: "status", Phase: "failed", Error: err.Error()})
-		_ = control.Close()
+		if control != nil {
+			_ = control.Write(Message{Type: "status", Phase: "failed", Error: err.Error()})
+			_ = control.Close()
+		}
 		return err
 	}
 	output := io.Writer(os.Stdout)
@@ -90,44 +92,38 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 		defer close(agentDone)
 		runtime.forwardAgentRequests(ctx)
 	}()
+	var sweepDone chan struct{}
+	var watchDone chan struct{}
 	defer func() {
 		cancelChild()
 		runtime.setControl(nil)
-		control.Close()
+		if control != nil {
+			_ = control.Close()
+		}
 		<-agentDone
+		if watchDone != nil {
+			<-watchDone
+		}
+		if sweepDone != nil {
+			<-sweepDone
+		}
+		runtime.closeResources()
 	}()
 	runtime.commands = newCommandManager(ctx, assignment, runtime.send)
-	defer runtime.commands.Close()
 	if processes.Development() {
 		var err error
-		runtime.files, err = newContainerFileManager("/")
+		sweepDone, err = runtime.initDevelopment(ctx, assignment)
 		if err != nil {
-			return fail(errors.New("container file access could not initialize"))
+			return fail(err)
 		}
-		defer runtime.files.Close()
-		runtime.ssh, err = newSSHManager(ctx, assignment, runtime.send)
-		if err != nil {
-			return fail(errors.New("workspace SSH access could not initialize"))
-		}
-		defer runtime.ssh.CloseAll()
-		go func() {
-			ticker := time.NewTicker(time.Minute)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					runtime.files.Sweep()
-				}
-			}
-		}()
 	}
 	runtime.terminals = newTerminalManager(ctx, assignment, runtime.send)
-	go runtime.terminals.Watch()
-	defer runtime.terminals.CloseAll()
+	watchDone = make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		runtime.terminals.Watch()
+	}()
 	runtime.languages = newLanguageManager(ctx, assignment, runtime.send)
-	defer runtime.languages.CloseAll()
 	for {
 		runtime.languages.Reconnect()
 		runtime.setControl(control)
@@ -180,6 +176,51 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 		if control == nil {
 			return err
 		}
+	}
+}
+
+func (runtime *childRuntime) initDevelopment(ctx context.Context, assignment Assignment) (chan struct{}, error) {
+	var err error
+	runtime.files, err = newContainerFileManager("/")
+	if err != nil {
+		return nil, errors.New("container file access could not initialize")
+	}
+	runtime.ssh, err = newSSHManager(ctx, assignment, runtime.send)
+	if err != nil {
+		return nil, errors.New("workspace SSH access could not initialize")
+	}
+	sweepDone := make(chan struct{})
+	go func() {
+		defer close(sweepDone)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runtime.files.Sweep()
+			}
+		}
+	}()
+	return sweepDone, nil
+}
+
+func (runtime *childRuntime) closeResources() {
+	if runtime.languages != nil {
+		runtime.languages.CloseAll()
+	}
+	if runtime.terminals != nil {
+		runtime.terminals.CloseAll()
+	}
+	if runtime.ssh != nil {
+		runtime.ssh.CloseAll()
+	}
+	if runtime.files != nil {
+		runtime.files.Close()
+	}
+	if runtime.commands != nil {
+		runtime.commands.Close()
 	}
 }
 

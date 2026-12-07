@@ -36,6 +36,7 @@ type testControl struct {
 	deleteOptions         *ate.DeleteOptions
 	deleteTemplateOptions *ate.DeleteOptions
 	templates             chan *ate.ActorTemplate
+	onGetActor            func(context.Context, *ate.GetActorRequest)
 }
 
 func TestLifecycleContextUsesNativeBudgetsAndStillHonorsCancellation(t *testing.T) {
@@ -73,6 +74,9 @@ func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*at
 	if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer rotated-api-audience-token" {
 		return nil, status.Error(codes.Unauthenticated, "unaccepted projected audience/token")
 	}
+	if s.onGetActor != nil {
+		s.onGetActor(ctx, r)
+	}
 	return &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.Actor.Name, Atespace: r.Actor.Atespace, Uid: "original-uid", Version: 7}}, nil
 }
 func (s *testControl) SuspendActor(_ context.Context, r *ate.SuspendActorRequest) (*ate.SuspendActorResponse, error) {
@@ -81,6 +85,15 @@ func (s *testControl) SuspendActor(_ context.Context, r *ate.SuspendActorRequest
 }
 func (s *testControl) RevertActor(_ context.Context, r *ate.RevertActorRequest) (*ate.RevertActorResponse, error) {
 	return &ate.RevertActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace(), Uid: "original-uid", Version: 8}}}, nil
+}
+func (s *testControl) CreateActor(_ context.Context, r *ate.CreateActorRequest) (*ate.Actor, error) {
+	return r.GetActor(), nil
+}
+func (s *testControl) ResumeActor(_ context.Context, r *ate.ResumeActorRequest) (*ate.ResumeActorResponse, error) {
+	return &ate.ResumeActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace()}}}, nil
+}
+func (s *testControl) CreateActorEgressPolicy(_ context.Context, r *ate.CreateActorEgressPolicyRequest) (*ate.EgressPolicy, error) {
+	return r.GetEgressPolicy(), nil
 }
 func (s *testControl) DeleteActor(_ context.Context, r *ate.DeleteActorRequest) (*ate.Actor, error) {
 	s.deleteOptions = r.Options
@@ -376,10 +389,26 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	slowStarted := make(chan struct{}, 1)
+	releaseSlow := make(chan struct{})
+	ctrl := &testControl{
+		onGetActor: func(ctx context.Context, r *ate.GetActorRequest) {
+			if r.GetActor().GetName() == "slow" {
+				select {
+				case slowStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseSlow:
+				case <-ctx.Done():
+				}
+			}
+		},
+	}
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair},
 	})))
-	ate.RegisterControlServer(server, &testControl{})
+	ate.RegisterControlServer(server, ctrl)
 	go func() { _ = server.Serve(listener) }()
 	defer server.Stop()
 
@@ -395,7 +424,7 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -457,6 +486,14 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 		t.Fatalf("missing multiplexed responses: %+v", seen)
 	}
 
+	// Invalid JSON must report InvalidArgument, never Unknown.
+	if _, err := inW.Write([]byte("{not-json\n")); err != nil {
+		t.Fatal(err)
+	}
+	if resp := recv(); resp.Error == nil || resp.Error.Code != codes.InvalidArgument.String() {
+		t.Fatalf("expected InvalidArgument for malformed JSON, got %+v", resp)
+	}
+
 	// Rotate token to an invalid value and verify the pooled bridge picks it up immediately.
 	if err := os.WriteFile(tokenFile, []byte("wrong-token"), 0600); err != nil {
 		t.Fatal(err)
@@ -468,27 +505,178 @@ func TestServeModeMultiplexingAndRotation(t *testing.T) {
 		t.Fatalf("expected Unauthenticated after token rotation, got %+v", resp)
 	}
 
-	// Restore token and rotate CA to an untrusted cert, then restore CA.
+	// Restore token and start an in-flight RPC on the current pooled channel.
 	if err := os.WriteFile(tokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	slowReq := base
+	slowReq.ID = "req-slow"
+	slowReq.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"slow"}}`)
+	send(slowReq)
+	select {
+	case <-slowStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight RPC did not reach server")
+	}
+
+	// Rotate CA to an untrusted cert while req-slow is still in flight; send an RPC and assert it fails.
 	_, wrongCA := testCertificate(t, "wrong.invalid")
 	if err := os.WriteFile(caFile, wrongCA, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Restore valid CA and confirm the pool re-dials cleanly.
-	if err := os.WriteFile(caFile, ca, 0600); err != nil {
+	rWrongCA := base
+	rWrongCA.ID = "req-wrong-ca"
+	send(rWrongCA)
+	if resp := recv(); resp.ID != "req-wrong-ca" || resp.Error == nil {
+		t.Fatalf("expected RPC failure after rotating to untrusted CA, got %+v", resp)
+	}
+
+	// Rotate CA to a new valid bundle (different hash) and confirm re-dial succeeds
+	// without dropping the in-flight req-slow RPC on the retired connection.
+	rotatedCA := append(append([]byte(nil), ca...), wrongCA...)
+	if err := os.WriteFile(caFile, rotatedCA, 0600); err != nil {
 		t.Fatal(err)
 	}
-	r4 := base
-	r4.ID = "req-4"
-	send(r4)
-	if resp := recv(); resp.Error != nil {
-		t.Fatalf("expected success after CA restore, got %+v", resp.Error)
+	rRotated := base
+	rRotated.ID = "req-rotated"
+	send(rRotated)
+	if resp := recv(); resp.ID != "req-rotated" || resp.Error != nil {
+		t.Fatalf("expected success after rotating to new valid CA, got %+v", resp)
+	}
+
+	// Release req-slow and verify it completes cleanly on the retired connection.
+	close(releaseSlow)
+	if resp := recv(); resp.ID != "req-slow" || resp.Error != nil {
+		t.Fatalf("in-flight RPC was dropped by CA rotation: %+v", resp)
 	}
 
 	_ = inW.Close()
 	if err := <-done; err != nil {
 		t.Fatalf("serve exited with error: %v", err)
 	}
+}
+
+func TestServeModeExitsPromptlyOnContextCancel(t *testing.T) {
+	inR, inW := io.Pipe()
+	defer inW.Close()
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, inR, &out)
+	}()
+	// Give scanner goroutine a moment to block in Read() on inR.
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve returned error on clean cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("serve hung in scanner.Scan() after context cancellation")
+	}
+}
+
+func TestActorValidationAndConnPoolEviction(t *testing.T) {
+	pair, ca := testCertificate(t, "api.ate-system.svc")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair},
+	})))
+	ate.RegisterControlServer(server, &testControl{})
+	go func() { _ = server.Serve(listener) }()
+	defer server.Stop()
+
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "ca")
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(caFile, ca, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenFile, []byte("rotated-api-audience-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	base := command{
+		Endpoint:   listener.Addr().String(),
+		ServerName: "api.ate-system.svc",
+		CAFile:     caFile,
+		TokenFile:  tokenFile,
+	}
+	invalidCases := []struct {
+		name    string
+		method  string
+		request string
+	}{
+		{"CreateActor invalid atespace", "CreateActor", `{"actor":{"metadata":{"atespace":"BAD_NS","name":"actor-1"}}}`},
+		{"CreateActor invalid name", "CreateActor", `{"actor":{"metadata":{"atespace":"owned","name":"BAD_ACTOR"}}}`},
+		{"DeleteActor invalid atespace", "DeleteActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"},"options":{"uid":"u1","version":"1"}}`},
+		{"SuspendActor invalid name", "SuspendActor", `{"actor":{"atespace":"owned","name":"BAD_ACTOR"},"options":{"mode":"DURABILITY_MODE_SYNCHRONOUS"}}`},
+		{"ResumeActor invalid atespace", "ResumeActor", `{"actor":{"atespace":"BAD_NS","name":"actor-1"}}`},
+		{"RevertActor invalid name", "RevertActor", `{"actor":{"atespace":"owned","name":"../escape"}}`},
+		{"CreateActorEgressPolicy mismatched atespace", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"other","name":"default"}}}`},
+		{"CreateActorEgressPolicy non-default name", "CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"custom"}}}`},
+		{"malformed protojson", "GetActor", `{"unknownField":true}`},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base
+			c.Method = tc.method
+			c.Request = json.RawMessage(tc.request)
+			_, err := call(t.Context(), c)
+			if err == nil || status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("expected InvalidArgument for %s, got %v (code=%s)", tc.name, err, status.Code(err))
+			}
+		})
+	}
+
+	// Valid requests for the validated actor methods succeed.
+	validCases := []struct {
+		method  string
+		request string
+	}{
+		{"CreateActor", `{"actor":{"metadata":{"atespace":"owned","name":"actor-1"}}}`},
+		{"ResumeActor", `{"actor":{"atespace":"owned","name":"actor-1"}}`},
+		{"CreateActorEgressPolicy", `{"actor":{"atespace":"owned","name":"actor-1"},"egressPolicy":{"metadata":{"atespace":"owned","name":"default"}}}`},
+	}
+	for _, tc := range validCases {
+		c := base
+		c.Method = tc.method
+		c.Request = json.RawMessage(tc.request)
+		if _, err := call(t.Context(), c); err != nil {
+			t.Fatalf("valid %s rejected: %v", tc.method, err)
+		}
+	}
+
+	// Verify connPool bounds its size and evicts idle entries cleanly.
+	pool := &connPool{conns: make(map[string]*pooledConn), maxSize: 2}
+	defer pool.closeAll()
+	e1, err := pool.acquire("127.0.0.1:1", "api.ate-system.svc", "ca-1", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.release(e1)
+	e2, err := pool.acquire("127.0.0.1:2", "api.ate-system.svc", "ca-2", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep e2 active while acquiring e3; e1 (idle) must be evicted, e2 retained.
+	e3, err := pool.acquire("127.0.0.1:3", "api.ate-system.svc", "ca-3", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.mu.Lock()
+	poolLen := len(pool.conns)
+	e1Evicted := e1.evicted
+	e2Evicted := e2.evicted
+	pool.mu.Unlock()
+	if poolLen != 2 || !e1Evicted || e2Evicted {
+		t.Fatalf("unexpected eviction state: len=%d e1Evicted=%v e2Evicted=%v", poolLen, e1Evicted, e2Evicted)
+	}
+	pool.release(e2)
+	pool.release(e3)
 }

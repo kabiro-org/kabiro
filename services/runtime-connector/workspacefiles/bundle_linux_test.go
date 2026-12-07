@@ -371,3 +371,36 @@ func TestSourceOwnerCheckpointDoesNotReplaceOrReopenChangeWriterAuthority(t *tes
 		t.Fatal("Change writer mutated Source after its owner froze")
 	}
 }
+
+func TestRestoreBundleMetadataRejectsInvalidBase64Xattr(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "file")
+	if err := os.WriteFile(filePath, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  string
+		val  string
+	}{
+		{"invalid-key-base64", "KABIRO.xattr.!!!not-base64!!!", "AA=="},
+		{"invalid-val-base64", "KABIRO.xattr.dXNlci50ZXN0", "!!!not-base64!!!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := map[string]bundleTreeEntry{
+				"file": {h: tar.Header{
+					Name:       "file",
+					Typeflag:   tar.TypeReg,
+					Mode:       0600,
+					Uid:        os.Geteuid(),
+					Gid:        os.Getegid(),
+					ModTime:    time.Now(),
+					PAXRecords: map[string]string{tc.key: tc.val},
+				}},
+			}
+			if err := restoreBundleMetadata(dir, []string{"file"}, items); err == nil {
+				t.Fatalf("expected invalid xattr base64 (%s) to return error", tc.name)
+			}
+		})
+	}
+}

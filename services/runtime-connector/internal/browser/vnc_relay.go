@@ -12,11 +12,13 @@ import (
 )
 
 const (
-	defaultVNCAddress  = "127.0.0.1:5900"
-	vncMaxChunkBytes   = 128 << 10
-	vncMaxSessions     = 4
-	vncDialTimeout     = 3 * time.Second
-	vncMaxCutTextBytes = 1 << 20
+	defaultVNCAddress        = "127.0.0.1:5900"
+	vncMaxChunkBytes         = 128 << 10
+	vncMaxSessions           = 4
+	vncDialTimeout           = 3 * time.Second
+	vncMaxCutTextBytes       = 1 << 20
+	vncMaxFilterPendingBytes = vncMaxCutTextBytes + 16<<10
+	vncSessionQueueSize      = 64
 )
 
 // rfbReadOnlyFilter enforces server-side read-only VNC viewing per RFC 6143
@@ -28,11 +30,28 @@ type rfbReadOnlyFilter struct {
 	pending []byte
 }
 
+func (f *rfbReadOnlyFilter) compact(afterAppendCap int) {
+	if len(f.pending) == 0 {
+		f.pending = nil
+		return
+	}
+	if (cap(f.pending) > 256 && len(f.pending) <= cap(f.pending)/2) ||
+		(afterAppendCap > 256 && cap(f.pending) <= afterAppendCap/2) {
+		f.pending = append([]byte(nil), f.pending...)
+	}
+}
+
 func (f *rfbReadOnlyFilter) Filter(chunk []byte) ([]byte, error) {
 	if len(chunk) == 0 {
 		return nil, nil
 	}
+	if len(f.pending)+len(chunk) > vncMaxFilterPendingBytes {
+		f.pending = nil
+		return nil, errors.New("VNC read-only filter buffer exceeds bound")
+	}
 	f.pending = append(f.pending, chunk...)
+	afterAppendCap := cap(f.pending)
+	defer f.compact(afterAppendCap)
 	var out []byte
 	for len(f.pending) > 0 {
 		switch f.stage {
@@ -126,6 +145,12 @@ type vncStream struct {
 	cancel   context.CancelFunc
 }
 
+type vncSessionQueue struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	frames chan nativeBrowserFrame
+}
+
 type vncRelay struct {
 	ctx          context.Context
 	onBeforeDial func(context.Context) error
@@ -133,6 +158,9 @@ type vncRelay struct {
 	send         func(nativeBrowserFrame) error
 	mu           sync.Mutex
 	sessions     map[string]*vncStream
+	dialing      map[string]context.CancelFunc
+	queues       map[string]*vncSessionQueue
+	wg           sync.WaitGroup
 }
 
 func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame) error) *vncRelay {
@@ -153,6 +181,108 @@ func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame)
 		},
 		send:     send,
 		sessions: make(map[string]*vncStream),
+		dialing:  make(map[string]context.CancelFunc),
+		queues:   make(map[string]*vncSessionQueue),
+	}
+}
+
+// dispatch schedules VNC frames off the caller's WebSocket read loop while
+// preserving strict per-session FIFO ordering across vnc-open and vnc-data.
+func (relay *vncRelay) dispatch(frame nativeBrowserFrame) error {
+	switch frame.Type {
+	case "vnc-open":
+		if frame.ID == "" {
+			return errors.New("VNC stream requires an ID")
+		}
+		relay.mu.Lock()
+		if _, exists := relay.queues[frame.ID]; exists {
+			relay.mu.Unlock()
+			return nil
+		}
+		if len(relay.sessions) >= vncMaxSessions || len(relay.queues) >= vncMaxSessions*2 {
+			relay.mu.Unlock()
+			_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: frame.ID, Error: "VNC viewer limit reached"})
+			return nil
+		}
+		qCtx, qCancel := context.WithCancel(relay.ctx)
+		q := &vncSessionQueue{ctx: qCtx, cancel: qCancel, frames: make(chan nativeBrowserFrame, vncSessionQueueSize)}
+		q.frames <- frame
+		relay.queues[frame.ID] = q
+		relay.wg.Add(1)
+		relay.mu.Unlock()
+		go relay.runSessionQueue(frame.ID, q)
+		return nil
+	case "vnc-data":
+		relay.mu.Lock()
+		q := relay.queues[frame.ID]
+		relay.mu.Unlock()
+		if q == nil {
+			return nil
+		}
+		select {
+		case q.frames <- frame:
+			return nil
+		default:
+			relay.stopQueue(frame.ID)
+			relay.closeStream(frame.ID)
+			_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: frame.ID, Error: "VNC viewer queue full"})
+			return nil
+		}
+	case "vnc-close":
+		relay.stopQueue(frame.ID)
+		relay.closeStream(frame.ID)
+		return nil
+	default:
+		return errors.New("unexpected VNC relay frame")
+	}
+}
+
+func (relay *vncRelay) stopQueue(id string) {
+	relay.mu.Lock()
+	q, ok := relay.queues[id]
+	if ok {
+		delete(relay.queues, id)
+	}
+	relay.mu.Unlock()
+	if ok {
+		q.cancel()
+	}
+}
+
+func (relay *vncRelay) runSessionQueue(id string, q *vncSessionQueue) {
+	defer relay.wg.Done()
+	defer func() {
+		relay.mu.Lock()
+		if relay.queues[id] == q {
+			delete(relay.queues, id)
+		}
+		relay.mu.Unlock()
+		q.cancel()
+	}()
+	for {
+		select {
+		case <-q.ctx.Done():
+			return
+		case frame := <-q.frames:
+			if q.ctx.Err() != nil {
+				return
+			}
+			if frame.Type == "vnc-open" {
+				if err := relay.openWithContext(q.ctx, frame.ID, frame.ReadOnly); err != nil {
+					return
+				}
+				relay.mu.Lock()
+				_, active := relay.sessions[id]
+				relay.mu.Unlock()
+				if !active {
+					return
+				}
+				continue
+			}
+			if err := relay.handle(frame); err != nil {
+				return
+			}
+		}
 	}
 }
 
@@ -171,24 +301,43 @@ func (relay *vncRelay) handle(frame nativeBrowserFrame) error {
 }
 
 func (relay *vncRelay) open(id string, readOnly bool) error {
+	return relay.openWithContext(relay.ctx, id, readOnly)
+}
+
+func (relay *vncRelay) openWithContext(parent context.Context, id string, readOnly bool) error {
 	if id == "" {
 		return errors.New("VNC stream requires an ID")
 	}
+	streamCtx, cancel := context.WithCancel(parent)
 	relay.mu.Lock()
 	if len(relay.sessions) >= vncMaxSessions {
 		relay.mu.Unlock()
+		cancel()
 		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: "VNC viewer limit reached"})
 		return nil
 	}
 	if _, exists := relay.sessions[id]; exists {
 		relay.mu.Unlock()
+		cancel()
 		return nil
 	}
+	if _, inFlight := relay.dialing[id]; inFlight {
+		relay.mu.Unlock()
+		cancel()
+		return nil
+	}
+	relay.dialing[id] = cancel
 	relay.mu.Unlock()
 
-	streamCtx, cancel := context.WithCancel(relay.ctx)
+	clearDialing := func() {
+		relay.mu.Lock()
+		delete(relay.dialing, id)
+		relay.mu.Unlock()
+	}
+
 	if relay.onBeforeDial != nil {
 		if err := relay.onBeforeDial(streamCtx); err != nil {
+			clearDialing()
 			cancel()
 			_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: err.Error()})
 			return nil
@@ -196,16 +345,31 @@ func (relay *vncRelay) open(id string, readOnly bool) error {
 	}
 	conn, err := relay.dial(streamCtx)
 	if err != nil {
+		clearDialing()
 		cancel()
 		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: "virtual desktop VNC is not running"})
 		return nil
 	}
 	stream := &vncStream{id: id, conn: conn, readOnly: readOnly, cancel: cancel}
 	relay.mu.Lock()
-	if relay.ctx.Err() != nil {
+	delete(relay.dialing, id)
+	if relay.ctx.Err() != nil || streamCtx.Err() != nil {
 		relay.mu.Unlock()
-		conn.Close()
+		_ = conn.Close()
 		cancel()
+		return nil
+	}
+	if _, exists := relay.sessions[id]; exists {
+		relay.mu.Unlock()
+		_ = conn.Close()
+		cancel()
+		return nil
+	}
+	if len(relay.sessions) >= vncMaxSessions {
+		relay.mu.Unlock()
+		_ = conn.Close()
+		cancel()
+		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: "VNC viewer limit reached"})
 		return nil
 	}
 	relay.sessions[id] = stream
@@ -253,6 +417,7 @@ func (relay *vncRelay) write(id string, encoded string) error {
 
 func (relay *vncRelay) pumpFromVNC(ctx context.Context, stream *vncStream) {
 	defer func() {
+		relay.stopQueue(stream.id)
 		relay.closeStream(stream.id)
 		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: stream.id})
 	}()
@@ -283,7 +448,14 @@ func (relay *vncRelay) closeStream(id string) {
 	if ok {
 		delete(relay.sessions, id)
 	}
+	dialCancel, dialing := relay.dialing[id]
+	if dialing {
+		delete(relay.dialing, id)
+	}
 	relay.mu.Unlock()
+	if dialing {
+		dialCancel()
+	}
 	if ok {
 		stream.cancel()
 		_ = stream.conn.Close()
@@ -292,14 +464,31 @@ func (relay *vncRelay) closeStream(id string) {
 
 func (relay *vncRelay) closeAll() {
 	relay.mu.Lock()
+	queues := make([]*vncSessionQueue, 0, len(relay.queues))
+	for id, q := range relay.queues {
+		queues = append(queues, q)
+		delete(relay.queues, id)
+	}
+	dials := make([]context.CancelFunc, 0, len(relay.dialing))
+	for id, cancel := range relay.dialing {
+		dials = append(dials, cancel)
+		delete(relay.dialing, id)
+	}
 	list := make([]*vncStream, 0, len(relay.sessions))
 	for id, stream := range relay.sessions {
 		list = append(list, stream)
 		delete(relay.sessions, id)
 	}
 	relay.mu.Unlock()
+	for _, q := range queues {
+		q.cancel()
+	}
+	for _, cancel := range dials {
+		cancel()
+	}
 	for _, stream := range list {
 		stream.cancel()
 		_ = stream.conn.Close()
 	}
+	relay.wg.Wait()
 }

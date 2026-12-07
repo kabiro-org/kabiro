@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testing.T) {
@@ -127,5 +128,64 @@ func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 	case <-attachDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("replacement Attach did not finish")
+	}
+}
+
+func TestTerminalStartReleasesMutexDuringStartNativeWriter(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	ctx, cancel := context.WithCancel(context.Background())
+	gate := writergate.NewGate(nil)
+	assignment := protocol.Assignment{WorkspaceFolder: t.TempDir()}
+	assignment.SetNativeWriters(gate)
+	manager := NewManager(ctx, assignment, func(protocol.Message) error { return nil })
+	t.Cleanup(func() { cancel(); manager.CloseAll() })
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	gateDone := make(chan struct{})
+	go func() {
+		defer close(gateDone)
+		_ = gate.Start(func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	id := "20000000-0000-4000-8000-000000000099"
+	openDone := make(chan error, 1)
+	go func() {
+		_, err := manager.OpenCommand(protocol.CommandRequest{ID: id, Digest: strings.Repeat("f", 64)})
+		openDone <- err
+	}()
+
+	// Wait until OpenCommand registers the starting slot and releases manager.mutex.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		manager.mutex.Lock()
+		_, isStarting := manager.starting[id]
+		manager.mutex.Unlock()
+		if isStarting {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	countDone := make(chan int, 1)
+	go func() { countDone <- manager.SessionCount() }()
+	select {
+	case count := <-countDone:
+		if count != 0 {
+			close(release)
+			t.Fatalf("expected 0 started sessions while blocked in StartNativeWriter, got %d", count)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("OpenCommand held manager.mutex across StartNativeWriter")
+	}
+	close(release)
+	<-gateDone
+	if err := <-openDone; err != nil {
+		t.Fatalf("OpenCommand failed after writer gate released: %v", err)
 	}
 }

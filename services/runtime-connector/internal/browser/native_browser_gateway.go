@@ -234,7 +234,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			return
 		}
 		if frame.Type == "vnc-open" || frame.Type == "vnc-data" || frame.Type == "vnc-close" {
-			if vnc.handle(frame) != nil {
+			if vnc.dispatch(frame) != nil {
 				return
 			}
 			continue

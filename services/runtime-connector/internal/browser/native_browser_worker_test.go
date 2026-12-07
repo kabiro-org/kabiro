@@ -254,3 +254,40 @@ func TestNativeBrowserWorkerUnitCloseAfterExpiryIsIdempotent(t *testing.T) {
 		t.Fatal("owned close did not end execution")
 	}
 }
+
+type stubDesktopDriver struct {
+	calls int
+}
+
+func (s *stubDesktopDriver) Name() string    { return "stub" }
+func (s *stubDesktopDriver) Available() bool { return true }
+func (s *stubDesktopDriver) Execute(_ context.Context, _ string, _ json.RawMessage) ([]byte, error) {
+	s.calls++
+	return []byte(`{"ok":true}`), nil
+}
+
+func TestNativeBrowserWorkerUnitCallDesktopRenewsAuthority(t *testing.T) {
+	worker, bootstrap, _ := nativeBrowserUnitWorker(t, true)
+	driver := &stubDesktopDriver{}
+	worker.runtime.desktopDriver = driver
+
+	scope := bootstrap.Scope
+	scope.ExpiresAt = time.Now().Add(20 * time.Second)
+	scope.Call = browserToolCall{Name: "desktop_snapshot", Arguments: json.RawMessage(`{}`)}
+	response := worker.handle(context.Background(), nativeBrowserUnitOperation(t, bootstrap, scope, "desktop-call"))
+	if response.Error != "" || driver.calls != 1 {
+		t.Fatalf("desktop-call failed: err=%q calls=%d", response.Error, driver.calls)
+	}
+	if !worker.runtime.expiresAt.Equal(scope.ExpiresAt) {
+		t.Fatalf("desktop-call did not record authority lease: got %v want %v", worker.runtime.expiresAt, scope.ExpiresAt)
+	}
+
+	// Expire the runtime lease and verify callDesktop rejects without executing the driver.
+	worker.runtime.authority.Lock()
+	worker.runtime.expiresAt = time.Now().Add(-time.Second)
+	worker.runtime.authority.Unlock()
+	expired := worker.handle(context.Background(), nativeBrowserUnitOperation(t, bootstrap, scope, "desktop-call"))
+	if expired.Error == "" || driver.calls != 1 {
+		t.Fatalf("desktop-call ran after authority expiry: err=%q calls=%d", expired.Error, driver.calls)
+	}
+}

@@ -43,12 +43,13 @@ type Manager struct {
 	send       func(protocol.Message) error
 	mutex      sync.Mutex
 	sessions   map[string]*languageSession
+	starting   map[string]struct{}
 	readers    sync.WaitGroup
 	stopping   bool
 }
 
 func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) *Manager {
-	return &Manager{ctx: ctx, assignment: assignment, send: send, sessions: make(map[string]*languageSession)}
+	return &Manager{ctx: ctx, assignment: assignment, send: send, sessions: make(map[string]*languageSession), starting: make(map[string]struct{})}
 }
 
 // RegisterSession installs a pre-wired language input stream and starts its write loop.
@@ -80,14 +81,28 @@ func (manager *Manager) Attach(message protocol.Message) {
 		return
 	}
 	manager.mutex.Lock()
-	if manager.stopping || len(manager.sessions) >= 4 || manager.sessions[message.StreamID] != nil {
+	if manager.starting == nil {
+		manager.starting = make(map[string]struct{})
+	}
+	_, starting := manager.starting[message.StreamID]
+	if manager.stopping || len(manager.sessions)+len(manager.starting) >= 4 || manager.sessions[message.StreamID] != nil || starting {
 		manager.mutex.Unlock()
 		manager.fail(message.StreamID, "Close unused language tools before opening another connection.")
 		return
 	}
+	manager.starting[message.StreamID] = struct{}{}
+	manager.readers.Add(1)
+	manager.mutex.Unlock()
+
+	releaseStart := func() {
+		manager.mutex.Lock()
+		delete(manager.starting, message.StreamID)
+		manager.mutex.Unlock()
+		manager.readers.Done()
+	}
 	command, err := nativeLanguageCommand(manager.ctx, manager.assignment, NativeToolsRoot, parts[0])
 	if err != nil {
-		manager.mutex.Unlock()
+		releaseStart()
 		manager.fail(message.StreamID, "Language tools are unavailable. This Project needs the read-only Kabiro tools image and a supported glibc or musl runtime.")
 		return
 	}
@@ -100,19 +115,30 @@ func (manager *Manager) Attach(message protocol.Message) {
 		err = manager.assignment.StartNativeWriter(command.Start)
 	}
 	if err != nil {
-		manager.mutex.Unlock()
 		if input != nil {
 			input.Close()
 		}
 		if output != nil {
 			output.Close()
 		}
+		releaseStart()
 		manager.fail(message.StreamID, "Language tools could not start in this Project.")
 		return
 	}
 	session := &languageSession{command: command, input: input, scope: languageURIs{parts[1], manager.assignment.WorkspaceFolder}, language: parts[0], documents: make(map[string]string), attemptID: manager.assignment.RuntimeAttemptID, writes: make(chan any, 16), done: make(chan struct{})}
+	manager.mutex.Lock()
+	delete(manager.starting, message.StreamID)
+	if manager.stopping || manager.ctx.Err() != nil {
+		manager.mutex.Unlock()
+		_ = input.Close()
+		_ = output.Close()
+		procutil.StopAssignedProcess(command)
+		_ = command.Wait()
+		manager.readers.Done()
+		return
+	}
 	manager.sessions[message.StreamID] = session
-	manager.readers.Add(2)
+	manager.readers.Add(1)
 	manager.mutex.Unlock()
 	if manager.send(protocol.Message{Type: "websocket-ready", StreamID: message.StreamID}) != nil {
 		manager.Close(message.StreamID)

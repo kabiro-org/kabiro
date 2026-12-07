@@ -59,6 +59,7 @@ type Manager struct {
 	send       func(protocol.Message) error
 	mutex      sync.Mutex
 	sessions   map[string]*terminalSession
+	starting   map[string]chan struct{}
 	streams    map[string]string
 	revision   uint64
 	busy       int
@@ -103,13 +104,45 @@ func (manager *Manager) Publish() {
 
 func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) *Manager {
 	return &Manager{
-		ctx:        ctx,
-		assignment: assignment,
-		send:       send,
-		sessions:   make(map[string]*terminalSession),
-		streams:    make(map[string]string),
-		completed:  make(map[string]protocol.CommandView),
+		ctx: ctx, assignment: assignment, send: send,
+		sessions:  make(map[string]*terminalSession),
+		starting:  make(map[string]chan struct{}),
+		streams:   make(map[string]string),
+		completed: make(map[string]protocol.CommandView),
 	}
+}
+
+func stopTerminalSession(session *terminalSession) {
+	_ = session.file.Close()
+	if session.command.Process != nil {
+		_ = session.command.Process.Kill()
+	}
+	_ = session.command.Wait()
+}
+
+// startSession starts a new terminal outside manager.mutex while holding a
+// per-id reservation slot so capacity, deduplication and CloseAll stay race-free.
+func (manager *Manager) startSession(id, digest string) (*terminalSession, error) {
+	done := make(chan struct{})
+	manager.starting[id] = done
+	manager.mutex.Unlock()
+	created, err := manager.start(id)
+	manager.mutex.Lock()
+	delete(manager.starting, id)
+	close(done)
+	if err != nil {
+		return nil, err
+	}
+	if manager.ctx.Err() != nil {
+		manager.mutex.Unlock()
+		stopTerminalSession(created)
+		manager.mutex.Lock()
+		return nil, errors.New("terminal execution is unavailable")
+	}
+	created.digest = digest
+	manager.sessions[id] = created
+	manager.revision++
+	return created, nil
 }
 
 func (manager *Manager) Attach(message protocol.Message) {
@@ -119,25 +152,37 @@ func (manager *Manager) Attach(message protocol.Message) {
 		return
 	}
 	manager.mutex.Lock()
-	session := manager.sessions[id]
+	var session *terminalSession
 	createdSession := false
-	if session == nil {
-		if len(manager.sessions) >= maxTerminalSessions {
+	for {
+		if session = manager.sessions[id]; session != nil {
+			break
+		}
+		if wait := manager.starting[id]; wait != nil {
+			manager.mutex.Unlock()
+			select {
+			case <-wait:
+			case <-manager.ctx.Done():
+				return
+			}
+			manager.mutex.Lock()
+			continue
+		}
+		if len(manager.sessions)+len(manager.starting) >= maxTerminalSessions {
 			manager.mutex.Unlock()
 			_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "terminal session limit reached"})
 			return
 		}
-		created, err := manager.start(id)
+		var err error
+		session, err = manager.startSession(id, "")
 		if err != nil {
 			manager.mutex.Unlock()
 			_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "start terminal"})
 			return
 		}
-		session = created
-		manager.sessions[id] = session
-		manager.revision++
 		createdSession = true
 		go manager.read(session)
+		break
 	}
 	replacedStream := ""
 	if session.attachment != "" && session.attachment != message.StreamID {
@@ -264,135 +309,6 @@ func (manager *Manager) read(session *terminalSession) {
 	}
 }
 
-// MCP observes the same retained PTY without taking over its browser attachment.
-func (manager *Manager) OpenCommand(input protocol.CommandRequest) (protocol.CommandView, error) {
-	if !procutil.CommandIDPattern.MatchString(input.ID) || len(input.Digest) != 64 {
-		return protocol.CommandView{}, errors.New("invalid terminal command identity")
-	}
-	manager.mutex.Lock()
-	if previous, exists := manager.completed[input.ID]; exists {
-		manager.mutex.Unlock()
-		if previous.Digest != input.Digest {
-			return protocol.CommandView{}, errors.New("terminal identity already belongs to another operation")
-		}
-		return terminalCompletedPage(previous, 0), nil
-	}
-	session := manager.sessions[input.ID]
-	created := false
-	if session == nil {
-		if len(manager.sessions) >= maxTerminalSessions || manager.ctx.Err() != nil {
-			manager.mutex.Unlock()
-			return protocol.CommandView{}, errors.New("terminal execution is unavailable")
-		}
-		var err error
-		session, err = manager.start(input.ID)
-		if err != nil {
-			manager.mutex.Unlock()
-			return protocol.CommandView{}, err
-		}
-		session.digest = input.Digest
-		manager.sessions[input.ID] = session
-		manager.revision++
-		created = true
-	} else if session.digest != input.Digest {
-		manager.mutex.Unlock()
-		return protocol.CommandView{}, errors.New("terminal identity already belongs to another operation")
-	}
-	view := manager.commandSnapshot(session, 0)
-	manager.mutex.Unlock()
-	if created {
-		go manager.read(session)
-		manager.Publish()
-	}
-	return view, nil
-}
-
-func (manager *Manager) commandSnapshot(session *terminalSession, cursor uint64) protocol.CommandView {
-	start := session.outputSize - uint64(len(session.output))
-	lost := cursor < start
-	if cursor < start {
-		cursor = start
-	}
-	if cursor > session.outputSize {
-		cursor = session.outputSize
-	}
-	end := min(session.outputSize, cursor+16384)
-	return protocol.CommandView{ID: session.id, Digest: session.digest, State: "running", PID: session.command.Process.Pid,
-		StartedAt: session.startedAt, Stdout: append([]byte(nil), session.output[cursor-start:end-start]...),
-		StdoutFrom: cursor, StdoutNext: end, OutputLost: lost}
-}
-
-func (manager *Manager) ReadCommand(input protocol.CommandRead) (protocol.CommandView, error) {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	session := manager.sessions[input.ID]
-	if session == nil {
-		if previous, exists := manager.completed[input.ID]; exists {
-			return terminalCompletedPage(previous, input.Stdout), nil
-		}
-	}
-	if session == nil || session.digest == "" {
-		return protocol.CommandView{}, errors.New("terminal outcome is unavailable in this runtime")
-	}
-	return manager.commandSnapshot(session, input.Stdout), nil
-}
-
-func terminalCompletedPage(view protocol.CommandView, cursor uint64) protocol.CommandView {
-	start := view.StdoutFrom
-	view.OutputLost = cursor < start
-	if cursor < start {
-		cursor = start
-	}
-	if cursor > view.StdoutNext {
-		cursor = view.StdoutNext
-	}
-	end := min(view.StdoutNext, cursor+16384)
-	view.Stdout = append([]byte(nil), view.Stdout[cursor-start:end-start]...)
-	view.StdoutFrom, view.StdoutNext = cursor, end
-	return view
-}
-
-func (manager *Manager) InputCommand(input CommandInput, resize bool) (protocol.CommandView, error) {
-	if len(input.Input) > 8192 {
-		return protocol.CommandView{}, errors.New("terminal input is too large")
-	}
-	manager.mutex.Lock()
-	session := manager.sessions[input.ID]
-	manager.mutex.Unlock()
-	if session == nil || session.digest == "" {
-		return protocol.CommandView{}, errors.New("terminal is unavailable")
-	}
-	var err error
-	if resize {
-		if input.Columns < 2 || input.Columns > 500 || input.Rows < 1 || input.Rows > 500 {
-			return protocol.CommandView{}, errors.New("invalid terminal size")
-		}
-		err = pty.Setsize(session.file, &pty.Winsize{Cols: input.Columns, Rows: input.Rows})
-	} else {
-		_, err = session.file.Write(input.Input)
-	}
-	if err != nil {
-		return protocol.CommandView{}, err
-	}
-	return manager.ReadCommand(protocol.CommandRead{ID: input.ID})
-}
-
-func (manager *Manager) CloseCommand(input protocol.CommandRead) (protocol.CommandView, error) {
-	view, err := manager.ReadCommand(input)
-	if err != nil {
-		return protocol.CommandView{}, err
-	}
-	if view.State != "running" {
-		return view, nil
-	}
-	if err := manager.Close(input.ID); err != nil {
-		return protocol.CommandView{}, err
-	}
-	view.State = "cancelled"
-	view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return view, nil
-}
-
 func (manager *Manager) Write(message protocol.Message) (bool, error) {
 	data, err := base64.StdEncoding.DecodeString(message.Data)
 	if err != nil || len(data) > protocol.MaxMessageBytes {
@@ -475,14 +391,27 @@ func (manager *Manager) Close(id string) error {
 }
 
 func (manager *Manager) CloseAll() {
-	manager.mutex.Lock()
-	ids := make([]string, 0, len(manager.sessions))
-	for id := range manager.sessions {
-		ids = append(ids, id)
-	}
-	manager.mutex.Unlock()
-	for _, id := range ids {
-		_ = manager.Close(id)
+	for {
+		manager.mutex.Lock()
+		var waits []chan struct{}
+		for _, ch := range manager.starting {
+			waits = append(waits, ch)
+		}
+		if len(waits) == 0 {
+			ids := make([]string, 0, len(manager.sessions))
+			for id := range manager.sessions {
+				ids = append(ids, id)
+			}
+			manager.mutex.Unlock()
+			for _, id := range ids {
+				_ = manager.Close(id)
+			}
+			return
+		}
+		manager.mutex.Unlock()
+		for _, ch := range waits {
+			<-ch
+		}
 	}
 }
 

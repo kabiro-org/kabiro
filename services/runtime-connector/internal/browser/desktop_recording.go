@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 // desktopX11Recorder captures the full Xvnc desktop (:99, with visible cursor)
@@ -183,10 +185,79 @@ func (t *terminalCastRecorder) Bytes() []byte {
 	return bytes.Clone(t.buf.Bytes())
 }
 
+// prepareDesktopProcess defaults to prepareNativeBrowserProcess so every
+// desktop subprocess drops from UID 0 to UID/GID 1000 with Setpgid/Pdeathsig.
+// Overridden only by unit tests running on non-root / non-Linux hosts.
+var prepareDesktopProcess = prepareNativeBrowserProcess
+
+type cappedWriter struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	remaining := w.limit - w.buf.Len()
+	if remaining <= 0 {
+		w.truncated = true
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		_, _ = w.buf.Write(p[:remaining])
+		w.truncated = true
+		return len(p), nil
+	}
+	_, _ = w.buf.Write(p)
+	return len(p), nil
+}
+
+func (w *cappedWriter) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Clone(w.buf.Bytes())
+}
+
+func (w *cappedWriter) Len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Len()
+}
+
+func (w *cappedWriter) Truncated() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.truncated
+}
+
+func createDisposableSandboxDir() (string, error) {
+	dir, err := os.MkdirTemp("", "kabiro-qa-sandbox-")
+	if err != nil {
+		return "", errors.New("disposable sandbox directory could not be created")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", errors.New("disposable sandbox directory permissions failed")
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(dir, 1000, 1000); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", errors.New("disposable sandbox directory ownership failed")
+		}
+	}
+	return dir, nil
+}
+
 // runDisposableShell executes a verification command inside an isolated
 // throwaway sandbox directory (zero Workspace write or git push authority)
 // and appends real timestamped output into the session's asciicast v2 replay.
 func runDisposableShell(ctx context.Context, cast *terminalCastRecorder, raw json.RawMessage) (string, error) {
+	return runDisposableShellInDir(ctx, cast, "", raw)
+}
+
+func runDisposableShellInDir(ctx context.Context, cast *terminalCastRecorder, sandboxDir string, raw json.RawMessage) (string, error) {
 	var args struct {
 		Command   string `json:"command"`
 		Cwd       string `json:"cwd"`
@@ -202,29 +273,48 @@ func runDisposableShell(ctx context.Context, cast *terminalCastRecorder, raw jso
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	sandboxDir := "/tmp/kabiro-qa-sandbox"
-	_ = os.MkdirAll(sandboxDir, 0700)
+	if sandboxDir == "" {
+		var err error
+		sandboxDir, err = createDisposableSandboxDir()
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(sandboxDir)
+	} else {
+		info, err := os.Lstat(sandboxDir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("disposable sandbox directory is invalid")
+		}
+	}
 	if cast != nil {
 		_ = cast.WriteOutput(time.Now(), fmt.Sprintf("\x1b[1;36m$ %s\x1b[0m\r\n", args.Command))
 	}
 
 	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", args.Command)
+	if err := prepareDesktopProcess(cmd); err != nil {
+		return "", err
+	}
+	cmd.Cancel = func() error {
+		procutil.StopAssignedProcess(cmd)
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = sandboxDir
 	cmd.Env = []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin",
-		"HOME=/tmp",
-		"TMPDIR=/tmp",
+		"HOME=" + sandboxDir,
+		"TMPDIR=" + sandboxDir,
 		"HTTP_PROXY=http://127.0.0.1:3128",
 		"NO_PROXY=127.0.0.1,localhost",
 		"CI=1",
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := &cappedWriter{limit: desktopShellMaxBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
 	runErr := cmd.Run()
 	output := out.Bytes()
-	if len(output) > desktopShellMaxBytes {
-		output = append(output[:desktopShellMaxBytes], []byte("\n[output truncated]\n")...)
+	if out.Truncated() {
+		output = append(output, []byte("\n[output truncated]\n")...)
 	}
 	text := strings.ReplaceAll(string(output), "\n", "\r\n")
 	if cast != nil && len(text) > 0 {

@@ -1,14 +1,20 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -34,6 +40,12 @@ const (
 	desktopShellMaxBytes = 256 << 10
 )
 
+var (
+	desktopDisplayPattern        = regexp.MustCompile(`^:[0-9]{1,5}$`)
+	desktopAgentSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+	desktopDBusAddressPattern    = regexp.MustCompile(`^unix:path=/[A-Za-z0-9._/@-]+$`)
+)
+
 // desktopSessionState holds the explicit, immutable session environment for a
 // virtual desktop (display, D-Bus socket, agent-desktop session ID, RFB addr).
 // Persisted atomically to desktopReadyPath so separate UID 0/UID 1000 processes
@@ -43,6 +55,31 @@ type desktopSessionState struct {
 	DBusAddress    string `json:"dbusAddress,omitempty"`
 	AgentSessionID string `json:"agentSessionId,omitempty"`
 	RFBAddress     string `json:"rfbAddress"`
+}
+
+func (s desktopSessionState) valid() bool {
+	if !desktopDisplayPattern.MatchString(s.Display) {
+		return false
+	}
+	if s.AgentSessionID != "" && !desktopAgentSessionIDPattern.MatchString(s.AgentSessionID) {
+		return false
+	}
+	if s.DBusAddress != "" {
+		if !desktopDBusAddressPattern.MatchString(s.DBusAddress) || strings.Contains(s.DBusAddress, "..") {
+			return false
+		}
+	}
+	if s.RFBAddress != "" {
+		host, portText, err := net.SplitHostPort(s.RFBAddress)
+		if err != nil || (host != "127.0.0.1" && host != "::1" && host != "localhost") {
+			return false
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 func (s desktopSessionState) env() []string {
@@ -56,25 +93,86 @@ func (s desktopSessionState) env() []string {
 	return env
 }
 
+func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return errors.New("refusing to write non-regular file")
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, perm)
+	if err != nil {
+		return err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
+		return errors.New("refusing to write non-regular file")
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
 func writeDesktopSessionState(path string, state desktopSessionState) error {
+	if !state.valid() {
+		return errors.New("invalid desktop session state")
+	}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".kabiro-desktop-display-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func readDesktopSessionState(path string) (desktopSessionState, bool) {
-	raw, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 16<<10 {
+		return desktopSessionState{}, false
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return desktopSessionState{}, false
 	}
+	defer file.Close()
+	finfo, err := file.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(info, finfo) {
+		return desktopSessionState{}, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, (16<<10)+1))
+	if err != nil || len(raw) > 16<<10 {
+		return desktopSessionState{}, false
+	}
 	var state desktopSessionState
-	if json.Unmarshal(raw, &state) != nil || state.Display == "" {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&state) != nil || decoder.Decode(new(any)) != io.EOF || !state.valid() {
 		return desktopSessionState{}, false
 	}
 	return state, true

@@ -5,14 +5,12 @@ package procutil
 import (
 	"os/exec"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func ProtectProcess() error {
-	_, _, errno := syscall.Syscall(syscall.SYS_PRCTL, 4, 0, 0)
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
 }
 
 func PrepareAssignedProcess(command *exec.Cmd) {

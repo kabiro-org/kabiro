@@ -337,6 +337,9 @@ func (worker *nativeBrowserWorker) call(scope browserRuntimeRequest) (string, er
 
 func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browserRuntimeRequest) (string, error) {
 	runtime := worker.runtime
+	if err := runtime.renewAuthority(scope, false); err != nil {
+		return "", err
+	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.closed || runtime.ctx.Err() != nil {
@@ -346,7 +349,13 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browse
 		if runtime.terminalCast == nil {
 			runtime.terminalCast = newTerminalCastRecorder(100, 30, "QA Terminal Session")
 		}
-		return runDisposableShell(ctx, runtime.terminalCast, scope.Call.Arguments)
+		if runtime.desktopSandboxDir == "" {
+			var err error
+			if runtime.desktopSandboxDir, err = createDisposableSandboxDir(); err != nil {
+				return "", err
+			}
+		}
+		return runDisposableShellInDir(ctx, runtime.terminalCast, runtime.desktopSandboxDir, scope.Call.Arguments)
 	}
 	if state, ok := readDesktopSessionState(desktopReadyPath); ok {
 		runtime.desktopDriver = newAgentDesktopDriverFromState(state)
@@ -354,10 +363,7 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browse
 		runtime.desktopDriver = newAgentDesktopDriver(desktopDisplay, "")
 	}
 	output, err := runtime.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
-	if err != nil {
-		return "", err
-	}
-	return string(output), nil
+	return string(output), err
 }
 
 func (worker *nativeBrowserWorker) finishTerminalCast() (string, error) {
@@ -371,20 +377,12 @@ func (worker *nativeBrowserWorker) finishTerminalCast() (string, error) {
 	if len(raw) == 0 || len(raw) > desktopCastMaxBytes {
 		return "", errors.New("terminal replay exceeds its bound")
 	}
-	if err := os.WriteFile(desktopCastPath, raw, 0600); err != nil {
+	if err := writeFileNoFollow(desktopCastPath, raw, 0600); err != nil {
 		return "", errors.New("terminal replay file could not be persisted")
 	}
 	runtime.terminalBytes = int64(len(raw))
-	durationMs := time.Since(runtime.terminalCast.started).Milliseconds()
-	if durationMs < 100 {
-		durationMs = 100
-	}
-	data, _ := json.Marshal(map[string]any{
-		"bytes":      runtime.terminalBytes,
-		"durationMs": durationMs,
-		"format":     "terminal",
-		"cast":       string(raw),
-	})
+	durationMs := max(time.Since(runtime.terminalCast.started).Milliseconds(), 100)
+	data, _ := json.Marshal(map[string]any{"bytes": runtime.terminalBytes, "durationMs": durationMs, "format": "terminal", "cast": string(raw)})
 	return string(data), nil
 }
 
@@ -482,6 +480,10 @@ func (worker *nativeBrowserWorker) close() error {
 			}
 		}
 		runtime.wait = nil
+	}
+	if runtime.desktopSandboxDir != "" {
+		_ = os.RemoveAll(runtime.desktopSandboxDir)
+		runtime.desktopSandboxDir = ""
 	}
 	runtime.closed = true
 	return nil

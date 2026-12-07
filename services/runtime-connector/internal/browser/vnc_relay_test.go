@@ -228,3 +228,138 @@ func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRFBReadOnlyFilterCompactsAndCapsPendingBuffer(t *testing.T) {
+	var filter rfbReadOnlyFilter
+	// Complete handshake + 4 KiB ClientCutText + 1 trailing byte of next FramebufferUpdateRequest.
+	payload := append([]byte("RFB 003.008\n"), 1, 1)
+	cut := make([]byte, 8+4096)
+	cut[0] = 6
+	binary.BigEndian.PutUint32(cut[4:8], 4096)
+	payload = append(payload, cut...)
+	payload = append(payload, 3) // first byte of incomplete FramebufferUpdateRequest
+	if _, err := filter.Filter(payload); err != nil {
+		t.Fatalf("unexpected filter error: %v", err)
+	}
+	if len(filter.pending) != 1 || cap(filter.pending) > 64 {
+		t.Fatalf("expected compacted pending tail, got len=%d cap=%d", len(filter.pending), cap(filter.pending))
+	}
+	// Finish FramebufferUpdateRequest -> pending must reset to nil.
+	if _, err := filter.Filter(make([]byte, 9)); err != nil {
+		t.Fatalf("unexpected filter error: %v", err)
+	}
+	if filter.pending != nil {
+		t.Fatalf("expected nil pending slice when drained, got len=%d cap=%d", len(filter.pending), cap(filter.pending))
+	}
+	// Oversized pending input must fail before allocating unbounded memory.
+	oversize := make([]byte, vncMaxFilterPendingBytes+1)
+	if _, err := filter.Filter(oversize); err == nil {
+		t.Fatal("expected oversized filter chunk to be rejected")
+	}
+}
+
+func TestVNCRelayDispatchIsNonBlockingOrderedAndBoundsConcurrentOpens(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Dispatch must not block caller on slow dial, and must preserve vnc-open -> vnc-data ordering.
+	dialStarted := make(chan struct{})
+	releaseDial := make(chan struct{})
+	serverSide, clientSide := net.Pipe()
+	defer serverSide.Close()
+	defer clientSide.Close()
+
+	readyCh := make(chan string, 8)
+	relay := newVNCRelay(ctx, "", func(frame nativeBrowserFrame) error {
+		if frame.Type == "vnc-ready" {
+			readyCh <- frame.ID
+		}
+		return nil
+	})
+	relay.dial = func(dialCtx context.Context) (net.Conn, error) {
+		close(dialStarted)
+		select {
+		case <-releaseDial:
+			return clientSide, nil
+		case <-dialCtx.Done():
+			return nil, dialCtx.Err()
+		}
+	}
+	defer relay.closeAll()
+
+	if err := relay.dispatch(nativeBrowserFrame{Type: "vnc-open", ID: "ordered-1", ReadOnly: false}); err != nil {
+		t.Fatal(err)
+	}
+	<-dialStarted
+	// Enqueue data BEFORE dial completes; it must be delivered after open finishes.
+	if err := relay.dispatch(nativeBrowserFrame{
+		Type: "vnc-data", ID: "ordered-1",
+		Data: base64.StdEncoding.EncodeToString([]byte("RFB 003.008\n")),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotData := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 12)
+		_, _ = serverSide.Read(buf)
+		gotData <- buf
+	}()
+	close(releaseDial)
+	select {
+	case id := <-readyCh:
+		if id != "ordered-1" {
+			t.Fatalf("unexpected ready id: %s", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async vnc-ready")
+	}
+	select {
+	case b := <-gotData:
+		if string(b) != "RFB 003.008\n" {
+			t.Fatalf("ordered vnc-data lost or corrupted: %q", string(b))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ordered vnc-data")
+	}
+
+	// 2. Concurrent open() racing past vncMaxSessions must re-check under lock and close excess conns.
+	raceCtx, raceCancel := context.WithCancel(context.Background())
+	defer raceCancel()
+	gate := make(chan struct{})
+	var mu sync.Mutex
+	var closedExcess int
+	raceRelay := newVNCRelay(raceCtx, "", func(frame nativeBrowserFrame) error { return nil })
+	raceRelay.dial = func(context.Context) (net.Conn, error) {
+		<-gate
+		a, b := net.Pipe()
+		go func() {
+			buf := make([]byte, 16)
+			_, _ = a.Read(buf)
+			_ = a.Close()
+			mu.Lock()
+			closedExcess++
+			mu.Unlock()
+		}()
+		return b, nil
+	}
+	defer raceRelay.closeAll()
+	var wg sync.WaitGroup
+	const racers = vncMaxSessions + 4
+	for i := range racers {
+		wg.Add(1)
+		id := "race-" + string(rune('a'+i))
+		go func() {
+			defer wg.Done()
+			_ = raceRelay.open(id, false)
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	raceRelay.mu.Lock()
+	active := len(raceRelay.sessions)
+	raceRelay.mu.Unlock()
+	if active != vncMaxSessions {
+		t.Fatalf("concurrent open exceeded vncMaxSessions: got %d, want %d", active, vncMaxSessions)
+	}
+}

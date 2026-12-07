@@ -56,11 +56,12 @@ type browserRuntime struct {
 	recordingIndexed bool
 	recordingMu      sync.Mutex
 	recordingFinish  *browserRecordingFinalization
-	desktopRecorder  *desktopX11Recorder
-	desktopDriver    desktopDriver
-	terminalCast     *terminalCastRecorder
-	terminalBytes    int64
-	pagePath         string
+	desktopRecorder   *desktopX11Recorder
+	desktopDriver     desktopDriver
+	desktopSandboxDir string
+	terminalCast      *terminalCastRecorder
+	terminalBytes     int64
+	pagePath          string
 }
 
 func decodeBrowserRuntimeRequest(message protocol.Message, assignment protocol.Assignment) (browserRuntimeRequest, error) {

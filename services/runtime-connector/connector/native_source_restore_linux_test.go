@@ -706,8 +706,12 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 			if leases.Load() != check.leases || chunks.Load() != 1 || commits.Load() != check.commits {
 				t.Fatalf("restore replay/order: leases=%d chunks=%d commits=%d", leases.Load(), chunks.Load(), commits.Load())
 			}
-			if stages, err := filepath.Glob(filepath.Join(root, ".kabiro-source-restore-*")); err != nil || len(stages) != 1 {
-				t.Fatal("commit recovery replayed Source staging/import")
+			wantStages := 1
+			if check.success {
+				wantStages = 0
+			}
+			if stages, err := filepath.Glob(filepath.Join(root, ".kabiro-source-restore-*")); err != nil || len(stages) != wantStages {
+				t.Fatalf("staging directories = %d, want %d (err=%v)", len(stages), wantStages, err)
 			}
 			if check.success {
 				restored, err := readNativeRestored(b, reply.ActorUID)

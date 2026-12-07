@@ -215,15 +215,6 @@ func persistSourceImport(b bootstrap, reply sourceRestoreResponse) error {
 	return directory.Sync()
 }
 
-func syncSourceRestoreDirectory(path string) error {
-	directory, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
-}
-
 func sameSourceRestoreLease(current, original sourceRestoreResponse) bool {
 	// Policy may advance while the same immutable Source is imported. The
 	// final commit ACK, not either GET, supplies the role for native admission.
@@ -470,10 +461,11 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 		b.InputStop.OpenCodeVersion != reply.InputStop.Version || reply.InputStop.AttemptID != b.Assignment.RuntimeAttemptID) {
 		return errors.New("input Stop differs from its admitted cold bootstrap")
 	}
+	var staging string
 	if saved := reply.Checkpoint; saved != nil {
 		finishDownload := startupPhase("source-restore-download")
 		bundle := saved.Bundle
-		staging, err := os.MkdirTemp(filepath.Dir(b.Assignment.WorkspaceFolder), ".kabiro-source-restore-")
+		staging, err = os.MkdirTemp(filepath.Dir(b.Assignment.WorkspaceFolder), ".kabiro-source-restore-")
 		if err != nil {
 			return errors.New("private Source staging unavailable")
 		}
@@ -531,6 +523,7 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 		finishMaterialize := startupPhase("source-restore-materialize")
 		err = workspacefiles.MaterializeBundle(file, project)
 		finishMaterialize()
+		file.Close()
 		if err != nil {
 			return errors.New("Source metadata/materialization rejected; old data retained")
 		}
@@ -585,26 +578,11 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 			return err
 		}
 	}
-	if err := os.MkdirAll(b.Assignment.ConnectorStateDir, 0700); err != nil {
+	if err := writeSourceRestoredMarker(ctx, b, actorUID, reply); err != nil {
 		return err
 	}
-	marker, _ := json.Marshal(sourceRestored{AttemptID: b.Assignment.RuntimeAttemptID, Generation: b.Assignment.Generation, ActorUID: actorUID, WriterEpoch: reply.WriterEpoch, ChangeWriterEpoch: reply.ChangeWriterEpoch, ReadOnly: reply.ReadOnly, InputStop: reply.InputStop})
-	temporary, err := os.CreateTemp(b.Assignment.ConnectorStateDir, ".source-restored-")
-	if err != nil {
-		return err
+	if staging != "" {
+		_ = os.RemoveAll(staging)
 	}
-	defer os.Remove(temporary.Name())
-	if _, err := temporary.Write(marker); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-		return err
-	}
-	temporary.Close()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return os.Rename(temporary.Name(), filepath.Join(b.Assignment.ConnectorStateDir, "source-restored.json"))
+	return nil
 }

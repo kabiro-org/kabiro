@@ -65,8 +65,14 @@ func restoreBundleMetadata(destination string, ordered []string, items map[strin
 		}
 		for key, value := range h.PAXRecords {
 			if strings.HasPrefix(key, "KABIRO.xattr.") {
-				attr, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, "KABIRO.xattr."))
-				data, _ := base64.StdEncoding.DecodeString(value)
+				attr, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, "KABIRO.xattr."))
+				if err != nil {
+					return err
+				}
+				data, err := base64.StdEncoding.DecodeString(value)
+				if err != nil {
+					return err
+				}
 				if err := unix.Lsetxattr(filename, string(attr), data, 0); err != nil {
 					return err
 				}

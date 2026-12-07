@@ -1211,3 +1211,52 @@ websocketExchange:
 		}
 	}
 }
+
+func TestRunChildReconnectAbortWithNilControlDoesNotPanic(t *testing.T) {
+	helloSeen := make(chan struct{}, 1)
+	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		var hello Message
+		_ = conn.ReadJSON(&hello)
+		select {
+		case helloSeen <- struct{}{}:
+		default:
+		}
+		_ = conn.Close()
+	}))
+	assignment := validAssignment()
+	assignment.WorkspaceFolder = t.TempDir()
+	assignment.ControlURL = "ws" + strings.TrimPrefix(server.URL, "http")
+	assignment.Channels = []Channel{{Name: "ide", Kind: "ide"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- RunChild(ctx, assignment, "owned-reconnect-abort-token")
+	}()
+
+	select {
+	case <-helloSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Child did not complete initial connect")
+	}
+	// Shut down the server so reconnectControl fails to dial, then cancel ctx
+	// after the 250ms reconnect backoff begins so reconnectControl returns (nil, nil).
+	server.Close()
+	time.Sleep(350 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunChild returned error on reconnect abort: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunChild did not exit after reconnect abort")
+	}
+}
