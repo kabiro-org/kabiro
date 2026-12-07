@@ -1,10 +1,9 @@
 import { defineMutatorsWithType, defineMutatorWithType, type Transaction } from "@rocicorp/zero";
-import type { DrizzleTransaction } from "@rocicorp/zero/server/adapters/drizzle";
 import { and, eq, sql } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
 import { epic, project, ticket, ticketDependency } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { dependencyWouldCycle } from "#domain/ticket/dependency";
+import { epicParentWouldCycle } from "#domain/ticket/epic";
 import { canPlanTicket } from "#domain/ticket/ticket";
 import { ticketDependencyValidator } from "./dependencies";
 import { assignTicketEpicValidator, createEpicValidator, updateEpicValidator } from "./epics";
@@ -12,10 +11,10 @@ import { knowledgePageIconValidator, moveKnowledgePageValidator } from "./knowle
 import { moveKnowledgePage, setKnowledgePageIcon } from "./knowledge-server";
 import { projectBackgroundValidator } from "./projects";
 import type { KabiroZeroContext, KabiroZeroSchema } from "./schema";
+import { requireProjectAccess, type ZeroDrizzleTransaction } from "./server-authority";
 import { createTicketValidator, moveTicketValidator, updateTicketValidator } from "./tickets";
 
-type Database = ReturnType<typeof createDatabase>["db"];
-type WrappedTransaction = DrizzleTransaction<Database>;
+type WrappedTransaction = ZeroDrizzleTransaction;
 const defineMutator = defineMutatorWithType<
   KabiroZeroSchema,
   KabiroZeroContext,
@@ -26,23 +25,6 @@ const defineMutators = defineMutatorsWithType<KabiroZeroSchema>();
 function drizzleTransaction(tx: Transaction<KabiroZeroSchema, WrappedTransaction>) {
   if (tx.location !== "server") throw new Error("Authoritative Ticket mutation is server-only");
   return tx.dbTransaction.wrappedTransaction;
-}
-
-async function requireProjectAccess(
-  db: ReturnType<typeof drizzleTransaction>,
-  userID: string,
-  projectID: string,
-) {
-  const rows = await db.execute<{ allowed: boolean }>(sql`
-    WITH account AS (SELECT user_id FROM kabiro.account_access WHERE user_id=${userID}::uuid
-      AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE), membership AS (
-      SELECT user_id FROM kabiro.project_membership
-      WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid FOR SHARE
-    )
-    SELECT (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id = ${userID}::uuid)
-      OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
-  `);
-  if (!rows[0]?.allowed) throw new Error("Project not found");
 }
 
 export const zeroServerMutators = defineMutators({
@@ -185,12 +167,15 @@ export const zeroServerMutators = defineMutators({
       });
       if (!current || current.version !== args.expectedVersion)
         throw new Error("Epic version conflict");
-      if (args.parentId) {
-        const parent = await db.query.epic.findFirst({
-          where: (row, { and, eq }) =>
-            and(eq(row.id, args.parentId ?? ""), eq(row.projectId, args.projectId)),
+      if (args.parentId !== undefined && args.parentId !== null) {
+        const epics = await db.query.epic.findMany({
+          columns: { id: true, parentId: true },
+          where: (row, { eq }) => eq(row.projectId, args.projectId),
         });
-        if (!parent) throw new Error("Parent Epic not found");
+        if (!epics.some((row) => row.id === args.parentId))
+          throw new Error("Parent Epic not found");
+        if (epicParentWouldCycle(epics, current.id, args.parentId))
+          throw new Error("Epic hierarchy cannot contain a cycle");
       }
       const changed = await db
         .update(epic)

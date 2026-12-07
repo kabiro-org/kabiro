@@ -63,7 +63,14 @@ export const deployTargetSaveInput = z
       .string()
       .trim()
       .max(120)
-      .refine((v) => !v.includes("..") && !v.startsWith("/"), "Relative folder path required")
+      .regex(
+        /^[a-zA-Z0-9._/-]+$/,
+        "Relative folder path may only contain letters, numbers, ., _, -, and /",
+      )
+      .refine(
+        (v) => !v.startsWith("/") && !v.split("/").includes(".."),
+        "Relative folder path required",
+      )
       .default("infra"),
     authMode: deployTargetAuthMode.default("token"),
     oidcRoleArn: z.string().trim().max(300).optional(),

@@ -66,6 +66,34 @@ const ANSI_BRIGHT_COLORS = [
   "bright-white",
 ] as const;
 
+function parseTerminalCastEvent(
+  line: string,
+  index: number,
+  lastTimeMs: number,
+): TerminalCastEvent {
+  let tuple: unknown;
+  try {
+    tuple = JSON.parse(line);
+  } catch {
+    throw new Error(`Terminal replay event ${index} is not valid JSON`);
+  }
+  if (!Array.isArray(tuple) || tuple.length < 3) {
+    throw new Error(`Terminal replay event ${index} must be a [time, kind, data] tuple`);
+  }
+  const [seconds, kind, data] = tuple;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
+    throw new Error(`Terminal replay event ${index} has an invalid timestamp`);
+  }
+  if (kind !== "o" && kind !== "i" && kind !== "m") {
+    throw new Error(`Terminal replay event ${index} has an unsupported event type`);
+  }
+  if (typeof data !== "string") {
+    throw new Error(`Terminal replay event ${index} payload must be a string`);
+  }
+  const timeMs = Math.max(lastTimeMs, Math.round(seconds * 1000));
+  return { timeMs, kind, data };
+}
+
 export function parseTerminalCast(raw: string): ParsedTerminalCast {
   if (raw.length > maximumTerminalCastBytes) {
     throw new Error("Terminal replay exceeds its size bound");
@@ -89,29 +117,10 @@ export function parseTerminalCast(raw: string): ParsedTerminalCast {
     if (events.length >= maximumTerminalCastEvents) {
       throw new Error("Terminal replay exceeds maximum event count");
     }
-    let tuple: unknown;
-    try {
-      tuple = JSON.parse(lines[index] ?? "");
-    } catch {
-      throw new Error(`Terminal replay event ${index} is not valid JSON`);
-    }
-    if (!Array.isArray(tuple) || tuple.length < 3) {
-      throw new Error(`Terminal replay event ${index} must be a [time, kind, data] tuple`);
-    }
-    const [seconds, kind, data] = tuple;
-    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
-      throw new Error(`Terminal replay event ${index} has an invalid timestamp`);
-    }
-    if (kind !== "o" && kind !== "i" && kind !== "m") {
-      throw new Error(`Terminal replay event ${index} has an unsupported event type`);
-    }
-    if (typeof data !== "string") {
-      throw new Error(`Terminal replay event ${index} payload must be a string`);
-    }
-    const timeMs = Math.max(lastTimeMs, Math.round(seconds * 1000));
-    lastTimeMs = timeMs;
-    if (timeMs > maxTimeMs) maxTimeMs = timeMs;
-    events.push({ timeMs, kind, data });
+    const event = parseTerminalCastEvent(lines[index] ?? "", index, lastTimeMs);
+    lastTimeMs = event.timeMs;
+    if (event.timeMs > maxTimeMs) maxTimeMs = event.timeMs;
+    events.push(event);
   }
 
   return { header, events, durationMs: maxTimeMs };
@@ -147,37 +156,71 @@ interface SgrStyle {
   underline?: boolean | undefined;
 }
 
+const SGR_ATTRIBUTE_HANDLERS: Record<number, (style: SgrStyle) => void> = {
+  0: (next) => {
+    delete next.fg;
+    delete next.bg;
+    delete next.bold;
+    delete next.dim;
+    delete next.italic;
+    delete next.underline;
+  },
+  1: (next) => {
+    next.bold = true;
+  },
+  2: (next) => {
+    next.dim = true;
+  },
+  3: (next) => {
+    next.italic = true;
+  },
+  4: (next) => {
+    next.underline = true;
+  },
+  22: (next) => {
+    delete next.bold;
+    delete next.dim;
+  },
+  23: (next) => {
+    delete next.italic;
+  },
+  24: (next) => {
+    delete next.underline;
+  },
+  39: (next) => {
+    delete next.fg;
+  },
+  49: (next) => {
+    delete next.bg;
+  },
+};
+
+function applySgrColorRange(next: SgrStyle, code: number): void {
+  if (code >= 30 && code <= 37) next.fg = ANSI_COLORS[code - 30];
+  else if (code >= 40 && code <= 47) next.bg = ANSI_COLORS[code - 40];
+  else if (code >= 90 && code <= 97) next.fg = ANSI_BRIGHT_COLORS[code - 90];
+  else if (code >= 100 && code <= 107) next.bg = ANSI_BRIGHT_COLORS[code - 100];
+}
+
+function extendedSgrSkip(list: readonly number[], index: number): number {
+  const mode = list[index + 1];
+  if (mode === 5 && list[index + 2] !== undefined) return 2;
+  if (mode === 2 && list[index + 4] !== undefined) return 4;
+  return 0;
+}
+
 function applySgrCodes(style: SgrStyle, codes: readonly number[]): SgrStyle {
   const next: SgrStyle = { ...style };
   const list = codes.length === 0 ? [0] : codes;
   for (let i = 0; i < list.length; i++) {
     const code = list[i] ?? 0;
-    if (code === 0) {
-      delete next.fg;
-      delete next.bg;
-      delete next.bold;
-      delete next.dim;
-      delete next.italic;
-      delete next.underline;
-    } else if (code === 1) next.bold = true;
-    else if (code === 2) next.dim = true;
-    else if (code === 3) next.italic = true;
-    else if (code === 4) next.underline = true;
-    else if (code === 22) {
-      delete next.bold;
-      delete next.dim;
-    } else if (code === 23) delete next.italic;
-    else if (code === 24) delete next.underline;
-    else if (code >= 30 && code <= 37) next.fg = ANSI_COLORS[code - 30];
-    else if (code === 39) delete next.fg;
-    else if (code >= 40 && code <= 47) next.bg = ANSI_COLORS[code - 40];
-    else if (code === 49) delete next.bg;
-    else if (code >= 90 && code <= 97) next.fg = ANSI_BRIGHT_COLORS[code - 90];
-    else if (code >= 100 && code <= 107) next.bg = ANSI_BRIGHT_COLORS[code - 100];
-    else if (code === 38 || code === 48) {
-      const mode = list[i + 1];
-      if (mode === 5 && list[i + 2] !== undefined) i += 2;
-      else if (mode === 2 && list[i + 4] !== undefined) i += 4;
+    const handler = SGR_ATTRIBUTE_HANDLERS[code];
+    if (handler) {
+      handler(next);
+    } else if (code === 38 || code === 48) {
+      i += extendedSgrSkip(list, i);
+    } else {
+      applySgrColorRange(next, code);
     }
   }
   return next;
@@ -199,6 +242,25 @@ interface StyledChar {
   style: SgrStyle;
 }
 
+function createTerminalSpan(text: string, style: SgrStyle): TerminalSpan {
+  const span: {
+    text: string;
+    fg?: string;
+    bg?: string;
+    bold?: boolean;
+    dim?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+  } = { text };
+  if (style.fg) span.fg = style.fg;
+  if (style.bg) span.bg = style.bg;
+  if (style.bold) span.bold = true;
+  if (style.dim) span.dim = true;
+  if (style.italic) span.italic = true;
+  if (style.underline) span.underline = true;
+  return span;
+}
+
 function finalizeLine(cells: readonly StyledChar[]): TerminalLine {
   const spans: TerminalSpan[] = [];
   let plain = "";
@@ -208,18 +270,139 @@ function finalizeLine(cells: readonly StyledChar[]): TerminalLine {
     if (prev && sameStyle(prev, cell.style)) {
       spans[spans.length - 1] = { ...prev, text: prev.text + cell.ch };
     } else {
-      spans.push({
-        text: cell.ch,
-        ...(cell.style.fg ? { fg: cell.style.fg } : {}),
-        ...(cell.style.bg ? { bg: cell.style.bg } : {}),
-        ...(cell.style.bold ? { bold: true } : {}),
-        ...(cell.style.dim ? { dim: true } : {}),
-        ...(cell.style.italic ? { italic: true } : {}),
-        ...(cell.style.underline ? { underline: true } : {}),
-      });
+      spans.push(createTerminalSpan(cell.ch, cell.style));
     }
   }
   return { spans, plain };
+}
+
+interface TerminalBufferState {
+  lines: StyledChar[][];
+  row: number;
+  col: number;
+  style: SgrStyle;
+}
+
+function ensureBufferRow(state: TerminalBufferState, target: number): void {
+  while (state.lines.length <= target) state.lines.push([]);
+  if (state.lines.length > maximumTerminalBufferLines) {
+    const overflow = state.lines.length - maximumTerminalBufferLines;
+    state.lines.splice(0, overflow);
+    state.row = Math.max(0, state.row - overflow);
+  }
+}
+
+function parseSgrParams(paramsRaw: string): number[] {
+  return paramsRaw
+    .split(";")
+    .filter((part) => part.length > 0)
+    .map((part) => Number.parseInt(part, 10))
+    .filter((value) => Number.isFinite(value));
+}
+
+function applyCsiEraseLine(state: TerminalBufferState, paramsRaw: string): void {
+  const current = state.lines[state.row];
+  if (!current) return;
+  if (!paramsRaw || paramsRaw === "0") {
+    current.length = Math.min(current.length, state.col);
+  } else if (paramsRaw === "2") {
+    current.length = 0;
+    state.col = 0;
+  }
+}
+
+function applyCsiSequence(state: TerminalBufferState, final: string, paramsRaw: string): void {
+  if (final === "m") {
+    state.style = applySgrCodes(state.style, parseSgrParams(paramsRaw));
+    return;
+  }
+  if (final === "J" && (paramsRaw === "2" || paramsRaw === "3")) {
+    state.lines.length = 0;
+    state.lines.push([]);
+    state.row = 0;
+    state.col = 0;
+    return;
+  }
+  if ((final === "H" || final === "f") && (!paramsRaw || paramsRaw === "1;1")) {
+    state.row = 0;
+    state.col = 0;
+    return;
+  }
+  if (final === "K") {
+    applyCsiEraseLine(state, paramsRaw);
+  }
+}
+
+function findCsiEnd(text: string, start: number): number {
+  let end = start;
+  while (end < text.length) {
+    const code = text.charCodeAt(end);
+    if (code >= 0x40 && code <= 0x7e) break;
+    end++;
+  }
+  return end;
+}
+
+function findOscEnd(text: string, start: number): number {
+  let end = start;
+  while (end < text.length) {
+    if (text[end] === "\x07") break;
+    if (text[end] === "\x1b" && text[end + 1] === "\\") return end + 1;
+    end++;
+  }
+  return end;
+}
+
+function consumeEscapeSequence(state: TerminalBufferState, text: string, start: number): number {
+  const next = text[start + 1];
+  if (next === "[") {
+    const end = findCsiEnd(text, start + 2);
+    applyCsiSequence(state, text[end] ?? "", text.slice(start + 2, end));
+    return end;
+  }
+  if (next === "]") {
+    return findOscEnd(text, start + 2);
+  }
+  return start;
+}
+
+function writeRenderedChars(state: TerminalBufferState, rendered: string): void {
+  ensureBufferRow(state, state.row);
+  const current = state.lines[state.row];
+  if (!current) return;
+  for (const piece of rendered) {
+    while (current.length < state.col) {
+      current.push({ ch: " ", style: {} });
+    }
+    current[state.col] = { ch: piece, style: state.style };
+    state.col += 1;
+  }
+}
+
+function processOutputText(state: TerminalBufferState, text: string): void {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] ?? "";
+    if (ch === "\x1b") {
+      i = consumeEscapeSequence(state, text, i);
+      continue;
+    }
+    if (ch === "\r") {
+      state.col = 0;
+      continue;
+    }
+    if (ch === "\n") {
+      state.row += 1;
+      state.col = 0;
+      ensureBufferRow(state, state.row);
+      continue;
+    }
+    if (ch === "\b") {
+      state.col = Math.max(0, state.col - 1);
+      continue;
+    }
+    if (ch < " " && ch !== "\t") continue;
+    writeRenderedChars(state, ch === "\t" ? "  " : ch);
+  }
 }
 
 /**
@@ -227,111 +410,20 @@ function finalizeLine(cells: readonly StyledChar[]): TerminalLine {
  * Handles CR/LF, backspace, clear-screen (`\x1b[2J`), erase-to-EOL (`\x1b[K`), and SGR colors.
  */
 export function terminalLinesAt(cast: ParsedTerminalCast, timeMs: number): TerminalLine[] {
-  const lines: StyledChar[][] = [[]];
-  let row = 0;
-  let col = 0;
-  let style: SgrStyle = {};
-
-  const ensureRow = (target: number) => {
-    while (lines.length <= target) lines.push([]);
-    if (lines.length > maximumTerminalBufferLines) {
-      const overflow = lines.length - maximumTerminalBufferLines;
-      lines.splice(0, overflow);
-      row = Math.max(0, row - overflow);
-    }
+  const state: TerminalBufferState = {
+    lines: [[]],
+    row: 0,
+    col: 0,
+    style: {},
   };
 
   for (const event of cast.events) {
     if (event.timeMs > timeMs) break;
     if (event.kind !== "o") continue;
-    const text = event.data;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i] ?? "";
-      if (ch === "\x1b") {
-        const next = text[i + 1];
-        if (next === "[") {
-          let end = i + 2;
-          while (end < text.length) {
-            const code = text.charCodeAt(end);
-            if (code >= 0x40 && code <= 0x7e) break;
-            end++;
-          }
-          const final = text[end] ?? "";
-          const paramsRaw = text.slice(i + 2, end);
-          if (final === "m") {
-            const nums = paramsRaw
-              .split(";")
-              .filter((part) => part.length > 0)
-              .map((part) => Number.parseInt(part, 10))
-              .filter((value) => Number.isFinite(value));
-            style = applySgrCodes(style, nums);
-          } else if (final === "J" && (paramsRaw === "2" || paramsRaw === "3")) {
-            lines.length = 0;
-            lines.push([]);
-            row = 0;
-            col = 0;
-          } else if (final === "H" || final === "f") {
-            if (!paramsRaw || paramsRaw === "1;1") {
-              row = 0;
-              col = 0;
-            }
-          } else if (final === "K") {
-            const current = lines[row];
-            if (current && (!paramsRaw || paramsRaw === "0")) {
-              current.length = Math.min(current.length, col);
-            } else if (current && paramsRaw === "2") {
-              current.length = 0;
-              col = 0;
-            }
-          }
-          i = end;
-          continue;
-        }
-        if (next === "]") {
-          let end = i + 2;
-          while (end < text.length) {
-            if (text[end] === "\x07") break;
-            if (text[end] === "\x1b" && text[end + 1] === "\\") {
-              end++;
-              break;
-            }
-            end++;
-          }
-          i = end;
-          continue;
-        }
-        continue;
-      }
-      if (ch === "\r") {
-        col = 0;
-        continue;
-      }
-      if (ch === "\n") {
-        row += 1;
-        col = 0;
-        ensureRow(row);
-        continue;
-      }
-      if (ch === "\b") {
-        col = Math.max(0, col - 1);
-        continue;
-      }
-      if (ch < " " && ch !== "\t") continue;
-      const rendered = ch === "\t" ? "  " : ch;
-      ensureRow(row);
-      const current = lines[row];
-      if (!current) continue;
-      for (const piece of rendered) {
-        while (current.length < col) {
-          current.push({ ch: " ", style: {} });
-        }
-        current[col] = { ch: piece, style };
-        col += 1;
-      }
-    }
+    processOutputText(state, event.data);
   }
 
-  return lines.map(finalizeLine);
+  return state.lines.map(finalizeLine);
 }
 
 /** Extracts a bounded plain-text snippet of the most recent non-empty terminal lines at `timeMs`. */

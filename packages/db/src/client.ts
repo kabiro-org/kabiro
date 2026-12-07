@@ -56,36 +56,207 @@ function databaseURL() {
   return "postgresql://kabiro:kabiro-local-only@127.0.0.1:57432/kabiro";
 }
 
-const coordinationPools = new WeakMap<postgres.Sql, () => postgres.Sql>();
+type CoordinationPoolEntry = {
+  getPool: () => postgres.Sql;
+  defaultCoordination: () => postgres.Sql;
+};
+
+const coordinationPools = new WeakMap<postgres.Sql, CoordinationPoolEntry>();
+
+export type AdvisoryLockOptions = {
+  hash?: "32" | "64";
+};
+
+export type TryAdvisoryLockResult<T> = { acquired: true; value: T } | { acquired: false };
+
+type CoordinationDatabase = Pick<ReturnType<typeof createDatabase>, "client" | "coordination">;
+
+function beginOnReserved(reserved: postgres.ReservedSql) {
+  return async function begin<T>(
+    modeOrFn: string | ((sql: postgres.TransactionSql) => T | Promise<T>),
+    maybeFn?: (sql: postgres.TransactionSql) => T | Promise<T>,
+  ): Promise<T> {
+    const mode = typeof modeOrFn === "string" ? modeOrFn.replace(/[^a-z ]/gi, "") : "";
+    const fn = typeof modeOrFn === "function" ? modeOrFn : maybeFn;
+    if (typeof fn !== "function") {
+      throw new TypeError("Transaction callback is required");
+    }
+    let savepointIndex = 0;
+    let active = true;
+
+    async function runSavepoint<R>(
+      name: string | undefined,
+      cb: (tx: postgres.TransactionSql) => R | Promise<R>,
+    ): Promise<R> {
+      const suffix = name ? `_${name.replace(/[^a-z0-9_]/gi, "")}` : "";
+      const sp = `sp_${++savepointIndex}${suffix}`;
+      await reserved.unsafe(`SAVEPOINT "${sp}"`);
+      try {
+        const value = await cb(makeTx(sp));
+        await reserved.unsafe(`RELEASE SAVEPOINT "${sp}"`);
+        return value;
+      } catch (cause) {
+        await reserved.unsafe(`ROLLBACK TO SAVEPOINT "${sp}"`).catch(() => {});
+        throw cause;
+      }
+    }
+
+    function makeTx(savepointName?: string): postgres.TransactionSql {
+      return new Proxy(reserved as unknown as postgres.TransactionSql, {
+        get(target, prop, receiver) {
+          if (prop === "begin") {
+            return (
+              nestedModeOrFn: string | ((nested: postgres.TransactionSql) => unknown),
+              nestedFn?: (nested: postgres.TransactionSql) => unknown,
+            ) => {
+              const cb = typeof nestedModeOrFn === "function" ? nestedModeOrFn : nestedFn;
+              if (typeof cb !== "function") {
+                throw new TypeError("Transaction callback is required");
+              }
+              return runSavepoint(undefined, cb);
+            };
+          }
+          if (prop === "savepoint") {
+            return (
+              nameOrFn: string | ((nested: postgres.TransactionSql) => unknown),
+              nestedFn?: (nested: postgres.TransactionSql) => unknown,
+            ) => {
+              const name = typeof nameOrFn === "string" ? nameOrFn : undefined;
+              const cb = typeof nameOrFn === "function" ? nameOrFn : nestedFn;
+              if (typeof cb !== "function") {
+                throw new TypeError("Savepoint callback is required");
+              }
+              return runSavepoint(name, cb);
+            };
+          }
+          if (prop === "rollback") {
+            return async () => {
+              if (savepointName) {
+                await reserved.unsafe(`ROLLBACK TO SAVEPOINT "${savepointName}"`);
+              } else if (active) {
+                active = false;
+                await reserved.unsafe("ROLLBACK");
+              }
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        has(target, prop) {
+          if (prop === "begin" || prop === "savepoint" || prop === "rollback") return true;
+          return Reflect.has(target, prop);
+        },
+      });
+    }
+
+    await reserved.unsafe(mode ? `BEGIN ${mode}` : "BEGIN");
+    try {
+      const result = await fn(makeTx());
+      if (active) {
+        active = false;
+        await reserved.unsafe("COMMIT");
+      }
+      return result;
+    } catch (cause) {
+      if (active) {
+        active = false;
+        await reserved.unsafe("ROLLBACK").catch(() => {});
+      }
+      throw cause;
+    }
+  };
+}
+
+/**
+ * Wrap a reserved pooled coordination connection so callers can run tagged queries,
+ * `drizzleTransaction(sql)`, and `sql.begin(...)` on the same pinned connection without
+ * borrowing a second connection from the coordination pool.
+ */
+export function wrapReservedCoordinationSql(reserved: postgres.ReservedSql): postgres.Sql {
+  const begin = beginOnReserved(reserved);
+  return new Proxy(reserved as unknown as postgres.Sql, {
+    get(target, prop, receiver) {
+      if (prop === "begin") return begin;
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (prop === "begin") return true;
+      return Reflect.has(target, prop);
+    },
+  });
+}
+
+/**
+ * Reserve a pooled coordination connection associated with `database`, always releasing any
+ * session advisory locks before returning the connection to the pool.
+ */
+export async function withCoordinationConnection<T>(
+  database: CoordinationDatabase,
+  run: (sql: postgres.Sql) => Promise<T>,
+): Promise<T> {
+  const entry = coordinationPools.get(database.client);
+  if (entry && database.coordination === entry.defaultCoordination) {
+    const reserved = await entry.getPool().reserve();
+    const sql = wrapReservedCoordinationSql(reserved);
+    try {
+      return await run(sql);
+    } finally {
+      await reserved`SELECT pg_advisory_unlock_all()`.catch(() => {});
+      reserved.release();
+    }
+  }
+  const connection = database.coordination();
+  try {
+    return await run(connection);
+  } finally {
+    await connection`SELECT pg_advisory_unlock_all()`.catch(() => {});
+    await connection.end({ timeout: 1 });
+  }
+}
 
 /**
  * Acquire a session advisory lock on a pooled coordination connection associated with `database`,
  * avoiding per-call TCP/Postgres handshakes while keeping connection usage bounded.
  */
 export async function withAdvisoryLock<T>(
-  database: Pick<ReturnType<typeof createDatabase>, "client" | "coordination">,
+  database: CoordinationDatabase,
   lockKey: string,
-  run: (sql: postgres.ReservedSql | postgres.Sql) => Promise<T>,
+  run: (sql: postgres.Sql) => Promise<T>,
+  options?: AdvisoryLockOptions,
 ): Promise<T> {
-  const getPool = coordinationPools.get(database.client);
-  if (getPool) {
-    const reserved = await getPool().reserve();
-    try {
-      await reserved`SELECT pg_advisory_lock(hashtext(${lockKey}))`;
-      return await run(reserved);
-    } finally {
-      await reserved`SELECT pg_advisory_unlock_all()`.catch(() => {});
-      reserved.release();
+  const hash = options?.hash ?? "32";
+  return withCoordinationConnection(database, async (sql) => {
+    if (hash === "64") {
+      await sql`SELECT pg_advisory_lock(hashtextextended(${lockKey}, 0))`;
+    } else {
+      await sql`SELECT pg_advisory_lock(hashtext(${lockKey}))`;
     }
-  }
-  const lock = database.coordination();
-  try {
-    await lock`SELECT pg_advisory_lock(hashtext(${lockKey}))`;
-    return await run(lock);
-  } finally {
-    await lock`SELECT pg_advisory_unlock_all()`.catch(() => {});
-    await lock.end({ timeout: 1 });
-  }
+    return await run(sql);
+  });
+}
+
+/**
+ * Try to acquire a non-blocking session advisory lock on a pooled coordination connection.
+ * Returns `{ acquired: false }` immediately when another session holds `lockKey`.
+ */
+export async function withTryAdvisoryLock<T>(
+  database: CoordinationDatabase,
+  lockKey: string,
+  run: (sql: postgres.Sql) => Promise<T>,
+  options?: AdvisoryLockOptions,
+): Promise<TryAdvisoryLockResult<T>> {
+  const hash = options?.hash ?? "32";
+  return withCoordinationConnection(database, async (sql) => {
+    const [row] =
+      hash === "64"
+        ? await sql<
+            { acquired: boolean }[]
+          >`SELECT pg_try_advisory_lock(hashtextextended(${lockKey}, 0)) AS acquired`
+        : await sql<
+            { acquired: boolean }[]
+          >`SELECT pg_try_advisory_lock(hashtext(${lockKey})) AS acquired`;
+    if (!row?.acquired) return { acquired: false };
+    return { acquired: true, value: await run(sql) };
+  });
 }
 
 export function createDatabase(max = 10) {
@@ -99,7 +270,17 @@ export function createDatabase(max = 10) {
     }
     return coordinationPool;
   };
-  coordinationPools.set(client, getCoordinationPool);
+  const coordination = () => {
+    const connection = postgres(url, { max: 1, idle_timeout: 0 });
+    // Configure the same codecs before its first raw or typed transaction.
+    // Binding only the transaction cannot initialize its pool serializers.
+    drizzleTransaction(connection);
+    return connection;
+  };
+  coordinationPools.set(client, {
+    getPool: getCoordinationPool,
+    defaultCoordination: coordination,
+  });
   const originalEnd = client.end.bind(client);
   client.end = (async (options?: { timeout?: number }) => {
     const pool = coordinationPool;
@@ -109,12 +290,6 @@ export function createDatabase(max = 10) {
   return {
     client,
     db: drizzleTransaction(client),
-    coordination: () => {
-      const connection = postgres(url, { max: 1, idle_timeout: 0 });
-      // Configure the same codecs before its first raw or typed transaction.
-      // Binding only the transaction cannot initialize its pool serializers.
-      drizzleTransaction(connection);
-      return connection;
-    },
+    coordination,
   };
 }

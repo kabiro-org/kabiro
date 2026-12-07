@@ -73,6 +73,33 @@ describe("deploy targets domain contract", () => {
   });
 
   test.each([
+    { workingDir: "../escape", valid: false },
+    { workingDir: "infra/../secret", valid: false },
+    { workingDir: "/etc/passwd", valid: false },
+    { workingDir: "", valid: false },
+    { workingDir: "infra;rm -rf /", valid: false },
+    { workingDir: "infra$(id)", valid: false },
+    { workingDir: "infra`id`", valid: false },
+    { workingDir: 'infra" && id', valid: false },
+    { workingDir: "infra' && id", valid: false },
+    { workingDir: "infra | cat", valid: false },
+    { workingDir: "infra\nid", valid: false },
+    { workingDir: "infra with space", valid: false },
+    { workingDir: "infra", valid: true },
+    { workingDir: "infra/prod-eu", valid: true },
+    { workingDir: "deploy_v1.2/k8s", valid: true },
+    { workingDir: ".", valid: true },
+  ])("workingDir validation for $workingDir -> valid=$valid", ({ workingDir, valid }) => {
+    const result = deployTargetSaveInput.safeParse({
+      name: "Target",
+      provider: "aws",
+      environment: "staging",
+      workingDir,
+    });
+    expect(result.success).toBe(valid);
+  });
+
+  test.each([
     {
       label: "synthesized preview is dry-run and never applicable",
       promo: {

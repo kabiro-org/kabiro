@@ -34,6 +34,65 @@ export function forgeUsername(userID: string) {
   return `kabiro-${userID.replaceAll("-", "").toLowerCase()}`;
 }
 
+const repositorySearchSchema = z
+  .object({
+    data: z.array(
+      z
+        .object({
+          name: z.string(),
+          private: z.boolean(),
+          owner: z.object({ login: z.string() }).loose(),
+        })
+        .loose(),
+    ),
+  })
+  .loose();
+
+type SearchedRepository = z.infer<typeof repositorySearchSchema>["data"][number];
+
+const repositoryIdentitySchema = z
+  .object({
+    private: z.boolean(),
+    name: z.string(),
+    owner: z.object({ login: z.string() }).loose(),
+  })
+  .loose();
+
+const permissionSchema = z.object({ permission: z.string() }).loose();
+
+function isBranchProtectionConfirmed(
+  observed: z.infer<typeof protection>,
+  desired: {
+    enable_push: boolean;
+    enable_push_whitelist: boolean;
+    push_whitelist_usernames: string[];
+  },
+  input: { branch: string; merger: string; protectedFiles?: string },
+): boolean {
+  const writersMatch =
+    JSON.stringify([...(observed.push_whitelist_usernames ?? [])].sort()) ===
+    JSON.stringify(desired.push_whitelist_usernames);
+  const mergersMatch =
+    JSON.stringify(observed.merge_whitelist_usernames) === JSON.stringify([input.merger]);
+  const teamsEmpty =
+    (observed.push_whitelist_teams?.length ?? 0) === 0 &&
+    (observed.merge_whitelist_teams?.length ?? 0) === 0;
+  const filesMatch =
+    input.protectedFiles === undefined || observed.protected_file_patterns === input.protectedFiles;
+  return (
+    observed.rule_name === input.branch &&
+    observed.enable_push === desired.enable_push &&
+    observed.enable_push_whitelist === desired.enable_push_whitelist &&
+    writersMatch &&
+    teamsEmpty &&
+    !observed.push_whitelist_deploy_keys &&
+    observed.enable_merge_whitelist &&
+    mergersMatch &&
+    observed.apply_to_admins &&
+    filesMatch
+  );
+}
+
 // Native Forgejo administration is a separate infrastructure credential, never a user token.
 export function createForgejoAccess(options: {
   apiURL: string;
@@ -73,6 +132,98 @@ export function createForgejoAccess(options: {
     }
     throw new Error("Forge access inventory exceeds its bound");
   }
+  async function createAccountRecord(
+    username: string,
+    input: { userID: string; sourceID: number; email: string; name: string },
+  ) {
+    try {
+      const response = await request("admin/users", "POST", {
+        username,
+        email: input.email,
+        full_name: input.name,
+        source_id: input.sourceID,
+        login_name: input.userID,
+        restricted: true,
+        must_change_password: false,
+        send_notify: false,
+        visibility: "private",
+      });
+      if (response.status === 404) throw new Error("Forge administration is unavailable");
+      return account.parse(await response.json());
+    } catch (cause) {
+      const existing = await readAccount(username);
+      if (!existing) throw cause;
+      return existing;
+    }
+  }
+  async function removeOrganizationGrants(username: string) {
+    const organizations = z
+      .array(z.object({ username: z.string() }).loose())
+      .parse(await pages(`users/${segment(username)}/orgs`));
+    for (const organization of organizations)
+      await request(
+        `orgs/${segment(organization.username)}/members/${segment(username)}`,
+        "DELETE",
+      );
+    if ((await pages(`users/${segment(username)}/orgs`)).length)
+      throw new Error("Forge organization grants remain active");
+  }
+  async function listPrivateRepositories(personId: number): Promise<SearchedRepository[]> {
+    // Inventory first. Removing grants while paging changes the result offsets.
+    const repositories: SearchedRepository[] = [];
+    for (let page = 1; page <= 100; page++) {
+      const response = await request(
+        `repos/search?uid=${personId}&private=true&limit=50&page=${page}`,
+      );
+      const result = repositorySearchSchema.parse(await response.json());
+      repositories.push(...result.data);
+      if (result.data.length < 50) return repositories;
+    }
+    throw new Error("Forge repository grants exceed their inventory bound");
+  }
+  async function revokeRepositoryGrantIfUnapproved(
+    repository: SearchedRepository,
+    username: string,
+    allowed: readonly { owner: string; name: string }[],
+  ) {
+    if (repository.owner.login === username)
+      throw new Error("Kabiro identities must not own native repositories");
+    const isAllowed = allowed.some(
+      (grant) => grant.owner === repository.owner.login && grant.name === repository.name,
+    );
+    if (isAllowed) return;
+    const path = `repos/${segment(repository.owner.login)}/${segment(repository.name)}/collaborators/${segment(username)}`;
+    await request(path, "DELETE");
+    const permission = await request(`${path}/permission`);
+    if (permission.status === 404 || !repository.private) return;
+    const observed = permissionSchema.parse(await permission.json());
+    if (!["none", ""].includes(observed.permission))
+      throw new Error("Forge repository retains an unapproved grant");
+  }
+  async function assertPrivateRepositoryIdentity(owner: string, repository: string) {
+    const response = await request(`repos/${segment(owner)}/${segment(repository)}`);
+    if (response.status === 404) throw new Error("Kabiro repository is missing");
+    const observed = repositoryIdentitySchema.parse(await response.json());
+    if (!observed.private || observed.name !== repository || observed.owner.login !== owner)
+      throw new Error("Kabiro repository must have its exact private identity");
+  }
+  async function verifyRepositoryPermission(path: string, enabled: boolean) {
+    const response = await request(`${path}/permission`);
+    if (response.status === 404) {
+      if (enabled) throw new Error("Forge repository grant is missing");
+      return;
+    }
+    const observed = permissionSchema.parse(await response.json());
+    if (enabled) {
+      if (observed.permission !== "write")
+        throw new Error("Forge repository grant differs from Kabiro permission");
+      return;
+    }
+    if (!["none", "", "read"].includes(observed.permission))
+      throw new Error("Forge repository grant differs from Kabiro permission");
+    if (observed.permission === "read")
+      throw new Error("Forge repository retains an alternative read grant");
+  }
   return {
     readAccount,
     async ensureAccount(input: {
@@ -86,37 +237,19 @@ export function createForgejoAccess(options: {
       const username = forgeUsername(input.userID);
       let existing = await readAccount(username);
       if (!existing && !input.enabled && !input.suspended) return undefined;
-      if (!existing) {
-        try {
-          const response = await request("admin/users", "POST", {
-            username,
-            email: input.email,
-            full_name: input.name,
-            source_id: input.sourceID,
-            login_name: input.userID,
-            restricted: true,
-            must_change_password: false,
-            send_notify: false,
-            visibility: "private",
-          });
-          if (response.status === 404) throw new Error("Forge administration is unavailable");
-          existing = account.parse(await response.json());
-        } catch (cause) {
-          existing = await readAccount(username);
-          if (!existing) throw cause;
-        }
-      }
+      if (!existing) existing = await createAccountRecord(username, input);
       if (
         existing.login !== username ||
         existing.source_id !== input.sourceID ||
         existing.login_name !== input.userID
       )
         throw new Error("Forge identity differs from the recorded Kabiro identity");
+      const active = input.enabled || input.suspended === true;
       const response = await request(`admin/users/${segment(username)}`, "PATCH", {
         source_id: input.sourceID,
         login_name: input.userID,
         full_name: input.name,
-        active: input.enabled || input.suspended === true,
+        active,
         prohibit_login: !input.enabled,
         admin: false,
         restricted: true,
@@ -129,7 +262,7 @@ export function createForgejoAccess(options: {
       });
       const observed = account.parse(await response.json());
       if (
-        observed.active !== (input.enabled || input.suspended === true) ||
+        observed.active !== active ||
         observed.prohibit_login === input.enabled ||
         observed.is_admin ||
         !observed.restricted
@@ -144,104 +277,21 @@ export function createForgejoAccess(options: {
       const username = forgeUsername(userID);
       const person = await readAccount(username);
       if (!person) return;
-      const organizations = z
-        .array(z.object({ username: z.string() }).loose())
-        .parse(await pages(`users/${segment(username)}/orgs`));
-      for (const organization of organizations)
-        await request(
-          `orgs/${segment(organization.username)}/members/${segment(username)}`,
-          "DELETE",
-        );
-      if ((await pages(`users/${segment(username)}/orgs`)).length)
-        throw new Error("Forge organization grants remain active");
-      // Inventory first. Removing grants while paging changes the result offsets.
-      const repositories: { name: string; private: boolean; owner: { login: string } }[] = [];
-      let complete = false;
-      for (let page = 1; page <= 100; page++) {
-        const response = await request(
-          `repos/search?uid=${person.id}&private=true&limit=50&page=${page}`,
-        );
-        const result = z
-          .object({
-            data: z.array(
-              z
-                .object({
-                  name: z.string(),
-                  private: z.boolean(),
-                  owner: z.object({ login: z.string() }).loose(),
-                })
-                .loose(),
-            ),
-          })
-          .loose()
-          .parse(await response.json());
-        repositories.push(...result.data);
-        if (result.data.length < 50) {
-          complete = true;
-          break;
-        }
-      }
-      if (!complete) throw new Error("Forge repository grants exceed their inventory bound");
+      await removeOrganizationGrants(username);
+      const repositories = await listPrivateRepositories(person.id);
       for (const repository of repositories) {
-        if (repository.owner.login === username)
-          throw new Error("Kabiro identities must not own native repositories");
-        if (
-          allowed.some(
-            (grant) => grant.owner === repository.owner.login && grant.name === repository.name,
-          )
-        )
-          continue;
-        const path = `repos/${segment(repository.owner.login)}/${segment(repository.name)}/collaborators/${segment(username)}`;
-        await request(path, "DELETE");
-        const permission = await request(`${path}/permission`);
-        if (permission.status !== 404 && repository.private) {
-          const observed = z
-            .object({ permission: z.string() })
-            .loose()
-            .parse(await permission.json());
-          if (!["none", ""].includes(observed.permission))
-            throw new Error("Forge repository retains an unapproved grant");
-        }
+        await revokeRepositoryGrantIfUnapproved(repository, username, allowed);
       }
     },
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
-      if (enabled) {
-        const response = await request(`repos/${segment(owner)}/${segment(repository)}`);
-        if (response.status === 404) throw new Error("Kabiro repository is missing");
-        const observed = z
-          .object({
-            private: z.boolean(),
-            name: z.string(),
-            owner: z.object({ login: z.string() }).loose(),
-          })
-          .loose()
-          .parse(await response.json());
-        if (!observed.private || observed.name !== repository || observed.owner.login !== owner)
-          throw new Error("Kabiro repository must have its exact private identity");
-      }
+      if (enabled) await assertPrivateRepositoryIdentity(owner, repository);
       const path = `repos/${segment(owner)}/${segment(repository)}/collaborators/${segment(forgeUsername(userID))}`;
       await request(
         path,
         enabled ? "PUT" : "DELETE",
         enabled ? { permission: "write" } : undefined,
       );
-      const response = await request(`${path}/permission`);
-      if (response.status === 404) {
-        if (enabled) throw new Error("Forge repository grant is missing");
-        return;
-      }
-      const observed = z
-        .object({ permission: z.string() })
-        .loose()
-        .parse(await response.json());
-      if (
-        enabled
-          ? observed.permission !== "write"
-          : !["none", "", "read"].includes(observed.permission)
-      )
-        throw new Error("Forge repository grant differs from Kabiro permission");
-      if (!enabled && observed.permission === "read")
-        throw new Error("Forge repository retains an alternative read grant");
+      await verifyRepositoryPermission(path, enabled);
     },
     async protectBranch(input: {
       owner: string;
@@ -266,35 +316,20 @@ export function createForgejoAccess(options: {
           ? { protected_file_patterns: input.protectedFiles }
           : {}),
       };
-      const current = await request(`${path}/${segment(input.branch)}`);
+      const rulePath = `${path}/${segment(input.branch)}`;
+      const current = await request(rulePath);
       try {
         await request(
-          current.status === 404 ? path : `${path}/${segment(input.branch)}`,
+          current.status === 404 ? path : rulePath,
           current.status === 404 ? "POST" : "PATCH",
           { ...desired, rule_name: input.branch },
         );
       } catch (cause) {
-        const recovered = await request(`${path}/${segment(input.branch)}`);
+        const recovered = await request(rulePath);
         if (recovered.status === 404) throw cause;
       }
-      const observed = protection.parse(
-        await (await request(`${path}/${segment(input.branch)}`)).json(),
-      );
-      if (
-        observed.rule_name !== input.branch ||
-        observed.enable_push !== desired.enable_push ||
-        observed.enable_push_whitelist !== desired.enable_push_whitelist ||
-        JSON.stringify([...(observed.push_whitelist_usernames ?? [])].sort()) !==
-          JSON.stringify(desired.push_whitelist_usernames) ||
-        (observed.push_whitelist_teams?.length ?? 0) ||
-        observed.push_whitelist_deploy_keys ||
-        !observed.enable_merge_whitelist ||
-        JSON.stringify(observed.merge_whitelist_usernames) !== JSON.stringify([input.merger]) ||
-        (observed.merge_whitelist_teams?.length ?? 0) ||
-        !observed.apply_to_admins ||
-        (input.protectedFiles !== undefined &&
-          observed.protected_file_patterns !== input.protectedFiles)
-      )
+      const observed = protection.parse(await (await request(rulePath)).json());
+      if (!isBranchProtectionConfirmed(observed, desired, input))
         throw new Error("Forge branch writer protection was not confirmed");
     },
   };

@@ -124,25 +124,35 @@ export function validateDeveloperIDEObservation(
   };
 }
 
+function readInClusterBody(res: { status: number; body: string }): string | null {
+  if (res.status === 404) return null;
+  if (res.status < 200 || res.status >= 300)
+    throw new Error("Developer IDE infrastructure command failed");
+  return res.body;
+}
+
+async function runInClusterCommand(
+  args: string[],
+  input?: unknown,
+): Promise<{ handled: true; body: string | null } | { handled: false }> {
+  if (args[0] === "get" && args[1] === "pod" && args[2] && args[3] === "-n" && args[4]) {
+    const res = await inClusterKubernetesRequest(
+      "GET",
+      `/api/v1/namespaces/${encodeURIComponent(args[4])}/pods/${encodeURIComponent(args[2])}`,
+    );
+    return { handled: true, body: readInClusterBody(res) };
+  }
+  if (args[0] === "delete" && args[1] === "--raw" && args[2]) {
+    const res = await inClusterKubernetesRequest("DELETE", args[2], input);
+    return { handled: true, body: readInClusterBody(res) };
+  }
+  return { handled: false };
+}
+
 async function command(args: string[], input?: unknown) {
   if (isInClusterKubernetes()) {
-    if (args[0] === "get" && args[1] === "pod" && args[2] && args[3] === "-n" && args[4]) {
-      const res = await inClusterKubernetesRequest(
-        "GET",
-        `/api/v1/namespaces/${encodeURIComponent(args[4])}/pods/${encodeURIComponent(args[2])}`,
-      );
-      if (res.status === 404) return null;
-      if (res.status < 200 || res.status >= 300)
-        throw new Error("Developer IDE infrastructure command failed");
-      return res.body;
-    }
-    if (args[0] === "delete" && args[1] === "--raw" && args[2]) {
-      const res = await inClusterKubernetesRequest("DELETE", args[2], input);
-      if (res.status === 404) return null;
-      if (res.status < 200 || res.status >= 300)
-        throw new Error("Developer IDE infrastructure command failed");
-      return res.body;
-    }
+    const result = await runInClusterCommand(args, input);
+    if (result.handled) return result.body;
   }
   const {
     stdout: output,
@@ -157,6 +167,39 @@ async function command(args: string[], input?: unknown) {
     throw new Error("Developer IDE infrastructure command failed");
   }
   return output;
+}
+
+function buildEndpointFingerprint(input: DeveloperIDEResources): string {
+  return JSON.stringify([
+    input.identity.userID,
+    input.identity.resourceID,
+    input.identity.serviceID,
+    input.identity.epoch,
+    input.identity.namespace,
+    input.identity.podName,
+    input.namespaceUID,
+    input.podUID,
+    input.image,
+  ]);
+}
+
+function evictEndpointCacheEntries(
+  endpointCache: Map<string, { origin: string; fingerprint: string; expiresAt: number }>,
+  currentTime: number,
+  maxEntries: number,
+): void {
+  for (const [existingKey, entry] of endpointCache) {
+    if (entry.expiresAt <= currentTime) endpointCache.delete(existingKey);
+  }
+  while (endpointCache.size >= maxEntries) {
+    const oldest = endpointCache.keys().next().value;
+    if (oldest === undefined) break;
+    endpointCache.delete(oldest);
+  }
+}
+
+function formatPodOrigin(podIP: string): string {
+  return `http://${isIP(podIP) === 6 ? `[${podIP}]` : podIP}:4400`;
 }
 
 export interface DeveloperIDEClientOptions {
@@ -204,20 +247,61 @@ export function createDeveloperIDEClient(
     if (endpointCache.has(cacheKey)) {
       endpointCache.delete(cacheKey);
     } else if (endpointCache.size >= endpointCacheMaxEntries) {
-      for (const [existingKey, entry] of endpointCache) {
-        if (entry.expiresAt <= currentTime) endpointCache.delete(existingKey);
-      }
-      while (endpointCache.size >= endpointCacheMaxEntries) {
-        const oldest = endpointCache.keys().next().value;
-        if (oldest === undefined) break;
-        endpointCache.delete(oldest);
-      }
+      evictEndpointCacheEntries(endpointCache, currentTime, endpointCacheMaxEntries);
     }
     endpointCache.set(cacheKey, {
       origin,
       fingerprint,
       expiresAt: currentTime + endpointCacheTTLMS,
     });
+  }
+
+  function readCachedEndpoint(cacheKey: string, fingerprint: string): string | null {
+    const cached = endpointCache.get(cacheKey);
+    if (!cached) return null;
+    if (cached.fingerprint === fingerprint && cached.expiresAt > now()) return cached.origin;
+    if (cached.expiresAt <= now()) endpointCache.delete(cacheKey);
+    return null;
+  }
+
+  async function resolveObservedEndpoint(
+    input: DeveloperIDEResources,
+    key: string,
+    cacheKey: string,
+    version: number,
+  ): Promise<string> {
+    const observed = await observe(input);
+    if (!observed?.ready) throw new Error("Developer IDE is not ready");
+    if (observed.podIP) {
+      const origin = formatPodOrigin(observed.podIP);
+      if (cacheVersion === version) setCachedEndpoint(cacheKey, key, origin);
+      return origin;
+    }
+    return openForward(key, input);
+  }
+
+  async function resolveInClusterEndpoint(
+    input: DeveloperIDEResources,
+    key: string,
+  ): Promise<string> {
+    const cacheKey = endpointCacheKey(input.identity.userID, input.identity.epoch);
+    const cachedOrigin = readCachedEndpoint(cacheKey, key);
+    if (cachedOrigin) return cachedOrigin;
+    const existing = inFlightEndpoints.get(cacheKey);
+    if (existing && existing.fingerprint === key) return existing.promise;
+    const version = cacheVersion;
+    if (existing) return resolveObservedEndpoint(input, key, cacheKey, version);
+    const entry = {
+      fingerprint: key,
+      promise: resolveObservedEndpoint(input, key, cacheKey, version),
+    };
+    void entry.promise.catch(() => {});
+    inFlightEndpoints.set(cacheKey, entry);
+    try {
+      return await entry.promise;
+    } finally {
+      if (inFlightEndpoints.get(cacheKey) === entry) inFlightEndpoints.delete(cacheKey);
+    }
   }
 
   async function observe(input: DeveloperIDEResources) {
@@ -275,46 +359,9 @@ export function createDeveloperIDEClient(
     },
     async endpoint(input) {
       if (!input.podUID) throw new Error("Developer IDE Pod outcome has not been recorded");
-      const key = JSON.stringify([
-        input.identity.userID,
-        input.identity.resourceID,
-        input.identity.serviceID,
-        input.identity.epoch,
-        input.identity.namespace,
-        input.identity.podName,
-        input.namespaceUID,
-        input.podUID,
-        input.image,
-      ]);
+      const key = buildEndpointFingerprint(input);
       if (inCluster() && forward === startServiceForward) {
-        const cacheKey = endpointCacheKey(input.identity.userID, input.identity.epoch);
-        const cached = endpointCache.get(cacheKey);
-        if (cached) {
-          if (cached.fingerprint === key && cached.expiresAt > now()) return cached.origin;
-          if (cached.expiresAt <= now()) endpointCache.delete(cacheKey);
-        }
-        const existing = inFlightEndpoints.get(cacheKey);
-        if (existing && existing.fingerprint === key) return existing.promise;
-        const version = cacheVersion;
-        const resolveEndpoint = async () => {
-          const observed = await observe(input);
-          if (!observed?.ready) throw new Error("Developer IDE is not ready");
-          if (observed.podIP) {
-            const origin = `http://${isIP(observed.podIP) === 6 ? `[${observed.podIP}]` : observed.podIP}:4400`;
-            if (cacheVersion === version) setCachedEndpoint(cacheKey, key, origin);
-            return origin;
-          }
-          return openForward(key, input);
-        };
-        if (existing) return resolveEndpoint();
-        const entry = { fingerprint: key, promise: resolveEndpoint() };
-        void entry.promise.catch(() => {});
-        inFlightEndpoints.set(cacheKey, entry);
-        try {
-          return await entry.promise;
-        } finally {
-          if (inFlightEndpoints.get(cacheKey) === entry) inFlightEndpoints.delete(cacheKey);
-        }
+        return resolveInClusterEndpoint(input, key);
       }
       return openForward(key, input);
     },

@@ -35,6 +35,48 @@ type TreeEntry = z.infer<typeof treeResponse>["tree"][number];
 
 const MAXIMUM_TREE_ENTRIES = 100_000;
 
+type SubtreeQueueItem = { ref: string; prefix: string; ancestors: Set<string> };
+
+function appendTreeEntries(entries: Map<string, TreeEntry>, tree: readonly TreeEntry[]): void {
+  for (const entry of tree) {
+    if (entries.has(entry.path))
+      throw new Error("Forge repository inventory is incomplete: repeated tree entry");
+    entries.set(entry.path, entry);
+  }
+  if (entries.size > MAXIMUM_TREE_ENTRIES)
+    throw new Error("Forge repository inventory exceeds its bound");
+}
+
+function isLastTreePage(
+  result: Response,
+  value: z.infer<typeof treeResponse>,
+  entriesSize: number,
+): boolean {
+  const total = value.total_count;
+  if (total !== undefined && entriesSize > total)
+    throw new Error("Forge repository inventory is incomplete: inconsistent total");
+  const hasNext = /rel="next"/.test(result.headers.get("link") ?? "");
+  if (hasNext) return false;
+  return total !== undefined ? entriesSize === total : value.tree.length < 1000;
+}
+
+function appendSubtreeEntries(
+  current: SubtreeQueueItem,
+  subtreeEntries: readonly TreeEntry[],
+  entries: TreeEntry[],
+  queue: SubtreeQueueItem[],
+): void {
+  const ancestors = new Set([...current.ancestors, current.ref]);
+  for (const entry of subtreeEntries) {
+    if (hasInvalidRelativePath(entry.path)) throw new Error("Forge tree contains an invalid path");
+    const path = `${current.prefix}${entry.path}`;
+    if (entry.type === "tree") queue.push({ ref: entry.sha, prefix: `${path}/`, ancestors });
+    else entries.push({ ...entry, path });
+    if (entries.length + queue.length > MAXIMUM_TREE_ENTRIES)
+      throw new Error("Forge repository inventory exceeds its bound");
+  }
+}
+
 export function createForgeFiles(transport: ForgeTransport) {
   async function getFileInfo(repository: ForgeRepository, path: string, ref: string) {
     const encodedPath = encodeRepoFilePath(path);
@@ -55,23 +97,30 @@ export function createForgeFiles(transport: ForgeTransport) {
       const value = treeResponse.parse(await result.json());
       if (value.truncated) return { entries: [...entries.values()], truncated: true };
       const before = entries.size;
-      for (const entry of value.tree) {
-        if (entries.has(entry.path))
-          throw new Error("Forge repository inventory is incomplete: repeated tree entry");
-        entries.set(entry.path, entry);
-      }
-      if (entries.size > MAXIMUM_TREE_ENTRIES)
-        throw new Error("Forge repository inventory exceeds its bound");
-      const hasNext = /rel="next"/.test(result.headers.get("link") ?? "");
-      const total = value.total_count;
-      if (total !== undefined && entries.size > total)
-        throw new Error("Forge repository inventory is incomplete: inconsistent total");
-      if (!hasNext && (total !== undefined ? entries.size === total : value.tree.length < 1000))
+      appendTreeEntries(entries, value.tree);
+      if (isLastTreePage(result, value, entries.size))
         return { entries: [...entries.values()], truncated: false };
       if (before === entries.size)
         throw new Error("Forge repository inventory is incomplete: empty page");
     }
     throw new Error("Forge repository inventory is incomplete: pagination bound");
+  }
+
+  async function walkSubtrees(repository: ForgeRepository, commitSha: string) {
+    const entries: TreeEntry[] = [];
+    const queue: SubtreeQueueItem[] = [
+      { ref: commitSha, prefix: "", ancestors: new Set<string>() },
+    ];
+    for (let index = 0; index < queue.length; index += 1) {
+      const current = queue[index];
+      if (!current) break;
+      if (current.ancestors.has(current.ref)) throw new Error("Forge tree contains a cycle");
+      const subtree = await readTreePage(repository, current.ref, false);
+      if (subtree.truncated)
+        throw new Error("Forge repository inventory is incomplete: truncated subtree");
+      appendSubtreeEntries(current, subtree.entries, entries, queue);
+    }
+    return entries;
   }
 
   return {
@@ -88,32 +137,11 @@ export function createForgeFiles(transport: ForgeTransport) {
       }
     },
     async listFiles(repository: ForgeRepository, commitSha: string) {
-      let value = await readTreePage(repository, commitSha, true);
-      if (value.truncated) {
-        const entries: TreeEntry[] = [];
-        const queue = [{ ref: commitSha, prefix: "", ancestors: new Set<string>() }];
-        for (let index = 0; index < queue.length; index += 1) {
-          const current = queue[index];
-          if (!current) break;
-          if (current.ancestors.has(current.ref)) throw new Error("Forge tree contains a cycle");
-          const subtree = await readTreePage(repository, current.ref, false);
-          if (subtree.truncated)
-            throw new Error("Forge repository inventory is incomplete: truncated subtree");
-          const ancestors = new Set([...current.ancestors, current.ref]);
-          for (const entry of subtree.entries) {
-            if (hasInvalidRelativePath(entry.path))
-              throw new Error("Forge tree contains an invalid path");
-            const path = `${current.prefix}${entry.path}`;
-            if (entry.type === "tree")
-              queue.push({ ref: entry.sha, prefix: `${path}/`, ancestors });
-            else entries.push({ ...entry, path });
-            if (entries.length + queue.length > MAXIMUM_TREE_ENTRIES)
-              throw new Error("Forge repository inventory exceeds its bound");
-          }
-        }
-        value = { entries, truncated: false };
-      }
-      return value.entries
+      const recursive = await readTreePage(repository, commitSha, true);
+      const entries = recursive.truncated
+        ? await walkSubtrees(repository, commitSha)
+        : recursive.entries;
+      return entries
         .filter((entry) => entry.type === "blob")
         .map((entry) => ({ path: entry.path, sha: entry.sha, size: entry.size ?? 0 }));
     },

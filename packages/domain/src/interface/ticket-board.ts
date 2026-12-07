@@ -54,49 +54,67 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
   return "ideas";
 }
 
-export function ticketBoardStatus(input: TicketBoardInput): string {
+const REVIEW_ATTENTION_STATES = new Set(["failed", "stopped", "uncertain"]);
+const ACTIVE_REVIEW_CHANGE_STATES = new Set(["active", "starting", "failed"]);
+const ACTIVE_TURN_STATES = new Set(["pending", "dispatching", "running"]);
+const VERIFICATION_STATUS_LABELS: Record<string, string> = {
+  succeeded: "Verified",
+  failed: "Verification failed",
+  running: "Verification running",
+  "runner-starting": "Verification starting",
+  pending: "Verification pending",
+};
+
+function terminalChangeStatus(input: TicketBoardInput): string | undefined {
   if (input.changeState === "delivered") return "Delivered";
   if (input.changeState === "cancelled" || input.ticketState === "cancelled") return "Cancelled";
   if (input.ticketState === "done") return "Completed";
   if (input.changeState === "delivering") return "Delivering";
   if (input.changeState === "cancelling") return "Cancelling";
-  if (
-    input.buildTurnPurpose === "review" &&
-    input.buildTurnState !== "completed" &&
-    ["active", "starting", "failed"].includes(input.changeState ?? "")
-  ) {
-    if (["failed", "stopped", "uncertain"].includes(input.buildTurnState ?? ""))
-      return "Review needs attention";
-    return input.changeState === "starting" ? "Preparing independent review" : "Independent review";
+  return undefined;
+}
+
+function reviewTurnStatus(input: TicketBoardInput, allowPreparing: boolean): string | undefined {
+  if (input.buildTurnPurpose !== "review" || input.buildTurnState === "completed") return undefined;
+  if (REVIEW_ATTENTION_STATES.has(input.buildTurnState ?? "")) return "Review needs attention";
+  if (allowPreparing && input.changeState === "starting") return "Preparing independent review";
+  return "Independent review";
+}
+
+function implementationStatus(input: TicketBoardInput): string {
+  if (input.buildTurnState === "uncertain") return "Needs attention";
+  // The latest turn can be preparing while this Session's implementation copy is still stopped.
+  if (ACTIVE_TURN_STATES.has(input.buildTurnState ?? "")) return "Implementation";
+  if (input.buildTurnState === "failed" || input.implementationState === "failed")
+    return "Implementation paused";
+  if (input.buildTurnState === "stopped" || input.implementationState === "stopped")
+    return "Stopped";
+  return "Implementation";
+}
+
+export function ticketBoardStatus(input: TicketBoardInput): string {
+  const terminal = terminalChangeStatus(input);
+  if (terminal) return terminal;
+
+  if (ACTIVE_REVIEW_CHANGE_STATES.has(input.changeState ?? "")) {
+    const activeReview = reviewTurnStatus(input, true);
+    if (activeReview) return activeReview;
   }
-  if (["branch-pending", "starting"].includes(input.changeState ?? "")) {
+  if (input.changeState === "branch-pending" || input.changeState === "starting") {
     return "Change starting";
   }
   if (input.changeState === "failed") return "Change failed";
-  if (input.buildTurnPurpose === "review" && input.buildTurnState !== "completed") {
-    return ["failed", "stopped", "uncertain"].includes(input.buildTurnState ?? "")
-      ? "Review needs attention"
-      : "Independent review";
-  }
-  if (hasCurrentImplementation(input)) {
-    if (input.buildTurnState === "uncertain") return "Needs attention";
-    // The latest turn can be preparing while this Session's implementation copy is still stopped.
-    if (["pending", "dispatching", "running"].includes(input.buildTurnState ?? ""))
-      return "Implementation";
-    if (input.buildTurnState === "failed" || input.implementationState === "failed")
-      return "Implementation paused";
-    if (input.buildTurnState === "stopped" || input.implementationState === "stopped")
-      return "Stopped";
-    return "Implementation";
-  }
 
-  if (input.verificationState === "succeeded") return "Verified";
-  if (input.verificationState === "failed") return "Verification failed";
-  if (input.verificationState === "running") return "Verification running";
-  if (input.verificationState === "runner-starting") return "Verification starting";
-  if (input.verificationState === "pending") return "Verification pending";
+  const review = reviewTurnStatus(input, false);
+  if (review) return review;
+
+  if (hasCurrentImplementation(input)) return implementationStatus(input);
+
+  const verificationLabel = input.verificationState
+    ? VERIFICATION_STATUS_LABELS[input.verificationState]
+    : undefined;
+  if (verificationLabel) return verificationLabel;
 
   if (input.changeState || input.ticketState === "in-progress") return "Implementation";
-  if (input.ticketState === "ready") return "Requirements";
-  return "Idea";
+  return input.ticketState === "ready" ? "Requirements" : "Idea";
 }

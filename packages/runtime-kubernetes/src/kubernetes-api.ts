@@ -73,6 +73,130 @@ export async function inClusterKubernetesRequest(
   return { status: response.status, body: text };
 }
 
+type ParsedCapacityGetArgs = {
+  resource: string | undefined;
+  namespace: string | undefined;
+  labelSelector: string | undefined;
+  fieldSelector: string | undefined;
+  ignoreNotFound: boolean;
+  name: string | undefined;
+};
+
+function applyCapacityGetArg(
+  parsed: ParsedCapacityGetArgs,
+  arg: string,
+  nextArg: string | undefined,
+): number {
+  if (arg === "-o") return 1;
+  if (arg === "-n" && nextArg) {
+    parsed.namespace = nextArg;
+    return 1;
+  }
+  if (arg === "-l" && nextArg) {
+    parsed.labelSelector = nextArg;
+    return 1;
+  }
+  if (arg === "--ignore-not-found=true") {
+    parsed.ignoreNotFound = true;
+  } else if (arg.startsWith("--field-selector=")) {
+    parsed.fieldSelector = arg.slice("--field-selector=".length);
+  } else if (arg !== "--all-namespaces" && arg !== "json" && !arg.startsWith("-") && !parsed.name) {
+    parsed.name = arg;
+  }
+  return 0;
+}
+
+function parseCapacityGetArgs(args: readonly string[]): ParsedCapacityGetArgs {
+  const parsed: ParsedCapacityGetArgs = {
+    resource: args[1],
+    namespace: undefined,
+    labelSelector: undefined,
+    fieldSelector: undefined,
+    ignoreNotFound: false,
+    name: undefined,
+  };
+  for (let i = 2; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg) continue;
+    i += applyCapacityGetArg(parsed, arg, args[i + 1]);
+  }
+  return parsed;
+}
+
+function buildCapacityQuery(parsed: ParsedCapacityGetArgs): string {
+  const query = new URLSearchParams();
+  if (parsed.labelSelector) query.set("labelSelector", parsed.labelSelector);
+  if (parsed.fieldSelector) query.set("fieldSelector", parsed.fieldSelector);
+  return query.size ? `?${query.toString()}` : "";
+}
+
+function resolveCapacityGetPath(parsed: ParsedCapacityGetArgs): string | null {
+  const qs = buildCapacityQuery(parsed);
+  const { resource, name, namespace } = parsed;
+  if (resource === "workerpools" && !name) {
+    return namespace
+      ? `/apis/ate.dev/v1/namespaces/${encodeURIComponent(namespace)}/workerpools${qs}`
+      : `/apis/ate.dev/v1/workerpools${qs}`;
+  }
+  if (resource === "workerpool" && name && namespace) {
+    return `/apis/ate.dev/v1/namespaces/${encodeURIComponent(namespace)}/workerpools/${encodeURIComponent(name)}`;
+  }
+  if (resource === "sandboxconfig" && name) {
+    return `/apis/ate.dev/v1/sandboxconfigs/${encodeURIComponent(name)}`;
+  }
+  if (resource === "nodes" && !name) {
+    return `/api/v1/nodes${qs}`;
+  }
+  if (resource === "pods" && !name) {
+    return namespace
+      ? `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods${qs}`
+      : `/api/v1/pods${qs}`;
+  }
+  return null;
+}
+
+function toCapacityCommandResult(res: KubernetesRESTResult) {
+  if (res.status < 200 || res.status >= 300) {
+    return { exitCode: 1, stdout: "", stderr: res.body.slice(0, 1024) };
+  }
+  return { exitCode: 0, stdout: res.body, stderr: "" };
+}
+
+async function runCapacityGet(
+  args: readonly string[],
+  requestImpl: typeof inClusterKubernetesRequest,
+): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
+  const parsed = parseCapacityGetArgs(args);
+  const path = resolveCapacityGetPath(parsed);
+  if (!path) return null;
+  const res = await requestImpl("GET", path, undefined, { timeoutMS: 15_000 });
+  if (res.status === 404 && parsed.ignoreNotFound) {
+    return { exitCode: 0, stdout: "", stderr: "" };
+  }
+  return toCapacityCommandResult(res);
+}
+
+async function runCapacityCreate(
+  input: string,
+  requestImpl: typeof inClusterKubernetesRequest,
+): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
+  const parsed = JSON.parse(input) as {
+    apiVersion?: string;
+    kind?: string;
+    metadata?: { namespace?: string };
+  };
+  if (
+    parsed.apiVersion !== "ate.dev/v1" ||
+    parsed.kind !== "WorkerPool" ||
+    !parsed.metadata?.namespace
+  ) {
+    return null;
+  }
+  const path = `/apis/ate.dev/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/workerpools`;
+  const res = await requestImpl("POST", path, input, { timeoutMS: 15_000 });
+  return toCapacityCommandResult(res);
+}
+
 /**
  * Translates the bounded set of `kubectl` capacity commands into direct
  * in-cluster Kubernetes REST API calls, returning `{ exitCode, stdout, stderr }`.
@@ -82,86 +206,7 @@ export async function runInClusterCapacityREST(
   input?: string,
   requestImpl: typeof inClusterKubernetesRequest = inClusterKubernetesRequest,
 ): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
-  const verb = args[0];
-  if (verb === "get") {
-    const resource = args[1];
-    let namespace: string | undefined;
-    let labelSelector: string | undefined;
-    let fieldSelector: string | undefined;
-    let ignoreNotFound = false;
-    let name: string | undefined;
-    for (let i = 2; i < args.length; i++) {
-      const arg = args[i];
-      if (!arg) continue;
-      if (arg === "--all-namespaces" || arg === "-o" || arg === "json") {
-        if (arg === "-o") i++;
-        continue;
-      }
-      if (arg === "--ignore-not-found=true") {
-        ignoreNotFound = true;
-        continue;
-      }
-      if (arg === "-n" && args[i + 1]) {
-        namespace = args[++i];
-        continue;
-      }
-      if (arg === "-l" && args[i + 1]) {
-        labelSelector = args[++i];
-        continue;
-      }
-      if (arg.startsWith("--field-selector=")) {
-        fieldSelector = arg.slice("--field-selector=".length);
-        continue;
-      }
-      if (!arg.startsWith("-") && !name) name = arg;
-    }
-    const query = new URLSearchParams();
-    if (labelSelector) query.set("labelSelector", labelSelector);
-    if (fieldSelector) query.set("fieldSelector", fieldSelector);
-    const qs = query.size ? `?${query.toString()}` : "";
-
-    let path: string | null = null;
-    if (resource === "workerpools" && !name) {
-      path = namespace
-        ? `/apis/ate.dev/v1/namespaces/${encodeURIComponent(namespace)}/workerpools${qs}`
-        : `/apis/ate.dev/v1/workerpools${qs}`;
-    } else if (resource === "workerpool" && name && namespace) {
-      path = `/apis/ate.dev/v1/namespaces/${encodeURIComponent(namespace)}/workerpools/${encodeURIComponent(name)}`;
-    } else if (resource === "sandboxconfig" && name) {
-      path = `/apis/ate.dev/v1/sandboxconfigs/${encodeURIComponent(name)}`;
-    } else if (resource === "nodes" && !name) {
-      path = `/api/v1/nodes${qs}`;
-    } else if (resource === "pods" && !name) {
-      path = namespace
-        ? `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods${qs}`
-        : `/api/v1/pods${qs}`;
-    }
-    if (!path) return null;
-    const res = await requestImpl("GET", path, undefined, { timeoutMS: 15_000 });
-    if (res.status === 404 && ignoreNotFound) return { exitCode: 0, stdout: "", stderr: "" };
-    if (res.status < 200 || res.status >= 300) {
-      return { exitCode: 1, stdout: "", stderr: res.body.slice(0, 1024) };
-    }
-    return { exitCode: 0, stdout: res.body, stderr: "" };
-  }
-  if (verb === "create" && input) {
-    const parsed = JSON.parse(input) as {
-      apiVersion?: string;
-      kind?: string;
-      metadata?: { namespace?: string };
-    };
-    if (
-      parsed.apiVersion === "ate.dev/v1" &&
-      parsed.kind === "WorkerPool" &&
-      parsed.metadata?.namespace
-    ) {
-      const path = `/apis/ate.dev/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/workerpools`;
-      const res = await requestImpl("POST", path, input, { timeoutMS: 15_000 });
-      if (res.status < 200 || res.status >= 300) {
-        return { exitCode: 1, stdout: "", stderr: res.body.slice(0, 1024) };
-      }
-      return { exitCode: 0, stdout: res.body, stderr: "" };
-    }
-  }
+  if (args[0] === "get") return runCapacityGet(args, requestImpl);
+  if (args[0] === "create" && input) return runCapacityCreate(input, requestImpl);
   return null;
 }

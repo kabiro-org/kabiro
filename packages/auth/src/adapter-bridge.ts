@@ -38,6 +38,85 @@ function toExternalIdentity(row: {
   };
 }
 
+function readStringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+const externalIdentityColumns = {
+  id: operation.id,
+  payload: operation.payload,
+  createdAt: operation.createdAt,
+};
+
+async function findExternalIdentity(
+  activeDB: AuthDatabase["db"],
+  whereItems: ReadonlyArray<{ field: string; value: unknown }> | undefined,
+): Promise<ExternalIdentityRecord | null> {
+  const where = Object.fromEntries((whereItems ?? []).map((item) => [item.field, item.value]));
+  const issuer = readStringField(where, "issuer");
+  const subject = readStringField(where, "subject");
+  if (issuer !== undefined && subject !== undefined) {
+    const [row] = await activeDB
+      .select(externalIdentityColumns)
+      .from(operation)
+      .where(
+        and(
+          eq(operation.kind, EXTERNAL_IDENTITY_KIND),
+          eq(operation.idempotencyKey, externalIdentityKey(issuer, subject)),
+        ),
+      )
+      .limit(1);
+    return row ? toExternalIdentity(row) : null;
+  }
+
+  const directorySubject = readStringField(where, "directorySubject");
+  if (issuer !== undefined && directorySubject !== undefined) {
+    const [row] = await activeDB
+      .select(externalIdentityColumns)
+      .from(operation)
+      .where(
+        and(
+          eq(operation.kind, EXTERNAL_IDENTITY_KIND),
+          expression`${operation.payload}->>'issuer' = ${issuer}`,
+          expression`${operation.payload}->>'directorySubject' = ${directorySubject}`,
+        ),
+      )
+      .limit(1);
+    return row ? toExternalIdentity(row) : null;
+  }
+
+  throw new Error("Unsupported externalIdentity query");
+}
+
+async function createExternalIdentity(
+  activeDB: AuthDatabase["db"],
+  values: Record<string, unknown>,
+): Promise<ExternalIdentityRecord> {
+  const id = readStringField(values, "id") ?? crypto.randomUUID();
+  const issuer = String(values["issuer"]);
+  const subject = String(values["subject"]);
+  const userId = String(values["userId"]);
+  const directorySubject = readStringField(values, "directorySubject") ?? null;
+  const createdAt = values["createdAt"] instanceof Date ? values["createdAt"] : new Date();
+  const [created] = await activeDB
+    .insert(operation)
+    .values({
+      id,
+      kind: EXTERNAL_IDENTITY_KIND,
+      scopeType: "user",
+      scopeId: userId,
+      idempotencyKey: externalIdentityKey(issuer, subject),
+      activeKey: null,
+      state: "active",
+      payload: { issuer, subject, userId, directorySubject },
+      createdAt,
+    })
+    .returning(externalIdentityColumns);
+  if (!created) throw new Error("External identity insert returned no row");
+  return toExternalIdentity(created);
+}
+
 export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
   const currentAuthDB = new AsyncLocalStorage<AuthDatabase["db"]>();
   const trackedDB = new Proxy(db, {
@@ -69,83 +148,17 @@ export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
     async findOne(data) {
       if (data.model === "externalIdentity") {
         const activeDB = currentAuthDB.getStore() ?? db;
-        const where = Object.fromEntries(
-          (data.where ?? []).map((item) => [item.field, item.value]),
-        );
-        const issuer = typeof where["issuer"] === "string" ? where["issuer"] : undefined;
-        const subject = typeof where["subject"] === "string" ? where["subject"] : undefined;
-        const directorySubject =
-          typeof where["directorySubject"] === "string" ? where["directorySubject"] : undefined;
-        if (issuer !== undefined && subject !== undefined) {
-          const [row] = await activeDB
-            .select({
-              id: operation.id,
-              payload: operation.payload,
-              createdAt: operation.createdAt,
-            })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, EXTERNAL_IDENTITY_KIND),
-                eq(operation.idempotencyKey, externalIdentityKey(issuer, subject)),
-              ),
-            )
-            .limit(1);
-          return (row ? toExternalIdentity(row) : null) as never;
-        }
-        if (issuer !== undefined && directorySubject !== undefined) {
-          const [row] = await activeDB
-            .select({
-              id: operation.id,
-              payload: operation.payload,
-              createdAt: operation.createdAt,
-            })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, EXTERNAL_IDENTITY_KIND),
-                expression`${operation.payload}->>'issuer' = ${issuer}`,
-                expression`${operation.payload}->>'directorySubject' = ${directorySubject}`,
-              ),
-            )
-            .limit(1);
-          return (row ? toExternalIdentity(row) : null) as never;
-        }
-        throw new Error("Unsupported externalIdentity query");
+        return (await findExternalIdentity(activeDB, data.where)) as never;
       }
       return adapter.findOne(data);
     },
     async create(data) {
       if (data.model === "externalIdentity") {
         const activeDB = currentAuthDB.getStore() ?? db;
-        const values = data.data as Record<string, unknown>;
-        const id = typeof values["id"] === "string" ? values["id"] : crypto.randomUUID();
-        const issuer = String(values["issuer"]);
-        const subject = String(values["subject"]);
-        const userId = String(values["userId"]);
-        const directorySubject =
-          typeof values["directorySubject"] === "string" ? values["directorySubject"] : null;
-        const createdAt = values["createdAt"] instanceof Date ? values["createdAt"] : new Date();
-        const [created] = await activeDB
-          .insert(operation)
-          .values({
-            id,
-            kind: EXTERNAL_IDENTITY_KIND,
-            scopeType: "user",
-            scopeId: userId,
-            idempotencyKey: externalIdentityKey(issuer, subject),
-            activeKey: null,
-            state: "active",
-            payload: { issuer, subject, userId, directorySubject },
-            createdAt,
-          })
-          .returning({
-            id: operation.id,
-            payload: operation.payload,
-            createdAt: operation.createdAt,
-          });
-        if (!created) throw new Error("External identity insert returned no row");
-        return toExternalIdentity(created) as never;
+        return (await createExternalIdentity(
+          activeDB,
+          data.data as Record<string, unknown>,
+        )) as never;
       }
       return adapter.create(data);
     },

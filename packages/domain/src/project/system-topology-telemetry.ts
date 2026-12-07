@@ -334,8 +334,11 @@ function owningServiceForPath(
   return best?.id;
 }
 
-export function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
-  for (const agent of input.studioAgents) {
+function wireStudioAgentEdges(
+  builder: TopologyGraphBuilder,
+  studioAgents: SystemTopologyInput["studioAgents"],
+): void {
+  for (const agent of studioAgents) {
     const fromId = builder.agentNodeById.get(agent.id);
     if (!fromId) continue;
     for (const mcpId of agent.mcpConnectionIds) {
@@ -346,13 +349,38 @@ export function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTo
       if (subNodeId) builder.addEdge(fromId, subNodeId, "calls", "sub-agent", false);
     }
   }
+}
+
+function wireUnattachedNodes(
+  builder: TopologyGraphBuilder,
+  serviceNodes: readonly SystemTopologyNode[],
+  primaryServiceId: string,
+  explicitIncoming: ReadonlySet<string>,
+): void {
+  const nodes = [...builder.nodes.values()];
+  for (const node of nodes) {
+    if (node.kind === "datastore" && !explicitIncoming.has(node.id)) {
+      builder.addEdge(primaryServiceId, node.id, "uses", "inferred", true);
+    }
+  }
+  for (const node of nodes) {
+    if (explicitIncoming.has(node.id)) continue;
+    if (node.kind === "workflow") {
+      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
+      builder.addEdge(ownerId ?? primaryServiceId, node.id, "calls", "workflow", !ownerId);
+    } else if (node.kind === "agent") {
+      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
+      builder.addEdge(ownerId ?? primaryServiceId, node.id, "serves", "agent", !ownerId);
+    }
+  }
+}
+
+export function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
+  wireStudioAgentEdges(builder, input.studioAgents);
 
   const explicitIncoming = new Set([...builder.edges.values()].map((e) => e.to));
   const serviceNodes = [...builder.nodes.values()].filter((n) => n.kind === "service");
   const serviceIds = serviceNodes.map((n) => n.id);
-  const datastoreIds = [...builder.nodes.values()]
-    .filter((n) => n.kind === "datastore")
-    .map((n) => n.id);
   const primaryServiceId = serviceIds[0];
 
   if (input.latestRelease) {
@@ -364,19 +392,5 @@ export function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTo
 
   if (!primaryServiceId) return;
 
-  for (const dsId of datastoreIds) {
-    if (!explicitIncoming.has(dsId)) {
-      builder.addEdge(primaryServiceId, dsId, "uses", "inferred", true);
-    }
-  }
-  for (const node of builder.nodes.values()) {
-    if (explicitIncoming.has(node.id)) continue;
-    if (node.kind === "workflow") {
-      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
-      builder.addEdge(ownerId ?? primaryServiceId, node.id, "calls", "workflow", !ownerId);
-    } else if (node.kind === "agent") {
-      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
-      builder.addEdge(ownerId ?? primaryServiceId, node.id, "serves", "agent", !ownerId);
-    }
-  }
+  wireUnattachedNodes(builder, serviceNodes, primaryServiceId, explicitIncoming);
 }

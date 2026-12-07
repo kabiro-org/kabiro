@@ -50,6 +50,46 @@ export type WikiPageSnapshot = {
 };
 export type WikiGenerationOutput = z.infer<typeof wikiGenerationOutput>;
 
+type GeneratedWikiPage = WikiGenerationOutput["pages"][number];
+
+function validatePageIdentity(
+  page: GeneratedWikiPage,
+  pages: readonly WikiPageSnapshot[],
+  ids: Set<string>,
+) {
+  if (page.id) {
+    ids.add(page.id);
+    const current = pages.find((item) => item.id === page.id);
+    if (current?.state !== "active") throw new Error("Wiki update references an unavailable page");
+    if (current.slug !== page.slug || page.parentSlug !== null)
+      throw new Error("Wiki updates cannot change human organization");
+    return;
+  }
+  if (pages.some((current) => current.slug === page.slug))
+    throw new Error("Wiki update duplicates an existing or archived page");
+}
+
+function validatePageParent(
+  page: GeneratedWikiPage,
+  outputPages: readonly GeneratedWikiPage[],
+  pages: readonly WikiPageSnapshot[],
+) {
+  if (!page.parentSlug) return;
+  const existsInOutput = outputPages.some((parent) => parent.slug === page.parentSlug);
+  const existsActive = pages.some(
+    (parent) => parent.state === "active" && parent.slug === page.parentSlug,
+  );
+  if (!existsInOutput && !existsActive) throw new Error("Wiki parent is unavailable");
+
+  let parent: string | null = page.parentSlug;
+  const visited = new Set([page.slug]);
+  while (parent) {
+    if (visited.has(parent)) throw new Error("Wiki update contains a parent cycle");
+    visited.add(parent);
+    parent = outputPages.find((candidate) => candidate.slug === parent)?.parentSlug ?? null;
+  }
+}
+
 export function validateWikiGeneration(
   output: WikiGenerationOutput,
   pages: readonly WikiPageSnapshot[],
@@ -61,29 +101,9 @@ export function validateWikiGeneration(
     if (slugs.has(page.slug) || (page.id && ids.has(page.id)))
       throw new Error("Wiki update repeats a page");
     slugs.add(page.slug);
-    if (page.id) {
-      ids.add(page.id);
-      const current = pages.find((current) => current.id === page.id);
-      if (current?.state !== "active")
-        throw new Error("Wiki update references an unavailable page");
-      if (current.slug !== page.slug || page.parentSlug !== null)
-        throw new Error("Wiki updates cannot change human organization");
-    } else if (pages.some((current) => current.slug === page.slug))
-      throw new Error("Wiki update duplicates an existing or archived page");
+    validatePageIdentity(page, pages, ids);
     if (!page.sources.length || page.sources.some((path) => !readPaths.has(path)))
       throw new Error("Wiki update must cite sources actually read");
-    if (
-      page.parentSlug &&
-      !output.pages.some((parent) => parent.slug === page.parentSlug) &&
-      !pages.some((parent) => parent.state === "active" && parent.slug === page.parentSlug)
-    )
-      throw new Error("Wiki parent is unavailable");
-    let parent = page.parentSlug;
-    const visited = new Set([page.slug]);
-    while (parent) {
-      if (visited.has(parent)) throw new Error("Wiki update contains a parent cycle");
-      visited.add(parent);
-      parent = output.pages.find((candidate) => candidate.slug === parent)?.parentSlug ?? null;
-    }
+    validatePageParent(page, output.pages, pages);
   }
 }

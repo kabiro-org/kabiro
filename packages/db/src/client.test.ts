@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import type postgres from "postgres";
-import { drizzleTransaction } from "./client";
+import {
+  drizzleTransaction,
+  withAdvisoryLock,
+  withCoordinationConnection,
+  withTryAdvisoryLock,
+  wrapReservedCoordinationSql,
+} from "./client";
 import { authUser } from "./schema";
 
 function connection(rows: unknown[][]) {
@@ -43,4 +49,174 @@ test("transaction adapters do not share a connection or retain another transacti
   expect(await b.select({ name: authUser.name }).from(authUser)).toEqual([{ name: "Second" }]);
   expect(first.statements).toHaveLength(1);
   expect(second.statements).toHaveLength(1);
+});
+
+function fakeCoordinationDatabase(options: { tryLockAcquired?: boolean } = {}) {
+  const queries: Array<{ text: string; parameters: unknown[] }> = [];
+  let ended = 0;
+  const conn = ((strings: TemplateStringsArray, ...parameters: unknown[]) => {
+    const text = strings.join("?");
+    queries.push({ text, parameters });
+    if (text.includes("pg_try_advisory_lock")) {
+      return Promise.resolve([{ acquired: options.tryLockAcquired ?? true }]);
+    }
+    return Promise.resolve([]);
+  }) as unknown as postgres.Sql;
+  Object.assign(conn, {
+    unsafe(text: string, parameters: unknown[] = []) {
+      queries.push({ text, parameters });
+      return Promise.resolve([]);
+    },
+    async end() {
+      ended++;
+    },
+  });
+  return {
+    database: {
+      client: {} as postgres.Sql,
+      coordination: () => conn,
+    },
+    queries,
+    get ended() {
+      return ended;
+    },
+  };
+}
+
+test.each([
+  { hash: undefined, expectedFn: "pg_advisory_lock(hashtext(?))" },
+  { hash: "32" as const, expectedFn: "pg_advisory_lock(hashtext(?))" },
+  { hash: "64" as const, expectedFn: "pg_advisory_lock(hashtextextended(?, 0))" },
+])(
+  "withAdvisoryLock uses $expectedFn and always unlocks and cleans up",
+  async ({ hash, expectedFn }) => {
+    const fake = fakeCoordinationDatabase();
+    const value = await withAdvisoryLock(
+      fake.database,
+      "my-lock-key",
+      async (sql) => {
+        await sql`SELECT 1`;
+        return "ok";
+      },
+      hash ? { hash } : undefined,
+    );
+    expect(value).toBe("ok");
+    expect(fake.queries.map((q) => q.text)).toEqual([
+      `SELECT ${expectedFn}`,
+      "SELECT 1",
+      "SELECT pg_advisory_unlock_all()",
+    ]);
+    expect(fake.queries[0]?.parameters).toEqual(["my-lock-key"]);
+    expect(fake.ended).toBe(1);
+
+    const failing = fakeCoordinationDatabase();
+    await expect(
+      withAdvisoryLock(
+        failing.database,
+        "fail-key",
+        async () => {
+          throw new Error("boom");
+        },
+        hash ? { hash } : undefined,
+      ),
+    ).rejects.toThrow("boom");
+    expect(failing.queries.at(-1)?.text).toBe("SELECT pg_advisory_unlock_all()");
+    expect(failing.ended).toBe(1);
+  },
+);
+
+test.each([
+  { hash: undefined, acquired: true, expectedFn: "pg_try_advisory_lock(hashtext(?))" },
+  {
+    hash: "64" as const,
+    acquired: true,
+    expectedFn: "pg_try_advisory_lock(hashtextextended(?, 0))",
+  },
+  { hash: "32" as const, acquired: false, expectedFn: "pg_try_advisory_lock(hashtext(?))" },
+  {
+    hash: "64" as const,
+    acquired: false,
+    expectedFn: "pg_try_advisory_lock(hashtextextended(?, 0))",
+  },
+])(
+  "withTryAdvisoryLock ($hash, acquired=$acquired) respects non-blocking semantics",
+  async ({ hash, acquired, expectedFn }) => {
+    const fake = fakeCoordinationDatabase({ tryLockAcquired: acquired });
+    let ran = false;
+    const result = await withTryAdvisoryLock(
+      fake.database,
+      "try-key",
+      async () => {
+        ran = true;
+        return 42;
+      },
+      hash ? { hash } : undefined,
+    );
+    expect(ran).toBe(acquired);
+    expect(result).toEqual(acquired ? { acquired: true, value: 42 } : { acquired: false });
+    expect(fake.queries[0]?.text).toBe(`SELECT ${expectedFn} AS acquired`);
+    expect(fake.queries.at(-1)?.text).toBe("SELECT pg_advisory_unlock_all()");
+    expect(fake.ended).toBe(1);
+  },
+);
+
+test("withCoordinationConnection always unlocks all advisory locks on completion or error", async () => {
+  const fake = fakeCoordinationDatabase();
+  await expect(
+    withCoordinationConnection(fake.database, async (sql) => {
+      await sql`SELECT pg_advisory_lock(123)`;
+      throw new Error("aborted");
+    }),
+  ).rejects.toThrow("aborted");
+  expect(fake.queries.map((q) => q.text)).toEqual([
+    "SELECT pg_advisory_lock(123)",
+    "SELECT pg_advisory_unlock_all()",
+  ]);
+  expect(fake.ended).toBe(1);
+});
+
+test("wrapReservedCoordinationSql runs begin, nested savepoints, and rollback on the reserved connection", async () => {
+  const statements: string[] = [];
+  const reserved = ((strings: TemplateStringsArray) => {
+    statements.push(strings.join("?"));
+    return Promise.resolve([]);
+  }) as unknown as postgres.ReservedSql;
+  Object.assign(reserved, {
+    unsafe(text: string) {
+      statements.push(text);
+      return Promise.resolve([]);
+    },
+    release() {},
+  });
+
+  const sql = wrapReservedCoordinationSql(reserved);
+  expect("begin" in sql).toBe(true);
+  expect("savepoint" in sql).toBe(false);
+
+  const committed = await sql.begin(async (tx) => {
+    expect("savepoint" in tx).toBe(true);
+    await tx`SELECT 1`;
+    await tx.savepoint("inner", async (nested) => {
+      await nested`SELECT 2`;
+    });
+    return "committed";
+  });
+  expect(committed).toBe("committed");
+  expect(statements).toEqual([
+    "BEGIN",
+    "SELECT 1",
+    'SAVEPOINT "sp_1_inner"',
+    "SELECT 2",
+    'RELEASE SAVEPOINT "sp_1_inner"',
+    "COMMIT",
+  ]);
+
+  statements.length = 0;
+  await expect(
+    sql.begin(async (tx) => {
+      await tx`SELECT 3`;
+      throw new Error("tx-fail");
+    }),
+  ).rejects.toThrow("tx-fail");
+  expect(statements).toEqual(["BEGIN", "SELECT 3", "ROLLBACK"]);
 });
