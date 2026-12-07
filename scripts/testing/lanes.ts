@@ -64,6 +64,7 @@ const noApplicationBuildExceptions = new Set([
   "agent-read.test.ts",
   "agent-turn-store.test.ts",
   "coding-budget.test.ts",
+  "deploy-targets.native.test.ts",
   "developer-ide.test.ts",
   "inbox.test.ts",
   "mcp-cancellation.test.ts",

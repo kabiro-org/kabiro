@@ -55,13 +55,13 @@ test("production Server Functions use real sessions, durable exact saves and no 
       .click();
     await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
     const usage = page.getByRole("region", { name: "Usage & limits", exact: true });
-    await usage.getByRole("button", { name: "Edit limits", exact: true }).click();
+    await usage.getByRole("button", { name: "Custom", exact: true }).first().click();
     await browserExpect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("");
     await usage.getByLabel("Monthly Coding allowance").fill("7");
     const saveRequest = page.waitForRequest(
       async (request) => await kabiroFunctionMatches(request.url(), "saveUsage"),
     );
-    await usage.getByRole("button", { name: "Save limits", exact: true }).click();
+    await usage.getByRole("button", { name: "Save changes", exact: true }).first().click();
     const save = await saveRequest;
     await browserExpect(usage.getByText("Saved. Existing work is retained.")).toBeVisible();
     const originalHeaders = await save.allHeaders();
@@ -138,9 +138,8 @@ test("production Server Functions use real sessions, durable exact saves and no 
     await page.screenshot({ path: `${directory}/usage-narrow.png`, fullPage: true });
     // Host-created CommandError must survive the compiled-handler boundary.
     await database.client`UPDATE auth.session SET authenticated_at=now()-interval '1 day'`;
-    await usage.getByRole("button", { name: "Edit limits", exact: true }).click();
     await usage.getByLabel("Monthly Coding allowance").fill("8");
-    await usage.getByRole("button", { name: "Save limits", exact: true }).click();
+    await usage.getByRole("button", { name: "Save changes", exact: true }).first().click();
     await browserExpect(usage.getByRole("alert")).toContainText("Sign in again");
     expect(
       (

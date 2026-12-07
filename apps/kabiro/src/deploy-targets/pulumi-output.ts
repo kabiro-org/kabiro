@@ -92,27 +92,73 @@ function extractMarkedSection(text: string, beginMarker: string, endMarker: stri
   return text.slice(contentStart, end).trim();
 }
 
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function findBalancedJsonEnd(raw: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}" && --depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Extracts all balanced top-level JSON objects from mixed CLI stdout
+ * (e.g. `pulumi up --yes --json`, which emits a pretty-printed preview JSON
+ * block followed by NDJSON engine events).
+ */
+function extractTopLevelJsonObjects(raw: string): Array<Record<string, unknown>> {
+  const objects: Array<Record<string, unknown>> = [];
+  let cursor = raw.indexOf("{");
+  while (cursor !== -1) {
+    const end = findBalancedJsonEnd(raw, cursor);
+    if (end === -1) break;
+    const parsed = tryParseJsonObject(raw.slice(cursor, end + 1));
+    if (parsed) objects.push(parsed);
+    cursor = raw.indexOf("{", end + 1);
+  }
+  return objects;
+}
+
 function parseRefreshSummary(refreshRaw: string | null): {
   refreshed: boolean;
   driftDetected: boolean;
 } {
   if (!refreshRaw) return { refreshed: false, driftDetected: false };
-  try {
-    const parsedRefresh = JSON.parse(refreshRaw) as {
-      changeSummary?: Record<string, number>;
-      steps?: Array<{ op?: string }>;
-    };
-    const cs = parsedRefresh.changeSummary ?? {};
-    const driftFromSummary =
-      (cs["update"] ?? 0) > 0 || (cs["delete"] ?? 0) > 0 || (cs["replace"] ?? 0) > 0;
-    const driftFromSteps =
-      !driftFromSummary &&
-      Array.isArray(parsedRefresh.steps) &&
-      parsedRefresh.steps.some((s) => normalizePulumiOp(s.op) !== "same");
-    return { refreshed: true, driftDetected: driftFromSummary || driftFromSteps };
-  } catch {
-    return { refreshed: false, driftDetected: false };
-  }
+  const parsedRefresh = extractTopLevelJsonObjects(refreshRaw)[0] as
+    | { changeSummary?: Record<string, number>; steps?: Array<{ op?: string }> }
+    | undefined;
+  if (!parsedRefresh) return { refreshed: false, driftDetected: false };
+  const cs = parsedRefresh.changeSummary ?? {};
+  const driftFromSummary =
+    (cs["update"] ?? 0) > 0 || (cs["delete"] ?? 0) > 0 || (cs["replace"] ?? 0) > 0;
+  const driftFromSteps =
+    !driftFromSummary &&
+    Array.isArray(parsedRefresh.steps) &&
+    parsedRefresh.steps.some((s) => normalizePulumiOp(s.op) !== "same");
+  return { refreshed: true, driftDetected: driftFromSummary || driftFromSteps };
 }
 
 type RawPlanStep = {
@@ -124,17 +170,48 @@ type RawPlanStep = {
   diffReasons?: string[];
 };
 
+function stepFromEngineEvent(obj: Record<string, unknown>): RawPlanStep | null {
+  const event = (obj["resOutputsEvent"] ?? obj["resourcePreEvent"]) as
+    | {
+        metadata?: {
+          op?: string;
+          urn?: string;
+          type?: string;
+          detailedDiff?: Record<string, unknown>;
+        };
+      }
+    | undefined;
+  const meta = event?.metadata;
+  if (!meta?.urn) return null;
+  const diffKeys =
+    meta.detailedDiff && typeof meta.detailedDiff === "object"
+      ? Object.keys(meta.detailedDiff)
+      : [];
+  return {
+    ...(meta.op ? { op: meta.op } : {}),
+    urn: meta.urn,
+    ...(meta.type ? { type: meta.type } : {}),
+    ...(diffKeys.length > 0 ? { diffReasons: diffKeys } : {}),
+  };
+}
+
 function parsePlanJson(planRaw: string): { steps: RawPlanStep[]; parsed: boolean } {
   if (!planRaw) return { steps: [], parsed: false };
-  const jsonStart = planRaw.indexOf("{");
-  const jsonEnd = planRaw.lastIndexOf("}");
-  if (jsonStart === -1 || jsonEnd <= jsonStart) return { steps: [], parsed: false };
-  try {
-    const obj = JSON.parse(planRaw.slice(jsonStart, jsonEnd + 1)) as { steps?: RawPlanStep[] };
-    return { steps: obj.steps ?? [], parsed: true };
-  } catch {
-    return { steps: [], parsed: false };
+  const objects = extractTopLevelJsonObjects(planRaw);
+  if (objects.length === 0) return { steps: [], parsed: false };
+
+  for (const obj of objects) {
+    if (Array.isArray(obj["steps"])) {
+      return { steps: obj["steps"] as RawPlanStep[], parsed: true };
+    }
   }
+
+  const eventSteps = new Map<string, RawPlanStep>();
+  for (const obj of objects) {
+    const step = stepFromEngineEvent(obj);
+    if (step?.urn) eventSteps.set(step.urn, step);
+  }
+  return { steps: [...eventSteps.values()], parsed: true };
 }
 
 function parseStackOutputs(

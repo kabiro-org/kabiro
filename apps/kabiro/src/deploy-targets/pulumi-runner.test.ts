@@ -264,42 +264,120 @@ describe("Pulumi deploy runner", () => {
     expect(scrubbed).toContain("[redacted]");
   });
 
-  test("parsePulumiExecutionOutput extracts steps, drift flag, and live stack URLs", () => {
-    const rawLogs = [
-      "__KABIRO_PULUMI_REFRESH_BEGIN__",
-      JSON.stringify({ changeSummary: { update: 1, same: 2 } }),
-      "__KABIRO_PULUMI_REFRESH_END__",
-      "__KABIRO_PULUMI_JSON_BEGIN__",
-      JSON.stringify({
-        steps: [
-          { op: "same", urn: "urn:pulumi:prod::shop::pulumi:pulumi:Stack::shop-prod" },
+  test.each([
+    {
+      label: "pulumi preview --refresh --json with drift and live stack URLs",
+      rawLogs: [
+        "__KABIRO_PULUMI_REFRESH_BEGIN__",
+        JSON.stringify({ changeSummary: { update: 1, same: 2 } }),
+        "__KABIRO_PULUMI_REFRESH_END__",
+        "__KABIRO_PULUMI_JSON_BEGIN__",
+        JSON.stringify({
+          steps: [
+            { op: "same", urn: "urn:pulumi:prod::shop::pulumi:pulumi:Stack::shop-prod" },
+            {
+              op: "create",
+              urn: "urn:pulumi:prod::shop::kubernetes:apps/v1:Deployment::api",
+              type: "kubernetes:apps/v1:Deployment",
+            },
+            {
+              op: "update",
+              urn: "urn:pulumi:prod::shop::mastra:Agent::support",
+              type: "mastra:Agent",
+              diffReasons: ["instructions"],
+            },
+          ],
+        }),
+        "__KABIRO_PULUMI_JSON_END__",
+        "__KABIRO_PULUMI_OUTPUTS_BEGIN__",
+        JSON.stringify({ liveUrl: "https://shop.example.com", replicas: 2 }),
+        "__KABIRO_PULUMI_OUTPUTS_END__",
+      ].join("\n"),
+      expectedDrift: true,
+      expectedSummary: { create: 1, update: 1, replace: 0, delete: 0 },
+      expectedNames: ["api", "support"],
+      expectedUrls: ["https://shop.example.com"],
+    },
+    {
+      label:
+        "real pulumi up --yes --refresh --json (preview JSON followed by NDJSON engine events)",
+      rawLogs: [
+        "__KABIRO_PULUMI_JSON_BEGIN__",
+        JSON.stringify(
           {
-            op: "create",
-            urn: "urn:pulumi:prod::shop::kubernetes:apps/v1:Deployment::api",
-            type: "kubernetes:apps/v1:Deployment",
+            steps: [
+              { op: "create", urn: "urn:pulumi:dev::shop::pulumi:pulumi:Stack::shop-dev" },
+              {
+                op: "create",
+                urn: "urn:pulumi:dev::shop::kubernetes:core/v1:ConfigMap::release-meta",
+                type: "kubernetes:core/v1:ConfigMap",
+              },
+            ],
+            changeSummary: { create: 2 },
           },
-          {
-            op: "update",
-            urn: "urn:pulumi:prod::shop::mastra:Agent::support",
-            type: "mastra:Agent",
-            diffReasons: ["instructions"],
+          null,
+          2,
+        ),
+        JSON.stringify({ sequence: 0, preludeEvent: { config: {} } }),
+        JSON.stringify({
+          sequence: 1,
+          resOutputsEvent: {
+            metadata: {
+              op: "create",
+              urn: "urn:pulumi:dev::shop::kubernetes:core/v1:ConfigMap::release-meta",
+              type: "kubernetes:core/v1:ConfigMap",
+            },
           },
-        ],
-      }),
-      "__KABIRO_PULUMI_JSON_END__",
-      "__KABIRO_PULUMI_OUTPUTS_BEGIN__",
-      JSON.stringify({ liveUrl: "https://shop.example.com", replicas: 2 }),
-      "__KABIRO_PULUMI_OUTPUTS_END__",
-    ].join("\n");
-
-    const parsed = parsePulumiExecutionOutput({ rawLogs });
-    expect(parsed.plan.engine).toBe("pulumi");
-    expect(parsed.plan.refreshed).toBe(true);
-    expect(parsed.plan.driftDetected).toBe(true);
-    expect(parsed.plan.summary).toEqual({ create: 1, update: 1, replace: 0, delete: 0 });
-    expect(parsed.plan.resources.map((r) => r.name)).toEqual(["api", "support"]);
-    expect(parsed.liveUrls).toEqual(["https://shop.example.com"]);
-  });
+        }),
+        JSON.stringify({ sequence: 2, summaryEvent: { result: "succeeded" } }),
+        "__KABIRO_PULUMI_JSON_END__",
+        "__KABIRO_PULUMI_OUTPUTS_BEGIN__",
+        JSON.stringify({ serviceUrl: "https://live.shop.example.com" }),
+        "__KABIRO_PULUMI_OUTPUTS_END__",
+      ].join("\n"),
+      expectedDrift: false,
+      expectedSummary: { create: 1, update: 0, replace: 0, delete: 0 },
+      expectedNames: ["release-meta"],
+      expectedUrls: ["https://live.shop.example.com"],
+    },
+    {
+      label: "pure NDJSON Pulumi engine events without top-level steps block",
+      rawLogs: [
+        "__KABIRO_PULUMI_JSON_BEGIN__",
+        JSON.stringify({ sequence: 0, preludeEvent: {} }),
+        JSON.stringify({
+          sequence: 1,
+          resOutputsEvent: {
+            metadata: {
+              op: "update",
+              urn: "urn:pulumi:dev::shop::aws:ecs/service:Service::worker",
+              type: "aws:ecs/service:Service",
+              detailedDiff: { desiredCount: {} },
+            },
+          },
+        }),
+        "__KABIRO_PULUMI_JSON_END__",
+        "__KABIRO_PULUMI_OUTPUTS_BEGIN__",
+        "{}",
+        "__KABIRO_PULUMI_OUTPUTS_END__",
+      ].join("\n"),
+      expectedDrift: false,
+      expectedSummary: { create: 0, update: 1, replace: 0, delete: 0 },
+      expectedNames: ["worker"],
+      expectedUrls: [],
+    },
+  ])(
+    "parsePulumiExecutionOutput extracts steps, drift flag, and live URLs from $label",
+    ({ rawLogs, expectedDrift, expectedSummary, expectedNames, expectedUrls }) => {
+      const parsed = parsePulumiExecutionOutput({ rawLogs });
+      expect(parsed.plan.engine).toBe("pulumi");
+      expect(parsed.plan.refreshed).toBe(true);
+      expect(parsed.plan.driftDetected).toBe(expectedDrift);
+      expect(parsed.plan.summary).toEqual(expectedSummary);
+      expect(parsed.plan.resources.map((r) => r.name)).toEqual([...expectedNames]);
+      expect(parsed.liveUrls).toEqual([...expectedUrls]);
+    },
+  );
 
   test("isolated Kubernetes runner uses read-only preview during plan, enforces zero-privilege Pod, and supports async start/poll + uncertain on pod loss", async () => {
     const target = sampleTarget();
