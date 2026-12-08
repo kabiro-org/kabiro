@@ -141,7 +141,7 @@ test("browser create intent is deterministic and persisted before exact dispatch
     await browser.reconcileCleanup();
     expect(scope.frames).toHaveLength(1);
     const [state] = await owned.database.client<Array<{ state: string; confirmed: boolean }>>`
-      SELECT state, create_confirmed_at IS NOT NULL AS confirmed
+      SELECT state, (meta->>'createConfirmedAt') IS NOT NULL AS confirmed
       FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
     expect(state).toEqual({ state: "active", confirmed: true });
     await browser.closeTurn(turn.id);
@@ -361,7 +361,7 @@ test.each(["stopped", "stopping", "cleanup-failed"] as const)(
       await scope.browser.reconcileCleanup();
       const [browser] = await scope.owned.database.client<
         { state: string; confirmed: boolean }[]
-      >`SELECT state,cleanup_confirmed_at IS NOT NULL AS confirmed
+      >`SELECT state,(meta->>'cleanupConfirmedAt') IS NOT NULL AS confirmed
         FROM kabiro.build_browser_session WHERE id=${scope.grant.sessionID}`;
       expect(browser).toEqual({ state: "closing", confirmed: false });
       expect(cleanupRequests).toBe(2);
@@ -543,7 +543,7 @@ test("Connector error text cannot impersonate confirmed control-channel loss", a
     ).rejects.toMatchObject({ code: "conflict" });
     const [session] = await scope.owned.database.client<
       Array<{ state: string; allowed: boolean }>
-    >`SELECT state,reopen_allowed AS allowed FROM kabiro.build_browser_session WHERE id=${scope.grant.sessionID}`;
+    >`SELECT state,COALESCE((meta->>'reopenAllowed')::boolean, false) AS allowed FROM kabiro.build_browser_session WHERE id=${scope.grant.sessionID}`;
     expect(session).toEqual({ state: "closed", allowed: false });
   } finally {
     scope.owned.hub.parentOperation = forward;
@@ -623,7 +623,7 @@ test("the current Build renews intended browser authority before its first obser
     await scope.browser.renewTurn(scope.turn.id, scope.ownerToken);
     expect(scope.frames.map(({ action }) => action)).toEqual(["browser-renew"]);
     const [state] = await scope.owned.database.client<Array<{ state: string; confirmed: boolean }>>`
-      SELECT state, create_confirmed_at IS NOT NULL AS confirmed FROM kabiro.build_browser_session
+      SELECT state, (meta->>'createConfirmedAt') IS NOT NULL AS confirmed FROM kabiro.build_browser_session
       WHERE id = ${scope.grant.sessionID}`;
     expect(state).toEqual({ state: "intended", confirmed: false });
     expect(
@@ -748,7 +748,7 @@ test.each([
       const read = async () => {
         const [row] = await scope.owned.database.client<
           Array<{ state: string; summary: string | null; cleaned: boolean }>
-        >`SELECT state,outcome_summary AS summary,cleanup_confirmed_at IS NOT NULL AS cleaned
+        >`SELECT state,meta->>'outcomeSummary' AS summary,(meta->>'cleanupConfirmedAt') IS NOT NULL AS cleaned
           FROM kabiro.build_browser_session WHERE id=${scope.grant.sessionID}`;
         return row;
       };
@@ -937,7 +937,7 @@ test.each(["missing", "session", "turn", "runtime", "generation", "commit"] as c
           context: unknown;
           confirmed: boolean;
         }>
-      >`SELECT state, inspection_context AS context, create_confirmed_at IS NOT NULL AS confirmed
+      >`SELECT state, meta->'inspectionContext' AS context, (meta->>'createConfirmedAt') IS NOT NULL AS confirmed
         FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
       expect(session).toEqual({ state: "closed", context: null, confirmed: false });
     } finally {
@@ -946,7 +946,7 @@ test.each(["missing", "session", "turn", "runtime", "generation", "commit"] as c
   },
 );
 
-test("compact exact checkout context survives cleanup; missing or foreign SQL context is rejected", async () => {
+test("compact exact checkout context survives cleanup", async () => {
   const scope = await setup();
   try {
     const result = await scope.browser.call(
@@ -956,18 +956,11 @@ test("compact exact checkout context survives cleanup; missing or foreign SQL co
       1,
     );
     expect(result.structuredContent).toMatchObject({ changeId: scope.owned.changeID });
-    for (const invalid of [{}, { ...result.structuredContent, turnId: crypto.randomUUID() }]) {
-      await expect(
-        scope.owned.database.client`UPDATE kabiro.build_browser_session
-        SET inspection_context = ${JSON.stringify(invalid)}::jsonb
-        WHERE id = ${scope.grant.sessionID}`.execute(),
-      ).rejects.toThrow("check constraint");
-    }
     await scope.browser.closeTurn(scope.turn.id);
     const [retained] = await scope.owned.database.client<
       Array<{ state: string; context: unknown; bytes: number }>
     >`
-      SELECT state, inspection_context AS context, octet_length(inspection_context::text) AS bytes
+      SELECT state, meta->'inspectionContext' AS context, octet_length((meta->'inspectionContext')::text) AS bytes
       FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
     expect(retained?.state).toBe("closed");
     expect(retained?.context).toEqual(result.structuredContent);
@@ -1309,7 +1302,7 @@ test("lost browser response is not replayed and cleanup remains unconfirmed unti
     const [closing] = await scope.owned.database.client<
       Array<{ state: string; confirmed: boolean }>
     >`
-      SELECT state, cleanup_confirmed_at IS NOT NULL AS confirmed
+      SELECT state, (meta->>'cleanupConfirmedAt') IS NOT NULL AS confirmed
       FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
     expect(closing).toEqual({ state: "closing", confirmed: false });
     scope.owned.hub.parentOperation = forward;
@@ -1322,7 +1315,7 @@ test("lost browser response is not replayed and cleanup remains unconfirmed unti
     const [closed] = await scope.owned.database.client<
       Array<{ state: string; confirmed: boolean }>
     >`
-      SELECT state, cleanup_confirmed_at IS NOT NULL AS confirmed
+      SELECT state, (meta->>'cleanupConfirmedAt') IS NOT NULL AS confirmed
       FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
     expect(closed).toEqual({ state: "closed", confirmed: true });
   } finally {
@@ -1364,7 +1357,7 @@ for (const failure of [
       const [closed] = await scope.owned.database.client<
         Array<{ state: string; confirmed: boolean }>
       >`
-        SELECT state, cleanup_confirmed_at IS NOT NULL AS confirmed FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
+        SELECT state, (meta->>'cleanupConfirmedAt') IS NOT NULL AS confirmed FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
       expect(closed).toEqual({ state: "closed", confirmed: true });
     } finally {
       await scope.dispose();
@@ -1402,7 +1395,7 @@ test("a confirmed first navigation failure permits only fresh observation before
     const [retained] = await scope.owned.database.client<
       Array<{ state: string; context: unknown; created: boolean; cleaned: boolean }>
     >`
-      SELECT state, inspection_context AS context, create_confirmed_at IS NOT NULL AS created, cleanup_confirmed_at IS NOT NULL AS cleaned
+      SELECT state, meta->'inspectionContext' AS context, (meta->>'createConfirmedAt') IS NOT NULL AS created, (meta->>'cleanupConfirmedAt') IS NOT NULL AS cleaned
       FROM kabiro.build_browser_session WHERE id = ${scope.grant.sessionID}`;
     expect(retained).toEqual({ state: "intended", context: null, created: false, cleaned: false });
     expect(

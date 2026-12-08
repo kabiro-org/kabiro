@@ -551,7 +551,7 @@ run(
       await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
       await f.controller.closeTurn(f.turn.id);
       const [pending] =
-        await f.sql`SELECT state,cleanup_confirmed_at FROM kabiro.build_browser_session WHERE id=${f.grant.sessionID}`;
+        await f.sql`SELECT state,meta->>'cleanupConfirmedAt' AS cleanup_confirmed_at FROM kabiro.build_browser_session WHERE id=${f.grant.sessionID}`;
       expect(pending).toEqual({ state: "closing", cleanup_confirmed_at: null });
       expect(f.count("DeleteActor")).toBe(0);
       activeActor.metadata.uid = origUID;

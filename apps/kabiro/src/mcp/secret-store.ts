@@ -7,7 +7,7 @@ import type {
 import { and, eq, sql as expression, gt, inArray, isNotNull, ne, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { mcpLibrary, operation } from "#db/schema";
+import { libraryItem, operation } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { createMCPLibrary } from "./controller";
 import type { MCPSecrets } from "./secrets";
@@ -86,15 +86,16 @@ export async function markConnectionReconnect(
   onlyState?: "authorizing",
 ) {
   await db
-    .update(mcpLibrary)
+    .update(libraryItem)
     .set({ connectionState: "reconnect" })
     .where(
       and(
-        eq(mcpLibrary.id, id),
-        eq(mcpLibrary.credentialEpoch, epoch),
+        eq(libraryItem.kind, "mcp"),
+        eq(libraryItem.id, id),
+        eq(libraryItem.credentialEpoch, epoch),
         onlyState
-          ? eq(mcpLibrary.connectionState, onlyState)
-          : and(isNotNull(mcpLibrary.connectionState), ne(mcpLibrary.connectionState, "revoked")),
+          ? eq(libraryItem.connectionState, onlyState)
+          : and(isNotNull(libraryItem.connectionState), ne(libraryItem.connectionState, "revoked")),
       ),
     );
 }
@@ -103,24 +104,25 @@ export async function markConnectionReview(
   db: MCPQueryDB,
   id: string,
   epoch: string,
-  tools: typeof mcpLibrary.$inferInsert.tools,
+  tools: typeof libraryItem.$inferInsert.tools,
   currentState: "authorizing" | "ready",
   options?: { clearAllowed?: boolean; touchUpdatedAt?: boolean },
 ) {
   await db
-    .update(mcpLibrary)
+    .update(libraryItem)
     .set({
       connectionState: "review",
       tools,
       ...(options?.clearAllowed ? { allowedTools: [] } : {}),
-      connectionVersion: expression<number>`${mcpLibrary.connectionVersion}+1`,
+      connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
       ...(options?.touchUpdatedAt ? { connectionUpdatedAt: expression<Date>`now()` } : {}),
     })
     .where(
       and(
-        eq(mcpLibrary.id, id),
-        eq(mcpLibrary.connectionState, currentState),
-        eq(mcpLibrary.credentialEpoch, epoch),
+        eq(libraryItem.kind, "mcp"),
+        eq(libraryItem.id, id),
+        eq(libraryItem.connectionState, currentState),
+        eq(libraryItem.credentialEpoch, epoch),
       ),
     );
 }
@@ -210,9 +212,15 @@ async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) 
       .for("update");
     if (current?.state !== "intended") return current?.state === "committed";
     const [actor] = await db
-      .select({ id: mcpLibrary.authorizedBy })
-      .from(mcpLibrary)
-      .where(and(eq(mcpLibrary.id, write.connectionId), isNotNull(mcpLibrary.connectionState)));
+      .select({ id: libraryItem.authorizedBy })
+      .from(libraryItem)
+      .where(
+        and(
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.id, write.connectionId),
+          isNotNull(libraryItem.connectionState),
+        ),
+      );
     try {
       if (!actor?.id) throw new CommandError("not-found", "MCP connection not found");
       await ctx.library.authorizeIn(sql, write.connectionId, actor.id);
@@ -223,18 +231,19 @@ async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) 
       return false;
     }
     const updated = await db
-      .update(mcpLibrary)
+      .update(libraryItem)
       .set({ secretKey: write.secretKey, connectionUpdatedAt: expression<Date>`now()` })
       .where(
         and(
-          eq(mcpLibrary.id, write.connectionId),
-          expression<boolean>`${mcpLibrary.secretKey} IS NOT DISTINCT FROM ${write.baseKey}`,
-          eq(mcpLibrary.credentialEpoch, write.credentialEpoch),
-          isNotNull(mcpLibrary.connectionState),
-          ne(mcpLibrary.connectionState, "revoked"),
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.id, write.connectionId),
+          expression<boolean>`${libraryItem.secretKey} IS NOT DISTINCT FROM ${write.baseKey}`,
+          eq(libraryItem.credentialEpoch, write.credentialEpoch),
+          isNotNull(libraryItem.connectionState),
+          ne(libraryItem.connectionState, "revoked"),
         ),
       )
-      .returning({ id: mcpLibrary.id });
+      .returning({ id: libraryItem.id });
     await completeOperation(db, writeWhere, updated.length ? "committed" : "superseded", {
       clearActiveKey: true,
     });
@@ -253,14 +262,15 @@ async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) 
       );
       if (renewed.length)
         await db
-          .update(mcpLibrary)
+          .update(libraryItem)
           .set({ connectionState: "ready" })
           .where(
             and(
-              eq(mcpLibrary.id, write.connectionId),
-              eq(mcpLibrary.credentialEpoch, write.credentialEpoch),
-              eq(mcpLibrary.connectionState, "reconnect"),
-              gt(expression<number>`jsonb_array_length(${mcpLibrary.allowedTools})`, 0),
+              eq(libraryItem.kind, "mcp"),
+              eq(libraryItem.id, write.connectionId),
+              eq(libraryItem.credentialEpoch, write.credentialEpoch),
+              eq(libraryItem.connectionState, "reconnect"),
+              gt(expression<number>`jsonb_array_length(${libraryItem.allowedTools})`, 0),
             ),
           );
     }

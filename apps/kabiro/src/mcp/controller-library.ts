@@ -5,9 +5,9 @@ import {
   accountAccess,
   auditEvent,
   libraryChoice,
+  libraryItem,
+  libraryRevision,
   type MCPProjectGrantRecord,
-  mcpLibrary,
-  mcpRevision as mcpRevisionTable,
 } from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
@@ -44,7 +44,7 @@ const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 export const MCP_OAUTH_FLOW_KIND = "mcp.oauth_flow";
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
-type MCPEntry = typeof mcpLibrary.$inferSelect;
+type MCPEntry = typeof libraryItem.$inferSelect;
 type MCPCapabilities = {
   canManageSystem: boolean;
   canManageProject: boolean;
@@ -64,10 +64,10 @@ export type MCPConnection = {
 };
 
 const mcpRevisionFields = {
-  id: mcpRevisionTable.id,
-  revision: mcpRevisionTable.revision,
-  content: mcpRevisionTable.content,
-  digest: mcpRevisionTable.digest,
+  id: libraryRevision.id,
+  revision: libraryRevision.revision,
+  content: libraryRevision.content,
+  digest: libraryRevision.contentDigest,
 };
 
 export function selectApprovedTools(
@@ -119,8 +119,8 @@ async function capabilitiesIn(
 async function entryIn(sql: DatabaseTransaction, id: string): Promise<MCPEntry> {
   const [entry] = await drizzleTransaction(sql)
     .select()
-    .from(mcpLibrary)
-    .where(eq(mcpLibrary.id, id));
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
   if (!entry) throw new CommandError("not-found", "MCP library entry not found");
   return entry;
 }
@@ -144,19 +144,25 @@ export async function authorizeIn(sql: DatabaseTransaction, id: string, userId: 
 export async function connectionIn(sql: DatabaseTransaction, id: string): Promise<MCPConnection> {
   const [connection] = await drizzleTransaction(sql)
     .select({
-      id: mcpLibrary.id,
-      revisionId: mcpLibrary.connectionRevisionId,
-      state: mcpLibrary.connectionState,
-      version: mcpLibrary.connectionVersion,
-      secretKey: mcpLibrary.secretKey,
-      credentialEpoch: mcpLibrary.credentialEpoch,
-      tools: mcpLibrary.tools,
-      allowedTools: mcpLibrary.allowedTools,
-      authorizedBy: mcpLibrary.authorizedBy,
-      projectGrants: mcpLibrary.projectGrants,
+      id: libraryItem.id,
+      revisionId: libraryItem.connectionRevisionId,
+      state: libraryItem.connectionState,
+      version: libraryItem.connectionVersion,
+      secretKey: libraryItem.secretKey,
+      credentialEpoch: libraryItem.credentialEpoch,
+      tools: libraryItem.tools,
+      allowedTools: libraryItem.allowedTools,
+      authorizedBy: libraryItem.authorizedBy,
+      projectGrants: libraryItem.projectGrants,
     })
-    .from(mcpLibrary)
-    .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)))
+    .from(libraryItem)
+    .where(
+      and(
+        eq(libraryItem.kind, "mcp"),
+        eq(libraryItem.id, id),
+        isNotNull(libraryItem.connectionState),
+      ),
+    )
     .for("share");
   if (
     !connection?.state ||
@@ -183,11 +189,11 @@ export async function revisionIn(sql: DatabaseTransaction, id: string) {
   const [revision] = await drizzleTransaction(sql)
     .select({
       ...mcpRevisionFields,
-      libraryId: mcpRevisionTable.libraryId,
+      libraryId: libraryRevision.libraryId,
     })
-    .from(mcpRevisionTable)
-    .where(eq(mcpRevisionTable.id, id));
-  if (!revision) throw new CommandError("not-found", "MCP revision not found");
+    .from(libraryRevision)
+    .where(and(eq(libraryRevision.kind, "mcp"), eq(libraryRevision.id, id)));
+  if (!revision?.libraryId) throw new CommandError("not-found", "MCP revision not found");
   return { ...mcpRevision.parse(revision), libraryId: revision.libraryId };
 }
 
@@ -257,15 +263,18 @@ export async function viewMCPLibraryIn(
   const db = drizzleTransaction(sql);
   const entries = await db
     .select()
-    .from(mcpLibrary)
+    .from(libraryItem)
     .where(
-      or(
-        eq(mcpLibrary.scope, "system"),
-        eq(mcpLibrary.ownerId, userId),
-        projectId ? eq(mcpLibrary.projectId, projectId) : undefined,
+      and(
+        eq(libraryItem.kind, "mcp"),
+        or(
+          eq(libraryItem.scope, "system"),
+          eq(libraryItem.ownerId, userId),
+          projectId ? eq(libraryItem.projectId, projectId) : undefined,
+        ),
       ),
     )
-    .orderBy(asc(mcpLibrary.scope), asc(mcpLibrary.id));
+    .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
   const result = [];
   const covers = await libraryCoversIn(
     sql,
@@ -276,9 +285,9 @@ export async function viewMCPLibraryIn(
     const editable = canEditEntry(entry, userId, access);
     const revisions = await db
       .select(mcpRevisionFields)
-      .from(mcpRevisionTable)
-      .where(eq(mcpRevisionTable.libraryId, entry.id))
-      .orderBy(desc(mcpRevisionTable.revision));
+      .from(libraryRevision)
+      .where(and(eq(libraryRevision.kind, "mcp"), eq(libraryRevision.libraryId, entry.id)))
+      .orderBy(desc(libraryRevision.revision));
     const connection =
       entry.connectionState && entry.connectionRevisionId && entry.credentialEpoch
         ? {
@@ -366,8 +375,10 @@ async function ensureMCPLibraryEntryIn(
   userId: string,
   input: MCPSaveInput,
 ) {
-  const [old] = await db.select().from(mcpLibrary).where(eq(mcpLibrary.id, input.libraryId));
+  const [old] = await db.select().from(libraryItem).where(eq(libraryItem.id, input.libraryId));
   if (old) {
+    if (old.kind !== "mcp")
+      throw new CommandError("conflict", "MCP library identity is already in use");
     await authorizeIn(sql, old.id, userId);
     const expectedProjectId = input.scope === "project" ? input.projectId : null;
     if (old.scope !== input.scope || old.projectId !== expectedProjectId)
@@ -377,8 +388,9 @@ async function ensureMCPLibraryEntryIn(
       );
     return;
   }
-  await db.insert(mcpLibrary).values({
+  await db.insert(libraryItem).values({
     id: input.libraryId,
+    kind: "mcp",
     scope: input.scope,
     ownerId: input.scope === "personal" ? userId : null,
     projectId: input.scope === "project" ? (input.projectId ?? null) : null,
@@ -405,26 +417,31 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
     const content = mcpDefinition.parse(input.content);
     const digest = mcpDigest(content);
     const [replay] = await db
-      .select({ digest: mcpRevisionTable.digest, libraryId: mcpRevisionTable.libraryId })
-      .from(mcpRevisionTable)
-      .where(eq(mcpRevisionTable.id, input.revisionId));
+      .select({
+        kind: libraryRevision.kind,
+        digest: libraryRevision.contentDigest,
+        libraryId: libraryRevision.libraryId,
+      })
+      .from(libraryRevision)
+      .where(eq(libraryRevision.id, input.revisionId));
     if (replay) {
-      if (replay.digest !== digest || replay.libraryId !== input.libraryId)
+      if (replay.kind !== "mcp" || replay.digest !== digest || replay.libraryId !== input.libraryId)
         throw new CommandError("conflict", "MCP save identity was reused with different content");
       return { saved: true };
     }
     const [latest] = await db
-      .select({ revision: max(mcpRevisionTable.revision) })
-      .from(mcpRevisionTable)
-      .where(eq(mcpRevisionTable.libraryId, input.libraryId));
+      .select({ revision: max(libraryRevision.revision) })
+      .from(libraryRevision)
+      .where(and(eq(libraryRevision.kind, "mcp"), eq(libraryRevision.libraryId, input.libraryId)));
     if ((latest?.revision ?? 0) !== input.expectedRevision)
       throw new CommandError("conflict", "The MCP entry changed. Reload before saving");
-    await db.insert(mcpRevisionTable).values({
+    await db.insert(libraryRevision).values({
       id: input.revisionId,
+      kind: "mcp",
       libraryId: input.libraryId,
       revision: input.expectedRevision + 1,
       content,
-      digest,
+      contentDigest: digest,
       createdBy: userId,
     });
     return { saved: true };

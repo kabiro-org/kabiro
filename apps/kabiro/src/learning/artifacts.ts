@@ -1,6 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, skillLibrary, skillRevision } from "#db/schema";
+import { agentTurn, libraryItem, libraryRevision } from "#db/schema";
 import { sampleLearningCase } from "#domain/conversation/learning";
 import { learningEnabledIn } from "./authority";
 
@@ -19,10 +19,19 @@ export async function retainLearningArtifactsIn(
   const loadedIds = turnRow?.loadedSkillRevisionIds ?? [];
   const [personal] = loadedIds.length
     ? await db
-        .select({ id: skillRevision.id })
-        .from(skillRevision)
-        .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-        .where(and(inArray(skillRevision.id, loadedIds), eq(skillLibrary.scope, "personal")))
+        .select({ id: libraryRevision.id })
+        .from(libraryRevision)
+        .innerJoin(
+          libraryItem,
+          and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+        )
+        .where(
+          and(
+            eq(libraryRevision.kind, "skill"),
+            inArray(libraryRevision.id, loadedIds),
+            eq(libraryItem.scope, "personal"),
+          ),
+        )
         .limit(1)
     : [];
   const ownerId = turn.command.ticketId && !personal ? null : turn.command.createdBy;

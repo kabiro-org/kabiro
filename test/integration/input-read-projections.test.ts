@@ -50,7 +50,7 @@ test("Input activity and shared source metadata invalidate independently without
     expect(events).toEqual([]);
 
     // Shared MCP connection version update invalidates sources without invalidating inputs.
-    await database.client`UPDATE kabiro.mcp_library SET connection_version=connection_version+1 WHERE id=${source.id}`;
+    await database.client`UPDATE kabiro.library_item SET connection_version=connection_version+1 WHERE kind='mcp' AND id=${source.id}`;
     expect(await waitForScope(events, projectId, "sources")).toBeDefined();
     expect(events.some((event) => event.scope === "inputs")).toBe(false);
     events.length = 0;

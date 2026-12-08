@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, buildBrowserSession, runtimeAttempt } from "#db/schema";
+import {
+  agentTurn,
+  type BuildBrowserSessionMeta,
+  buildBrowserSession,
+  runtimeAttempt,
+} from "#db/schema";
 import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { projectAuthorityIn } from "../access/authority";
@@ -42,12 +47,8 @@ const browserSessionSelection = {
 
 const intendedSessionDefaults = {
   state: query<string>`'intended'::text`.as("state"),
-  createIntendedAt: query<Date>`now()`.as("create_intended_at"),
-  createConfirmedAt: query<null>`NULL::timestamptz`.as("create_confirmed_at"),
-  cleanupIntendedAt: query<null>`NULL::timestamptz`.as("cleanup_intended_at"),
-  cleanupConfirmedAt: query<null>`NULL::timestamptz`.as("cleanup_confirmed_at"),
-  outcomeSummary: query<null>`NULL::text`.as("outcome_summary"),
-  inspectionContext: query<null>`NULL::jsonb`.as("inspection_context"),
+  createdAt: query<Date>`now()`.as("created_at"),
+  meta: query<BuildBrowserSessionMeta>`'{}'::jsonb`.as("meta"),
 };
 
 export async function confirmBrowserSessionActive(
@@ -59,8 +60,10 @@ export async function confirmBrowserSessionActive(
     .update(buildBrowserSession)
     .set({
       state: "active",
-      createConfirmedAt: query`COALESCE(${buildBrowserSession.createConfirmedAt}, now())`,
-      inspectionContext: inspection,
+      meta: query`${buildBrowserSession.meta} || jsonb_build_object(
+        'createConfirmedAt', COALESCE(${buildBrowserSession.meta}->>'createConfirmedAt', now()::text),
+        'inspectionContext', ${JSON.stringify(inspection)}::jsonb
+      )`,
     })
     .where(
       and(
@@ -97,7 +100,7 @@ export async function validateBrowserAuthorityIn(
     JOIN kabiro.runtime_attempt attempt ON attempt.id = browser.runtime_attempt_id
     WHERE browser.id = ${session.id}
       AND (${purpose === "facade"} OR browser.state IN ('intended', 'active') OR
-        (${purpose === "reopen"} AND browser.state = 'closed' AND browser.reopen_allowed))
+        (${purpose === "reopen"} AND browser.state = 'closed' AND COALESCE((browser.meta->>'reopenAllowed')::boolean, false)))
       AND turn.id = ${session.turnID} AND turn.owner_token = ${ownerToken}
       AND turn.owner_expires_at > clock_timestamp() AND turn.state IN ('dispatching', 'running')
       AND turn.coding_prompt_id IS NOT NULL
@@ -160,9 +163,8 @@ export async function prepareBrowserSession(
             generation: runtimeAttempt.generation,
             agentSessionId: query<string>`${agentTurn.codingSessionId}`.as("agent_session_id"),
             ownerId: query<string>`${ownerID}::text`.as("owner_id"),
-            ...intendedSessionDefaults,
             ordinal: query<number>`1::integer`.as("ordinal"),
-            reopenAllowed: query<boolean>`false`.as("reopen_allowed"),
+            ...intendedSessionDefaults,
           })
           .from(agentTurn)
           .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
@@ -308,17 +310,16 @@ export async function reopenBrowserSession(
             generation: buildBrowserSession.generation,
             agentSessionId: buildBrowserSession.agentSessionId,
             ownerId: buildBrowserSession.ownerId,
-            ...intendedSessionDefaults,
             ordinal: query<number>`${ordinal}::integer`.as("ordinal"),
-            reopenAllowed: query<boolean>`false`.as("reopen_allowed"),
+            ...intendedSessionDefaults,
           })
           .from(buildBrowserSession)
           .where(
             and(
               eq(buildBrowserSession.id, previous.id),
               eq(buildBrowserSession.state, "closed"),
-              eq(buildBrowserSession.reopenAllowed, true),
-              isNotNull(buildBrowserSession.cleanupConfirmedAt),
+              query<boolean>`COALESCE((${buildBrowserSession.meta}->>'reopenAllowed')::boolean, false)`,
+              query<boolean>`(${buildBrowserSession.meta}->>'cleanupConfirmedAt') IS NOT NULL`,
             ),
           ),
       )

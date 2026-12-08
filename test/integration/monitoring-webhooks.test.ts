@@ -50,9 +50,9 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
         VALUES(${id},${`monitoring-${id}`},'Owned monitoring Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${project},${contributor},'product-contributor',true,${manager})`;
-    await database.client`INSERT INTO kabiro.mcp_library(id,scope,project_id) VALUES(${connection},'project',${project})`;
-    await database.client`INSERT INTO kabiro.mcp_revision(id,library_id,revision,content,digest,created_by)
-      VALUES(${revision},${connection},1,${JSON.stringify({ name: "Owned source", description: "Read monitoring data", provider: "custom", endpoint: "https://source.example/mcp", authentication: "none", roles: ["planning", "build"] })}::jsonb,${"a".repeat(64)},${manager})`;
+    await database.client`INSERT INTO kabiro.library_item(id,kind,scope,project_id) VALUES(${connection},'mcp','project',${project})`;
+    await database.client`INSERT INTO kabiro.library_revision(id,kind,library_id,revision,content,content_digest,created_by)
+      VALUES(${revision},'mcp',${connection},1,${JSON.stringify({ name: "Owned source", description: "Read monitoring data", provider: "custom", endpoint: "https://source.example/mcp", authentication: "none", roles: ["planning", "build"] })}::jsonb,${"a".repeat(64)},${manager})`;
     const tool = {
       name: "read_issue",
       description: "Read an issue",
@@ -60,10 +60,10 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       digest: "b".repeat(64),
       readOnlyHint: true,
     };
-    await database.client`UPDATE kabiro.mcp_library
+    await database.client`UPDATE kabiro.library_item
       SET connection_revision_id=${revision},connection_state='ready',connection_version=2,credential_epoch=${uid()},
           tools=${JSON.stringify([tool])}::jsonb,allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,authorized_by=${manager}
-      WHERE id=${connection}`;
+      WHERE kind='mcp' AND id=${connection}`;
 
     const input = {
       id: hook,
@@ -150,7 +150,7 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       (await controller.view(project, manager)).incidents[0],
       "newest incident",
     );
-    await database.client`UPDATE kabiro.mcp_library SET connection_state='revoked' WHERE id=${connection}`;
+    await database.client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE kind='mcp' AND id=${connection}`;
     await expect(controller.authorize(newest.id)).rejects.toThrow("Reconnect");
     expect(await controller.view(project, contributor)).toMatchObject({
       canManage: true,

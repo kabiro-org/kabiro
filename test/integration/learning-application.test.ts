@@ -501,7 +501,7 @@ test("contended Drizzle decisions replay one exact command without duplicating t
         await db.client`SELECT id FROM kabiro.learning_proposal WHERE id=${v.proposal.id} AND application IS NOT NULL`,
       ).toHaveLength(1);
       expect(
-        await db.client`SELECT id FROM kabiro.skill_revision WHERE library_id=${v.libraryId}`,
+        await db.client`SELECT id FROM kabiro.library_revision WHERE kind='skill' AND library_id=${v.libraryId}`,
       ).toHaveLength(2);
       expect(
         (

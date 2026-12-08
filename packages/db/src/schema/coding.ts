@@ -184,6 +184,15 @@ END) text_ops`,
   ],
 );
 
+export type BuildBrowserSessionMeta = {
+  createConfirmedAt?: string | null;
+  cleanupIntendedAt?: string | null;
+  cleanupConfirmedAt?: string | null;
+  outcomeSummary?: string | null;
+  inspectionContext?: Record<string, unknown> | null;
+  reopenAllowed?: boolean;
+};
+
 export const buildBrowserSession = kabiroSchema.table(
   "build_browser_session",
   {
@@ -194,20 +203,13 @@ export const buildBrowserSession = kabiroSchema.table(
     generation: bigint("generation", { mode: "number" }).notNull(),
     agentSessionId: text("agent_session_id").notNull(),
     ownerId: text("owner_id").notNull(),
+    ordinal: integer("ordinal").default(1).notNull(),
     state: text("state")
       .$type<"intended" | "active" | "closing" | "closed">()
       .default("intended")
       .notNull(),
-    createIntendedAt: timestamp("create_intended_at", { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-    createConfirmedAt: timestamp("create_confirmed_at", { withTimezone: true }),
-    cleanupIntendedAt: timestamp("cleanup_intended_at", { withTimezone: true }),
-    cleanupConfirmedAt: timestamp("cleanup_confirmed_at", { withTimezone: true }),
-    outcomeSummary: text("outcome_summary"),
-    inspectionContext: jsonb("inspection_context"),
-    ordinal: integer("ordinal").default(1).notNull(),
-    reopenAllowed: boolean("reopen_allowed").default(false).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    meta: jsonb("meta").$type<BuildBrowserSessionMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("build_browser_one_unclosed_session")
@@ -240,32 +242,8 @@ export const buildBrowserSession = kabiroSchema.table(
       "build_browser_session_agent_session_id_check",
       sql`(${table.agentSessionId} ~~ 'ses%'::text) AND (length(${table.agentSessionId}) <= 200)`,
     ),
-    check(
-      "build_browser_session_check",
-      sql`(${table.inspectionContext} IS NULL) OR (((jsonb_typeof(${table.inspectionContext}) = 'object'::text) AND (octet_length((${table.inspectionContext})::text) <= 2048) AND ((${table.inspectionContext} ->> 'sessionId'::text) = (${table.id})::text) AND ((${table.inspectionContext} ->> 'turnId'::text) = (${table.turnId})::text) AND ((${table.inspectionContext} ->> 'changeId'::text) = (${table.changeId})::text) AND ((${table.inspectionContext} ->> 'runtimeAttemptId'::text) = (${table.runtimeAttemptId})::text) AND (((${table.inspectionContext} ->> 'generation'::text))::bigint = ${table.generation}) AND ((${table.inspectionContext} ->> 'headCommit'::text) ~ '^[a-f0-9]{40}$'::text) AND ((${table.inspectionContext} ->> 'app'::text) ~ '^[a-z][a-z0-9-]{0,31}$'::text) AND (jsonb_typeof((${table.inspectionContext} -> 'workingTreeModified'::text)) = 'boolean'::text)) IS TRUE)`,
-    ),
-    check(
-      "build_browser_session_check1",
-      sql`(${table.state} <> 'active'::text) OR (${table.createConfirmedAt} IS NOT NULL)`,
-    ),
-    check(
-      "build_browser_session_check2",
-      sql`(${table.state} <> 'active'::text) OR (${table.inspectionContext} IS NOT NULL)`,
-    ),
-    check(
-      "build_browser_session_check3",
-      sql`(${table.state} = ANY (ARRAY['closing'::text, 'closed'::text])) = (${table.cleanupIntendedAt} IS NOT NULL)`,
-    ),
-    check(
-      "build_browser_session_check4",
-      sql`(${table.state} = 'closed'::text) = (${table.cleanupConfirmedAt} IS NOT NULL)`,
-    ),
     check("build_browser_session_generation_check", sql`${table.generation} > 0`),
     check("build_browser_session_ordinal_check", sql`${table.ordinal} > 0`),
-    check(
-      "build_browser_session_outcome_summary_check",
-      sql`octet_length(${table.outcomeSummary}) <= 512`,
-    ),
     check(
       "build_browser_session_state_check",
       sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,

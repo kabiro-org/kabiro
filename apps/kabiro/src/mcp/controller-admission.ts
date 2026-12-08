@@ -4,8 +4,8 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   auditEvent,
+  libraryItem,
   type MCPProjectGrantRecord,
-  mcpLibrary,
   operation,
 } from "#db/schema";
 import {
@@ -67,14 +67,20 @@ export async function reviewMCPConnection(
       },
     });
     await db
-      .update(mcpLibrary)
+      .update(libraryItem)
       .set({
         connectionState: "ready",
         allowedTools: selected,
-        connectionVersion: expression<number>`${mcpLibrary.connectionVersion}+1`,
+        connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
         connectionUpdatedAt: expression<Date>`now()`,
       })
-      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)));
+      .where(
+        and(
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.id, id),
+          isNotNull(libraryItem.connectionState),
+        ),
+      );
   });
   return { saved: true };
 }
@@ -98,12 +104,18 @@ export async function grantMCPConnection(
     await projectAuthorityIn(sql, userId, projectId, true);
     const [connection] = await db
       .select({
-        state: mcpLibrary.connectionState,
-        version: mcpLibrary.connectionVersion,
-        credentialEpoch: mcpLibrary.credentialEpoch,
+        state: libraryItem.connectionState,
+        version: libraryItem.connectionVersion,
+        credentialEpoch: libraryItem.credentialEpoch,
       })
-      .from(mcpLibrary)
-      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)))
+      .from(libraryItem)
+      .where(
+        and(
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.id, id),
+          isNotNull(libraryItem.connectionState),
+        ),
+      )
       .for("update");
     if (!connection?.state || !connection.credentialEpoch)
       throw new CommandError("not-found", "MCP connection not found");
@@ -119,22 +131,22 @@ export async function grantMCPConnection(
         grantedAt: new Date().toISOString(),
       };
       await db
-        .update(mcpLibrary)
+        .update(libraryItem)
         .set({
           projectGrants: expression<
             Record<string, MCPProjectGrantRecord>
-          >`jsonb_set(${mcpLibrary.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(grantPayload)}::jsonb, true)`,
+          >`jsonb_set(${libraryItem.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(grantPayload)}::jsonb, true)`,
         })
-        .where(eq(mcpLibrary.id, id));
+        .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
     } else {
       await db
-        .update(mcpLibrary)
+        .update(libraryItem)
         .set({
           projectGrants: expression<
             Record<string, MCPProjectGrantRecord>
-          >`${mcpLibrary.projectGrants} - ${projectId}::text`,
+          >`${libraryItem.projectGrants} - ${projectId}::text`,
         })
-        .where(eq(mcpLibrary.id, id));
+        .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
     }
     await recordAccessDecisionIn(sql, {
       connectionId: id,
@@ -152,15 +164,21 @@ export async function disconnectMCPConnection(database: MCPDatabase, id: string,
     const db = drizzleTransaction(sql);
     await authorizeIn(sql, id, userId);
     await db
-      .update(mcpLibrary)
+      .update(libraryItem)
       .set({
         connectionState: "revoked",
         secretKey: null,
         allowedTools: [],
-        connectionVersion: expression<number>`${mcpLibrary.connectionVersion}+1`,
+        connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
         connectionUpdatedAt: expression<Date>`now()`,
       })
-      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)));
+      .where(
+        and(
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.id, id),
+          isNotNull(libraryItem.connectionState),
+        ),
+      );
     await db
       .update(operation)
       .set({
@@ -177,9 +195,15 @@ export async function disconnectMCPConnection(database: MCPDatabase, id: string,
         ),
       );
     const [connection] = await db
-      .select({ epoch: mcpLibrary.credentialEpoch })
-      .from(mcpLibrary)
-      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)));
+      .select({ epoch: libraryItem.credentialEpoch })
+      .from(libraryItem)
+      .where(
+        and(
+          eq(libraryItem.kind, "mcp"),
+          eq(libraryItem.id, id),
+          isNotNull(libraryItem.connectionState),
+        ),
+      );
     if (connection?.epoch)
       await recordAccessDecisionIn(sql, {
         connectionId: id,

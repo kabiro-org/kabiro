@@ -58,9 +58,11 @@ export function createBuildBrowserController(
         .update(buildBrowserSession)
         .set({
           state: "closing",
-          reopenAllowed,
-          cleanupIntendedAt: query`COALESCE(${buildBrowserSession.cleanupIntendedAt}, now())`,
-          outcomeSummary: query`COALESCE(${summary}, ${buildBrowserSession.outcomeSummary})`,
+          meta: query`${buildBrowserSession.meta} || jsonb_build_object(
+            'reopenAllowed', ${reopenAllowed}::boolean,
+            'cleanupIntendedAt', COALESCE(${buildBrowserSession.meta}->>'cleanupIntendedAt', now()::text),
+            'outcomeSummary', COALESCE(${summary}::text, ${buildBrowserSession.meta}->>'outcomeSummary')
+          )`,
         })
         .where(
           and(
@@ -77,18 +79,20 @@ export function createBuildBrowserController(
       );
       guard.clearObservation(id);
       const fallbackSummary = (fallback: string) =>
-        query`CASE WHEN ${buildBrowserSession.outcomeSummary} LIKE 'Inspection ended: %'
-          THEN ${buildBrowserSession.outcomeSummary} ELSE ${fallback} END`;
+        query`CASE WHEN ${buildBrowserSession.meta}->>'outcomeSummary' LIKE 'Inspection ended: %'
+          THEN ${buildBrowserSession.meta}->>'outcomeSummary' ELSE ${fallback}::text END`;
       try {
         await native.close(session);
         await database.db
           .update(buildBrowserSession)
           .set({
             state: "closed",
-            cleanupConfirmedAt: query`now()`,
-            outcomeSummary: fallbackSummary(
-              "Original native Browser Actor and template deletion confirmed",
-            ),
+            meta: query`${buildBrowserSession.meta} || jsonb_build_object(
+              'cleanupConfirmedAt', now()::text,
+              'outcomeSummary', ${fallbackSummary(
+                "Original native Browser Actor and template deletion confirmed",
+              )}
+            )`,
           })
           .where(and(eq(buildBrowserSession.id, id), eq(buildBrowserSession.state, "closing")));
       } catch {
@@ -96,9 +100,11 @@ export function createBuildBrowserController(
         await database.db
           .update(buildBrowserSession)
           .set({
-            outcomeSummary: fallbackSummary(
-              "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
-            ),
+            meta: query`${buildBrowserSession.meta} || jsonb_build_object(
+              'outcomeSummary', ${fallbackSummary(
+                "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
+              )}
+            )`,
           })
           .where(and(eq(buildBrowserSession.id, id), eq(buildBrowserSession.state, "closing")));
       }

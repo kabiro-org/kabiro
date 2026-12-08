@@ -83,10 +83,10 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
     const admit = (fail: boolean) =>
       db.client.begin(async (sql) => {
         await sql`SET LOCAL statement_timeout='5s'`;
-        await sql`INSERT INTO kabiro.mcp_library(id,scope,owner_id) VALUES(${libId},'personal',${u})`;
-        await sql`INSERT INTO kabiro.mcp_revision(id,library_id,revision,content,digest,created_by) VALUES(${revId},${libId},1,${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${u})`;
-        await sql`UPDATE kabiro.mcp_library SET connection_revision_id=${revId},connection_state='ready',connection_version=${policyVer},credential_epoch=${epoch},
-          tools=${JSON.stringify(tools)}::jsonb,allowed_tools=${JSON.stringify(tools.map(({ name, digest }) => ({ name, digest })))}::jsonb,authorized_by=${u} WHERE id=${libId}`;
+        await sql`INSERT INTO kabiro.library_item(id,kind,scope,owner_id) VALUES(${libId},'mcp','personal',${u})`;
+        await sql`INSERT INTO kabiro.library_revision(id,kind,library_id,revision,content,content_digest,created_by) VALUES(${revId},'mcp',${libId},1,${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${u})`;
+        await sql`UPDATE kabiro.library_item SET connection_revision_id=${revId},connection_state='ready',connection_version=${policyVer},credential_epoch=${epoch},
+          tools=${JSON.stringify(tools)}::jsonb,allowed_tools=${JSON.stringify(tools.map(({ name, digest }) => ({ name, digest })))}::jsonb,authorized_by=${u} WHERE kind='mcp' AND id=${libId}`;
         await sql`INSERT INTO kabiro.library_choice(id,kind,library_id,scope,context_id,user_id,role,state,revision_id,version,created_by)
           VALUES(${uid()},'mcp',${libId},'personal',${pid},${u},'planning','enable',${revId},1,${u})`;
         expect(await lib.connectionIn(sql, libId)).toMatchObject({
@@ -151,11 +151,11 @@ test("MCP saves fence replay digests and concurrent revisions without leaving pa
     await expect(lib.save({ ...input, libraryId: foreignId }, u)).rejects.toThrow(
       "identity was reused",
     );
-    expect(await db.client`SELECT id FROM kabiro.mcp_library WHERE id=${foreignId}`).toHaveLength(
-      0,
-    );
     expect(
-      await db.client`SELECT id FROM kabiro.mcp_library WHERE id=${foreignId} AND cover_key IS NOT NULL`,
+      await db.client`SELECT id FROM kabiro.library_item WHERE kind='mcp' AND id=${foreignId}`,
+    ).toHaveLength(0);
+    expect(
+      await db.client`SELECT id FROM kabiro.library_item WHERE kind='mcp' AND id=${foreignId} AND cover_key IS NOT NULL`,
     ).toHaveLength(0);
     const cands = ["First", "Second"].map((name) => ({
       ...input,
@@ -233,13 +233,13 @@ test("MCP credential recovery supersedes lost writes after base-key, epoch, disc
       if (!pending) throw new Error("Owned credential write intent missing");
       expect(pending).toMatchObject({ epoch: cmdId, state: "intended" });
       if (change === "base-key")
-        await db.client`UPDATE kabiro.mcp_library SET secret_key='owned-replacement' WHERE id=${libId}`;
+        await db.client`UPDATE kabiro.library_item SET secret_key='owned-replacement' WHERE kind='mcp' AND id=${libId}`;
       else if (change === "epoch")
-        await db.client`UPDATE kabiro.mcp_library SET credential_epoch=${uid()} WHERE id=${libId}`;
+        await db.client`UPDATE kabiro.library_item SET credential_epoch=${uid()} WHERE kind='mcp' AND id=${libId}`;
       else if (change === "disconnect") await conns.library.disconnect(libId, u);
       else await db.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${u}`;
       const [before] =
-        await db.client`SELECT secret_key,credential_epoch,connection_state FROM kabiro.mcp_library WHERE id=${libId}`;
+        await db.client`SELECT secret_key,credential_epoch,connection_state FROM kabiro.library_item WHERE kind='mcp' AND id=${libId}`;
       if (!before) throw new Error("Owned recovery connection missing");
       await conns.recover();
       expect(
@@ -248,7 +248,7 @@ test("MCP credential recovery supersedes lost writes after base-key, epoch, disc
         )[0]?.["state"],
       ).toBe("superseded");
       expect([
-        ...(await db.client`SELECT secret_key,credential_epoch,connection_state FROM kabiro.mcp_library WHERE id=${libId}`),
+        ...(await db.client`SELECT secret_key,credential_epoch,connection_state FROM kabiro.library_item WHERE kind='mcp' AND id=${libId}`),
       ]).toEqual([before]);
     }
     expect(requests).toBe(0);

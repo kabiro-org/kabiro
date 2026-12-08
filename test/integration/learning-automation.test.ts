@@ -452,7 +452,7 @@ test("saved scoped permission adopts a demonstrated text fix, records real subse
         (
           await db.client<
             { content: { instructions: string } }[]
-          >`SELECT content FROM kabiro.skill_revision WHERE id=${appliedRev}`
+          >`SELECT content FROM kabiro.library_revision WHERE kind='skill' AND id=${appliedRev}`
         )[0],
       ).content.instructions,
     ).toBe(comparisonAfter);
@@ -485,7 +485,7 @@ test("saved scoped permission adopts a demonstrated text fix, records real subse
         (
           await db.client<
             { content: { instructions: string } }[]
-          >`SELECT content FROM kabiro.skill_revision WHERE library_id=${v.libId} ORDER BY revision DESC LIMIT 1`
+          >`SELECT content FROM kabiro.library_revision WHERE kind='skill' AND library_id=${v.libId} ORDER BY revision DESC LIMIT 1`
         )[0],
       ).content.instructions,
     ).toBe(comparisonBefore);

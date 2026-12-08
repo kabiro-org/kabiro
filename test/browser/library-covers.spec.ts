@@ -178,16 +178,16 @@ test("owned Kabiro saves thirty-choice covers across reloads without changing co
       await expect(artwork).toHaveAttribute("src", `/art/library/${target}-${kind}.webp`);
       if (kind === "skill") {
         const [row] = await database.client`SELECT l.cover_version::float8 AS version,
-          (SELECT count(*)::int FROM kabiro.skill_revision r WHERE r.skill_key=l.storage_key) AS revisions
-          FROM kabiro.skill_library l
-          WHERE l.cover_key IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.skill_revision r WHERE r.skill_key=l.storage_key AND r.content->>'name'=${name})`;
+          (SELECT count(*)::int FROM kabiro.library_revision r WHERE r.kind='skill' AND r.skill_key=l.storage_key) AS revisions
+          FROM kabiro.library_item l
+          WHERE l.kind='skill' AND l.cover_key IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.library_revision r WHERE r.kind='skill' AND r.skill_key=l.storage_key AND r.content->>'name'=${name})`;
         expect(row).toMatchObject({ version: 2, revisions: 1 });
       } else {
         const [row] = await database.client`SELECT l.cover_version::float8 AS version,
-          (SELECT count(*)::int FROM kabiro.mcp_revision r WHERE r.library_id=l.id) AS revisions,
+          (SELECT count(*)::int FROM kabiro.library_revision r WHERE r.kind='mcp' AND r.library_id=l.id) AS revisions,
           CASE WHEN l.connection_state IS NULL THEN 0 ELSE 1 END AS connections
-          FROM kabiro.mcp_library l
-          WHERE l.cover_key IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.mcp_revision r WHERE r.library_id=l.id AND r.content->>'name'=${name})`;
+          FROM kabiro.library_item l
+          WHERE l.kind='mcp' AND l.cover_key IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.library_revision r WHERE r.kind='mcp' AND r.library_id=l.id AND r.content->>'name'=${name})`;
         expect(row).toMatchObject({ version: 2, revisions: 1, connections: 0 });
       }
     }

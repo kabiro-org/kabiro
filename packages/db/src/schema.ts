@@ -13,7 +13,6 @@ export * from "./schema/enums";
 export * from "./schema/installation";
 export * from "./schema/knowledge";
 export * from "./schema/learning";
-export * from "./schema/mcp";
 export * from "./schema/models";
 export * from "./schema/monitoring";
 export * from "./schema/namespaces";

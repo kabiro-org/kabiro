@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, exists, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, agentTurn, libraryChoice, skillLibrary, skillRevision } from "#db/schema";
+import { accountAccess, agentTurn, libraryChoice, libraryItem, libraryRevision } from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   resolveLibraryChoice,
@@ -43,11 +43,11 @@ type SkillCapabilities = {
 };
 
 export const skillRevisionColumns = {
-  id: skillRevision.id,
-  revision: skillRevision.revision,
-  content: skillRevision.content,
-  digest: skillRevision.contentDigest,
-  published: skillRevision.published,
+  id: libraryRevision.id,
+  revision: libraryRevision.revision,
+  content: libraryRevision.content,
+  digest: libraryRevision.contentDigest,
+  published: libraryRevision.published,
 };
 
 export function hashSkillContent(content: SkillContent) {
@@ -91,17 +91,20 @@ async function authorizeSkillScopeIn(
 async function listSkillLibrariesIn(sql: DatabaseTransaction) {
   const rows = await drizzleTransaction(sql)
     .select({
-      id: skillLibrary.id,
-      storageKey: skillLibrary.storageKey,
-      scope: skillLibrary.scope,
-      ownerId: skillLibrary.ownerId,
-      projectId: skillLibrary.projectId,
+      id: libraryItem.id,
+      storageKey: libraryItem.storageKey,
+      scope: libraryItem.scope,
+      ownerId: libraryItem.ownerId,
+      projectId: libraryItem.projectId,
     })
-    .from(skillLibrary)
-    .orderBy(skillLibrary.scope, skillLibrary.storageKey);
-  return rows.map(
-    (row): SkillLibraryRecord => ({ ...row, scope: skillScopeInput.parse(row.scope) }),
-  );
+    .from(libraryItem)
+    .where(eq(libraryItem.kind, "skill"))
+    .orderBy(libraryItem.scope, libraryItem.storageKey);
+  return rows.map((row): SkillLibraryRecord => {
+    if (!row.storageKey)
+      throw new CommandError("unavailable", "Skill library entry is missing its storage key");
+    return { ...row, storageKey: row.storageKey, scope: skillScopeInput.parse(row.scope) };
+  });
 }
 
 function sharedTurnSkillExists(
@@ -116,7 +119,7 @@ function sharedTurnSkillExists(
         and(
           eq(agentTurn.projectId, projectId ?? NIL_UUID),
           isNotNull(agentTurn.ticketId),
-          expression`${agentTurn.authority}->'skillRevisionIds' ? ${skillRevision.id}::text`,
+          expression`${agentTurn.authority}->'skillRevisionIds' ? ${libraryRevision.id}::text`,
         ),
       ),
   );
@@ -135,15 +138,17 @@ async function writeSkillRevisionIn(
   const db = drizzleTransaction(sql);
   const [existing] = await db
     .select({
-      digest: skillRevision.contentDigest,
-      revision: skillRevision.revision,
-      createdBy: skillRevision.createdBy,
-      libraryId: skillRevision.libraryId,
+      kind: libraryRevision.kind,
+      digest: libraryRevision.contentDigest,
+      revision: libraryRevision.revision,
+      createdBy: libraryRevision.createdBy,
+      libraryId: libraryRevision.libraryId,
     })
-    .from(skillRevision)
-    .where(eq(skillRevision.id, revisionId));
+    .from(libraryRevision)
+    .where(eq(libraryRevision.id, revisionId));
   if (existing) {
     if (
+      existing.kind !== "skill" ||
       existing.digest !== digest ||
       existing.revision !== expected + 1 ||
       existing.createdBy !== userId ||
@@ -153,13 +158,16 @@ async function writeSkillRevisionIn(
     return;
   }
   const [latest] = await db
-    .select({ revision: expression`COALESCE(max(${skillRevision.revision}), 0)`.mapWith(Number) })
-    .from(skillRevision)
-    .where(eq(skillRevision.skillKey, library.storageKey));
+    .select({ revision: expression`COALESCE(max(${libraryRevision.revision}), 0)`.mapWith(Number) })
+    .from(libraryRevision)
+    .where(
+      and(eq(libraryRevision.kind, "skill"), eq(libraryRevision.skillKey, library.storageKey)),
+    );
   if (latest?.revision !== expected)
     throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
-  await db.insert(skillRevision).values({
+  await db.insert(libraryRevision).values({
     id: revisionId,
+    kind: "skill",
     skillKey: library.storageKey,
     revision: expected + 1,
     content,
@@ -183,9 +191,9 @@ async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
     .limit(1);
   for (const starter of starterSkills) {
     const [existing] = await db
-      .select({ id: skillLibrary.id })
-      .from(skillLibrary)
-      .where(eq(skillLibrary.id, starter.id));
+      .select({ id: libraryItem.id })
+      .from(libraryItem)
+      .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, starter.id)));
     if (existing) continue;
     const library: SkillLibraryRecord = {
       id: starter.id,
@@ -194,8 +202,9 @@ async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
       ownerId: null,
       projectId: null,
     };
-    await db.insert(skillLibrary).values({
+    await db.insert(libraryItem).values({
       id: library.id,
+      kind: "skill",
       storageKey: library.storageKey,
       scope: "system",
     });
@@ -246,15 +255,18 @@ async function viewSkillLibraryIn(
   const db = drizzleTransaction(sql);
   const rows = visible.length
     ? await db
-        .select({ libraryId: skillRevision.libraryId, ...skillRevisionColumns })
-        .from(skillRevision)
+        .select({ libraryId: libraryRevision.libraryId, ...skillRevisionColumns })
+        .from(libraryRevision)
         .where(
-          inArray(
-            skillRevision.libraryId,
-            visible.map((item) => item.id),
+          and(
+            eq(libraryRevision.kind, "skill"),
+            inArray(
+              libraryRevision.libraryId,
+              visible.map((item) => item.id),
+            ),
           ),
         )
-        .orderBy(desc(skillRevision.revision))
+        .orderBy(desc(libraryRevision.revision))
     : [];
   const choices = (
     await db
@@ -286,12 +298,16 @@ async function viewSkillLibraryIn(
   const sharedVersions = (
     await db
       .selectDistinct(skillRevisionColumns)
-      .from(skillRevision)
-      .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
+      .from(libraryRevision)
+      .innerJoin(
+        libraryItem,
+        and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+      )
       .where(
         and(
-          eq(skillLibrary.scope, "personal"),
-          ne(skillLibrary.ownerId, userId),
+          eq(libraryRevision.kind, "skill"),
+          eq(libraryItem.scope, "personal"),
+          ne(libraryItem.ownerId, userId),
           sharedTurnSkillExists(db, projectId),
         ),
       )
@@ -325,15 +341,19 @@ async function inspectSkillRevisionIn(
   const db = drizzleTransaction(sql);
   const [row] = await db
     .select(skillRevisionColumns)
-    .from(skillRevision)
-    .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
+    .from(libraryRevision)
+    .innerJoin(
+      libraryItem,
+      and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+    )
     .where(
       and(
-        eq(skillRevision.id, revisionId),
+        eq(libraryRevision.kind, "skill"),
+        eq(libraryRevision.id, revisionId),
         or(
-          eq(skillLibrary.scope, "system"),
-          eq(skillLibrary.ownerId, userId),
-          eq(skillLibrary.projectId, projectId ?? NIL_UUID),
+          eq(libraryItem.scope, "system"),
+          eq(libraryItem.ownerId, userId),
+          eq(libraryItem.projectId, projectId ?? NIL_UUID),
           sharedTurnSkillExists(db, projectId),
         ),
       ),
@@ -364,7 +384,9 @@ async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: str
       ownerId: input.scope === "personal" ? userId : null,
       projectId: input.scope === "project" ? (input.projectId ?? null) : null,
     };
-    await drizzleTransaction(sql).insert(skillLibrary).values(library);
+    await drizzleTransaction(sql)
+      .insert(libraryItem)
+      .values({ ...library, kind: "skill" });
     await initializeLibraryCoverIn(
       sql,
       "skill",

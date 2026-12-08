@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { mcpLibrary, operation } from "#db/schema";
+import { libraryItem, operation } from "#db/schema";
 import { mcpConnectInput } from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
 import { mcpDigest } from "./controller";
@@ -106,11 +106,11 @@ async function validateConnectRevisionIn(
     throw new CommandError("conflict", "MCP revision belongs to another entry");
   const [existing] = await db
     .select({
-      state: mcpLibrary.connectionState,
-      version: mcpLibrary.connectionVersion,
+      state: libraryItem.connectionState,
+      version: libraryItem.connectionVersion,
     })
-    .from(mcpLibrary)
-    .where(eq(mcpLibrary.id, id));
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
   if ((existing?.state ? existing.version : 0) !== input.expectedVersion)
     throw new CommandError("conflict", "The MCP connection changed. Reload before connecting");
   if (revision.content.authentication === "bearer" && !input.token)
@@ -135,11 +135,11 @@ async function admitConnection(
     if (replay) return replay;
     const revision = await validateConnectRevisionIn(sql, db, ctx, id, input);
     await db
-      .update(mcpLibrary)
+      .update(libraryItem)
       .set({
         connectionRevisionId: input.revisionId,
         connectionState: "authorizing",
-        connectionVersion: expression<number>`CASE WHEN ${mcpLibrary.connectionState} IS NULL THEN 0 ELSE ${mcpLibrary.connectionVersion}+1 END`,
+        connectionVersion: expression<number>`CASE WHEN ${libraryItem.connectionState} IS NULL THEN 0 ELSE ${libraryItem.connectionVersion}+1 END`,
         secretKey: null,
         tools: [],
         allowedTools: [],
@@ -147,7 +147,7 @@ async function admitConnection(
         credentialEpoch: input.commandId,
         connectionUpdatedAt: expression<Date>`now()`,
       })
-      .where(eq(mcpLibrary.id, id));
+      .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, id)));
     await finishConnectionOperations(db, id, "mcp.secret_write", ["intended"], "superseded", true);
     await finishConnectionOperations(
       db,

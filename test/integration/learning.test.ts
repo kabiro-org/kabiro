@@ -134,10 +134,10 @@ async function addSkill(
   content: Record<string, unknown>,
 ) {
   const libId = uid();
-  await db.client`INSERT INTO kabiro.skill_library(id,storage_key,scope,owner_id,project_id)
-    VALUES(${libId},${key},${scope},${scope === "personal" ? o.userID : null},${scope === "project" ? o.projectID : null})`;
-  await db.client`INSERT INTO kabiro.skill_revision(id,skill_key,revision,content,content_digest,created_by,library_id)
-    VALUES(${id},${key},1,${JSON.stringify(content)}::jsonb,${"a".repeat(64)},${o.userID},${libId})`;
+  await db.client`INSERT INTO kabiro.library_item(id,kind,storage_key,scope,owner_id,project_id)
+    VALUES(${libId},'skill',${key},${scope},${scope === "personal" ? o.userID : null},${scope === "project" ? o.projectID : null})`;
+  await db.client`INSERT INTO kabiro.library_revision(id,kind,skill_key,revision,content,content_digest,created_by,library_id)
+    VALUES(${id},'skill',${key},1,${JSON.stringify(content)}::jsonb,${"a".repeat(64)},${o.userID},${libId})`;
 }
 
 async function withDb<T>(

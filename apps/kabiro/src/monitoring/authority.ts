@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, mcpLibrary, monitoringHook, monitoringIncident, ticket } from "#db/schema";
+import { change, libraryItem, monitoringHook, monitoringIncident, ticket } from "#db/schema";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { resolveMCPChoice } from "#domain/conversation/mcp-library";
 import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
@@ -56,9 +56,9 @@ async function monitoringAssignmentIn(
 ): Promise<MCPAssignment> {
   const library = createMCPLibrary(database);
   const [entry] = await drizzleTransaction(sql)
-    .select({ scope: mcpLibrary.scope })
-    .from(mcpLibrary)
-    .where(eq(mcpLibrary.id, connectionId));
+    .select({ scope: libraryItem.scope })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, connectionId)));
   if (!entry || entry.scope === "personal")
     throw new CommandError(
       "conflict",

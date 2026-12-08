@@ -614,18 +614,18 @@ export async function fixture(
           await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE (kind='mcp.access_decision' AND (payload->>'projectId'=${projectID} OR scope_id IN
-              (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})))
+              (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})))
                OR (kind='mcp.policy_approval' AND scope_id IN
-              (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID}))`;
+              (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}))`;
           await sql`DELETE FROM kabiro.operation
             WHERE kind IN ('mcp.secret_write','mcp.token_refresh','mcp.connect','mcp.oauth_flow')
               AND scope_type='connection' AND scope_id IN
-                (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
+                (SELECT id::text FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})`;
           await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
-          await sql`DELETE FROM kabiro.mcp_revision WHERE library_id IN
-            (SELECT id FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID}`;
-          await sql`UPDATE kabiro.mcp_library SET project_grants = project_grants - ${projectID}::text WHERE project_grants ? ${projectID}::text`;
+          await sql`DELETE FROM kabiro.library_revision WHERE kind='mcp' AND library_id IN
+            (SELECT id FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID})`;
+          await sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`;
+          await sql`UPDATE kabiro.library_item SET project_grants = project_grants - ${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`;
           await sql`SET LOCAL session_replication_role = origin`;
           await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
           await sql`SET LOCAL session_replication_role = replica`;
@@ -673,7 +673,7 @@ export async function fixture(
           // Published installation guidance retains its author until the owned database
           // is disposed. Do not rewrite provenance or delete shared guidance to remove a user.
           await sql`DELETE FROM auth."user" WHERE id = ${userID} AND email = ${`build-turn-${suffix}@kabiro.local`}
-            AND NOT EXISTS(SELECT 1 FROM kabiro.skill_revision WHERE created_by=${userID} OR published_updated_by=${userID})`;
+            AND NOT EXISTS(SELECT 1 FROM kabiro.library_revision WHERE kind='skill' AND (created_by=${userID} OR published_updated_by=${userID}))`;
         });
         if (stopFailure) throw stopFailure;
       } finally {

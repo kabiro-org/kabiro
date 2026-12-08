@@ -1,11 +1,10 @@
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
-import { type LibraryCoverKey, libraryCoverState } from "#domain/conversation/library-covers";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { mcpLibrary, skillLibrary } from "#db/schema";
+import { libraryItem } from "#db/schema";
+import { type LibraryCoverKey, libraryCoverState } from "#domain/conversation/library-covers";
 import { CommandError } from "../command-error";
 
 type LibraryKind = "skill" | "mcp";
-const tables = { skill: skillLibrary, mcp: mcpLibrary };
 
 export async function libraryCoversIn(
   sql: DatabaseTransaction,
@@ -13,11 +12,20 @@ export async function libraryCoversIn(
   libraryIds: string[],
 ) {
   if (!libraryIds.length) return new Map();
-  const table = tables[kind];
   const rows = await drizzleTransaction(sql)
-    .select({ libraryId: table.id, key: table.coverKey, version: table.coverVersion })
-    .from(table)
-    .where(and(inArray(table.id, libraryIds), isNotNull(table.coverKey)));
+    .select({
+      libraryId: libraryItem.id,
+      key: libraryItem.coverKey,
+      version: libraryItem.coverVersion,
+    })
+    .from(libraryItem)
+    .where(
+      and(
+        eq(libraryItem.kind, kind),
+        inArray(libraryItem.id, libraryIds),
+        isNotNull(libraryItem.coverKey),
+      ),
+    );
   return new Map(rows.map((row) => [row.libraryId, libraryCoverState.parse(row)]));
 }
 
@@ -28,11 +36,12 @@ export async function initializeLibraryCoverIn(
   key: LibraryCoverKey,
   userId: string,
 ) {
-  const table = tables[kind];
   await drizzleTransaction(sql)
-    .update(table)
+    .update(libraryItem)
     .set({ coverKey: key, coverVersion: 1, coverUpdatedBy: userId })
-    .where(and(eq(table.id, libraryId), isNull(table.coverKey)));
+    .where(
+      and(eq(libraryItem.kind, kind), eq(libraryItem.id, libraryId), isNull(libraryItem.coverKey)),
+    );
 }
 
 // Callers authorize the owning library and hold its existing write lock.
@@ -43,12 +52,15 @@ export async function saveLibraryCoverIn(
   input: { libraryId: string; key: LibraryCoverKey; expectedVersion: number },
   userId: string,
 ) {
-  const table = tables[kind];
   const db = drizzleTransaction(sql);
   const [current] = await db
-    .select({ key: table.coverKey, version: table.coverVersion, updatedBy: table.coverUpdatedBy })
-    .from(table)
-    .where(eq(table.id, input.libraryId))
+    .select({
+      key: libraryItem.coverKey,
+      version: libraryItem.coverVersion,
+      updatedBy: libraryItem.coverUpdatedBy,
+    })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)))
     .for("update");
   if ((current?.version ?? 0) !== input.expectedVersion) {
     if (
@@ -61,12 +73,12 @@ export async function saveLibraryCoverIn(
   }
   if (current?.key === input.key) return { saved: true };
   await db
-    .update(table)
+    .update(libraryItem)
     .set({
       coverKey: input.key,
       coverVersion: input.expectedVersion + 1,
       coverUpdatedBy: userId,
     })
-    .where(eq(table.id, input.libraryId));
+    .where(and(eq(libraryItem.kind, kind), eq(libraryItem.id, input.libraryId)));
   return { saved: true };
 }

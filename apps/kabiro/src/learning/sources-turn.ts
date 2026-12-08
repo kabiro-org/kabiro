@@ -15,8 +15,8 @@ import {
   candidateReview,
   changeCommitOperation,
   conversationEntry,
-  skillLibrary,
-  skillRevision,
+  libraryItem,
+  libraryRevision,
   ticketRevision,
 } from "#db/schema";
 import { nativeToolEvidenceMaximumBytes } from "./native-tool-evidence";
@@ -105,22 +105,30 @@ async function collectTurnSkills(
   if (!loadedSkillRevisionIds.length) return false;
   const skills = await db
     .select({
-      id: skillRevision.id,
-      version: skillRevision.revision,
-      digest: skillRevision.contentDigest,
-      scope: skillLibrary.scope,
-      libraryId: skillLibrary.id,
-      personalLoaded: typedSQL<boolean>`bool_or(${skillLibrary.scope}='personal') OVER ()`,
+      id: libraryRevision.id,
+      version: libraryRevision.revision,
+      digest: libraryRevision.contentDigest,
+      scope: libraryItem.scope,
+      libraryId: libraryItem.id,
+      personalLoaded: typedSQL<boolean>`bool_or(${libraryItem.scope}='personal') OVER ()`,
       content: typedSQL<Record<string, unknown>>`jsonb_build_object(
-        'key',${skillRevision.content}->'key','name',${skillRevision.content}->'name',
-        'description',${skillRevision.content}->'description','roles',${skillRevision.content}->'roles',
-        'instructions',${skillRevision.content}->'instructions',
+        'key',${libraryRevision.content}->'key','name',${libraryRevision.content}->'name',
+        'description',${libraryRevision.content}->'description','roles',${libraryRevision.content}->'roles',
+        'instructions',${libraryRevision.content}->'instructions',
         'omitted','Bundled references and executable resources are not copied into this review.')`,
     })
-    .from(skillRevision)
-    .leftJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-    .where(inArray(skillRevision.id, [...loadedSkillRevisionIds]))
-    .orderBy(asc(skillRevision.id))
+    .from(libraryRevision)
+    .leftJoin(
+      libraryItem,
+      and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+    )
+    .where(
+      and(
+        eq(libraryRevision.kind, "skill"),
+        inArray(libraryRevision.id, [...loadedSkillRevisionIds]),
+      ),
+    )
+    .orderBy(asc(libraryRevision.id))
     .limit(6);
   let personal = false;
   for (const skill of skills) {

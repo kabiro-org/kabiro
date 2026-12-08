@@ -12,7 +12,8 @@ test("library covers persist separately, enforce owning-scope authority and neve
     other = crypto.randomUUID(),
     manager = crypto.randomUUID();
   const project = crypto.randomUUID(),
-    libraryId = crypto.randomUUID();
+    skillLibraryId = crypto.randomUUID(),
+    mcpLibraryId = crypto.randomUUID();
   const admin = "01994a7d-0000-7000-8000-000000000001";
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
@@ -29,7 +30,7 @@ test("library covers persist separately, enforce owning-scope authority and neve
     const skills = createSkillController(database);
     const mcp = createMCPLibrary(database);
     const skillSave = {
-      libraryId,
+      libraryId: skillLibraryId,
       revisionId: crypto.randomUUID(),
       expectedRevision: 0,
       scope: "personal",
@@ -43,7 +44,7 @@ test("library covers persist separately, enforce owning-scope authority and neve
       },
     };
     const mcpSave = {
-      libraryId,
+      libraryId: mcpLibraryId,
       revisionId: crypto.randomUUID(),
       expectedRevision: 0,
       scope: "personal",
@@ -60,25 +61,33 @@ test("library covers persist separately, enforce owning-scope authority and neve
     await mcp.save(mcpSave, owner);
     const skillEntry = async () =>
       fixtureValue(
-        (await skills.getLibrary(owner, project)).entries.find((entry) => entry.id === libraryId),
-        "(await skills.getLibrary(owner, project)).entries.find((entry) => entry.id === libraryId)",
+        (await skills.getLibrary(owner, project)).entries.find(
+          (entry) => entry.id === skillLibraryId,
+        ),
+        "(await skills.getLibrary(owner, project)).entries.find((entry) => entry.id === skillLibraryId)",
       );
     const mcpEntry = async () =>
       fixtureValue(
-        (await mcp.view(owner, project)).entries.find((entry) => entry.id === libraryId),
-        "(await mcp.view(owner, project)).entries.find((entry) => entry.id === libraryId)",
+        (await mcp.view(owner, project)).entries.find((entry) => entry.id === mcpLibraryId),
+        "(await mcp.view(owner, project)).entries.find((entry) => entry.id === mcpLibraryId)",
       );
-    expect((await skillEntry()).cover).toEqual({ key: defaultLibraryCover(libraryId), version: 1 });
-    expect((await mcpEntry()).cover).toEqual((await skillEntry()).cover);
-    expect((await skills.getLibrary(other)).entries.some((entry) => entry.id === libraryId)).toBe(
-      false,
-    );
-    expect((await mcp.view(other)).entries.some((entry) => entry.id === libraryId)).toBe(false);
-    const skillRevision = structuredClone((await skillEntry()).revisions);
-    const mcpRevision = structuredClone((await mcpEntry()).revisions);
+    expect((await skillEntry()).cover).toEqual({
+      key: defaultLibraryCover(skillLibraryId),
+      version: 1,
+    });
+    expect((await mcpEntry()).cover).toEqual({
+      key: defaultLibraryCover(mcpLibraryId),
+      version: 1,
+    });
+    expect(
+      (await skills.getLibrary(other)).entries.some((entry) => entry.id === skillLibraryId),
+    ).toBe(false);
+    expect((await mcp.view(other)).entries.some((entry) => entry.id === mcpLibraryId)).toBe(false);
+    const savedSkillRevisions = structuredClone((await skillEntry()).revisions);
+    const savedMcpRevisions = structuredClone((await mcpEntry()).revisions);
     await skills.chooseLibrary(
       {
-        libraryId,
+        libraryId: skillLibraryId,
         revisionId: skillSave.revisionId,
         projectId: project,
         scope: "personal",
@@ -89,57 +98,68 @@ test("library covers persist separately, enforce owning-scope authority and neve
       owner,
       project,
     );
-    await database.client`UPDATE kabiro.mcp_library
+    await database.client`UPDATE kabiro.library_item
       SET connection_revision_id=${mcpSave.revisionId},connection_state='ready',connection_version=2,
           credential_epoch=${crypto.randomUUID()},authorized_by=${owner}
-      WHERE id=${libraryId}`;
+      WHERE kind='mcp' AND id=${mcpLibraryId}`;
     const [connection] =
       await database.client`SELECT connection_revision_id,connection_state,connection_version,secret_key,credential_epoch,tools,allowed_tools,project_grants,authorized_by,connection_updated_at
-        FROM kabiro.mcp_library WHERE id=${libraryId}`;
+        FROM kabiro.library_item WHERE kind='mcp' AND id=${mcpLibraryId}`;
     if (!connection) throw new Error("Owned MCP connection was not retained");
     const choices = [
-      ...(await database.client`SELECT * FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId}`),
+      ...(await database.client`SELECT * FROM kabiro.library_choice WHERE kind='skill' AND library_id=${skillLibraryId}`),
     ];
     const first = fixtureValue(
-      libraryCoverCatalog.find((cover) => cover.key !== defaultLibraryCover(libraryId)),
-      "libraryCoverCatalog.find( (cover) => cover.key !== defaultLibraryCover(libraryId), )",
+      libraryCoverCatalog.find(
+        (cover) =>
+          cover.key !== defaultLibraryCover(skillLibraryId) &&
+          cover.key !== defaultLibraryCover(mcpLibraryId),
+      ),
+      "libraryCoverCatalog.find((cover) => cover.key !== defaultLibraryCover(skillLibraryId) && cover.key !== defaultLibraryCover(mcpLibraryId))",
     ).key;
-    const command = { libraryId, key: first, expectedVersion: 1 };
-    await skills.library.cover(command, owner);
-    await skills.library.cover(command, owner);
+    const skillCommand = { libraryId: skillLibraryId, key: first, expectedVersion: 1 };
+    const mcpCommand = { libraryId: mcpLibraryId, key: first, expectedVersion: 1 };
+    await skills.library.cover(skillCommand, owner);
+    await skills.library.cover(skillCommand, owner);
     expect((await skillEntry()).cover).toEqual({ key: first, version: 2 });
-    expect((await mcpEntry()).cover).toEqual({ key: defaultLibraryCover(libraryId), version: 1 });
-    await mcp.cover(command, owner);
-    await mcp.cover(command, owner);
+    expect((await mcpEntry()).cover).toEqual({
+      key: defaultLibraryCover(mcpLibraryId),
+      version: 1,
+    });
+    await mcp.cover(mcpCommand, owner);
+    await mcp.cover(mcpCommand, owner);
     expect((await mcpEntry()).cover).toEqual({ key: first, version: 2 });
-    await expect(skills.library.cover({ ...command, expectedVersion: 2 }, other)).rejects.toThrow(
-      "not found",
-    );
-    await expect(mcp.cover({ ...command, expectedVersion: 2 }, other)).rejects.toThrow(
+    await expect(
+      skills.library.cover({ ...skillCommand, expectedVersion: 2 }, other),
+    ).rejects.toThrow("not found");
+    await expect(mcp.cover({ ...mcpCommand, expectedVersion: 2 }, other)).rejects.toThrow(
       "cannot manage",
     );
     await expect(
-      mcp.cover({ ...command, key: "https://example.com/image.png" }, owner),
+      mcp.cover({ ...mcpCommand, key: "https://example.com/image.png" }, owner),
     ).rejects.toThrow();
     const alternatives = libraryCoverCatalog.filter((cover) => cover.key !== first).slice(0, 2);
-    for (const library of [skills.library, mcp]) {
+    for (const [library, id, command] of [
+      [skills.library, skillLibraryId, skillCommand],
+      [mcp, mcpLibraryId, mcpCommand],
+    ] as const) {
       const concurrent = await Promise.allSettled(
         alternatives.map((cover) =>
-          library.cover({ libraryId, key: cover.key, expectedVersion: 2 }, owner),
+          library.cover({ libraryId: id, key: cover.key, expectedVersion: 2 }, owner),
         ),
       );
       expect(concurrent.filter((result) => result.status === "fulfilled")).toHaveLength(1);
       expect(concurrent.filter((result) => result.status === "rejected")).toHaveLength(1);
       await expect(library.cover(command, owner)).rejects.toThrow("changed elsewhere");
     }
-    expect((await skillEntry()).revisions).toEqual(skillRevision);
-    expect((await mcpEntry()).revisions).toEqual(mcpRevision);
+    expect((await skillEntry()).revisions).toEqual(savedSkillRevisions);
+    expect((await mcpEntry()).revisions).toEqual(savedMcpRevisions);
     expect([
       ...(await database.client`SELECT connection_revision_id,connection_state,connection_version,secret_key,credential_epoch,tools,allowed_tools,project_grants,authorized_by,connection_updated_at
-        FROM kabiro.mcp_library WHERE id=${libraryId}`),
+        FROM kabiro.library_item WHERE kind='mcp' AND id=${mcpLibraryId}`),
     ]).toEqual([connection]);
     expect([
-      ...(await database.client`SELECT * FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId}`),
+      ...(await database.client`SELECT * FROM kabiro.library_choice WHERE kind='skill' AND library_id=${skillLibraryId}`),
     ]).toEqual(choices);
     const skillCover = (await skillEntry()).cover,
       mcpCover = (await mcpEntry()).cover;

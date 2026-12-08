@@ -49,15 +49,15 @@ export async function seedMonitoringDelegation(
     required: true,
   };
   await sql`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${context.projectID} AND user_id=${context.userID}`;
-  await sql`INSERT INTO kabiro.mcp_library(id,scope,project_id) VALUES(${connectionID},'project',${context.projectID})`;
-  await sql`INSERT INTO kabiro.mcp_revision(id,library_id,revision,content,digest,created_by)
-    VALUES(${revisionID},${connectionID},1,${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${context.userID})`;
-  await sql`UPDATE kabiro.mcp_library
+  await sql`INSERT INTO kabiro.library_item(id,kind,scope,project_id) VALUES(${connectionID},'mcp','project',${context.projectID})`;
+  await sql`INSERT INTO kabiro.library_revision(id,kind,library_id,revision,content,content_digest,created_by)
+    VALUES(${revisionID},'mcp',${connectionID},1,${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${context.userID})`;
+  await sql`UPDATE kabiro.library_item
     SET connection_revision_id=${revisionID},connection_state='ready',connection_version=1,
         credential_epoch=${epoch},tools=${JSON.stringify([tool])}::jsonb,
         allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,
         authorized_by=${context.userID}
-    WHERE id=${connectionID}`;
+    WHERE id=${connectionID} AND kind='mcp'`;
   const delegation = context.delegation ?? "application-fix-and-delivery";
   const policySnapshot = {
     delegatedBy: context.userID,

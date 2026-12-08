@@ -7,9 +7,9 @@ import {
   auditEvent,
   knowledgePage,
   knowledgeRevision,
+  libraryItem,
+  libraryRevision,
   monitoringHook,
-  skillLibrary,
-  skillRevision,
 } from "#db/schema";
 import {
   applyLearningEdit,
@@ -53,20 +53,21 @@ export function createLearningTargets(database: Database) {
     if (target.kind === "skill") {
       const [entry] = await db
         .select({
-          scope: skillLibrary.scope,
-          ownerId: skillLibrary.ownerId,
-          projectId: skillLibrary.projectId,
-          label: typedSQL<string>`${skillRevision.content}->>'name'`,
+          scope: libraryItem.scope,
+          ownerId: libraryItem.ownerId,
+          projectId: libraryItem.projectId,
+          label: typedSQL<string>`${libraryRevision.content}->>'name'`,
         })
-        .from(skillLibrary)
+        .from(libraryItem)
         .innerJoin(
-          skillRevision,
+          libraryRevision,
           and(
-            eq(skillRevision.libraryId, skillLibrary.id),
-            eq(skillRevision.id, target.revisionId),
+            eq(libraryRevision.kind, "skill"),
+            eq(libraryRevision.libraryId, libraryItem.id),
+            eq(libraryRevision.id, target.revisionId),
           ),
         )
-        .where(eq(skillLibrary.id, target.id));
+        .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, target.id)));
       if (
         !entry ||
         (entry.scope === "personal" && entry.ownerId !== userId) ||
@@ -355,9 +356,11 @@ export function createLearningTargets(database: Database) {
       const db = drizzleTransaction(sql);
       if (target.kind === "skill") {
         const [before] = await db
-          .select({ content: skillRevision.content })
-          .from(skillRevision)
-          .where(eq(skillRevision.id, input.target.revisionId));
+          .select({ content: libraryRevision.content })
+          .from(libraryRevision)
+          .where(
+            and(eq(libraryRevision.kind, "skill"), eq(libraryRevision.id, input.target.revisionId)),
+          );
         if (!before)
           throw new CommandError("not-found", "The original Skill revision is unavailable");
         text = skillContentInput.parse(before.content)[target.field];

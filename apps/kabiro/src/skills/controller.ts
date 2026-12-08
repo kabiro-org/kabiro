@@ -1,6 +1,6 @@
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, skillRevision } from "#db/schema";
+import { agentTurn, change, libraryRevision } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { librarySkillAssignments, skillChoiceInput } from "#domain/conversation/skill-library";
 import {
@@ -95,14 +95,14 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         await lockSkillsIn(sql);
         await requireSystemManagerIn(sql, userID);
         const [changed] = await drizzleTransaction(sql)
-          .update(skillRevision)
+          .update(libraryRevision)
           .set({
             published,
             publishedUpdatedBy: userID,
             publishedUpdatedAt: expression`now()`,
           })
-          .where(eq(skillRevision.id, revisionID))
-          .returning({ revisionId: skillRevision.id });
+          .where(and(eq(libraryRevision.kind, "skill"), eq(libraryRevision.id, revisionID)))
+          .returning({ revisionId: libraryRevision.id });
         if (!changed) throw new CommandError("not-found", "Skill revision not found");
         return { revisionId: changed.revisionId, published };
       });
@@ -144,8 +144,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       if (!ids.length) return [];
       const rows = await drizzleTransaction(transaction ?? database.client)
         .select(skillRevisionColumns)
-        .from(skillRevision)
-        .where(inArray(skillRevision.id, ids));
+        .from(libraryRevision)
+        .where(and(eq(libraryRevision.kind, "skill"), inArray(libraryRevision.id, ids)));
       const revisions = rows.map((row) =>
         skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) }),
       );

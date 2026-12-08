@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
-import { agentTurn, skillRevision } from "#db/schema";
+import { agentTurn, libraryRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
@@ -218,9 +218,10 @@ ownedTest(
         apiKey: `private-model-${provider}`,
       });
     }
-    await owned.database.db.insert(skillRevision).values(
+    await owned.database.db.insert(libraryRevision).values(
       skills.map((id, i) => ({
         id,
+        kind: "skill" as const,
         skillKey: `owned-projection-${i}`,
         revision: i + 1,
         content: { name: `Public Skill ${i}`, instructions: "private-skill-body" },

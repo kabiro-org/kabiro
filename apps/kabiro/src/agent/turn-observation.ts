@@ -3,8 +3,8 @@ import type { createDatabase } from "#db/client";
 import {
   agentTurn,
   change,
+  libraryRevision,
   modelConnectionVersion,
-  skillRevision,
   ticketConversation,
 } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
@@ -71,15 +71,20 @@ export async function readTurnObservation(database: Database, target: Target) {
   const skills = (
     await db
       .select({
-        id: skillRevision.id,
-        name: sql<string>`${skillRevision.content}->>'name'`,
-        revision: skillRevision.revision,
-        digest: skillRevision.contentDigest,
+        id: libraryRevision.id,
+        name: sql<string>`${libraryRevision.content}->>'name'`,
+        revision: libraryRevision.revision,
+        digest: libraryRevision.contentDigest,
       })
-      .from(skillRevision)
-      .where(inArray(skillRevision.id, authority.skillRevisionIds))
+      .from(libraryRevision)
+      .where(
+        and(
+          eq(libraryRevision.kind, "skill"),
+          inArray(libraryRevision.id, authority.skillRevisionIds),
+        ),
+      )
       .orderBy(
-        sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[],${skillRevision.id})`,
+        sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[],${libraryRevision.id})`,
       )
   ).map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }));
   return turnObservationInput.parse({

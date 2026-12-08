@@ -396,7 +396,7 @@ test("Input policies freeze explicit shared sources and inherited defaults, excl
       }),
     ).rejects.toThrow("never personal");
     await f.database
-      .client`UPDATE kabiro.mcp_library SET connection_state='revoked' WHERE id=${second.id}`;
+      .client`UPDATE kabiro.library_item SET connection_state='revoked' WHERE kind='mcp' AND id=${second.id}`;
     await expect(f.controller.authorize(expAuth.id)).rejects.toThrow("Reconnect");
   }, false);
 });
@@ -650,10 +650,10 @@ test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"
             });
             if (rev === "credential-epoch")
               await f.database
-                .client`UPDATE kabiro.mcp_library SET credential_epoch=${uid()} WHERE id=${f.source.id}`;
+                .client`UPDATE kabiro.library_item SET credential_epoch=${uid()} WHERE kind='mcp' AND id=${f.source.id}`;
             else if (rev === "source-policy")
               await f.database
-                .client`UPDATE kabiro.mcp_library SET connection_version=connection_version+1 WHERE id=${f.source.id}`;
+                .client`UPDATE kabiro.library_item SET connection_version=connection_version+1 WHERE kind='mcp' AND id=${f.source.id}`;
             else if (rev === "hook-delegation")
               await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
                 commandId: uid(),
