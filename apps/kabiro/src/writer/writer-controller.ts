@@ -1,15 +1,16 @@
 import { writerActivity } from "../access/api";
 import { createAgentTurnAuthority } from "../turn-authority/api";
-import type {
-  ChangeWriterControllerOptions,
-  HumanTransfer,
-  WriterContext,
-  WriterView,
-} from "./writer-decisions";
 import { confirmAgentSource, prepareAgentWriter } from "./writer-fencing";
-import { releaseChangeWriter } from "./writer-release";
-import { takeOverChangeWriter } from "./writer-takeover";
-import { findPendingViewContinuation, readWriterView, recordWriterActivity } from "./writer-views";
+import {
+  type ChangeWriterControllerOptions,
+  findPendingViewContinuation,
+  type HumanTransfer,
+  readWriterView,
+  recordWriterActivity,
+  type WriterContext,
+  type WriterView,
+} from "./writer-state";
+import { releaseChangeWriter, takeOverChangeWriter } from "./writer-takeover";
 
 export function createChangeWriterController(options: ChangeWriterControllerOptions) {
   const { database } = options;

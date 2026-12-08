@@ -1,11 +1,11 @@
-import { and, desc, eq, exists, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   conversationEntry,
-  requirementApproval,
   requirementRevision,
+  ticket,
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
@@ -49,9 +49,9 @@ export async function hasCurrentTechnicalDesign(
       .orderBy(desc(requirementRevision.ordinal))
       .limit(1),
     database.db
-      .select({ id: requirementApproval.id })
-      .from(requirementApproval)
-      .where(eq(requirementApproval.ticketId, ticketID))
+      .select({ id: ticket.requirementApprovalId })
+      .from(ticket)
+      .where(and(eq(ticket.id, ticketID), isNotNull(ticket.requirementApprovalId)))
       .limit(1),
     database.db
       .select({ mode: ticketConversation.mode })
@@ -166,9 +166,9 @@ async function resolveTechnicalPlanningBase(
     .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [scope] = await db
-    .select({ id: requirementApproval.id })
-    .from(requirementApproval)
-    .where(eq(requirementApproval.ticketId, ticketID));
+    .select({ id: ticket.requirementApprovalId })
+    .from(ticket)
+    .where(and(eq(ticket.id, ticketID), isNotNull(ticket.requirementApprovalId)));
   if (!ticketContext?.revisionId || ticketContext.implementationAdmitted || scope) {
     if (requireExistingDesign) return undefined;
     throw new CommandError(

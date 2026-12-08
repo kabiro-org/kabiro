@@ -485,10 +485,11 @@ async function verifyChangeReadyForDeliveryIn(
   const { changeID, baseSHA, verification, allowHumanIncomplete } = params;
   const [current] = await transaction<
     Array<{ state: string; requirementsCurrent: boolean }>
-  >`SELECT change.state,approval.requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
+  >`SELECT change.state,ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
       WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1) AS "requirementsCurrent"
-    FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-    JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
+    FROM kabiro.change change
+    JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+      AND ticket.requirement_approval_id = change.requirement_approval_id
     WHERE change.id = ${changeID} AND ticket.trashed_at IS NULL`;
   if (current && !current.requirementsCurrent)
     throw new CommandError(

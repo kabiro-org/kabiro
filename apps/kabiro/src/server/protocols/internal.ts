@@ -27,6 +27,8 @@ type InternalServices = Pick<
 > & {
   forgeConfig?: KabiroApplication["forgeConfig"];
 };
+const notFound = () => new Response("Not found", { status: 404 });
+
 export function createInternalProtocol(services: InternalServices) {
   const {
     buildBrowserEndpoint,
@@ -44,10 +46,9 @@ export function createInternalProtocol(services: InternalServices) {
     commandID: string,
     capability: string,
   ): Promise<Response> {
-    if (!validRuntimeSourceCapability(`personal-git:${commandID}`, capability))
-      return new Response("Not found", { status: 404 });
+    if (!validRuntimeSourceCapability(`personal-git:${commandID}`, capability)) return notFound();
     const target = await personalGitRepository(database, commandID);
-    if (!target) return new Response("Not found", { status: 404 });
+    if (!target) return notFound();
     return serveRuntimeRepository(
       request,
       target.repository,
@@ -62,7 +63,7 @@ export function createInternalProtocol(services: InternalServices) {
     capability: string | undefined,
   ): Promise<Response> {
     if (!attemptID || !capability || !validRuntimeSourceCapability(attemptID, capability))
-      return new Response("Not found", { status: 404 });
+      return notFound();
     const [repository] = await database.db
       .select({
         repositoryUrl: project.repositoryUrl,
@@ -79,7 +80,7 @@ export function createInternalProtocol(services: InternalServices) {
         ),
       )
       .limit(1);
-    if (!repository) return new Response("Not found", { status: 404 });
+    if (!repository) return notFound();
     const granted = await database.client
       .begin(async (sql) => {
         if (repository.isolatedKind === "staging" || repository.isolatedKind === "publication")
@@ -91,7 +92,7 @@ export function createInternalProtocol(services: InternalServices) {
         );
       })
       .catch(() => false);
-    if (!granted) return new Response("Not found", { status: 404 });
+    if (!granted) return notFound();
     return serveRuntimeRepository(
       request,
       repository.repositoryUrl.startsWith("file://")
@@ -134,7 +135,7 @@ export function createInternalProtocol(services: InternalServices) {
       /^\/internal\/runtime-source\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,
     );
     if (runtimeSource) return handleRuntimeSource(request, runtimeSource[1], runtimeSource[2]);
-    return new Response("Not found", { status: 404 });
+    return notFound();
   }
 
   return async (request: Request): Promise<Response> => {

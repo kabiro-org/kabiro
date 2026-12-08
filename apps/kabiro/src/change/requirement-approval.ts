@@ -2,8 +2,8 @@ import { and, asc, desc, eq, inArray, isNull, ne, sql as query } from "drizzle-o
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  requirementApproval,
   requirementRevision,
+  ticket,
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
@@ -89,23 +89,30 @@ export async function ensureImplementationApprovalIn(
   }
   const [approval] = await db
     .select({
-      revisionID: requirementApproval.requirementRevisionId,
-      technicalID: requirementApproval.technicalDesignRevisionId,
+      approvalID: ticket.requirementApprovalId,
+      revisionID: ticket.approvedRequirementRevisionId,
+      technicalID: ticket.approvedTechnicalDesignRevisionId,
     })
-    .from(requirementApproval)
-    .where(eq(requirementApproval.ticketId, ticketID));
-  if (approval && approval.revisionID !== implementation.revisionID)
+    .from(ticket)
+    .where(eq(ticket.id, ticketID));
+  if (approval?.approvalID && approval.revisionID !== implementation.revisionID)
     throw new CommandError("conflict", "This Ticket already implements different requirements.");
-  if (approval && approval.technicalID !== (implementation.technicalDesignRevisionID ?? null))
+  if (
+    approval?.approvalID &&
+    approval.technicalID !== (implementation.technicalDesignRevisionID ?? null)
+  )
     throw new CommandError("conflict", "This Ticket keeps its approved technical design.");
-  if (!approval)
-    await db.insert(requirementApproval).values({
-      id: crypto.randomUUID(),
-      ticketId: ticketID,
-      requirementRevisionId: implementation.revisionID,
-      technicalDesignRevisionId: implementation.technicalDesignRevisionID ?? null,
-      approvedBy: userID,
-    });
+  if (!approval?.approvalID)
+    await db
+      .update(ticket)
+      .set({
+        requirementApprovalId: crypto.randomUUID(),
+        approvedRequirementRevisionId: implementation.revisionID,
+        approvedTechnicalDesignRevisionId: implementation.technicalDesignRevisionID ?? null,
+        requirementApprovedBy: userID,
+        requirementApprovedAt: query`now()`,
+      })
+      .where(and(eq(ticket.id, ticketID), isNull(ticket.requirementApprovalId)));
   const [busy] = await db
     .select({ id: agentTurn.id })
     .from(agentTurn)

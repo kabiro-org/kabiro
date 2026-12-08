@@ -148,8 +148,8 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
     const installation = substrateInstallationConfiguration(configuration);
     const store = createAgentTurnStore(f.database);
     const [approval] = await sql<{ revision: string }[]>`
-      SELECT approval.requirement_revision_id AS revision FROM kabiro.change change
-      JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id WHERE change.id=${f.changeID}`;
+      SELECT ticket.approved_requirement_revision_id AS revision FROM kabiro.change change
+      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.requirement_approval_id=change.requirement_approval_id WHERE change.id=${f.changeID}`;
     if (!approval) throw new Error("Requirement approval missing");
     const writers = createChangeWriterController({
       database: f.database,

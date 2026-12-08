@@ -124,14 +124,10 @@ export const reviewQueries = {
 
 export const approvalQueries = {
   requirementByTicket: defineQuery(ticketIdInput, ({ args, ctx }) => {
-    const query = zql.requirementApproval
-      .where("ticketId", args.ticketId)
-      .orderBy("approvedAt", "desc");
+    const query = zql.ticket.where("id", args.ticketId);
     return ctx.systemManager
       ? query
-      : query.whereExists("ticket", (ticket) =>
-          ticket.whereExists("members", (member) => member.where("userId", ctx.userId)),
-        );
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
   }),
   deliveryByChange: defineQuery(changeIdInput, ({ args, ctx }) => {
     const query = zql.deliveryApproval

@@ -10,8 +10,7 @@ import { serverCall } from "../server-functions/result";
 import { getProjectSystemTopology } from "../server-functions/system-topology";
 import { observeKabiroRead } from "../zero/reads";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
-import { SystemReleasesPanel } from "./system-releases-panel";
-import { SystemSignalsPanel } from "./system-signals-panel";
+import { SystemReleasesPanel, SystemSignalsPanel } from "./system-panels";
 
 export type SystemDeployData = {
   targets: DeployTargetView[];

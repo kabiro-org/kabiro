@@ -469,7 +469,7 @@ test("Build context reads the approved requirement revision rather than the late
       await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
         VALUES(${id},${f.ticketID},${ordinal},${content},${attachmentDigest(enc(content))},${f.userID})`;
     }
-    await sql`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by) VALUES(${approvalID},${f.ticketID},${requirementID},${f.userID})`;
+    await sql`UPDATE kabiro.ticket SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${requirementID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${f.ticketID}`;
     await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
       VALUES(${changeID},${f.projectID},${f.ticketID},${approvalID},'kabiro/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);

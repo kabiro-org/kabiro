@@ -1,38 +1,29 @@
 -- Planning routines. Run before Drizzle tables, with check_function_bodies disabled.
 
 CREATE FUNCTION kabiro.guard_tree_hierarchy() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE has_cycle boolean;
+DECLARE has_cycle boolean := false;
 BEGIN
   IF TG_OP = 'UPDATE' AND (NEW.id <> OLD.id OR NEW.project_id <> OLD.project_id) THEN
     RAISE EXCEPTION '% identity and Project are immutable', TG_ARGV[0] USING ERRCODE = '23514';
   END IF;
   PERFORM id FROM kabiro.project WHERE id = NEW.project_id FOR UPDATE;
-  IF TG_TABLE_NAME = 'epic' THEN
-    SELECT EXISTS (
-      WITH RECURSIVE ancestors AS (
-        SELECT id, parent_id FROM kabiro.epic WHERE id = NEW.parent_id AND project_id = NEW.project_id
-        UNION
-        SELECT parent.id, parent.parent_id FROM kabiro.epic parent
-        JOIN ancestors child ON parent.id = child.parent_id WHERE parent.project_id = NEW.project_id
-      )
-      -- During a multi-row INSERT the closing Epic might not exist yet.
-      SELECT 1 FROM ancestors WHERE id = NEW.id OR parent_id = NEW.id
-    ) INTO has_cycle;
-  ELSE
-    SELECT EXISTS (
-      WITH RECURSIVE ancestors AS (
-        SELECT id, parent_id FROM kabiro.knowledge_page WHERE id = NEW.parent_id AND project_id = NEW.project_id
-        UNION
-        SELECT parent.id, parent.parent_id FROM kabiro.knowledge_page parent
-        JOIN ancestors child ON parent.id = child.parent_id WHERE parent.project_id = NEW.project_id
-      )
-      SELECT 1 FROM ancestors WHERE id = NEW.id OR parent_id = NEW.id
-    ) INTO has_cycle;
+  IF NEW.parent_id IS NOT NULL THEN
+    -- During a multi-row INSERT the closing Epic might not exist yet.
+    EXECUTE format($q$
+      SELECT EXISTS (
+        WITH RECURSIVE ancestors AS (
+          SELECT id, parent_id FROM %I.%I WHERE id = $1 AND project_id = $2
+          UNION
+          SELECT parent.id, parent.parent_id FROM %I.%I parent
+          JOIN ancestors child ON parent.id = child.parent_id WHERE parent.project_id = $2
+        )
+        SELECT 1 FROM ancestors WHERE id = $3 OR parent_id = $3
+      )$q$, TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_TABLE_SCHEMA, TG_TABLE_NAME)
+    INTO has_cycle USING NEW.parent_id, NEW.project_id, NEW.id;
   END IF;
   IF has_cycle THEN RAISE EXCEPTION '% cannot contain a cycle', TG_ARGV[1] USING ERRCODE = '23514'; END IF;
   RETURN NEW;
-END;
-$$;
+END $$;
 
 CREATE FUNCTION kabiro.guard_ticket_dependency() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -47,43 +38,38 @@ BEGIN
   END IF;
   IF EXISTS (
     WITH RECURSIVE prerequisites AS (
-      SELECT prerequisite_id FROM kabiro.ticket_dependency
-        WHERE ticket_id = NEW.prerequisite_id AND project_id = NEW.project_id
+      SELECT prerequisite_id FROM kabiro.ticket_dependency WHERE ticket_id = NEW.prerequisite_id AND project_id = NEW.project_id
       UNION
       SELECT edge.prerequisite_id FROM kabiro.ticket_dependency edge
-        JOIN prerequisites previous ON edge.ticket_id = previous.prerequisite_id
-        WHERE edge.project_id = NEW.project_id
+      JOIN prerequisites previous ON edge.ticket_id = previous.prerequisite_id WHERE edge.project_id = NEW.project_id
     )
     SELECT 1 FROM prerequisites WHERE prerequisite_id = NEW.ticket_id
   ) THEN
     RAISE EXCEPTION 'Ticket dependencies cannot contain a cycle' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
-END;
-$$;
+END $$;
 
 CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT setweight(to_tsvector('simple',coalesce(title,'')),'A') ||
-    setweight(to_tsvector('simple',coalesce(body,'')),'B');
+  SELECT setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(body, '')), 'B');
 $$;
 
 CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURNS TABLE(prerequisite_id uuid, title text, state kabiro.ticket_state, delivered boolean) LANGUAGE sql STABLE AS $$
   SELECT prerequisite.id, prerequisite.title, prerequisite.state,
     prerequisite.state = 'done' AND EXISTS (
       SELECT 1 FROM kabiro.change change
-      JOIN kabiro.operation merge ON merge.kind = 'delivery.merge'
-        AND merge.scope_type = 'change' AND merge.scope_id = change.id::text
-        AND merge.state = 'succeeded' AND merge.result->>'mergeSha' = merge.payload->>'commitSha'
+      JOIN kabiro.operation merge ON merge.kind = 'delivery.merge' AND merge.scope_type = 'change'
+        AND merge.scope_id = change.id::text AND merge.state = 'succeeded'
+        AND merge.result->>'mergeSha' = merge.payload->>'commitSha'
       JOIN kabiro.delivery_approval approval ON approval.id::text = merge.payload->>'approvalId'
         AND approval.change_id = change.id AND approval.commit_sha = merge.payload->>'commitSha'
       JOIN kabiro.verification verification ON verification.id = approval.verification_id
         AND verification.change_id = change.id AND verification.commit_sha = merge.payload->>'commitSha'
         AND verification.state = 'succeeded'
       JOIN kabiro.staging_promotion promotion ON promotion.change_id = change.id
-        AND promotion.project_id = edge.project_id
-        AND promotion.commit_sha = merge.payload->>'commitSha' AND promotion.state = 'succeeded'
-      WHERE change.ticket_id = prerequisite.id AND change.project_id = edge.project_id
-        AND change.state = 'delivered'
+        AND promotion.project_id = edge.project_id AND promotion.commit_sha = merge.payload->>'commitSha'
+        AND promotion.state = 'succeeded'
+      WHERE change.ticket_id = prerequisite.id AND change.project_id = edge.project_id AND change.state = 'delivered'
     ) AS delivered
   FROM kabiro.ticket_dependency edge
   JOIN kabiro.ticket prerequisite ON prerequisite.id = edge.prerequisite_id AND prerequisite.project_id = edge.project_id

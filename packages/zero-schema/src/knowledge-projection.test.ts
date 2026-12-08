@@ -13,7 +13,6 @@ import {
   knowledgeRevision,
   project,
   projectMembership,
-  requirementApproval,
   requirementRevision,
   reviewFeedback,
   reviewMessage,
@@ -26,7 +25,7 @@ import {
 import { zeroQueries } from "./index";
 import { zeroSchema } from "./schema";
 
-test("Zero includes exactly the nineteen allowed tables with Drizzle column identities and keys", () => {
+test("Zero includes exactly the eighteen allowed tables with Drizzle column identities and keys", () => {
   const models = {
     project,
     projectMembership,
@@ -38,7 +37,6 @@ test("Zero includes exactly the nineteen allowed tables with Drizzle column iden
     ticketConversation,
     conversationEntry,
     requirementRevision,
-    requirementApproval,
     change,
     developmentWorkspace,
     runtimeAttempt,

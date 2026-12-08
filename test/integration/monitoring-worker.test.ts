@@ -149,7 +149,8 @@ test("Inputs prepare one unapproved Ticket automatically without development aut
       await f.database.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${tid}`,
     ).toHaveLength(1);
     expect(
-      await f.database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${tid}`,
+      await f.database
+        .client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await f.database.client`SELECT id FROM kabiro.change WHERE ticket_id=${tid}`,
@@ -480,7 +481,7 @@ test("Autofix freezes shared configuration, creates one delegated scope and fenc
           await f.database.client.begin(async (sql) => {
             const [approved] = await sql<
               { id: string }[]
-            >`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${tid}`;
+            >`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`;
             if (!approved) throw new Error("Missing delegated requirements");
             const cid = uid();
             await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
@@ -513,7 +514,7 @@ test("Autofix freezes shared configuration, creates one delegated scope and fenc
       f.source.id,
     ]);
     const [basis] = await f.database.client<{ incidentId: string; policyId: string }[]>`
-      SELECT monitoring_incident_id AS "incidentId",monitoring_policy_id AS "policyId" FROM kabiro.requirement_approval WHERE ticket_id=${view.incidents[0]?.ticketId ?? null}`;
+      SELECT approved_monitoring_incident_id AS "incidentId",approved_monitoring_policy_id AS "policyId" FROM kabiro.ticket WHERE id=${view.incidents[0]?.ticketId ?? null} AND requirement_approval_id IS NOT NULL`;
     expect(basis).toEqual({ incidentId, policyId: must(view.hooks[0]).policyId });
     await f.receive();
     await one.project(f.projectId);
@@ -687,7 +688,10 @@ test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"
         SELECT payload->>'kind' AS kind,payload->>'path' AS path,payload->>'digest' AS digest FROM kabiro.audit_event WHERE kind='monitoring.evidence' AND scope_type='incident' AND scope_id=${incId}`;
       expect([...ev]).toEqual([{ kind: "code", path: "src/invoice.ts", digest: "c".repeat(64) }]);
       expect(await f.database.client`SELECT id FROM kabiro.ticket`).toHaveLength(0);
-      expect(await f.database.client`SELECT id FROM kabiro.requirement_approval`).toHaveLength(0);
+      expect(
+        await f.database
+          .client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE requirement_approval_id IS NOT NULL`,
+      ).toHaveLength(0);
       expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);
     });
   },

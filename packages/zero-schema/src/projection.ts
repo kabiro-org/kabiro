@@ -17,7 +17,6 @@ import {
   knowledgeRevision,
   project,
   projectMembership,
-  requirementApproval,
   requirementRevision,
   reviewFeedback,
   reviewMessage,
@@ -46,7 +45,6 @@ const tables = drizzleZeroConfig(
     ticketConversation,
     conversationEntry,
     requirementRevision,
-    requirementApproval,
     change,
     developmentWorkspace,
     runtimeAttempt,
@@ -92,6 +90,13 @@ const tables = drizzleZeroConfig(
         responsibleUserId: true,
         trashStopPending: boolean().from("trash_stop_pending").optional(),
         trashError: true,
+        requirementApprovalId: true,
+        approvedRequirementRevisionId: true,
+        approvedTechnicalDesignRevisionId: true,
+        requirementApprovedBy: true,
+        requirementApprovedAt: number().from("requirement_approved_at").optional(),
+        approvedMonitoringIncidentId: true,
+        approvedMonitoringPolicyId: true,
       },
       epic: {
         id: true,
@@ -168,14 +173,6 @@ const tables = drizzleZeroConfig(
         contentDigest: true,
         createdBy: true,
         createdAt: number().from("created_at"),
-      },
-      requirementApproval: {
-        id: true,
-        ticketId: true,
-        requirementRevisionId: true,
-        technicalDesignRevisionId: true,
-        approvedBy: true,
-        approvedAt: number().from("approved_at"),
       },
       change: {
         id: true,
@@ -358,16 +355,6 @@ export const schema = {
       ],
     },
     requirementRevision: {
-      ticket: [
-        {
-          sourceField: ["ticketId"],
-          destField: ["id"],
-          destSchema: "ticket",
-          cardinality: "one",
-        },
-      ],
-    },
-    requirementApproval: {
       ticket: [
         {
           sourceField: ["ticketId"],

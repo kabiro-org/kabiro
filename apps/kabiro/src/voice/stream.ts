@@ -165,6 +165,32 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     }
   }
 
+  function sendError(
+    socket: ServerWebSocket<VoiceStreamSocketData>,
+    code: string,
+    message: string,
+  ) {
+    safeSend(socket, { type: "error", code, message });
+  }
+
+  function failUpstream(
+    socket: ServerWebSocket<VoiceStreamSocketData>,
+    session: StreamSession,
+    reason: string,
+    closeUpstream = false,
+  ) {
+    if (!session.upstreamReady) {
+      sendError(
+        socket,
+        "voice.service_unreachable",
+        "Could not reach the voice transcription service.",
+      );
+    } else {
+      sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
+    }
+    session.cleanup(closeUpstream, { code: 1011, reason });
+  }
+
   function extractUpstreamError(msg: Record<string, unknown>): {
     message: string;
     code: string;
@@ -206,11 +232,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
       finishIfCommitDrained(socket, session);
       return;
     }
-    safeSend(socket, {
-      type: "error",
-      code: "voice.invalid_audio",
-      message: errorMessage,
-    });
+    sendError(socket, "voice.invalid_audio", errorMessage);
     if (session.committing) {
       session.cleanup(true, { code: 1011, reason: "Upstream error" });
     }
@@ -303,11 +325,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
     if (bytes.byteLength === 0) return;
     if (bytes.byteLength > VOICE_STREAM_MAX_FRAME_BYTES) {
-      safeSend(socket, {
-        type: "error",
-        code: "voice.clip_too_large",
-        message: "Audio frame exceeds maximum size.",
-      });
+      sendError(socket, "voice.clip_too_large", "Audio frame exceeds maximum size.");
       session.cleanup(true, { code: 1009, reason: "Frame too large" });
       return;
     }
@@ -317,33 +335,28 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
       session.upstream.send(JSON.stringify({ type: "input_audio_buffer.append", audio }));
       session.hasUncommittedAudio = true;
     } catch {
-      safeSend(socket, {
-        type: "error",
-        code: "voice.stream_disconnected",
-        message: "Live voice stream disconnected.",
-      });
+      sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
       session.cleanup(true, { code: 1011, reason: "Upstream send failed" });
     }
   }
 
   function open(socket: ServerWebSocket<VoiceStreamSocketData>) {
     if (!config) {
-      safeSend(socket, {
-        type: "error",
-        code: "voice.not_configured",
-        message:
-          "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
-      });
+      sendError(
+        socket,
+        "voice.not_configured",
+        "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
+      );
       safeClose(socket, 1011, "Voice not configured");
       return;
     }
 
     if (activeStreams >= maxConcurrent) {
-      safeSend(socket, {
-        type: "error",
-        code: "voice.stream_busy",
-        message: "Too many active voice streams. Wait a moment and try again.",
-      });
+      sendError(
+        socket,
+        "voice.stream_busy",
+        "Too many active voice streams. Wait a moment and try again.",
+      );
       safeClose(socket, 1013, "Voice stream busy");
       return;
     }
@@ -404,11 +417,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
       if (session.idleTimer !== undefined) clearTimeout(session.idleTimer);
       session.idleTimer = setTimeout(() => {
         if (session.closed) return;
-        safeSend(socket, {
-          type: "error",
-          code: "voice.stream_disconnected",
-          message: "Live voice stream disconnected.",
-        });
+        sendError(socket, "voice.stream_disconnected", "Live voice stream disconnected.");
         cleanup(true, { code: 1000, reason: "Idle timeout" });
       }, idleTimeoutMS);
     };
@@ -419,11 +428,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
 
     session.maxDurationTimer = setTimeout(() => {
       if (session.closed) return;
-      safeSend(socket, {
-        type: "error",
-        code: "voice.stream_timeout",
-        message: "Voice stream reached the maximum duration.",
-      });
+      sendError(socket, "voice.stream_timeout", "Voice stream reached the maximum duration.");
       cleanup(true, { code: 1000, reason: "Max duration reached" });
     }, maxSeconds * 1000);
 
@@ -440,12 +445,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     try {
       upstream = createWebSocket(upstreamURL, { headers });
     } catch {
-      safeSend(socket, {
-        type: "error",
-        code: "voice.service_unreachable",
-        message: "Could not reach the voice transcription service.",
-      });
-      cleanup(false, { code: 1011, reason: "Upstream error" });
+      failUpstream(socket, session, "Upstream error");
       return;
     }
 
@@ -490,12 +490,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
           }),
         );
       } catch {
-        safeSend(socket, {
-          type: "error",
-          code: "voice.service_unreachable",
-          message: "Could not reach the voice transcription service.",
-        });
-        cleanup(true, { code: 1011, reason: "Upstream send failed" });
+        failUpstream(socket, session, "Upstream send failed", true);
         return;
       }
 
@@ -514,20 +509,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
 
     upstream.addEventListener("error", () => {
       if (session.closed) return;
-      if (!session.upstreamReady) {
-        safeSend(socket, {
-          type: "error",
-          code: "voice.service_unreachable",
-          message: "Could not reach the voice transcription service.",
-        });
-      } else {
-        safeSend(socket, {
-          type: "error",
-          code: "voice.stream_disconnected",
-          message: "Live voice stream disconnected.",
-        });
-      }
-      cleanup(false, { code: 1011, reason: "Upstream error" });
+      failUpstream(socket, session, "Upstream error");
     });
 
     upstream.addEventListener("close", () => {
@@ -537,20 +519,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
         cleanup(false, { code: 1000, reason: "Done" });
         return;
       }
-      if (!session.upstreamReady) {
-        safeSend(socket, {
-          type: "error",
-          code: "voice.service_unreachable",
-          message: "Could not reach the voice transcription service.",
-        });
-      } else {
-        safeSend(socket, {
-          type: "error",
-          code: "voice.stream_disconnected",
-          message: "Live voice stream disconnected.",
-        });
-      }
-      cleanup(false, { code: 1011, reason: "Upstream closed" });
+      failUpstream(socket, session, "Upstream closed");
     });
   }
 

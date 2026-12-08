@@ -179,7 +179,10 @@ test("actual MCP discovery and calls create one retained Ticket with atomic, ide
     const read = await toolOf(mcp, "readProject").run({ source: "ticket", id: saved.id });
     expect(read.content).toContain(input.description);
     expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);
-    expect(await f.database.client`SELECT id FROM kabiro.requirement_approval`).toHaveLength(0);
+    expect(
+      await f.database
+        .client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE requirement_approval_id IS NOT NULL`,
+    ).toHaveLength(0);
     expect(await f.database.client`SELECT id FROM kabiro.requirement_revision`).toHaveLength(0);
     expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
     await f.store.settle(

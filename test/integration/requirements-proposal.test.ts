@@ -209,7 +209,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     ).toHaveLength(3);
     const [counts] = await db.client`
       SELECT (SELECT count(*)::int FROM kabiro.change WHERE ticket_id=${ticketID}) AS changes,
-        (SELECT count(*)::int FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}) AS approvals`;
+        (SELECT count(*)::int FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL) AS approvals`;
     expect(counts).toEqual({ changes: 0, approvals: 0 });
 
     const partial = {

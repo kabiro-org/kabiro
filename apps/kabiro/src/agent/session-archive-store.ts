@@ -22,9 +22,9 @@ import {
   conversationContext,
   developmentWorkspace,
   operation,
-  requirementApproval,
   runtimeAttempt,
   substrateProvision,
+  ticket,
   ticketConversation,
 } from "#db/schema";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
@@ -86,7 +86,7 @@ export function createSessionArchives(
               'branch',${change.branchName},
               'runtimeArtifacts',${substrateProvision.intent}#>>'{configuration,workloadImage}',
               'environment',${runtimeAttempt.environmentIntent}->>'environment','environmentVersion',${runtimeAttempt.environmentIntent}->'version',
-              'requirementRevisionID',${requirementApproval.requirementRevisionId})
+              'requirementRevisionID',${ticket.approvedRequirementRevisionId})
             || jsonb_build_object(
               'nativeRuntime',jsonb_build_object('engine','substrate','profile',${runtimeAttempt.bindingIntent}->'profile',
                 'runtime',${runtimeAttempt.bindingIntent}->'runtime','actorUID',${runtimeAttempt.actorUid},
@@ -120,7 +120,13 @@ export function createSessionArchives(
             change,
             and(eq(change.id, agentTurn.changeId), eq(change.id, runtimeAttempt.changeId)),
           )
-          .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
+          .innerJoin(
+            ticket,
+            and(
+              eq(ticket.id, change.ticketId),
+              eq(ticket.requirementApprovalId, change.requirementApprovalId),
+            ),
+          )
           .leftJoin(
             substrateProvision,
             and(

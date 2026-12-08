@@ -7,7 +7,6 @@ import {
   developmentWorkspace,
   modelSettings as modelSettingsTable,
   project as projectTable,
-  requirementApproval,
   requirementRevision,
   runtimeAttempt,
   ticket,
@@ -653,13 +652,15 @@ export async function shipWorkspaceToReview(
       createdBy: params.userID,
       createdAt: now,
     });
-    await db.insert(requirementApproval).values({
-      id: approvalId,
-      ticketId,
-      requirementRevisionId: revisionId,
-      approvedBy: params.userID,
-      approvedAt: now,
-    });
+    await db
+      .update(ticket)
+      .set({
+        requirementApprovalId: approvalId,
+        approvedRequirementRevisionId: revisionId,
+        requirementApprovedBy: params.userID,
+        requirementApprovedAt: now,
+      })
+      .where(eq(ticket.id, ticketId));
     await db.insert(change).values({
       id: changeId,
       projectId: params.projectID,

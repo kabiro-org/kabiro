@@ -1,4 +1,4 @@
-import type { ConvertedAttachment } from "./conversion-result";
+import type { ConvertedAttachment } from "./conversion";
 
 let activeConversions = 0;
 

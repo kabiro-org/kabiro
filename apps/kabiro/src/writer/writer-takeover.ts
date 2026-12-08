@@ -6,17 +6,63 @@ import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import {
+  awaitRuntimeStopped,
+  fenceAgentForTakeover,
+  isAgentSessionSettledIn,
+} from "./writer-fencing";
+import {
   beginWriterHandoff,
   CHANGE_EDITING_DECISION_KIND,
   changeEditingDecisionDedupeKey,
   type HumanTransfer,
+  readWriterView,
   recordEditingDecision,
   type WriterContext,
+  type WriterTransactionDB,
   type WriterView,
   withExclusiveWriter,
-} from "./writer-decisions";
-import { fenceAgentForTakeover, isAgentSessionSettledIn } from "./writer-fencing";
-import { readWriterView } from "./writer-views";
+} from "./writer-state";
+
+type LockedChangeWriter = Awaited<ReturnType<typeof lockChangeWriterIn>>;
+
+async function findEditingDecisionIn(db: WriterTransactionDB, commandID: string) {
+  const [decision] = await db
+    .select({
+      actorID: auditEvent.actorId,
+      epoch: query<string>`${auditEvent.payload}->>'fromEpoch'`,
+      changeID: auditEvent.scopeId,
+      kind: query<string>`${auditEvent.payload}->>'kind'`,
+      targetUserID: query<string | null>`${auditEvent.payload}->>'targetUserId'`,
+    })
+    .from(auditEvent)
+    .where(
+      and(
+        eq(auditEvent.kind, CHANGE_EDITING_DECISION_KIND),
+        eq(auditEvent.dedupeKey, changeEditingDecisionDedupeKey(commandID)),
+      ),
+    );
+  return decision;
+}
+
+async function completeWriterHandoffIn(
+  db: WriterTransactionDB,
+  changeID: string,
+  state: "human" | "unassigned",
+  userID?: string,
+) {
+  await db
+    .update(change)
+    .set({
+      writerState: state,
+      writerEpoch: query`${change.writerEpoch}+1`,
+      ...(userID !== undefined ? { writerUserId: userID } : {}),
+      writerRequestedBy: null,
+      writerRequestId: null,
+      writerFenceRequired: false,
+      writerUpdatedAt: query`now()`,
+    })
+    .where(eq(change.id, changeID));
+}
 
 async function hasActiveDevelopmentAuthorityIn(
   sql: DatabaseTransaction,
@@ -34,9 +80,6 @@ async function hasActiveDevelopmentAuthorityIn(
   }
 }
 
-type LockedChangeWriter = Awaited<ReturnType<typeof lockChangeWriterIn>>;
-type WriterTransactionDB = ReturnType<typeof drizzleTransaction>;
-
 async function verifyContinuingHumanTransferIn(
   db: WriterTransactionDB,
   changeID: string,
@@ -44,25 +87,16 @@ async function verifyContinuingHumanTransferIn(
   commandID: string,
   humanTransfer: HumanTransfer,
 ) {
-  const [decision] = await db
-    .select({ commandID: auditEvent.id })
-    .from(auditEvent)
-    .where(
-      and(
-        eq(auditEvent.kind, CHANGE_EDITING_DECISION_KIND),
-        eq(auditEvent.dedupeKey, changeEditingDecisionDedupeKey(commandID)),
-        eq(auditEvent.scopeType, "change"),
-        eq(auditEvent.scopeId, changeID),
-        eq(query<string | null>`${auditEvent.payload}->>'targetUserId'`, userID),
-        eq(auditEvent.actorId, userID),
-        eq(
-          query`(${auditEvent.payload}->>'fromEpoch')::bigint`,
-          query`${humanTransfer.epoch}::bigint`,
-        ),
-        eq(query<string>`${auditEvent.payload}->>'kind'`, "idle-takeover"),
-      ),
-    );
-  if (!decision) throw new CommandError("conflict", "The editing decision changed input.");
+  const decision = await findEditingDecisionIn(db, commandID);
+  if (
+    !decision ||
+    decision.changeID !== changeID ||
+    decision.actorID !== userID ||
+    decision.targetUserID !== userID ||
+    decision.epoch !== String(humanTransfer.epoch) ||
+    decision.kind !== "idle-takeover"
+  )
+    throw new CommandError("conflict", "The editing decision changed input.");
 }
 
 function authorizeHumanTransfer(
@@ -274,19 +308,7 @@ async function confirmTakeoverIn(
     await context.protect(changeID, [forgeUsername(userID)]);
     // Persist the new human epoch before enabling source writes. The first
     // authorized save confirms it, including after a lost acknowledgement.
-    const db = drizzleTransaction(sql);
-    await db
-      .update(change)
-      .set({
-        writerState: "human",
-        writerEpoch: query`${change.writerEpoch}+1`,
-        writerUserId: userID,
-        writerRequestedBy: null,
-        writerRequestId: null,
-        writerFenceRequired: false,
-        writerUpdatedAt: query`now()`,
-      })
-      .where(eq(change.id, changeID));
+    await completeWriterHandoffIn(drizzleTransaction(sql), changeID, "human", userID);
   });
 }
 
@@ -324,6 +346,83 @@ export async function takeOverChangeWriter(
     });
     await fenceAgentForTakeover(context, changeID, intended.fenceAttemptID);
     await confirmTakeoverIn(context, changeID, userID, commandID, intended.epoch);
+    return readWriterView(database, activity, changeID, userID);
+  });
+}
+
+export async function releaseChangeWriter(
+  context: WriterContext,
+  changeID: string,
+  userID: string,
+  commandID: string,
+  expectedEpoch: number,
+): Promise<WriterView> {
+  const { database, activity } = context;
+  return withExclusiveWriter(database, changeID, async () => {
+    const intended = await database.client.begin(async (sql) => {
+      const writer = await lockChangeWriterIn(sql, changeID);
+      await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
+      const db = drizzleTransaction(sql);
+      const decision = await findEditingDecisionIn(db, commandID);
+      if (
+        decision &&
+        (decision.actorID !== userID ||
+          decision.changeID !== changeID ||
+          decision.epoch !== String(expectedEpoch) ||
+          decision.kind !== "release")
+      )
+        throw new CommandError("conflict", "This editing decision identity has different input.");
+      if (decision && writer.state !== "handoff") return null;
+      if (
+        writer.state === "handoff" &&
+        writer.handoffKind === "release" &&
+        writer.requestedBy === userID &&
+        writer.requestID === commandID
+      )
+        return writer;
+      if (
+        !writer.available ||
+        writer.state !== "human" ||
+        writer.userID !== userID ||
+        writer.epoch !== String(expectedEpoch)
+      )
+        throw new CommandError(
+          "conflict",
+          "The writer changed. Your files have not been discarded.",
+        );
+      await recordEditingDecision(db, {
+        commandID,
+        changeID,
+        actorID: userID,
+        kind: "release",
+        fromEpoch: Number(writer.epoch),
+        targetUserID: null,
+      });
+      await beginWriterHandoff(db, changeID, "release", userID, commandID);
+      return lockChangeWriterIn(sql, changeID);
+    });
+    if (!intended) return readWriterView(database, activity, changeID, userID);
+    await context.fenceSource?.(changeID, intended.epoch, false);
+    await context.protect(changeID, []);
+    if (
+      !(await awaitRuntimeStopped(context.runtime, context.stopDeadlineMs, intended.fenceAttemptID))
+    )
+      throw new CommandError(
+        "conflict",
+        "Release saved. Previous commands have not stopped yet. Check editing status to continue.",
+      );
+    await database.client.begin(async (sql) => {
+      const writer = await lockChangeWriterIn(sql, changeID);
+      if (
+        writer.state !== "handoff" ||
+        writer.epoch !== intended.epoch ||
+        writer.handoffKind !== "release" ||
+        writer.requestID !== commandID
+      )
+        throw new CommandError("conflict", "Editing release changed before confirmation.");
+      await completeWriterHandoffIn(drizzleTransaction(sql), changeID, "unassigned");
+    });
+    activity.clear(changeID);
     return readWriterView(database, activity, changeID, userID);
   });
 }

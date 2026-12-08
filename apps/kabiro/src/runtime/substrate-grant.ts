@@ -121,11 +121,11 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
       AND NOT c.session_stop_pending AND c.session_state IN ('failed','waiting','committed','stopped')
     JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.id=w.ticket_id
       AND ticket.trashed_at IS NULL
-    JOIN kabiro.requirement_approval approval ON approval.id=c.requirement_approval_id
+      AND ticket.requirement_approval_id=c.requirement_approval_id
     JOIN kabiro.agent_turn original ON original.id=c.session_active_turn_id AND original.change_id=c.id
       AND original.project_id=a.project_id AND original.ticket_id=ticket.id
       AND original.created_by=a.created_by AND original.authority->>'mode'='build'
-      AND original.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
+      AND original.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
       AND original.state IN ('failed','completed','stopped')
       AND original.coding_prompt_id IS NOT NULL
       AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
@@ -293,11 +293,12 @@ export async function substrateWorkspaceGrantIn(
   const [turn] = await sql<{ id: string; ownerToken: string | null }[]>`
     SELECT t.id,t.owner_token AS "ownerToken" FROM kabiro.agent_turn t
     JOIN kabiro.change c ON c.id=t.change_id
-    JOIN kabiro.requirement_approval approval ON approval.id=c.requirement_approval_id
+    JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id
+      AND ticket.requirement_approval_id=c.requirement_approval_id
     WHERE t.id=${writer.turnID} AND t.change_id=${workspace.changeID} AND t.created_by=${userID}
       AND t.project_id=${workspace.projectID} AND t.ticket_id=c.ticket_id
       AND t.authority->>'mode'='build'
-      AND t.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
+      AND t.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
       AND t.state IN ('pending','dispatching','running','completed')
       AND NOT c.session_stop_pending`;
   if (writer.state !== "agent" || !turn)
@@ -315,7 +316,7 @@ export async function substrateWorkspaceGrantIn(
       SELECT operation.id FROM kabiro.change_commit_operation operation
       JOIN kabiro.change c ON c.id=operation.change_id
       JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.trashed_at IS NULL
-      JOIN kabiro.requirement_approval approval ON approval.id=c.requirement_approval_id
+        AND ticket.requirement_approval_id=c.requirement_approval_id
       JOIN kabiro.agent_turn completed ON completed.id=c.session_active_turn_id
       JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
       JOIN kabiro.project project ON project.id=c.project_id
@@ -333,7 +334,7 @@ export async function substrateWorkspaceGrantIn(
         AND completed.id=${turn.id} AND completed.change_id=c.id AND completed.state='completed'
         AND operation.expected_parent_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
           WHERE change_id=c.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)
-        AND approval.requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
+        AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
           WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
         AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
           AND active.state IN ('pending','dispatching','running','uncertain'))

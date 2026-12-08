@@ -57,10 +57,6 @@ export const knowledgeRevision = kabiroSchema.table(
       sql`(length(${table.body}) >= 1) AND (length(${table.body}) <= 120000)`,
     ),
     check(
-      "knowledge_revision_citations_check",
-      sql`jsonb_typeof(${table.citations}) = 'array'::text`,
-    ),
-    check(
       "knowledge_revision_generated_body_check",
       sql`(length(${table.generatedBody}) >= 1) AND (length(${table.generatedBody}) <= 120000)`,
     ),
@@ -148,7 +144,6 @@ export const knowledgePage = kabiroSchema.table(
       "knowledge_page_generated_body_check",
       sql`(length(${table.generatedBody}) >= 1) AND (length(${table.generatedBody}) <= 120000)`,
     ),
-    check("knowledge_page_citations_check", sql`jsonb_typeof(${table.citations}) = 'array'::text`),
     check(
       "knowledge_page_current_body_check",
       sql`(length(${table.currentBody}) >= 1) AND (length(${table.currentBody}) <= 120000)`,

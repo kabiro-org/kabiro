@@ -1,6 +1,9 @@
 import { fileURLToPath } from "node:url";
 
-import type { ConvertedAttachment } from "./conversion-result";
+export type ConvertedAttachment = {
+  text: string;
+  previews: { name: string; mediaType: "image/jpeg"; data: Uint8Array }[];
+};
 
 const maximumDerivedBytes = 100 * 1024 * 1024;
 const maximumTextBytes = 1024 * 1024;

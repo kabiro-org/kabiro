@@ -112,11 +112,12 @@ async function validateBuildAuthorityIn(
   // earlier statement's snapshot cannot authorize newly changed Requirements.
   const approved = await sql<Array<{ id: string }>>`
     SELECT change.id FROM kabiro.change change
-      JOIN kabiro.requirement_approval approval ON approval.id = change.requirement_approval_id
+      JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+        AND ticket.requirement_approval_id = change.requirement_approval_id
       WHERE change.id = ${command.changeId} AND change.state IN ('starting', 'active')
-        AND NOT EXISTS(SELECT 1 FROM kabiro.ticket WHERE id = ${command.ticketId} AND trashed_at IS NOT NULL)
-        AND approval.requirement_revision_id = ${authority.requirementRevisionId}
-        AND approval.requirement_revision_id = (SELECT id FROM kabiro.requirement_revision
+        AND ticket.id = ${command.ticketId} AND ticket.trashed_at IS NULL
+        AND ticket.approved_requirement_revision_id = ${authority.requirementRevisionId}
+        AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.requirement_revision
           WHERE ticket_id = ${command.ticketId} ORDER BY ordinal DESC LIMIT 1)`;
   if (!approved[0]) return false;
   if (

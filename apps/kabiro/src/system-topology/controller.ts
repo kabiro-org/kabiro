@@ -30,6 +30,12 @@ function repositoryNameFromURL(rawUrl: string): string | null {
   return match?.[1] ?? null;
 }
 
+function isTopologyCandidatePath(path: string): boolean {
+  return (
+    isMastraCandidatePath(path) || isPulumiInfraPath(path) || path === ".kabiro/actor-template.json"
+  );
+}
+
 type CachedRepoScan = {
   repoPaths: string[];
   repoFiles: Array<{ path: string; content: string }>;
@@ -107,13 +113,7 @@ export function createSystemTopologyController(dependencies: {
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
       const scannedPaths = entries.map((e) => e.path);
       const candidates = entries
-        .filter(
-          (entry) =>
-            (isMastraCandidatePath(entry.path) ||
-              isPulumiInfraPath(entry.path) ||
-              entry.path === ".kabiro/actor-template.json") &&
-            entry.size <= 128_000,
-        )
+        .filter((entry) => isTopologyCandidatePath(entry.path) && entry.size <= 128_000)
         .slice(0, 75);
       const loaded = await Promise.all(
         candidates.map(async (entry) => ({
@@ -149,10 +149,7 @@ export function createSystemTopologyController(dependencies: {
       runtimeHub,
       userID,
       projectID,
-      (path) =>
-        isPulumiInfraPath(path) ||
-        isMastraCandidatePath(path) ||
-        path === ".kabiro/actor-template.json",
+      isTopologyCandidatePath,
     );
     if (!overlay) return { repoPaths, repoFiles, workspaceOverlayPaths };
     const pathSet = new Set(repoPaths);

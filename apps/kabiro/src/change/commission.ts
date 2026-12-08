@@ -4,7 +4,6 @@ import {
   change as changeTable,
   operation as operationTable,
   project,
-  requirementApproval,
   requirementRevision,
   ticketRevision,
   ticket as ticketTable,
@@ -64,21 +63,20 @@ async function loadApprovedProjectInputIn(db: TransactionDB, ticketID: string) {
     .select({
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
-      approvalID: requirementApproval.id,
+      approvalID: ticketTable.requirementApprovalId,
     })
     .from(project)
     .innerJoin(ticketTable, eq(ticketTable.projectId, project.id))
-    .innerJoin(
-      requirementApproval,
+    .where(
       and(
-        eq(requirementApproval.ticketId, ticketTable.id),
-        eq(requirementApproval.requirementRevisionId, latestRevision),
+        eq(ticketTable.id, ticketID),
+        isNotNull(ticketTable.requirementApprovalId),
+        eq(ticketTable.approvedRequirementRevisionId, latestRevision),
       ),
-    )
-    .where(eq(ticketTable.id, ticketID));
-  if (!input)
+    );
+  if (!input?.approvalID)
     throw new CommandError("conflict", "Ticket requires an approved Requirement Revision");
-  return input;
+  return { ...input, approvalID: input.approvalID };
 }
 
 async function verifyBaseScopeIn(
@@ -89,15 +87,15 @@ async function verifyBaseScopeIn(
 ) {
   const [technicalScope] = await db
     .select({ sourceCommit: query<string>`${ticketRevision.meta}->>'sourceCommit'` })
-    .from(requirementApproval)
+    .from(ticketTable)
     .innerJoin(
       ticketRevision,
       and(
-        eq(ticketRevision.id, requirementApproval.technicalDesignRevisionId),
+        eq(ticketRevision.id, ticketTable.approvedTechnicalDesignRevisionId),
         eq(ticketRevision.kind, "technical_design"),
       ),
     )
-    .where(eq(requirementApproval.id, approvalID));
+    .where(eq(ticketTable.requirementApprovalId, approvalID));
   if (technicalScope && technicalScope.sourceCommit !== baseHeadSha)
     throw new CommandError(
       "conflict",

@@ -185,7 +185,7 @@ test("the real planning controller publishes a source-grounded design when its o
       ),
     ).toBe(false);
     expect(
-      await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id=${ticketID}`,

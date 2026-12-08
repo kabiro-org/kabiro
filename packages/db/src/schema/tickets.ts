@@ -69,58 +69,6 @@ export const epic = kabiroSchema.table(
   ],
 );
 
-export const requirementApproval = kabiroSchema.table(
-  "requirement_approval",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    ticketId: uuid("ticket_id").notNull(),
-    requirementRevisionId: uuid("requirement_revision_id").notNull(),
-    technicalDesignRevisionId: uuid("technical_design_revision_id"),
-    approvedBy: uuid("approved_by").notNull(),
-    approvedAt: timestamp("approved_at", { withTimezone: true }).defaultNow().notNull(),
-    monitoringIncidentId: uuid("monitoring_incident_id"),
-    monitoringPolicyId: uuid("monitoring_policy_id"),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.approvedBy],
-      foreignColumns: [authUser.id],
-      name: "requirement_approval_approved_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.monitoringIncidentId],
-      foreignColumns: [monitoringIncident.id],
-      name: "requirement_approval_monitoring_incident_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.requirementRevisionId, table.ticketId],
-      foreignColumns: [requirementRevision.id, requirementRevision.ticketId],
-      name: "requirement_approval_requirement_revision_id_ticket_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.technicalDesignRevisionId, table.ticketId, table.requirementRevisionId],
-      foreignColumns: [
-        ticketRevision.id,
-        ticketRevision.ticketId,
-        ticketRevision.requirementRevisionId,
-      ],
-      name: "requirement_approval_technical_design_fk",
-    }),
-    foreignKey({
-      columns: [table.ticketId],
-      foreignColumns: [ticket.id],
-      name: "requirement_approval_ticket_id_fkey",
-    }),
-    unique("requirement_approval_id_ticket_id_key").on(table.id, table.ticketId),
-    unique("requirement_approval_ticket_id_key").on(table.ticketId),
-    unique("requirement_approval_requirement_revision_id_key").on(table.requirementRevisionId),
-    check(
-      "requirement_monitoring_basis",
-      sql`(${table.monitoringIncidentId} IS NULL) = (${table.monitoringPolicyId} IS NULL)`,
-    ),
-  ],
-);
-
 export const requirementRevision = kabiroSchema.table(
   "requirement_revision",
   {
@@ -292,6 +240,13 @@ export const ticket = kabiroSchema.table(
     convertedToEpicId: uuid("converted_to_epic_id"),
     responsibleUserId: uuid("responsible_user_id"),
     responsibilityVersion: integer("responsibility_version").default(0).notNull(),
+    requirementApprovalId: uuid("requirement_approval_id"),
+    approvedRequirementRevisionId: uuid("approved_requirement_revision_id"),
+    approvedTechnicalDesignRevisionId: uuid("approved_technical_design_revision_id"),
+    requirementApprovedBy: uuid("requirement_approved_by"),
+    requirementApprovedAt: timestamp("requirement_approved_at", { withTimezone: true }),
+    approvedMonitoringIncidentId: uuid("approved_monitoring_incident_id"),
+    approvedMonitoringPolicyId: uuid("approved_monitoring_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").using(
@@ -340,13 +295,52 @@ export const ticket = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "ticket_responsible_user_id_fkey",
     }),
+    foreignKey({
+      columns: [table.requirementApprovedBy],
+      foreignColumns: [authUser.id],
+      name: "ticket_requirement_approved_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.approvedMonitoringIncidentId],
+      foreignColumns: [monitoringIncident.id],
+      name: "ticket_approved_monitoring_incident_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.approvedRequirementRevisionId, table.id],
+      foreignColumns: [requirementRevision.id, requirementRevision.ticketId],
+      name: "ticket_approved_requirement_revision_id_id_fkey",
+    }),
+    foreignKey({
+      columns: [
+        table.approvedTechnicalDesignRevisionId,
+        table.id,
+        table.approvedRequirementRevisionId,
+      ],
+      foreignColumns: [
+        ticketRevision.id,
+        ticketRevision.ticketId,
+        ticketRevision.requirementRevisionId,
+      ],
+      name: "ticket_approved_technical_design_fk",
+    }),
     unique("ticket_id_project_id_key").on(table.id, table.projectId),
+    unique("ticket_requirement_approval_id_key").on(table.requirementApprovalId),
+    unique("ticket_requirement_approval_id_id_key").on(table.requirementApprovalId, table.id),
+    unique("ticket_approved_requirement_revision_id_key").on(table.approvedRequirementRevisionId),
     check("ticket_description_check", sql`length(${table.description}) <= 10000`),
     check(
       "ticket_title_check",
       sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
     ),
     check("ticket_version_check", sql`${table.version} > 0`),
+    check(
+      "ticket_requirement_approval_presence_check",
+      sql`((${table.requirementApprovalId} IS NULL) AND (${table.approvedRequirementRevisionId} IS NULL) AND (${table.requirementApprovedBy} IS NULL) AND (${table.requirementApprovedAt} IS NULL) AND (${table.approvedTechnicalDesignRevisionId} IS NULL) AND (${table.approvedMonitoringIncidentId} IS NULL) AND (${table.approvedMonitoringPolicyId} IS NULL)) OR ((${table.requirementApprovalId} IS NOT NULL) AND (${table.approvedRequirementRevisionId} IS NOT NULL) AND (${table.requirementApprovedBy} IS NOT NULL) AND (${table.requirementApprovedAt} IS NOT NULL))`,
+    ),
+    check(
+      "ticket_requirement_monitoring_basis",
+      sql`(${table.approvedMonitoringIncidentId} IS NULL) = (${table.approvedMonitoringPolicyId} IS NULL)`,
+    ),
   ],
 );
 

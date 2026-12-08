@@ -1,34 +1,65 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase } from "#db/client";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
 import { createAgentController } from "../agent/controller";
+import { createAgentService } from "../agent/service";
 import { createOrchestratorTriggerRouter, ORCHESTRATOR_FORGE_EVENTS } from "../agent/triggers";
+import { convertAttachment } from "../attachments/conversion";
+import { createBootstrapService } from "../bootstrap/service";
+import { kabiroBuildDirectory } from "../build-directory";
 import { createChangeController } from "../change/controller";
 import { createTicketDocumentController } from "../change/document";
+import { createTicketService } from "../change/service";
 import { createTicketTrashController } from "../change/trash";
 import { CommandError } from "../command-error";
 import { createBroadcastPhraser } from "../conversations/api";
 import { createDeliveryController } from "../delivery/controller";
 import { createChangeIntegration } from "../delivery/integration";
+import { createDeliveryService } from "../delivery/service";
+import { createDeployTargetsController } from "../deploy-targets/controller";
+import { createKabiroDeployOidcIssuer } from "../deploy-targets/oidc";
+import { createOpenBaoDeployOidcKeyStore } from "../deploy-targets/openbao";
 import { reportFailure } from "../failure-log";
+import { createInboxService } from "../inbox/service";
+import { installationInMaintenance } from "../installation/maintenance";
 import { createKnowledgeController } from "../knowledge/controller";
+import { createKnowledgeService } from "../knowledge/service";
 import { createWikiSourceUpdates } from "../knowledge/source-updates";
+import { createExternalKabiroMCP } from "../mcp/external";
+import { createMCPService } from "../mcp/service";
 import { installationPlanningConnection } from "../models/resolver";
 import { createMonitoringController } from "../monitoring/controller";
 import { createMonitoringRoutes } from "../monitoring/routes";
+import { createInputService } from "../monitoring/service";
 import { createMonitoringWorker } from "../monitoring/worker";
 import { createProjectAgentController } from "../project-agent/controller";
+import { createConversationService } from "../project-agent/service";
+import { createProjectAgentsController } from "../project-agents/controller";
+import { createProjectAgentRoutes } from "../project-agents/routes";
 import { createProjectService } from "../projects/service";
+import { createRepositoryMirrorController } from "../repository-mirrors/controller";
+import { createReviewService } from "../review/service";
+import { createRuntimeService } from "../runtime/service";
+import { createServerFunctionEndpoint } from "../server-functions/endpoint";
 import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { createImportSecrets } from "../setup/secrets";
+import { createSetupService } from "../setup/service";
+import { createStaticAssets } from "../static-assets";
+import { createSystemTopologyController } from "../system-topology/controller";
+import { createVoiceRoutes } from "../voice/routes";
+import { createVoiceStreamHandler } from "../voice/stream";
+import { createWorkspaceService } from "../workspace/service";
 import { createChangeWriterController } from "../writer/writer-controller";
+import { createWriterService } from "../writer/writer-service";
 import type { ServerConfig } from "./config";
+import { createPageHint } from "./page-hints";
 import type { WiringHooks } from "./wiring-hooks";
-import type { PlatformSubsystem } from "./wiring-platform";
-import type { RuntimeSubsystem } from "./wiring-runtime";
+import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
 
 export type ProductWiringInput = {
   config: ServerConfig;
@@ -76,44 +107,60 @@ export async function wireProduct({
     accessRevocation,
   } = runtime;
 
+  const protectChange = async (
+    changeID: string,
+    writers: readonly string[],
+    unavailableMessage: string,
+  ) => {
+    if (!forgeAccess) throw new CommandError("unavailable", unavailableMessage);
+    await forgeAccess.protectChange(changeID, writers);
+  };
+
+  const resolvePlanningModelRefIn = async (
+    projectID: string,
+    userID: string,
+    tx: DatabaseTransaction,
+  ) => {
+    const modelID = await modelSettingsController.resolve("planning", tx, { projectID, userID });
+    const reference = await modelConnections.reference("planning", tx);
+    return {
+      modelID,
+      connectionID: reference?.connectionID ?? null,
+      connectionVersion: reference?.version ?? null,
+    };
+  };
+
+  const resolvePlanningConnection = (reference: {
+    connectionID: string | null;
+    connectionVersion: number | null;
+  }) =>
+    reference.connectionID && reference.connectionVersion
+      ? modelConnections.resolve(reference.connectionID, reference.connectionVersion)
+      : installationPlanningConnection();
+
   const broadcastPhraser = createBroadcastPhraser({
     database,
     resolveModel: async (projectID, userID) => {
-      const model = await database.client.begin(async (sql) => {
-        const modelID = await modelSettingsController.resolve("planning", sql, {
-          projectID,
-          userID,
-        });
-        const reference = await modelConnections.reference("planning", sql);
-        return {
-          modelID,
-          connectionID: reference?.connectionID ?? null,
-          connectionVersion: reference?.version ?? null,
-        };
-      });
-      const connection =
-        model.connectionID && model.connectionVersion
-          ? await modelConnections.resolve(model.connectionID, model.connectionVersion)
-          : installationPlanningConnection();
+      const model = await database.client.begin((tx) =>
+        resolvePlanningModelRefIn(projectID, userID, tx),
+      );
+      const connection = await resolvePlanningConnection(model);
       if (!connection || !model.modelID) return undefined;
       return { modelID: model.modelID, connection };
     },
   });
 
-  const ticketDocuments = createTicketDocumentController(database, (sql, input) =>
-    hooks.admitTechnical(sql, input),
+  const ticketDocuments = createTicketDocumentController(database, (tx, input) =>
+    hooks.admitTechnical(tx, input),
   );
 
   const changeController = createChangeController(
     database,
     runtimeController,
     (changeID) => hooks.dispatchPendingCoding(changeID),
-    async (changeID) => {
-      if (!forgeAccess) throw new CommandError("unavailable", "Forge protection is not configured");
-      // Native branch creation itself is a protected write. Only the existing
-      // Kabiro control identity may create it; developers remain excluded.
-      await forgeAccess.protectChange(changeID, [forgeOwner]);
-    },
+    // Native branch creation itself is a protected write. Only the existing
+    // Kabiro control identity may create it; developers remain excluded.
+    (changeID) => protectChange(changeID, [forgeOwner], "Forge protection is not configured"),
     forgeClient,
   );
   await Promise.all([changeController.recover(), buildBrowserController.recover()]);
@@ -124,11 +171,8 @@ export async function wireProduct({
     stopAgent: (changeID) => hooks.stopAgent(changeID),
     agentUsername: forgeOwner,
     fenceSource: workspaceSources.fenceChange,
-    protect: async (changeID, writers) => {
-      if (!forgeAccess)
-        throw new CommandError("unavailable", "Forge writing authority is not configured");
-      await forgeAccess.protectChange(changeID, writers);
-    },
+    protect: (changeID, writers) =>
+      protectChange(changeID, writers, "Forge writing authority is not configured"),
   });
   hooks.registerWriterAccess(changeWriters);
 
@@ -160,11 +204,7 @@ export async function wireProduct({
     database,
     runtimeController,
     agentController,
-    async (changeID) => {
-      if (!forgeAccess)
-        throw new CommandError("unavailable", "Forge branch retirement is not configured");
-      await forgeAccess.protectChange(changeID, []);
-    },
+    (changeID) => protectChange(changeID, [], "Forge branch retirement is not configured"),
     { client: forgeClient, owner: forgeOwner },
     createChangeIntegration(database, runtimeHub, agentController, runtimeController),
     { access: accessController, broadcastPhraser },
@@ -203,7 +243,7 @@ export async function wireProduct({
       },
     },
   );
-  hooks.registerAdmitTechnical((sql, input) => projectAgentController.admitTechnicalIn(sql, input));
+  hooks.registerAdmitTechnical((tx, input) => projectAgentController.admitTechnicalIn(tx, input));
   await projectAgentController.recover();
 
   const monitoringController = createMonitoringController(
@@ -316,19 +356,8 @@ export async function wireProduct({
     forgePublicURL: forgePublicOrigin,
     forgeOwner: forgeOwner,
     access: accessController,
-    model: async (projectID, userID, sql) => {
-      const modelID = await modelSettingsController.resolve("planning", sql, { projectID, userID });
-      const reference = await modelConnections.reference("planning", sql);
-      return {
-        modelID,
-        connectionID: reference?.connectionID ?? null,
-        connectionVersion: reference?.version ?? null,
-      };
-    },
-    connection: async (reference) =>
-      reference.connectionID && reference.connectionVersion
-        ? modelConnections.resolve(reference.connectionID, reference.connectionVersion)
-        : installationPlanningConnection(),
+    model: resolvePlanningModelRefIn,
+    connection: async (reference) => resolvePlanningConnection(reference),
     ready: async (projectID, userID) => {
       const now = new Date().toISOString();
       const freshEntry = {
@@ -441,4 +470,237 @@ export async function wireProduct({
   };
 }
 
-export type ProductSubsystem = Awaited<ReturnType<typeof wireProduct>>;
+type ProductSubsystem = Awaited<ReturnType<typeof wireProduct>>;
+
+export type ServicesWiringInput = {
+  config: ServerConfig;
+  database: ReturnType<typeof createDatabase>;
+  runtimeSecret: string;
+  planningCacheEpoch?: string;
+  platform: PlatformSubsystem;
+  runtime: RuntimeSubsystem;
+  product: ProductSubsystem;
+};
+
+/**
+ * Wires external-facing service surfaces: bootstrap, external Kabiro MCP,
+ * compiled server-function RPC endpoint, and static client assets.
+ */
+export async function wireServices({
+  config,
+  database,
+  runtimeSecret,
+  planningCacheEpoch,
+  platform,
+  runtime,
+  product,
+}: ServicesWiringInput) {
+  const { kabiroOrigin, planningCacheURL } = config;
+  const {
+    apiURL: forgeAPIURL,
+    owner: forgeOwner,
+    transportOrigin: forgeTransportOrigin,
+    publicOrigin: forgePublicOrigin,
+  } = config.forge;
+
+  const voiceRoutes = createVoiceRoutes({ config: config.voiceTranscription });
+  const voiceStreamHandler = createVoiceStreamHandler({ config: config.voiceTranscription });
+  const projectAgentsController = createProjectAgentsController({
+    database,
+    forge: platform.forgeClient,
+    forgeOwner,
+    modelSettings: platform.modelSettingsController,
+    modelConnections: platform.modelConnections,
+    mcpConnections: platform.mcpConnections,
+    convertDocument: convertAttachment,
+    workspaceCommands: runtime.workspaceCommands,
+    runtimeHub: runtime.runtimeHub,
+  });
+  const systemTopologyController = createSystemTopologyController({
+    database,
+    forge: platform.forgeClient,
+    forgeOwner,
+    mcpConnections: platform.mcpConnections,
+    runtimeHub: runtime.runtimeHub,
+  });
+  const deployOidcIssuer = createKabiroDeployOidcIssuer({
+    kabiroOrigin,
+    keyStore: createOpenBaoDeployOidcKeyStore(),
+  });
+  const deployTargetsController = createDeployTargetsController({
+    database,
+    forge: platform.forgeClient,
+    forgeOwner,
+    forgeTransportOrigin,
+    forgePublicOrigin,
+    kabiroOrigin,
+    runtimeSecret,
+    oidcIssuer: deployOidcIssuer,
+    ensureDefaultOtelHook: (projectID, userID) =>
+      product.monitoringController.ensureDefaultOtelHook(projectID, userID),
+    resolveRegistryPullCredential: (projectID, userID) =>
+      runtime.releaseController.resolvePackagePullCredential(projectID, userID),
+  });
+  const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
+  const buildDirectory = kabiroBuildDirectory();
+  const externalMCP = createExternalKabiroMCP({
+    database,
+    kabiroAuth: platform.kabiroAuth,
+    kabiroOrigin,
+    workspaceSources: runtime.workspaceSources,
+    workspaceSharing: runtime.workspaceSharing,
+    workspaceCommands: runtime.workspaceCommands,
+    workspaceFiles: runtime.workspaceFiles,
+    runtimeController: runtime.runtimeController,
+    workspaceCollaboration: runtime.workspaceCollaboration,
+    runtimeAccess: runtime.runtimeAccess,
+    workspaceSubmission: runtime.workspaceSubmission,
+    runtimeHub: runtime.runtimeHub,
+    projects: product.projectService,
+    writers: product.changeWriters,
+  });
+
+  const bootstrapService = createBootstrapService({
+    policy: () => platform.kabiroAuth.policy,
+    preference: platform.uiPreferenceController.get,
+    planningCacheURL,
+    signingKey: runtimeSecret,
+    ...(planningCacheEpoch ? { planningCacheEpoch } : {}),
+    forgeOrigins: { browser: forgePublicOrigin, transport: forgeTransportOrigin },
+    async modelAvailability() {
+      return Boolean(
+        config.fallbackModelConfigured ||
+          (await database.client.begin((tx) => platform.modelConnections.reference("build", tx))),
+      );
+    },
+  });
+
+  const serverFunctionEntry = pathToFileURL(resolve(buildDirectory, "server/entry.js")).href;
+  const serverFunctions: typeof import("../start-server") = await import(serverFunctionEntry);
+  const serverFunctionEndpoint = createServerFunctionEndpoint({
+    origin: kabiroOrigin,
+    session: platform.requireSession,
+    services: {
+      repositoryMirrors: createRepositoryMirrorController({
+        database,
+        forge: platform.forgeClient,
+        apiURL: forgeAPIURL,
+        publicURL: forgePublicOrigin,
+        owner: forgeOwner,
+        signingKey: runtimeSecret,
+        allowedOrigins: config.gitImportOrigins,
+        access: platform.accessController,
+      }),
+      learning: platform.learningService,
+      inbox: createInboxService(database),
+      releases: runtime.releaseController,
+      projects: product.projectService,
+      delivery: createDeliveryService({
+        access: platform.accessController,
+        controller: product.deliveryController,
+      }),
+      runtime: createRuntimeService({
+        database,
+        access: platform.accessController,
+        changes: product.changeController,
+        runtime: runtime.runtimeController,
+        previews: runtime.projectAppPreviews,
+        closeBrowser: (id) => runtime.buildBrowserController.closeChange(id),
+        cancelDelivery: (id) => product.deliveryController.cancel(id),
+        revokeAttempt: (id) => runtime.runtimeAccess.revokeAttempt(id),
+        suspendAttempt: (id) => runtime.runtimeHub.suspend(id),
+      }),
+      agent: createAgentService({
+        access: platform.accessController,
+        controller: product.agentController,
+      }),
+      conversations: createConversationService({
+        access: platform.accessController,
+        controller: product.projectAgentController,
+      }),
+      projectAgents: projectAgentsController,
+      systemTopology: systemTopologyController,
+      deployTargets: deployTargetsController,
+      tickets: createTicketService({
+        database,
+        access: platform.accessController,
+        documents: product.ticketDocuments,
+        trash: product.ticketTrash,
+        changes: product.changeController,
+        agent: product.agentController,
+        planning: product.projectAgentController,
+      }),
+      usage: platform.usageService,
+      models: platform.modelService,
+      environments: platform.environmentController,
+      access: runtime.accessService,
+      sshKeys: runtime.userSSHKeys,
+      sshGateway: runtime.workspaceSSHGateway,
+      bootstrap: bootstrapService,
+      desktopState: platform.desktopStateController,
+      setup: createSetupService({
+        database,
+        drafts: product.projectSetup,
+        inspection: product.setupInspection,
+        readiness: product.setupReadiness,
+        access: platform.accessController,
+      }),
+      skills: platform.skillService,
+      mcp: createMCPService(platform.mcpConnections),
+      inputs: createInputService(product.monitoringController, platform.accessController),
+      writer: createWriterService(product.changeWriters, platform.accessController),
+      review: createReviewService({
+        controller: runtime.visualReview,
+        access: platform.accessController,
+        admit: (changeID, userID, tx, text, commandID) =>
+          product.agentController.admitPromptIn(tx, changeID, userID, text, commandID),
+        dispatchPending: (changeID) => product.agentController.dispatchPending(changeID),
+      }),
+      attachments: runtime.attachmentStore,
+      workspaces: createWorkspaceService({
+        sources: runtime.workspaceSources,
+        editors: runtime.developerEditors,
+        revokeEditor: (userID) => runtime.developerIDEEdge.revokeUser(userID),
+        sharing: runtime.workspaceSharing,
+        collaboration: runtime.workspaceCollaboration,
+        submission: runtime.workspaceSubmission,
+        personalCoding: runtime.personalCoding,
+        database,
+      }),
+      knowledge: createKnowledgeService({
+        controller: product.knowledgeController,
+        access: platform.accessController,
+        observeRetry: (projectID, userID, generationID) =>
+          product.setupReadiness.observeWikiRetry(projectID, userID, generationID),
+      }),
+    },
+    maintenance: () =>
+      config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),
+    requireFresh: (request) => platform.kabiroAuth.requireFresh(request),
+    handle: async (request, options) => serverFunctions.default.fetch(request, options),
+    publicFunctionIDs: serverFunctions.publicFunctionIDs,
+    functionIDs: serverFunctions.functionIDs,
+  });
+
+  const clientDirectory = resolve(buildDirectory, "client");
+  const pageHint = createPageHint(clientDirectory);
+  const staticAssets = createStaticAssets(clientDirectory, async (request) => {
+    const response = await serverFunctions.default.fetch(request, { context: {} });
+    response.headers.set("cache-control", "no-store");
+    response.headers.set("x-content-type-options", "nosniff");
+    if (pageHint) response.headers.append("link", pageHint);
+    return response;
+  });
+
+  return {
+    deployOidcIssuer,
+    deployTargetsController,
+    externalMCP,
+    projectAgentRoutes,
+    serverFunctionEndpoint,
+    staticAssets,
+    startFetch: serverFunctions.default.fetch,
+    voiceRoutes,
+    voiceStreamHandler,
+  };
+}

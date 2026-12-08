@@ -1,13 +1,7 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  change,
-  mcpLibrary,
-  monitoringHook,
-  monitoringIncident,
-  requirementApproval,
-} from "#db/schema";
+import { change, mcpLibrary, monitoringHook, monitoringIncident, ticket } from "#db/schema";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { resolveMCPChoice } from "#domain/conversation/mcp-library";
 import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
@@ -262,18 +256,21 @@ export async function monitoringChangeAuthorityIn(
   const [basis] = await drizzleTransaction(sql)
     .select({ id: change.id })
     .from(change)
-    .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
     .innerJoin(
-      monitoringIncident,
-      eq(monitoringIncident.id, requirementApproval.monitoringIncidentId),
+      ticket,
+      and(
+        eq(ticket.id, change.ticketId),
+        eq(ticket.requirementApprovalId, change.requirementApprovalId),
+      ),
     )
+    .innerJoin(monitoringIncident, eq(monitoringIncident.id, ticket.approvedMonitoringIncidentId))
     .where(
       and(
         eq(change.id, changeId),
         eq(monitoringIncident.id, incidentId),
         eq(monitoringIncident.ticketId, change.ticketId),
         eq(monitoringIncident.projectId, change.projectId),
-        eq(monitoringIncident.policyId, requirementApproval.monitoringPolicyId),
+        eq(monitoringIncident.policyId, ticket.approvedMonitoringPolicyId),
       ),
     );
   if (!basis)

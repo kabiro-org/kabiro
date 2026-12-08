@@ -1,11 +1,233 @@
 import { For, Show } from "solid-js";
 import type { DeployPlanAction, DeployTargetView } from "#domain/project/deploy-targets";
-import type { SystemTopologyNode, SystemTopologySnapshot } from "#domain/project/system-topology";
-import { ProviderIcon } from "../deploy-targets/provider-icon";
-import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import type {
+  SystemNodeHealth,
+  SystemNodeKind,
+  SystemTopologyNode,
+  SystemTopologySnapshot,
+} from "#domain/project/system-topology";
+import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
+import { formatTime, t } from "../i18n/client";
+import { Icon, type IconName } from "../icon";
+import { AgentOrb } from "../project-agents/agent-orb";
 import { Button } from "../ui/button";
-import { ArchitectureNodeCard, type CardConnectionChip } from "./topology-node-card";
+import { nodeToStudioFocus } from "./system-canvas-state";
+import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
+
+export function detectInfraBrand(id: string, label: string): "postgres" | "redis" | null {
+  const hay = `${id} ${label}`.toLowerCase();
+  if (hay.includes("postgres")) return "postgres";
+  if (hay.includes("redis") || hay.includes("valkey")) return "redis";
+  return null;
+}
+
+export function kindIcon(kind: SystemNodeKind): IconName {
+  switch (kind) {
+    case "release":
+      return "check";
+    case "service":
+      return "ide";
+    case "workflow":
+      return "epic";
+    case "datastore":
+      return "knowledge";
+    case "mcp":
+      return "link";
+    default:
+      return "agent";
+  }
+}
+
+function kindLabel(kind: SystemNodeKind): string {
+  switch (kind) {
+    case "release":
+      return t("desktop.systemKindRelease");
+    case "service":
+      return t("desktop.systemKindService");
+    case "agent":
+      return t("desktop.systemKindAgent");
+    case "workflow":
+      return t("desktop.systemKindWorkflow");
+    case "datastore":
+      return t("desktop.systemKindDatastore");
+    case "mcp":
+      return t("desktop.systemKindMcp");
+  }
+}
+
+function healthDotClass(health: SystemNodeHealth): string {
+  if (health === "healthy") return "bg-[var(--color-success)]";
+  if (health === "error") return "bg-[var(--color-danger)]";
+  if (health === "degraded") return "bg-[var(--color-warning)]";
+  return "bg-ink-faint";
+}
+
+function healthLabel(health: SystemNodeHealth): string {
+  if (health === "healthy") return t("desktop.systemHealthHealthy");
+  if (health === "error") return t("desktop.systemHealthError");
+  if (health === "degraded") return t("desktop.systemHealthDegraded");
+  return t("desktop.systemHealthObserved");
+}
+
+function formatMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+}
+
+function NodeIconBadge(props: { node: SystemTopologyNode; orbSize: number; iconBoxClass: string }) {
+  const brand = () => detectInfraBrand(props.node.id, props.node.label);
+  return (
+    <Show
+      when={props.node.kind === "agent"}
+      fallback={
+        <Show
+          when={brand()}
+          fallback={
+            <span class={props.iconBoxClass}>
+              <Icon name={kindIcon(props.node.kind)} />
+            </span>
+          }
+        >
+          {(b) => <InfraBrandIcon brand={b()} size={22} />}
+        </Show>
+      }
+    >
+      <AgentOrb seed={props.node.label.toLowerCase()} size={props.orbSize} />
+    </Show>
+  );
+}
+
+export type CardConnectionChip = {
+  targetId: string;
+  targetLabel: string;
+  detail?: string | undefined;
+  inferred?: boolean | undefined;
+};
+
+function ArchitectureNodeCard(props: {
+  node: SystemTopologyNode;
+  selected: boolean;
+  connectedHighlight: boolean;
+  dimmed: boolean;
+  planAction: DeployPlanAction | undefined;
+  connections: readonly CardConnectionChip[];
+  onClick: () => void;
+  onHoverChange: (hovered: boolean) => void;
+}) {
+  const isDraft = () => props.node.source === "workspace";
+
+  return (
+    <button
+      type="button"
+      data-system-node={props.node.id}
+      data-selected={props.selected ? "true" : "false"}
+      data-highlighted={props.connectedHighlight ? "true" : "false"}
+      data-dimmed={props.dimmed ? "true" : "false"}
+      data-draft={isDraft() ? "true" : "false"}
+      class={`group flex w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border bg-card p-0 text-left shadow-none transition-[border-color,box-shadow,opacity,background-color] hover:border-line-strong data-[dimmed=true]:opacity-45 data-[highlighted=true]:border-river-deep/55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20 ${
+        isDraft() ? "border-dashed border-line-strong/80" : "border-line-subtle"
+      }`}
+      onClick={() => props.onClick()}
+      onMouseEnter={() => props.onHoverChange(true)}
+      onMouseLeave={() => props.onHoverChange(false)}
+    >
+      <div class="flex min-w-0 items-center justify-between gap-2.5 px-3.5 pt-3 pb-2.5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <NodeIconBadge
+            node={props.node}
+            orbSize={24}
+            iconBoxClass="inline-grid size-7 flex-none place-items-center rounded-[7px] bg-code text-ink-soft [&_svg]:size-3.5"
+          />
+          <div class="grid min-w-0">
+            <strong class="truncate text-[13px] font-medium text-ink">{props.node.label}</strong>
+            <span class="truncate text-[11px] text-ink-faint">
+              {props.node.version || props.node.subtitle || kindLabel(props.node.kind)}
+            </span>
+          </div>
+        </div>
+
+        <div class="flex flex-none items-center gap-2">
+          <Show when={props.planAction}>
+            {(act) => (
+              <span
+                data-plan-marker={act()}
+                class={`inline-grid size-5 place-items-center rounded-full font-mono text-[11px] font-semibold ${
+                  act() === "create"
+                    ? "bg-success-surface text-[var(--color-success)]"
+                    : act() === "delete"
+                      ? "bg-danger-surface text-danger"
+                      : "bg-accent text-river-deep"
+                }`}
+                title={`Planned: ${act()}`}
+              >
+                {act() === "create"
+                  ? "+"
+                  : act() === "delete"
+                    ? "-"
+                    : act() === "replace"
+                      ? "↻"
+                      : "~"}
+              </span>
+            )}
+          </Show>
+
+          <Show
+            when={!isDraft()}
+            fallback={
+              <span class="rounded-pill bg-card-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink-faint">
+                workspace
+              </span>
+            }
+          >
+            <div class="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
+              <Show when={props.node.metrics.openIncidents > 0}>
+                <span class="font-semibold text-danger">
+                  {props.node.metrics.openIncidents} err
+                </span>
+              </Show>
+              <Show
+                when={
+                  props.node.metrics.openIncidents === 0 &&
+                  props.node.metrics.avgDurationMs !== null
+                }
+              >
+                <span>{formatMs(props.node.metrics.avgDurationMs ?? 0)}</span>
+              </Show>
+              <span
+                class={`size-2 flex-none rounded-full ${healthDotClass(props.node.health)}`}
+                title={healthLabel(props.node.health)}
+              />
+            </div>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={props.connections.length > 0}>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-line-subtle bg-window/55 px-3.5 py-1.5">
+          <For each={props.connections.slice(0, 3)}>
+            {(conn) => (
+              <span
+                class={`inline-flex max-w-full items-center gap-1 rounded-[5px] px-1.5 py-0.5 font-mono text-[10px] ${
+                  conn.inferred
+                    ? "border border-dashed border-line-subtle text-ink-faint"
+                    : "bg-code text-ink-muted"
+                }`}
+              >
+                <span class="opacity-65">→</span>
+                <span class="truncate">{conn.targetLabel}</span>
+                <Show when={conn.detail}>{(d) => <span class="text-ink-faint">· {d()}</span>}</Show>
+              </span>
+            )}
+          </For>
+          <Show when={props.connections.length > 3}>
+            <span class="font-mono text-[10px] text-ink-faint">
+              +{props.connections.length - 3}
+            </span>
+          </Show>
+        </div>
+      </Show>
+    </button>
+  );
+}
 
 type ArchitecturalTier = {
   id: string;
@@ -223,5 +445,217 @@ export function SystemArchitectureStack(props: SystemArchitectureStackProps) {
         </Show>
       </section>
     </>
+  );
+}
+
+export function NodeInspectorDrawer(props: {
+  projectName: string;
+  node: SystemTopologyNode;
+  liveUrl?: string | undefined;
+  onClose: () => void;
+  onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
+  onOpenReleases?: (() => void) | undefined;
+  onOpenTicket?: ((ticketID: string) => void) | undefined;
+  onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
+  onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
+}) {
+  return (
+    <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card/85 lg:border-t-0 lg:border-l">
+      <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <NodeIconBadge
+            node={props.node}
+            orbSize={26}
+            iconBoxClass="inline-grid size-7 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-4"
+          />
+          <div class="grid min-w-0">
+            <h2 class="m-0 truncate font-sans text-sm font-semibold text-ink">
+              {props.node.label}
+            </h2>
+            <div class="flex items-center gap-1.5 text-[11px] text-ink-muted">
+              <Show
+                when={props.node.source === "workspace"}
+                fallback={
+                  <>
+                    <span class={`size-1.5 rounded-full ${healthDotClass(props.node.health)}`} />
+                    <span>{healthLabel(props.node.health)}</span>
+                  </>
+                }
+              >
+                <span>Workspace</span>
+              </Show>
+              <span>·</span>
+              <span>{kindLabel(props.node.kind)}</span>
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
+          aria-label="Close inspector"
+          onClick={() => props.onClose()}
+        >
+          ×
+        </button>
+      </div>
+
+      <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
+        <div class="grid gap-4">
+          <Show when={props.node.kind === "service" && props.liveUrl}>
+            {(url) => (
+              <a
+                href={url()}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-window px-3 py-2 font-mono text-[11px] font-medium text-ink no-underline transition-colors hover:border-line-accent hover:text-river-deep"
+              >
+                <span class="flex min-w-0 items-center gap-2">
+                  <span class="size-1.5 flex-none rounded-full bg-[var(--color-success)]" />
+                  <span class="truncate">{url().replace(/^https?:\/\//, "")}</span>
+                </span>
+                <span class="flex-none">{t("desktop.deployTargetsVisitLive")} ↗</span>
+              </a>
+            )}
+          </Show>
+          <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
+            <div>
+              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldVersion")}</dt>
+              <dd class="m-0 mt-0.5 font-mono font-medium text-ink">{props.node.version || "—"}</dd>
+            </div>
+            <div>
+              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldEnv")}</dt>
+              <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                {props.node.environment || "—"}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldLatency")}</dt>
+              <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                {props.node.metrics.avgDurationMs !== null
+                  ? formatMs(props.node.metrics.avgDurationMs ?? 0)
+                  : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldRuns")}</dt>
+              <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                {props.node.metrics.runs > 0
+                  ? `${props.node.metrics.runs} (${props.node.metrics.errors} err)`
+                  : "—"}
+              </dd>
+            </div>
+          </dl>
+
+          <Show when={props.node.repoPath}>
+            {(path) => (
+              <div class="grid gap-1 border-b border-line-subtle pb-4">
+                <span class="text-[11px] text-ink-faint">{t("desktop.systemFieldSource")}</span>
+                <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                  {path()}
+                </code>
+              </div>
+            )}
+          </Show>
+
+          <Show when={props.node.recentIncidents.length > 0}>
+            <div class="grid gap-2 border-b border-line-subtle pb-4">
+              <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                {t("desktop.systemRecentIncidents")}
+              </span>
+              <div class="divide-y divide-line-subtle">
+                <For each={props.node.recentIncidents}>
+                  {(inc) => (
+                    <div class="grid gap-1 py-2 text-xs">
+                      <div class="flex items-start justify-between gap-2">
+                        <span class="font-medium text-ink">{inc.title}</span>
+                        <span class="font-mono text-[10px] text-ink-faint">
+                          {formatTime(inc.createdAt)}
+                        </span>
+                      </div>
+                      <Show when={inc.route || inc.version}>
+                        <span class="font-mono text-[10.5px] text-ink-muted">
+                          {[inc.version, inc.route].filter(Boolean).join(" · ")}
+                        </span>
+                      </Show>
+                      <Show when={inc.ticketId && props.onOpenTicket}>
+                        <button
+                          type="button"
+                          class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                          onClick={() => inc.ticketId && props.onOpenTicket?.(inc.ticketId)}
+                        >
+                          {t("desktop.systemOpenTicket")} →
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex items-center gap-1">
+              <Show
+                when={
+                  (props.node.kind === "agent" || props.node.kind === "workflow") &&
+                  props.onOpenAgents
+                }
+              >
+                <button
+                  type="button"
+                  class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                  onClick={() =>
+                    props.onOpenAgents?.(
+                      props.node.kind === "workflow"
+                        ? {
+                            kind: "workflow",
+                            id: props.node.workflowId || props.node.id.replace(/^workflow:/, ""),
+                          }
+                        : {
+                            kind: "agent",
+                            id: props.node.agentId || props.node.id.replace(/^agent:/, ""),
+                          },
+                    )
+                  }
+                >
+                  <Icon name="agents" />
+                  <span>{t("desktop.systemOpenAgentsStudio")}</span>
+                </button>
+              </Show>
+              <Show when={props.node.kind === "release" && props.onOpenReleases}>
+                <button
+                  type="button"
+                  class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                  onClick={() => props.onOpenReleases?.()}
+                >
+                  <Icon name="release" />
+                  <span>{t("desktop.systemOpenReleases")}</span>
+                </button>
+              </Show>
+            </div>
+            <button
+              type="button"
+              class="quiet-button h-7.5 px-2.5 text-xs font-medium"
+              onClick={() => {
+                if (props.onOpenStudioOrchestrator) {
+                  props.onOpenStudioOrchestrator({
+                    focus: nodeToStudioFocus(props.node),
+                    autoSend: false,
+                  });
+                  return;
+                }
+                props.onBuildWithOrchestrator({
+                  title: `${t("desktop.systemInspectAiTitle")}: ${props.node.label}`,
+                  prompt: `Inspect ${props.node.label} in ${props.projectName}.`,
+                });
+              }}
+            >
+              <Icon name="agent" />
+              <span>{t("desktop.systemInspectWithAi")}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
   );
 }

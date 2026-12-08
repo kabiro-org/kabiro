@@ -96,8 +96,9 @@ test("Epic planning enforces Project scope, immutable approvals, membership and 
         approvalId = uid();
       await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
       VALUES (${revisionId},${ticketId},1,${content},${createHash("sha256").update(content).digest("hex")},${ctx.userId})`;
-      await database.client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
-      VALUES (${approvalId},${ticketId},${revisionId},${ctx.userId})`;
+      await database.client`UPDATE kabiro.ticket
+      SET requirement_approval_id=${approvalId},approved_requirement_revision_id=${revisionId},requirement_approved_by=${ctx.userId},requirement_approved_at=now()
+      WHERE id=${ticketId}`;
       await assign(ticketId, child, 1);
       await move(child, otherRoot);
       const [membership] = await database.client<
@@ -106,8 +107,8 @@ test("Epic planning enforces Project scope, immutable approvals, membership and 
       SELECT epic_id AS "epicId",state,version::float8 AS version FROM kabiro.ticket WHERE id=${ticketId}`;
       expect(membership).toEqual({ epicId: child, state: "inbox", version: 2 });
       const [revision] = await database.client<Array<{ content: string; approvalId: string }>>`
-      SELECT canonical_content AS content,approval.id AS "approvalId"
-      FROM kabiro.requirement_revision revision JOIN kabiro.requirement_approval approval ON approval.requirement_revision_id=revision.id
+      SELECT canonical_content AS content,ticket.requirement_approval_id AS "approvalId"
+      FROM kabiro.requirement_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
       WHERE revision.id=${revisionId}`;
       expect(revision).toEqual({ content, approvalId });
       const query = zeroQueries.epics.list.fn({ args: { projectId }, ctx });

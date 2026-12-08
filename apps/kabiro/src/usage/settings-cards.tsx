@@ -1,21 +1,249 @@
 import { For, Show } from "solid-js";
 import type { ComputeTier, ExecutionPolicy } from "#domain/conversation/execution-policy";
-import type { currentComputeView, UsageSettingsView } from "#domain/conversation/usage-view";
-import { formatDateTime, formatPlural, formatTime, t } from "../i18n/client";
+import type { UsageSettingsView } from "#domain/conversation/usage-view";
+import { formatDate, formatDateTime, formatPlural, formatTime, t } from "../i18n/client";
 import { Input } from "../ui/input";
 import { SettingsCard } from "../ui/settings-controls";
 import {
   COMPUTE_TIERS,
+  type CurrentComputeSnapshot,
   formatCpu,
   formatMemory,
   localizeComputeKind,
+  localizeUsagePurpose,
   PACKING_MODES,
   pillClass,
   presetCardClass,
   SANDBOX_PRESETS,
-} from "./settings-format";
+  SPENDING_PRESETS,
+  tokens,
+  usd,
+} from "./settings-state";
 
-type CurrentComputeSnapshot = ReturnType<typeof currentComputeView.parse>;
+function UsageSaveActions(props: {
+  visible: boolean;
+  hasRetry: boolean;
+  busy: boolean;
+  alignEnd?: boolean;
+  onDiscard: () => void;
+  onSave: () => void;
+}) {
+  return (
+    <Show when={props.visible}>
+      <div class={`flex items-center gap-2${props.alignEnd ? " ms-auto" : ""}`}>
+        <Show when={!props.hasRetry}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={props.busy}
+            onClick={() => props.onDiscard()}
+          >
+            {t("settingsCore.usageDiscardChanges")}
+          </button>
+        </Show>
+        <button
+          type="button"
+          class="primary-button"
+          disabled={props.busy}
+          onClick={() => props.onSave()}
+        >
+          {props.busy
+            ? t("common.saving")
+            : props.hasRetry
+              ? t("settingsCore.usageRetryExactSave")
+              : t("settingsCore.usageSaveChanges")}
+        </button>
+      </div>
+    </Show>
+  );
+}
+
+function PresetCapPicker(props: {
+  presets: readonly (number | null)[];
+  value: number | null;
+  customOpen: boolean;
+  disabled: boolean;
+  formatPreset: (preset: number) => string;
+  inputClass: string;
+  inputAriaLabel: string;
+  inputPlaceholder: string;
+  unit?: string;
+  onSelectPreset: (preset: number | null) => void;
+  onOpenCustom: () => void;
+  onChangeCustom: (value: number | null) => void;
+}) {
+  return (
+    <div class="flex flex-wrap items-center gap-1.5">
+      <For each={props.presets}>
+        {(preset) => (
+          <button
+            type="button"
+            class={pillClass(!props.customOpen && props.value === preset)}
+            disabled={props.disabled}
+            aria-pressed={!props.customOpen && props.value === preset ? "true" : "false"}
+            onClick={() => props.onSelectPreset(preset)}
+          >
+            {preset === null ? t("settingsCore.usageCapUnlimited") : props.formatPreset(preset)}
+          </button>
+        )}
+      </For>
+      <button
+        type="button"
+        class={pillClass(props.customOpen)}
+        disabled={props.disabled}
+        aria-pressed={props.customOpen ? "true" : "false"}
+        onClick={() => props.onOpenCustom()}
+      >
+        {t("settingsCore.usageCapCustom")}
+      </button>
+      <Show when={props.customOpen}>
+        <div class="flex items-center gap-1.5">
+          <Input
+            type="number"
+            min="0"
+            step="1"
+            class={props.inputClass}
+            aria-label={props.inputAriaLabel}
+            value={props.value == null ? "" : String(props.value)}
+            placeholder={props.inputPlaceholder}
+            disabled={props.disabled}
+            onValueChange={(value) => props.onChangeCustom(value === "" ? null : Number(value))}
+          />
+          <Show when={props.unit}>
+            {(unit) => <small class="text-xs text-ink-muted">{unit()}</small>}
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+export function UsageSpendingCard(props: {
+  value: UsageSettingsView;
+  coding: UsageSettingsView["scopes"][number] | undefined;
+  activeProjectID: string | undefined;
+  policy: ExecutionPolicy;
+  customCapOpen: boolean;
+  disabled: boolean;
+  isDirty: boolean;
+  hasRetry: boolean;
+  busy: boolean;
+  onOpenPrices: () => void;
+  onDiscard: () => void;
+  onSave: () => void;
+  onSelectPreset: (preset: number | null) => void;
+  onOpenCustomCap: () => void;
+  onCodingUsdChange: (value: number | null) => void;
+}) {
+  return (
+    <SettingsCard
+      title={t("settingsCore.usageMonthlyTitle")}
+      description={t("settingsCore.usageMonthlyDescription", {
+        timezone: props.value.timezone,
+      })}
+      footerHint={t("settingsCore.usageMonthlyFooterHint")}
+      footer={
+        <div class="flex flex-wrap items-center gap-2">
+          <Show when={!props.activeProjectID && props.value.canEdit}>
+            <button type="button" class="quiet-button" onClick={() => props.onOpenPrices()}>
+              {t("settingsCore.usageContractPrices")}
+            </button>
+          </Show>
+          <UsageSaveActions
+            visible={props.value.canEdit && (props.isDirty || props.hasRetry)}
+            hasRetry={props.hasRetry}
+            busy={props.busy}
+            onDiscard={props.onDiscard}
+            onSave={props.onSave}
+          />
+        </div>
+      }
+    >
+      <div class="usage-totals grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
+        <section class="grid gap-1 px-4 py-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
+          <span class="text-xs font-medium text-ink-muted">
+            {t("settingsCore.modelsRoleCoding")}
+          </span>
+          <strong class="text-xl font-semibold tabular-nums tracking-[var(--tracking-tight)]">
+            {usd(props.coding?.knownNanoUSD ?? "0")}
+          </strong>
+          <small class="text-xs text-ink-muted">
+            {props.coding?.warning
+              ? t("settingsCore.usageAllowanceWarning")
+              : t("settingsCore.usageImplementationRuns")}
+          </small>
+        </section>
+        <section class="grid gap-1 px-4 py-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
+          <span class="text-xs font-medium text-ink-muted">
+            {t("settingsCore.usageProjectAgent")}
+          </span>
+          <strong class="text-xl font-semibold tabular-nums tracking-[var(--tracking-tight)]">
+            {usd(props.value.projectAgentTotal.knownNanoUSD)}
+          </strong>
+          <small class="text-xs text-ink-muted">
+            {t("settingsCore.usageProjectAgentSubtitle")}
+          </small>
+        </section>
+      </div>
+      <Show
+        when={
+          props.value.summary.some((row) => row.incomplete) ||
+          props.coding?.incomplete ||
+          props.value.projectAgentTotal.incomplete
+        }
+      >
+        <p
+          class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0"
+          role="status"
+        >
+          {t("settingsCore.usagePartialEstimate")}
+        </p>
+      </Show>
+      <Show when={!props.value.allowed}>
+        <p
+          role="status"
+          class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0"
+        >
+          {props.value.reason === "accounting-incomplete"
+            ? t("settingsCore.usageBlockedAccounting")
+            : t("settingsCore.usageBlockedAllowance")}
+        </p>
+      </Show>
+
+      <div class="settings-rows shadow-none! bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]!">
+        <div class="settings-row flex-wrap gap-3">
+          <div class="settings-row-copy">
+            <strong>{t("settingsCore.usageSpendingCapLabel")}</strong>
+            <small>{t("settingsCore.usageSpendingCapDesc")}</small>
+            <Show when={props.value.effective.codingUSD !== null}>
+              <small>
+                {t("settingsCore.usageResets", {
+                  when: props.coding?.reset
+                    ? formatDate(props.coding?.reset ?? "")
+                    : t("settingsCore.usageNextCalendarMonth"),
+                })}
+              </small>
+            </Show>
+          </div>
+          <PresetCapPicker
+            presets={SPENDING_PRESETS}
+            value={props.policy.codingUSD}
+            customOpen={props.customCapOpen}
+            disabled={props.disabled}
+            formatPreset={(preset) => `$${preset}`}
+            inputClass="w-24!"
+            inputAriaLabel={t("settingsCore.usageFieldCodingUsd")}
+            inputPlaceholder="100"
+            unit="USD"
+            onSelectPreset={props.onSelectPreset}
+            onOpenCustom={props.onOpenCustomCap}
+            onChangeCustom={props.onCodingUsdChange}
+          />
+        </div>
+      </div>
+    </SettingsCard>
+  );
+}
 
 function UsageAdvancedQuotas(props: {
   policy: ExecutionPolicy;
@@ -220,32 +448,14 @@ export function UsageComputeCard(props: {
                 : t("settingsCore.usageAdvancedQuotasShow")}
             </button>
           </Show>
-          <Show when={props.value.canEdit && (props.isDirty || props.hasRetry)}>
-            <div class="flex items-center gap-2 ms-auto">
-              <Show when={!props.hasRetry}>
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={props.busy}
-                  onClick={() => props.onDiscard()}
-                >
-                  {t("settingsCore.usageDiscardChanges")}
-                </button>
-              </Show>
-              <button
-                type="button"
-                class="primary-button"
-                disabled={props.busy}
-                onClick={() => props.onSave()}
-              >
-                {props.busy
-                  ? t("common.saving")
-                  : props.hasRetry
-                    ? t("settingsCore.usageRetryExactSave")
-                    : t("settingsCore.usageSaveChanges")}
-              </button>
-            </div>
-          </Show>
+          <UsageSaveActions
+            visible={props.value.canEdit && (props.isDirty || props.hasRetry)}
+            hasRetry={props.hasRetry}
+            busy={props.busy}
+            alignEnd
+            onDiscard={props.onDiscard}
+            onSave={props.onSave}
+          />
         </div>
       }
     >
@@ -329,53 +539,19 @@ export function UsageComputeCard(props: {
               <strong>{t("settingsCore.usageParallelSandboxesLabel")}</strong>
               <small>{t("settingsCore.usageParallelSandboxesDesc")}</small>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <For each={SANDBOX_PRESETS}>
-                {(preset) => (
-                  <button
-                    type="button"
-                    class={pillClass(
-                      !props.customSandboxesOpen && props.policy.sandboxes === preset,
-                    )}
-                    disabled={props.disabled}
-                    aria-pressed={
-                      !props.customSandboxesOpen && props.policy.sandboxes === preset
-                        ? "true"
-                        : "false"
-                    }
-                    onClick={() => props.onSelectSandboxPreset(preset)}
-                  >
-                    {preset === null ? t("settingsCore.usageCapUnlimited") : String(preset)}
-                  </button>
-                )}
-              </For>
-              <button
-                type="button"
-                class={pillClass(props.customSandboxesOpen)}
-                disabled={props.disabled}
-                aria-pressed={props.customSandboxesOpen ? "true" : "false"}
-                onClick={() => props.onOpenCustomSandboxes()}
-              >
-                {t("settingsCore.usageCapCustom")}
-              </button>
-              <Show when={props.customSandboxesOpen}>
-                <Input
-                  type="number"
-                  min="0"
-                  step="1"
-                  class="w-20!"
-                  aria-label={t("settingsCore.usageFieldSandboxes")}
-                  value={props.policy.sandboxes == null ? "" : String(props.policy.sandboxes)}
-                  placeholder="5"
-                  disabled={props.disabled}
-                  onValueChange={(value) =>
-                    props.onPatchPolicy({
-                      sandboxes: value === "" ? null : Number(value),
-                    })
-                  }
-                />
-              </Show>
-            </div>
+            <PresetCapPicker
+              presets={SANDBOX_PRESETS}
+              value={props.policy.sandboxes}
+              customOpen={props.customSandboxesOpen}
+              disabled={props.disabled}
+              formatPreset={String}
+              inputClass="w-20!"
+              inputAriaLabel={t("settingsCore.usageFieldSandboxes")}
+              inputPlaceholder="5"
+              onSelectPreset={props.onSelectSandboxPreset}
+              onOpenCustom={props.onOpenCustomSandboxes}
+              onChangeCustom={(sandboxes) => props.onPatchPolicy({ sandboxes })}
+            />
           </div>
         </div>
 
@@ -393,5 +569,66 @@ export function UsageComputeCard(props: {
         <UsageComputeObservations compute={props.compute} />
       </div>
     </SettingsCard>
+  );
+}
+
+export function UsageLedgerCard(props: { value: UsageSettingsView }) {
+  return (
+    <Show when={props.value.summary.length}>
+      <SettingsCard
+        title={
+          props.value.detailScope === "own"
+            ? t("settingsCore.usageYourModelUsage")
+            : t("settingsCore.usageModelUsage")
+        }
+        description={t("settingsCore.usageModelUsageDescription")}
+      >
+        <section
+          class="usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          aria-label={t("settingsCore.usageModelTableAria")}
+          tabindex="0"
+        >
+          <table class="w-full border-collapse text-sm">
+            <thead class="[&_th]:text-left [&_th]:px-4 [&_th]:py-2 [&_th]:border-b [&_th]:border-line-subtle [&_th]:align-top [&_th]:text-xs [&_th]:font-semibold [&_th]:text-ink-muted [&_th]:bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)]">
+              <tr>
+                <th>{t("settingsCore.modelsModelLabel")}</th>
+                <th>{t("settingsCore.usageColWork")}</th>
+                <th>{t("settingsCore.usageColInputOutput")}</th>
+                <th>{t("settingsCore.usageColEstimate")}</th>
+              </tr>
+            </thead>
+            <tbody class="[&_td]:text-left [&_td]:px-4 [&_td]:py-2 [&_td]:border-b [&_td]:border-line-subtle [&_td]:align-top [&_td:first-child]:whitespace-nowrap [&_tr:last-child_td]:border-b-0 [&_small]:block [&_small]:mt-1 [&_small]:text-xs [&_small]:text-ink-muted">
+              <For each={props.value.summary}>
+                {(row) => (
+                  <tr>
+                    <td>
+                      {row.model}
+                      <small>{row.provider}</small>
+                    </td>
+                    <td class="usage-label capitalize">{localizeUsagePurpose(row.purpose)}</td>
+                    <td>
+                      {tokens(row.input)} / {tokens(row.output)}
+                      <small>
+                        {t("settingsCore.usageCacheDetail", {
+                          read: tokens(row.cacheRead),
+                          write: tokens(row.cacheWrite),
+                        })}
+                      </small>
+                    </td>
+                    <td>
+                      {row.incomplete
+                        ? t("settingsCore.usageEstimateWithUnknown", {
+                            amount: usd(row.knownNanoUSD),
+                          })
+                        : usd(row.knownNanoUSD)}
+                    </td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </section>
+      </SettingsCard>
+    </Show>
   );
 }

@@ -68,12 +68,7 @@ export const projectRelease = kabiroSchema.table(
     }),
     unique("project_release_project_id_version_key").on(table.projectId, table.version),
     unique("project_release_command_id_key").on(table.commandId),
-    check("project_release_artifacts_check", sql`jsonb_typeof(${table.artifacts}) = 'array'::text`),
     check("project_release_commit_sha_check", sql`${table.commitSha} ~ '^[a-f0-9]{40}$'::text`),
-    check(
-      "project_release_contract_check",
-      sql`(${table.contract} IS NULL) OR (jsonb_typeof(${table.contract}) = 'object'::text)`,
-    ),
     check(
       "project_release_state_check",
       sql`${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'uncertain'::text])`,
@@ -123,10 +118,6 @@ export const releaseAccessGrant = kabiroSchema.table(
     check(
       "release_access_grant_state_check",
       sql`${table.state} = ANY (ARRAY['pending'::text, 'active'::text, 'revoking'::text, 'revoked'::text, 'uncertain'::text])`,
-    ),
-    check(
-      "release_access_grant_payload_check",
-      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
     ),
   ],
 );

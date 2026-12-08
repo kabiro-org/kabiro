@@ -80,8 +80,12 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
       VALUES (${revID}, ${buildTicketID}, 1, ${reqBody}, ${digest}, ${userID})
     `;
     await sql`
-      INSERT INTO kabiro.requirement_approval(id, ticket_id, requirement_revision_id, approved_by)
-      VALUES (${approvalID}, ${buildTicketID}, ${revID}, ${userID})
+      UPDATE kabiro.ticket
+      SET requirement_approval_id = ${approvalID},
+          approved_requirement_revision_id = ${revID},
+          requirement_approved_by = ${userID},
+          requirement_approved_at = now()
+      WHERE id = ${buildTicketID}
     `;
     await sql`
       INSERT INTO kabiro.change(

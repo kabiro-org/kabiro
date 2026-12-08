@@ -17,7 +17,6 @@ import {
   change,
   changeCommitOperation,
   project,
-  requirementApproval,
   requirementRevision,
   runtimeAttempt,
   ticket,
@@ -140,10 +139,12 @@ export function createChangeIntegration(
             .from(changeCommitOperation)
             .innerJoin(change, eq(change.id, changeCommitOperation.changeId))
             .innerJoin(project, eq(project.id, change.projectId))
-            .innerJoin(ticket, eq(ticket.id, change.ticketId))
             .innerJoin(
-              requirementApproval,
-              eq(requirementApproval.id, change.requirementApprovalId),
+              ticket,
+              and(
+                eq(ticket.id, change.ticketId),
+                eq(ticket.requirementApprovalId, change.requirementApprovalId),
+              ),
             )
             .innerJoin(currentAttempt, eq(currentAttempt.id, change.runtimeAttemptId))
             .innerJoin(
@@ -178,7 +179,7 @@ export function createChangeIntegration(
                 isNull(currentAttempt.deleteIntendedAt),
                 isNull(currentAttempt.deletedAt),
                 eq(
-                  requirementApproval.requirementRevisionId,
+                  ticket.approvedRequirementRevisionId,
                   db
                     .select({ id: requirementRevision.id })
                     .from(requirementRevision)

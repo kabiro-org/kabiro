@@ -9,7 +9,6 @@ import {
   developmentWorkspace,
   knowledgePage,
   operation,
-  requirementApproval,
   requirementRevision,
   reviewFeedback,
   ticket,
@@ -147,14 +146,11 @@ async function readTicketDetails(ctx: ExternalToolContext, ticketID: string) {
         canonicalContent: requirementRevision.canonicalContent,
         contentDigest: requirementRevision.contentDigest,
         createdAt: requirementRevision.createdAt,
-        approvalID: requirementApproval.id,
-        approvedAt: requirementApproval.approvedAt,
+        approvalID: ticket.requirementApprovalId,
+        approvedAt: ticket.requirementApprovedAt,
       })
       .from(requirementRevision)
-      .leftJoin(
-        requirementApproval,
-        eq(requirementApproval.requirementRevisionId, requirementRevision.id),
-      )
+      .leftJoin(ticket, eq(ticket.approvedRequirementRevisionId, requirementRevision.id))
       .where(eq(requirementRevision.ticketId, ticketID))
       .orderBy(desc(requirementRevision.ordinal))
       .limit(1),
@@ -164,16 +160,16 @@ async function readTicketDetails(ctx: ExternalToolContext, ticketID: string) {
         ordinal: requirementRevision.ordinal,
         canonicalContent: requirementRevision.canonicalContent,
         contentDigest: requirementRevision.contentDigest,
-        approvalID: requirementApproval.id,
-        approvedAt: requirementApproval.approvedAt,
-        technicalDesignRevisionID: requirementApproval.technicalDesignRevisionId,
+        approvalID: ticket.requirementApprovalId,
+        approvedAt: ticket.requirementApprovedAt,
+        technicalDesignRevisionID: ticket.approvedTechnicalDesignRevisionId,
       })
-      .from(requirementApproval)
+      .from(ticket)
       .innerJoin(
         requirementRevision,
-        eq(requirementRevision.id, requirementApproval.requirementRevisionId),
+        eq(requirementRevision.id, ticket.approvedRequirementRevisionId),
       )
-      .where(eq(requirementApproval.ticketId, ticketID))
+      .where(eq(ticket.id, ticketID))
       .limit(1),
     db
       .select({

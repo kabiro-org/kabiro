@@ -1,4 +1,14 @@
-import { and, desc, eq, gt, inArray, isNull, notExists, sql as query } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  sql as query,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -6,7 +16,6 @@ import {
   auditEvent,
   change,
   conversationEntry,
-  requirementApproval,
   requirementRevision,
   ticketConversation,
   ticketRevision,
@@ -74,12 +83,18 @@ async function resolveFollowUpSourceIn(
   const [delivered] = await db
     .select({ id: change.id })
     .from(change)
-    .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
+    .innerJoin(
+      ticketTable,
+      and(
+        eq(ticketTable.id, change.ticketId),
+        eq(ticketTable.requirementApprovalId, change.requirementApprovalId),
+      ),
+    )
     .where(
       and(
         eq(change.ticketId, ticketID),
         eq(change.state, "delivered"),
-        eq(requirementApproval.requirementRevisionId, input.requirementRevisionId),
+        eq(ticketTable.approvedRequirementRevisionId, input.requirementRevisionId),
       ),
     );
   if (!delivered) throw new CommandError("conflict", "Follow-up work requires a delivered Ticket");
@@ -151,9 +166,9 @@ async function loadAndFenceDocumentStateIn(
   input: TicketDocumentInput,
 ) {
   const approvals = await db
-    .select({ revisionID: requirementApproval.requirementRevisionId })
-    .from(requirementApproval)
-    .where(eq(requirementApproval.ticketId, ticketID));
+    .select({ revisionID: ticketTable.approvedRequirementRevisionId })
+    .from(ticketTable)
+    .where(and(eq(ticketTable.id, ticketID), isNotNull(ticketTable.requirementApprovalId)));
   const [latest] = await db
     .select({
       id: requirementRevision.id,

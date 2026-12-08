@@ -345,10 +345,10 @@ export function createAgentCandidates(
     >`SELECT turn.conversation_id AS "conversationID"
       FROM kabiro.agent_turn turn JOIN kabiro.change change ON change.id = turn.change_id
       JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-      JOIN kabiro.requirement_approval approval ON approval.id = change.requirement_approval_id
+        AND ticket.requirement_approval_id = change.requirement_approval_id
       WHERE turn.id = ${turnID} AND change.state IN ('starting', 'active')
         AND ticket.trashed_at IS NULL
-        AND approval.requirement_revision_id = (SELECT id FROM kabiro.requirement_revision
+        AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.requirement_revision
           WHERE ticket_id = ticket.id ORDER BY ordinal DESC LIMIT 1)
       FOR UPDATE OF change, ticket`;
     if (!allowed[0]) throw new CommandError("conflict", "Build approval changed before committing");

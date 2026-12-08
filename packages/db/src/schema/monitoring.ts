@@ -73,10 +73,6 @@ export const monitoringHook = kabiroSchema.table(
       "monitoring_hook_name_check",
       sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 100)`,
     ),
-    check(
-      "monitoring_hook_secret_digest_check",
-      sql`${table.secretDigest} ~ '^[a-f0-9]{64}$'::text`,
-    ),
     check("monitoring_hook_version_check", sql`${table.version} > 0`),
   ],
 );
@@ -154,15 +150,7 @@ export const monitoringIncident = kabiroSchema.table(
     }),
     unique("monitoring_incident_hook_id_fingerprint_key").on(table.hookId, table.fingerprint),
     check("monitoring_incident_context_check", sql`octet_length(${table.context}) <= 64000`),
-    check(
-      "monitoring_incident_fingerprint_check",
-      sql`${table.fingerprint} ~ '^[a-f0-9]{64}$'::text`,
-    ),
     check("monitoring_incident_occurrences_check", sql`${table.occurrences} > 0`),
-    check(
-      "monitoring_incident_payload_digest_check",
-      sql`${table.payloadDigest} ~ '^[a-f0-9]{64}$'::text`,
-    ),
     check(
       "monitoring_incident_state_check",
       sql`${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'implementing'::text, 'delivered'::text, 'blocked'::text, 'uncertain'::text])`,

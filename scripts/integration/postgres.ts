@@ -230,26 +230,35 @@ try {
         (${mismatchedRevisionID}, ${otherTicketID}, 2, ${mismatchedCanonicalContent}, ${mismatchedContentDigest}, ${userID})
     `;
     await transaction`
-      INSERT INTO kabiro.requirement_approval(
-        id, ticket_id, requirement_revision_id, approved_by
-      ) VALUES (${otherApprovalID}, ${otherTicketID}, ${otherRevisionID}, ${userID})
+      UPDATE kabiro.ticket
+      SET requirement_approval_id = ${otherApprovalID},
+          approved_requirement_revision_id = ${otherRevisionID},
+          requirement_approved_by = ${userID},
+          requirement_approved_at = now()
+      WHERE id = ${otherTicketID}
     `;
     await expectRejected(
       transaction,
       async (savepoint) => {
         await savepoint`
-          INSERT INTO kabiro.requirement_approval(
-            id, ticket_id, requirement_revision_id, approved_by
-          ) VALUES (${crypto.randomUUID()}, ${ticketID}, ${mismatchedRevisionID}, ${userID})
+          UPDATE kabiro.ticket
+          SET requirement_approval_id = ${crypto.randomUUID()},
+              approved_requirement_revision_id = ${mismatchedRevisionID},
+              requirement_approved_by = ${userID},
+              requirement_approved_at = now()
+          WHERE id = ${ticketID}
         `;
       },
       (cause) => cause.code === "23503",
       "PostgreSQL allowed Approval and Requirement Revision from different Tickets",
     );
     await transaction`
-      INSERT INTO kabiro.requirement_approval(
-        id, ticket_id, requirement_revision_id, approved_by
-      ) VALUES (${approvalID}, ${ticketID}, ${revisionID}, ${userID})
+      UPDATE kabiro.ticket
+      SET requirement_approval_id = ${approvalID},
+          approved_requirement_revision_id = ${revisionID},
+          requirement_approved_by = ${userID},
+          requirement_approved_at = now()
+      WHERE id = ${ticketID}
     `;
     await expectRejected(
       transaction,

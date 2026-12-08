@@ -189,7 +189,7 @@ async function additionalTicket(f: Fixture, change = false) {
   await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
     SELECT ${revisionID},${ticketID},1,canonical_content,content_digest,${f.userID} FROM kabiro.requirement_revision WHERE id=${f.revisionID}`;
   if (change) {
-    await sql`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by) VALUES(${approvalID},${ticketID},${revisionID},${f.userID})`;
+    await sql`UPDATE kabiro.ticket SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${ticketID}`;
     await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
       VALUES(${changeID},${f.projectID},${ticketID},${approvalID},${`kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${baseSHA},'active',${f.userID})`;
   }
@@ -203,7 +203,7 @@ async function additionalTicket(f: Fixture, change = false) {
         await tx`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await tx`DELETE FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await tx`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
-        await tx`DELETE FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`;
+        await tx`UPDATE kabiro.ticket SET requirement_approval_id=NULL,approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL,approved_monitoring_incident_id=NULL,approved_monitoring_policy_id=NULL WHERE id=${ticketID}`;
         await tx`DELETE FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
         await tx`DELETE FROM kabiro.ticket_dependency WHERE ticket_id=${ticketID} OR prerequisite_id=${ticketID}`;
         await tx`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${f.projectID}`;

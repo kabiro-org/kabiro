@@ -169,8 +169,8 @@ async function seedChangeTurn(f: RetainedFixture, state: "pending" | "completed"
     VALUES(${turnID},${turnID},${f.projectID},${f.ticketID},${f.changeID},${f.userID},
       '{"kind":"change-start"}',${(state === "completed" ? "a" : "b").repeat(64)},
       jsonb_build_object('mode','build','requirementRevisionId',
-        (SELECT approval.requirement_revision_id FROM kabiro.change c
-          JOIN kabiro.requirement_approval approval ON approval.id=c.requirement_approval_id
+        (SELECT ticket.approved_requirement_revision_id FROM kabiro.change c
+          JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.requirement_approval_id=c.requirement_approval_id
           WHERE c.id=${f.changeID})),${state})`;
   return turnID;
 }

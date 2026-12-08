@@ -13,7 +13,7 @@ import {
   type WriterRuntimeBoundary,
   type WriterTransactionDB,
   withExclusiveWriter,
-} from "./writer-decisions";
+} from "./writer-state";
 
 type AgentTurnStore = ReturnType<typeof createAgentTurnAuthority>;
 

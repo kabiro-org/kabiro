@@ -315,7 +315,7 @@ test("a private owner can release an exact edit request without publishing its c
     expect(ticket?.description).not.toContain(proposal.source.id);
     expect(ticket?.description).not.toContain("Owned fixture observed");
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${result.ticketId}`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${result.ticketId} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await db.client`SELECT id FROM kabiro.learning_proposal WHERE id=${proposal.id} AND application IS NOT NULL`,
@@ -770,7 +770,7 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
       )[0],
     ).toMatchObject({ instructions, enabled: true, version: "3" });
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id<>${o.ticketID}`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id<>${o.ticketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
   });
 }, 60_000);

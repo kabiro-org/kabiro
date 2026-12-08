@@ -12,6 +12,7 @@ import {
 import { lockUsageIn } from "./policy";
 
 const identity = z.string().min(1).max(400);
+const sequenceNumber = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const operation = z.object({
   id: identity,
   projectID: z.uuid().nullable(),
@@ -69,7 +70,7 @@ export function createUsageJournal(database: Database) {
     const replayCursors: Record<string, { sequence: number; startSequence: number }> = {};
     for (const baseline of baselines) {
       identity.parse(baseline.sessionID);
-      z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(baseline.sequence);
+      sequenceNumber.parse(baseline.sequence);
       replayCursors[baseline.sessionID] = {
         sequence: baseline.sequence,
         startSequence: baseline.sequence,
@@ -123,7 +124,7 @@ export function createUsageJournal(database: Database) {
     const value = entry.parse(input);
     if (cursor) {
       identity.parse(cursor.sessionID);
-      z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(cursor.sequence);
+      sequenceNumber.parse(cursor.sequence);
     }
     await database.client.begin(async (sql) => {
       await lockUsageIn(sql);
@@ -171,6 +172,12 @@ export function createUsageJournal(database: Database) {
   return {
     begin,
     record,
+    async settle(operationID: string, outcome: UsageEntry["outcome"]) {
+      await database.db
+        .update(usageOperation)
+        .set({ outcome, settledAt: expression`now()` })
+        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
+    },
     async abandon(operationID: string) {
       const [operation] = await database.db
         .select({ createdAt: usageOperation.createdAt })
@@ -184,21 +191,12 @@ export function createUsageJournal(database: Database) {
         counters: unknownCounters(),
         occurredAt: operation.createdAt.toISOString(),
       });
-      await database.db
-        .update(usageOperation)
-        .set({ outcome: "unknown", settledAt: expression`now()` })
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
+      await this.settle(operationID, "unknown");
     },
     async advance(operationID: string, sessionID: string, sequence: number) {
       identity.parse(sessionID);
-      z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(sequence);
+      sequenceNumber.parse(sequence);
       await advanceIn(database.db, operationID, sessionID, sequence);
-    },
-    async settle(operationID: string, outcome: UsageEntry["outcome"]) {
-      await database.db
-        .update(usageOperation)
-        .set({ outcome, settledAt: expression`now()` })
-        .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
     },
     async cursor(operationID: string, sessionID: string) {
       const [row] = await database.db

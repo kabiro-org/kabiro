@@ -176,7 +176,7 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
       let uncertainTurnID: string | undefined;
       if (coding === "uncertain-turn") {
         const [approval] = await sql<{ revision: string }[]>`
-          SELECT requirement_revision_id AS revision FROM kabiro.requirement_approval WHERE ticket_id=${f.ticketID}`;
+          SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
         if (!approval) throw new Error("Owned requirement approval missing");
         const { turn } = await createAgentTurnStore(f.database).admit(
           {
@@ -336,7 +336,7 @@ test.each([false, true])(
       let failedTurnID: string | undefined;
       if (!unknownRootInput) {
         const [approval] = await sql<{ revision: string }[]>`
-          SELECT requirement_revision_id AS revision FROM kabiro.requirement_approval WHERE ticket_id=${f.ticketID}`;
+          SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
         if (!approval) throw new Error("Owned approval missing");
         const turns = createAgentTurnStore(f.database);
         const { turn } = await turns.admit(

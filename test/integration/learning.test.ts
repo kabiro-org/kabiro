@@ -607,7 +607,7 @@ test("retrospective review is calibrated, batched, private, immutable and never 
       const created = (await svc.decide(o.userID, cmd)) as { ticketId: string };
       expect(await svc.decide(o.userID, cmd)).toEqual(created);
       expect(
-        await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${created.ticketId}`,
+        await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${created.ticketId} AND requirement_approval_id IS NOT NULL`,
       ).toHaveLength(0);
       expect(
         await db.client`SELECT id FROM kabiro.change WHERE ticket_id=${created.ticketId}`,
@@ -1317,7 +1317,7 @@ test("an uncertain paid review is never replayed, and private proposals require 
       expect(ticket?.["description"]).toContain(content.change);
       expect(ticket?.["description"]).not.toContain(src.id);
       expect(
-        await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${released.ticketId}`,
+        await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${released.ticketId} AND requirement_approval_id IS NOT NULL`,
       ).toHaveLength(0);
       const [authored] = await db.client`
         SELECT revision.ordinal AS "revisionOrdinal",revision.canonical_content AS canonical,revision.content_digest AS digest,revision.created_by AS "revisionAuthor",

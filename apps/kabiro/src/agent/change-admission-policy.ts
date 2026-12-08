@@ -135,18 +135,19 @@ export async function loadLockedChangeContextIn(
     );
   const rows = await sql<ChangeContext[]>`
     SELECT change.project_id AS "projectID", change.ticket_id AS "ticketID",
-      revision.id AS "revisionID", approval.monitoring_incident_id AS "monitoringIncidentID",ticket.title, ticket.description,
+      revision.id AS "revisionID", ticket.approved_monitoring_incident_id AS "monitoringIncidentID",ticket.title, ticket.description,
       revision.canonical_content AS "canonicalContent", conversation.id AS "conversationID",
       (SELECT json_build_object('sourceCommit',meta->>'sourceCommit','content',canonical_content::jsonb,'sources',coalesce(meta->'citations','[]'::jsonb))::text
-        FROM kabiro.ticket_revision WHERE id=approval.technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
+        FROM kabiro.ticket_revision WHERE id=ticket.approved_technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
       conversation.mode, conversation.version::float8 AS "conversationVersion",
       CASE WHEN COALESCE(change.session_implementation_session_confirmed_at, change.session_native_session_confirmed_at) IS NOT NULL
         THEN COALESCE(change.session_implementation_session_id, change.opencode_session_id) END AS "sessionID", change.session_state AS "sessionState",
       change.session_stop_pending AS "stopPending",conversation.active_coding_context_id AS "contextID",
       COALESCE(change.session_implementation_session_confirmed_at,change.session_native_session_confirmed_at) IS NOT NULL AS "nativeConfirmed"
-    FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-    JOIN kabiro.requirement_approval approval ON approval.id = change.requirement_approval_id
-    JOIN kabiro.requirement_revision revision ON revision.id = approval.requirement_revision_id
+    FROM kabiro.change change
+    JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+      AND ticket.requirement_approval_id = change.requirement_approval_id
+    JOIN kabiro.requirement_revision revision ON revision.id = ticket.approved_requirement_revision_id
     LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id = ticket.id
     WHERE change.id = ${changeID}
       AND (change.state IN ('branch-pending', 'starting', 'active') OR (

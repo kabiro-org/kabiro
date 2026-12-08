@@ -54,7 +54,7 @@ async function setup(reviewMS = 0) {
           workspace.source_revision AS revision,
           (SELECT commit_sha FROM kabiro.change_commit_operation
             WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1) AS commit,
-          (SELECT count(*) FROM kabiro.requirement_approval WHERE ticket_id=change.ticket_id) AS approvals
+          (SELECT count(*) FROM kabiro.ticket WHERE id=change.ticket_id AND requirement_approval_id IS NOT NULL) AS approvals
         FROM kabiro.change change
         JOIN kabiro.development_workspace workspace ON workspace.change_id=change.id WHERE change.id=${f.changeID}`;
       return row;

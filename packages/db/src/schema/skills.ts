@@ -114,14 +114,6 @@ export const skillRevision = kabiroSchema.table(
       "skill_revision_skill_key_check",
       sql`${table.skillKey} ~ '^[a-z][a-z0-9-]{1,63}$'::text`,
     ),
-    check(
-      "skill_revision_content_check",
-      sql`(jsonb_typeof(${table.content}) = 'object'::text) AND (octet_length((${table.content})::text) <= 2100000)`,
-    ),
-    check(
-      "skill_revision_content_digest_check",
-      sql`${table.contentDigest} ~ '^[a-f0-9]{64}$'::text`,
-    ),
     check("skill_revision_revision_check", sql`${table.revision} > 0`),
   ],
 );

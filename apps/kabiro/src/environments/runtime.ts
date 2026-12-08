@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
@@ -14,22 +14,25 @@ import {
   environmentMetadata,
   type ProjectEnvironment,
 } from "#domain/project/environment";
-import { hashConnectorToken } from "#domain/runtime/identity";
+import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime/identity";
+import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { CommandError } from "../command-error";
 import { json } from "../http";
-import type { EnvironmentSecrets } from "./openbao";
-import { emptyEnvironment } from "./openbao";
 import {
-  authenticateNativeEntry,
-  forbiddenResponse,
-  type SourceTransport,
-  unauthorizedResponse,
-  validateNativeDelivery,
-} from "./runtime-native-auth";
+  nativeProjectEntryIn,
+  substrateRuntimePrincipalIn,
+  substrateWorkspaceGrantIn,
+} from "../runtime/api";
+import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
 
 type Database = ReturnType<typeof createDatabase>;
 type SQL = Database["client"] | DatabaseTransaction;
 type DrizzleTx = ReturnType<typeof drizzleTransaction>;
+
+export type SourceTransport = {
+  sourceConnected(attemptID: string): boolean;
+  sourceEpoch(attemptID: string): number | undefined;
+};
 
 export type RuntimeEnvironmentIntent = {
   environment: ProjectEnvironment;
@@ -37,6 +40,24 @@ export type RuntimeEnvironmentIntent = {
   secretKey: string | null;
 };
 
+// Keep the native entry contract aligned with Go's nativeProjectVariable:
+// Project settings cannot replace the Actor's identity, proxy or TLS trust.
+const NATIVE_TRANSPORT_VARIABLES = new Set([
+  "SSL_CERT_FILE",
+  "GIT_SSL_CAINFO",
+  "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+]);
+
+const unauthorizedResponse = () =>
+  new Response("Unauthorized", { status: 401, headers: { "cache-control": "no-store" } });
+const forbiddenResponse = () =>
+  new Response("Forbidden", { status: 403, headers: { "cache-control": "no-store" } });
+const pendingSourceResponse = () =>
+  json({ error: "Runtime Source grant is pending" }, 409, { "cache-control": "no-store" });
 const unavailableResponse = () =>
   json({ error: "Runtime environment is unavailable" }, 503, { "cache-control": "no-store" });
 
@@ -170,6 +191,146 @@ function authenticateParentEntry(request: Request, runtime: RuntimeAttemptRow, t
   return timingSafeEqual(Buffer.from(hash), Buffer.from(runtime.parentHash));
 }
 
+function verifyNativeEntryToken(
+  request: Request,
+  secret: string | undefined,
+  attemptID: string,
+  generation: number,
+  token: string,
+  container: string,
+) {
+  let expected: string;
+  try {
+    expected = runtimeProjectEntryToken(secret ?? "", attemptID, generation, container);
+  } catch {
+    return false;
+  }
+  return (
+    request.headers.get("X-Kabiro-Runtime-Generation") === String(generation) &&
+    token.length === expected.length &&
+    timingSafeEqual(Buffer.from(token), Buffer.from(expected))
+  );
+}
+
+function verifyNativeProjectTemplate(frozen: unknown, container: string) {
+  if (!frozen || typeof frozen !== "object" || !("content" in frozen) || !("sha256" in frozen))
+    return false;
+  if (typeof frozen.content !== "string") return false;
+  if (createHash("sha256").update(frozen.content).digest("hex") !== frozen.sha256) return false;
+  try {
+    return parseSubstrateProjectTemplate(frozen.content).containers.some(
+      (entry) => entry.name === container,
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function admitNativeWorkspaceSource(
+  database: Database,
+  sql: DatabaseTransaction,
+  db: DrizzleTx,
+  attemptID: string,
+  workspaceID: string,
+  actorUID: string,
+  sourceTransport: SourceTransport | undefined,
+): Promise<{ ok: true; epoch: number } | { ok: false; response: Response }> {
+  const principal = await substrateRuntimePrincipalIn(sql, attemptID);
+  await substrateWorkspaceGrantIn(database, sql, workspaceID, principal);
+  const [source] = await db
+    .select({
+      owner: developmentWorkspace.sourceOwner,
+      actorUID: developmentWorkspace.sourceActorUid,
+      writable: developmentWorkspace.sourceWritable,
+      epoch: developmentWorkspace.sourceWriterEpoch,
+    })
+    .from(developmentWorkspace)
+    .where(eq(developmentWorkspace.id, workspaceID))
+    .for("share");
+  if (!source?.owner || source.owner === "service")
+    return { ok: false, response: pendingSourceResponse() };
+  if (source.actorUID !== actorUID || !source.writable) {
+    return { ok: false, response: forbiddenResponse() };
+  }
+  if (sourceTransport?.sourceEpoch(attemptID) !== source.epoch) {
+    return { ok: false, response: pendingSourceResponse() };
+  }
+  return { ok: true, epoch: source.epoch };
+}
+
+async function authenticateNativeEntry(input: {
+  database: Database;
+  sql: DatabaseTransaction;
+  db: DrizzleTx;
+  request: Request;
+  attemptID: string;
+  generation: number;
+  token: string;
+  secret: string | undefined;
+  sourceTransport: SourceTransport | undefined;
+}): Promise<{ ok: true; admittedSourceEpoch: number } | { ok: false; response: Response }> {
+  const container = input.request.headers.get("X-Kabiro-Runtime-Container") ?? "";
+  if (
+    !verifyNativeEntryToken(
+      input.request,
+      input.secret,
+      input.attemptID,
+      input.generation,
+      input.token,
+      container,
+    )
+  )
+    return { ok: false, response: unauthorizedResponse() };
+  const binding = await nativeProjectEntryIn(input.sql, input.attemptID);
+  if (input.request.headers.get("X-Kabiro-Runtime-Actor-UID") !== binding.actorUID) {
+    return { ok: false, response: forbiddenResponse() };
+  }
+  if (!verifyNativeProjectTemplate(binding.projectTemplate, container)) {
+    return { ok: false, response: forbiddenResponse() };
+  }
+  let admittedSourceEpoch: number | undefined;
+  if (binding.workspaceID) {
+    const admitted = await admitNativeWorkspaceSource(
+      input.database,
+      input.sql,
+      input.db,
+      input.attemptID,
+      binding.workspaceID,
+      binding.actorUID,
+      input.sourceTransport,
+    );
+    if (!admitted.ok) return admitted;
+    admittedSourceEpoch = admitted.epoch;
+  }
+  if (!input.sourceTransport?.sourceConnected(input.attemptID)) {
+    return { ok: false, response: pendingSourceResponse() };
+  }
+  admittedSourceEpoch ??= input.sourceTransport.sourceEpoch(input.attemptID);
+  if (admittedSourceEpoch === undefined) return { ok: false, response: pendingSourceResponse() };
+  return { ok: true, admittedSourceEpoch };
+}
+
+function validateNativeDelivery(
+  selected: EnvironmentBundle,
+  attemptID: string,
+  admittedSourceEpoch: number | undefined,
+  sourceTransport: SourceTransport | undefined,
+): Response | null {
+  const hasForbidden = selected.variables.some(
+    (variable) =>
+      variable.name.startsWith("ATE_") ||
+      NATIVE_TRANSPORT_VARIABLES.has(variable.name.toUpperCase()),
+  );
+  if (hasForbidden) return forbiddenResponse();
+  // The Parent announces Source only after initialization/restore. A
+  // connection lost during a secret read cannot admit Project execution.
+  if (!sourceTransport?.sourceConnected(attemptID)) return pendingSourceResponse();
+  if (sourceTransport.sourceEpoch(attemptID) !== admittedSourceEpoch) {
+    return pendingSourceResponse();
+  }
+  return null;
+}
+
 async function loadVerifiedEnvironmentBundle(
   db: DrizzleTx,
   secrets: EnvironmentSecrets,
@@ -196,39 +357,6 @@ async function loadVerifiedEnvironmentBundle(
   const storedMetadata = JSON.stringify(environmentMetadata(stored.bundle));
   const expectedMetadata = JSON.stringify(environmentManifest.parse(writeRow.payload["manifest"]));
   return storedMetadata === expectedMetadata ? stored.bundle : null;
-}
-
-async function authenticateRuntimeEntry(input: {
-  database: Database;
-  sql: DatabaseTransaction;
-  db: DrizzleTx;
-  request: Request;
-  attemptID: string;
-  runtime: RuntimeAttemptRow;
-  token: string;
-  secret: string | undefined;
-  sourceTransport: SourceTransport | undefined;
-  nativeEntry: boolean;
-}): Promise<
-  { ok: true; admittedSourceEpoch: number | undefined } | { ok: false; response: Response }
-> {
-  if (input.nativeEntry) {
-    return authenticateNativeEntry({
-      database: input.database,
-      sql: input.sql,
-      db: input.db,
-      request: input.request,
-      attemptID: input.attemptID,
-      generation: input.runtime.generation,
-      token: input.token,
-      secret: input.secret,
-      sourceTransport: input.sourceTransport,
-    });
-  }
-  if (!authenticateParentEntry(input.request, input.runtime, input.token)) {
-    return { ok: false, response: unauthorizedResponse() };
-  }
-  return { ok: true, admittedSourceEpoch: undefined };
 }
 
 async function resolveRuntimeEnvironmentResponse(input: {
@@ -278,26 +406,31 @@ export function createRuntimeEnvironmentEndpoint(
         const db = drizzleTransaction(sql);
         const runtime = await loadRuntimeAttempt(db, attemptID);
         if (!runtime) return unauthorizedResponse();
-        const auth = await authenticateRuntimeEntry({
-          database,
-          sql,
-          db,
-          request,
-          attemptID,
-          runtime,
-          token,
-          secret,
-          sourceTransport,
-          nativeEntry,
-        });
-        if (!auth.ok) return auth.response;
+        let admittedSourceEpoch: number | undefined;
+        if (nativeEntry) {
+          const auth = await authenticateNativeEntry({
+            database,
+            sql,
+            db,
+            request,
+            attemptID,
+            generation: runtime.generation,
+            token,
+            secret,
+            sourceTransport,
+          });
+          if (!auth.ok) return auth.response;
+          admittedSourceEpoch = auth.admittedSourceEpoch;
+        } else if (!authenticateParentEntry(request, runtime, token)) {
+          return unauthorizedResponse();
+        }
         return resolveRuntimeEnvironmentResponse({
           db,
           secrets,
           attemptID,
           runtime,
           nativeEntry,
-          admittedSourceEpoch: auth.admittedSourceEpoch,
+          admittedSourceEpoch,
           sourceTransport,
         });
       })

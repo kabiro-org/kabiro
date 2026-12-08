@@ -103,14 +103,6 @@ export const mcpLibrary = kabiroSchema.table(
       "mcp_library_connection_state_check",
       sql`${table.connectionState} IS NULL OR ${table.connectionState} = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
     ),
-    check(
-      "mcp_library_tools_check",
-      sql`(jsonb_typeof(${table.tools}) = 'array'::text) AND (octet_length((${table.tools})::text) <= 1000000)`,
-    ),
-    check(
-      "mcp_library_project_grants_check",
-      sql`jsonb_typeof(${table.projectGrants}) = 'object'::text`,
-    ),
   ],
 );
 
@@ -138,11 +130,6 @@ export const mcpRevision = kabiroSchema.table(
       name: "mcp_revision_library_id_fkey",
     }),
     unique("mcp_revision_library_id_revision_key").on(table.libraryId, table.revision),
-    check(
-      "mcp_revision_content_check",
-      sql`(jsonb_typeof(${table.content}) = 'object'::text) AND (octet_length((${table.content})::text) < 16000)`,
-    ),
-    check("mcp_revision_digest_check", sql`${table.digest} ~ '^[a-f0-9]{64}$'::text`),
     check("mcp_revision_revision_check", sql`${table.revision} > 0`),
   ],
 );

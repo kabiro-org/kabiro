@@ -531,8 +531,9 @@ test("technical-design and failed Coding attention follows current revisions, pa
     expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     await db.client`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${planID}`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(true);
-    await db.client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,technical_design_revision_id,approved_by)
-      VALUES(${uid()},${tid},${rev2},${d3},${o.userID})`;
+    await db.client`UPDATE kabiro.ticket
+      SET requirement_approval_id=${uid()},approved_requirement_revision_id=${rev2},approved_technical_design_revision_id=${d3},requirement_approved_by=${o.userID},requirement_approved_at=now()
+      WHERE id=${tid}`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     expect(
       await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${tid} AND kind='technical_design'`,

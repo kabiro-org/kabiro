@@ -6,7 +6,6 @@ import {
   auditEvent,
   authUser,
   conversationEntry,
-  requirementApproval,
   requirementRevision,
   ticket,
   ticketConversation,
@@ -78,17 +77,14 @@ export function createTicketService(options: {
           canonicalContent: requirementRevision.canonicalContent,
           contentDigest: requirementRevision.contentDigest,
           createdAt: requirementRevision.createdAt,
-          approvalId: requirementApproval.id,
-          approvedAt: requirementApproval.approvedAt,
-          monitoringIncidentId: requirementApproval.monitoringIncidentId,
+          approvalId: ticket.requirementApprovalId,
+          approvedAt: ticket.requirementApprovedAt,
+          monitoringIncidentId: ticket.approvedMonitoringIncidentId,
           author: authUser.name,
         })
         .from(requirementRevision)
         .leftJoin(authUser, eq(authUser.id, requirementRevision.createdBy))
-        .leftJoin(
-          requirementApproval,
-          eq(requirementApproval.requirementRevisionId, requirementRevision.id),
-        )
+        .leftJoin(ticket, eq(ticket.approvedRequirementRevisionId, requirementRevision.id))
         .where(eq(requirementRevision.ticketId, ticketID))
         .orderBy(desc(requirementRevision.ordinal));
       const documentRevisions = await db
@@ -104,15 +100,15 @@ export function createTicketService(options: {
           author: authUser.name,
           authorKind: ticketRevision.authorKind,
           proposalEntryId: ticketRevision.proposalEntryId,
-          approvalId: requirementApproval.id,
-          monitoringIncidentId: requirementApproval.monitoringIncidentId,
+          approvalId: ticket.requirementApprovalId,
+          monitoringIncidentId: ticket.approvedMonitoringIncidentId,
         })
         .from(ticketRevision)
         .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
         .leftJoin(
-          requirementApproval,
+          ticket,
           and(
-            eq(requirementApproval.requirementRevisionId, ticketRevision.requirementRevisionId),
+            eq(ticket.approvedRequirementRevisionId, ticketRevision.requirementRevisionId),
             exists(
               db
                 .select({ id: requirementRevision.id })
@@ -212,9 +208,14 @@ export function createTicketService(options: {
               createdAt: ticketRevision.createdAt,
               approved: exists(
                 db
-                  .select({ id: requirementApproval.id })
-                  .from(requirementApproval)
-                  .where(eq(requirementApproval.technicalDesignRevisionId, ticketRevision.id)),
+                  .select({ id: ticket.id })
+                  .from(ticket)
+                  .where(
+                    and(
+                      eq(ticket.id, ticketID),
+                      eq(ticket.approvedTechnicalDesignRevisionId, ticketRevision.id),
+                    ),
+                  ),
               ),
             })
             .from(ticketRevision)

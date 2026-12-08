@@ -245,7 +245,7 @@ test.each([
       });
       const turns = createAgentTurnStore(f.database);
       const [approval] = await sql<{ revision: string }[]>`
-        SELECT requirement_revision_id AS revision FROM kabiro.requirement_approval WHERE ticket_id=${f.ticketID}`;
+        SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
       if (!approval) throw Error("Owned requirements approval missing");
       const admit = async (kind: "change-start" | "change-repair") => {
         const { turn } = await turns.admit(

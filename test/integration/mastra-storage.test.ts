@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import { authUser } from "#db/schema";
@@ -182,8 +182,9 @@ test("Worker Watchdog skips idle projects with zero LLM calls and escalates stal
       VALUES (${ticketID},${projectID},'Export Timeout','Fix timeout in export tests','ready',${userID})`;
     await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
       VALUES (${revisionID},${ticketID},1,'Fix export timeout',${createHash("sha256").update("Fix export timeout").digest("hex")},${userID})`;
-    await database.client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
-      VALUES (${approvalID},${ticketID},${revisionID},${userID})`;
+    await database.client`UPDATE kabiro.ticket
+      SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${userID},requirement_approved_at=now()
+      WHERE id=${ticketID}`;
     await database.client`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
       VALUES (${changeID},${projectID},${ticketID},${approvalID},'kabiro/change-0123456789ab',${"a".repeat(40)},'active',${userID})`;
     await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by,mode)

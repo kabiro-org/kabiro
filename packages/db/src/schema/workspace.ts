@@ -127,10 +127,6 @@ export const developmentWorkspace = kabiroSchema.table(
       sql`(${table.sourceOwner} IS NULL) OR (${table.sourceActorUid} IS NOT NULL) OR ((${table.sourceOwner} = 'service'::text) AND (${table.sourceSeed} IS NOT NULL))`,
     ),
     check(
-      "development_workspace_source_seed_check",
-      sql`(${table.sourceSeed} IS NULL) OR (jsonb_typeof(${table.sourceSeed}) = 'object'::text)`,
-    ),
-    check(
       "development_workspace_source_seed_confirmation_check",
       sql`(${table.sourceSeedConfirmedAt} IS NULL) OR (${table.sourceSeed} IS NOT NULL)`,
     ),

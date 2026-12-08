@@ -23,7 +23,7 @@ import {
   monitoringIncident,
   operation as operationTable,
   projectAgentRun,
-  requirementApproval,
+  ticket,
 } from "#db/schema";
 import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
@@ -120,16 +120,17 @@ function createIncidentAutofix(database: Database, deps: AutofixDeps) {
       monitoringAuthorityIn(database, sql, incident.id),
     );
     const [revision] = await database.db
-      .select({ id: requirementApproval.requirementRevisionId })
-      .from(requirementApproval)
+      .select({ id: ticket.approvedRequirementRevisionId })
+      .from(ticket)
       .where(
         and(
-          eq(requirementApproval.ticketId, incident.ticketId),
-          eq(requirementApproval.monitoringIncidentId, incident.id),
-          eq(requirementApproval.monitoringPolicyId, authority.policyId),
+          eq(ticket.id, incident.ticketId),
+          eq(ticket.approvedMonitoringIncidentId, incident.id),
+          eq(ticket.approvedMonitoringPolicyId, authority.policyId),
         ),
       );
-    if (!revision) throw new CommandError("conflict", "Autofix requirements are no longer current");
+    if (!revision?.id)
+      throw new CommandError("conflict", "Autofix requirements are no longer current");
     const baseSha = incident.diagnosis.code[0]?.commitSha;
     if (!baseSha)
       throw new CommandError("conflict", "Autofix diagnosis has no exact application source");

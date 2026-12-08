@@ -114,7 +114,7 @@ export function formatFileSize(bytes: number): string {
     : `${Math.max(1, Math.ceil(bytes / 1024))} KiB`;
 }
 
-function formatFileUsage(bytes: number, maximum: number): string {
+export function formatFileUsage(bytes: number, maximum: number): string {
   const mib = 1024 * 1024;
   if (maximum < mib) return `${formatFileSize(bytes)} / ${formatFileSize(maximum)}`;
   const used = bytes > 0 && bytes < mib / 10 ? "<0.1" : `${+(bytes / mib).toFixed(1)}`;

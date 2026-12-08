@@ -117,6 +117,41 @@ export function createEnvironmentController(
       createdBy: row.createdBy,
     };
   }
+  async function findPendingWrite(
+    db: ReturnType<typeof drizzleTransaction>,
+    projectID: string,
+    environment: ProjectEnvironment,
+  ) {
+    const [pending] = await db
+      .select({ commandID: operationTable.id })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
+          eq(operationTable.scopeType, ENVIRONMENT_WRITE_SCOPE_TYPE),
+          eq(operationTable.scopeId, environmentWriteScopeId(projectID, environment)),
+          eq(operationTable.state, "write-intended"),
+        ),
+      );
+    return pending;
+  }
+  async function completeWriteOperation(
+    db: ReturnType<typeof drizzleTransaction>,
+    commandID: string,
+    state: "committed" | "discarded",
+  ) {
+    await db
+      .update(operationTable)
+      .set({
+        state,
+        activeKey: null,
+        updatedAt: expression`now()`,
+        completedAt: expression`now()`,
+      })
+      .where(
+        and(eq(operationTable.id, commandID), eq(operationTable.kind, ENVIRONMENT_WRITE_KIND)),
+      );
+  }
   async function settle(row: WriteRow, stored: StoredEnvironment) {
     if (
       stored.commandID !== row.commandID ||
@@ -134,31 +169,18 @@ export function createEnvironmentController(
       if (!intent) throw conflict();
       if (intent.state === "committed") return true;
       if (intent.state === "discarded") throw conflict();
+      const db = drizzleTransaction(sql);
       try {
         await projectAuthorityIn(sql, intent.createdBy, intent.projectID, true);
       } catch (cause) {
         if (!(cause instanceof CommandError) || !["forbidden", "not-found"].includes(cause.code))
           throw cause;
         // Keep the encrypted external result, but never publish it after authority loss.
-        await drizzleTransaction(sql)
-          .update(operationTable)
-          .set({
-            state: "discarded",
-            activeKey: null,
-            updatedAt: expression`now()`,
-            completedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(operationTable.id, intent.commandID),
-              eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
-            ),
-          );
+        await completeWriteOperation(db, intent.commandID, "discarded");
         return false;
       }
       const active = await current(sql, row.projectID, row.environment);
       if (active.version !== row.baseVersion) throw conflict();
-      const db = drizzleTransaction(sql);
       const nextVersion = row.baseVersion + 1;
       await db
         .insert(projectEnvironment)
@@ -180,20 +202,7 @@ export function createEnvironmentController(
             updatedAt: expression`now()`,
           },
         });
-      await db
-        .update(operationTable)
-        .set({
-          state: "committed",
-          activeKey: null,
-          updatedAt: expression`now()`,
-          completedAt: expression`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, row.commandID),
-            eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
-          ),
-        );
+      await completeWriteOperation(db, row.commandID, "committed");
       return true;
     });
   }
@@ -206,18 +215,7 @@ export function createEnvironmentController(
       const canManage = await projectAuthorityIn(sql, userID, projectID);
       if (!canManage) await projectDevelopmentAuthorityIn(sql, userID, projectID);
       const row = await current(sql, projectID, environment);
-      const db = drizzleTransaction(sql);
-      const [pending] = await db
-        .select({ commandID: operationTable.id })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
-            eq(operationTable.scopeType, ENVIRONMENT_WRITE_SCOPE_TYPE),
-            eq(operationTable.scopeId, environmentWriteScopeId(projectID, environment)),
-            eq(operationTable.state, "write-intended"),
-          ),
-        );
+      const pending = await findPendingWrite(drizzleTransaction(sql), projectID, environment);
       return {
         ...environmentManifest.parse(row.manifest),
         environment,
@@ -287,17 +285,7 @@ export function createEnvironmentController(
       }
       const active = await current(sql, projectID, environment);
       if (active.version !== input.version) throw conflict();
-      const [pending] = await drizzleTransaction(sql)
-        .select({ commandID: operationTable.id })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, ENVIRONMENT_WRITE_KIND),
-            eq(operationTable.scopeType, ENVIRONMENT_WRITE_SCOPE_TYPE),
-            eq(operationTable.scopeId, environmentWriteScopeId(projectID, environment)),
-            eq(operationTable.state, "write-intended"),
-          ),
-        );
+      const pending = await findPendingWrite(drizzleTransaction(sql), projectID, environment);
       if (pending) throw conflict();
       const bundle = await loadReplacementBundle(active, input);
       const row: WriteRow = {
@@ -346,13 +334,7 @@ export function createEnvironmentController(
           await projectAuthorityIn(sql, userID, projectID, true);
           const active = await current(sql, projectID, environment);
           if (active.version !== admission.row.baseVersion) throw conflict();
-          const previous = active.secretKey ? await secrets.read(active.secretKey) : undefined;
-          if (active.secretKey && !previous)
-            throw new CommandError(
-              "unavailable",
-              "The current environment values are unavailable.",
-            );
-          return replaceEnvironment(input, previous?.bundle ?? emptyEnvironment);
+          return loadReplacementBundle(active, input);
         });
       }
       stored = { commandID: input.commandID, fingerprint, bundle };
@@ -396,17 +378,7 @@ export function createEnvironmentController(
         )
           throw conflict();
         // Fence late external acknowledgements. Current settings and stored values are not deleted.
-        await drizzleTransaction(sql)
-          .update(operationTable)
-          .set({
-            state: "discarded",
-            activeKey: null,
-            updatedAt: expression`now()`,
-            completedAt: expression`now()`,
-          })
-          .where(
-            and(eq(operationTable.id, commandID), eq(operationTable.kind, ENVIRONMENT_WRITE_KIND)),
-          );
+        await completeWriteOperation(drizzleTransaction(sql), commandID, "discarded");
       });
       return get(projectID, userID, environment);
     },

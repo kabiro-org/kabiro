@@ -112,7 +112,7 @@ test.each([false, true])(
         await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
       ).toHaveLength(0);
       expect(
-        await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+        await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
       ).toHaveLength(0);
 
       Object.assign(process.env, {
@@ -167,8 +167,8 @@ test.each([false, true])(
         turn: undefined,
       });
       expect(
-        await database.client`SELECT id FROM kabiro.requirement_approval
-      WHERE ticket_id=${ticketID} AND requirement_revision_id=${documentID} AND approved_by=${owned.userID}`,
+        await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket
+      WHERE id=${ticketID} AND approved_requirement_revision_id=${documentID} AND requirement_approved_by=${owned.userID} AND requirement_approval_id IS NOT NULL`,
       ).toHaveLength(1);
     } finally {
       for (const [key, value] of previous) {

@@ -109,22 +109,10 @@ export const candidateReview = kabiroSchema.table(
       sql`(${table.state} <> ALL (ARRAY['passed'::text, 'changes-requested'::text])) OR (${table.result} IS NOT NULL)`,
     ),
     check(
-      "candidate_review_evidence_check",
-      sql`(jsonb_typeof(${table.evidence}) = 'array'::text) AND (jsonb_array_length(${table.evidence}) <= 256)`,
-    ),
-    check(
-      "candidate_review_scenarios_check",
-      sql`jsonb_typeof(${table.scenarios}) = 'array'::text`,
-    ),
-    check(
       "candidate_review_finding_checks_check",
-      sql`(${table.findingChecks} IS NULL) OR ((${table.findingSourceId} IS NOT NULL) AND (jsonb_typeof(${table.findingChecks}) = 'object'::text) AND (octet_length((${table.findingChecks})::text) <= 32768))`,
+      sql`(${table.findingChecks} IS NULL) OR (${table.findingSourceId} IS NOT NULL)`,
     ),
     check("candidate_review_ordinal_check", sql`${table.ordinal} > 0`),
-    check(
-      "candidate_review_result_check",
-      sql`(${table.result} IS NULL) OR ((jsonb_typeof(${table.result}) = 'object'::text) AND (octet_length((${table.result})::text) <= 32768))`,
-    ),
     check(
       "candidate_review_state_check",
       sql`${table.state} = ANY (ARRAY['pending'::text, 'running'::text, 'passed'::text, 'changes-requested'::text, 'incomplete'::text])`,
@@ -267,7 +255,6 @@ export const reviewMedia = kabiroSchema.table(
       "review_media_kind_check",
       sql`${table.kind} = ANY (ARRAY['recording'::text, 'still'::text])`,
     ),
-    check("review_media_sha256_check", sql`${table.sha256} ~ '^[a-f0-9]{64}$'::text`),
     check(
       "review_media_state_check",
       sql`${table.state} = ANY (ARRAY['intended'::text, 'recording'::text, 'complete'::text, 'unavailable'::text, 'deleted'::text])`,

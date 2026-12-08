@@ -196,7 +196,7 @@ export function createReviewAdmission(
         SELECT change.project_id AS "projectID",change.ticket_id AS "ticketID",
           revision.id AS "revisionID",revision.canonical_content AS specification,ticket.title,
           (SELECT json_build_object('sourceCommit',meta->>'sourceCommit','content',canonical_content::jsonb,'sources',coalesce(meta->'citations','[]'::jsonb))::text
-            FROM kabiro.ticket_revision WHERE id=approval.technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
+            FROM kabiro.ticket_revision WHERE id=ticket.approved_technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
           conversation.id AS "conversationID",conversation.version::float8 AS "conversationVersion",
           conversation.active_coding_context_id AS "contextID",
           review.base_sha AS "baseSHA",review.commit_sha AS "commitSHA",review.verification_id AS "verificationID",
@@ -205,8 +205,8 @@ export function createReviewAdmission(
             'reviewId',focus.id,'commit',focus.commit_sha,'report',focus.result) END AS focus
         FROM kabiro.change change
         JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
-        JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
-        JOIN kabiro.requirement_revision revision ON revision.id=approval.requirement_revision_id
+          AND ticket.requirement_approval_id=change.requirement_approval_id
+        JOIN kabiro.requirement_revision revision ON revision.id=ticket.approved_requirement_revision_id
         JOIN kabiro.candidate_review review ON review.change_id=change.id AND review.id=${reviewID}
         JOIN kabiro.verification verification ON verification.id=review.verification_id
         LEFT JOIN kabiro.candidate_review source ON source.id=review.finding_source_id

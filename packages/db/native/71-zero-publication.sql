@@ -1,4 +1,4 @@
--- Run after all Drizzle tables. Only these nineteen relations belong to Zero replication.
+-- Run after all Drizzle tables. Only these eighteen relations belong to Zero replication.
 
 CREATE PUBLICATION kabiro_zero_publication WITH (publish = 'insert, update, delete, truncate');
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.candidate_review;
@@ -11,7 +11,6 @@ ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_page;
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_revision;
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.project;
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.project_membership;
-ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.requirement_approval;
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.requirement_revision;
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.review_feedback;
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.review_message;

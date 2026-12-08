@@ -80,7 +80,7 @@ BEGIN
 
   PERFORM kabiro.touch_read_version(project,'inbox',project,audience);
   IF TG_TABLE_NAME IN ('conversation_entry','conversation_context','ticket_conversation','agent_turn',
-    'ticket','ticket_revision','requirement_revision','requirement_approval') THEN
+    'ticket','ticket_revision','requirement_revision') THEN
     PERFORM kabiro.touch_read_version(project,'conversation',COALESCE(ticket,project),audience);
   END IF;
   IF ticket IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'ticket',ticket,audience); END IF;

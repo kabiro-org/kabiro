@@ -6,8 +6,7 @@ import { unknownCounters } from "#domain/conversation/usage";
 import type { createOpenCodeClient } from "../agent/api";
 import { createContractRates } from "./contract-rates";
 import { createUsageJournal } from "./journal";
-import { drainOpenCodeUsage } from "./opencode";
-import { listOpenCodeSessionTree } from "./opencode-session-tree";
+import { drainOpenCodeUsage, listOpenCodeSessionTree } from "./opencode";
 
 type Database = ReturnType<typeof createDatabase>;
 type Client = ReturnType<typeof createOpenCodeClient>;

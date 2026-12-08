@@ -138,7 +138,7 @@ test("native transcript checkpoint retains pinned recovery references without co
   const checkpointID = crypto.randomUUID();
   try {
     const [approval] = await f.database.client<{ revision: string }[]>`
-      SELECT requirement_revision_id AS revision FROM kabiro.requirement_approval WHERE ticket_id=${f.ticketID}`;
+      SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
     if (!approval) throw new Error("Owned approval fixture missing");
     const turns = createAgentTurnStore(f.database);
     const { turn } = await turns.admit(

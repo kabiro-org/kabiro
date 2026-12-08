@@ -10,15 +10,7 @@ import {
 import { SettingsDialog } from "../ui/settings-dialog";
 import { observeKabiroRead } from "../zero/reads";
 import { ContractPrices } from "./contract-prices";
-import { UsageComputeCard } from "./settings-compute-card";
-import {
-  resolveUsageAuthority,
-  SANDBOX_PRESETS,
-  SPENDING_PRESETS,
-  samePolicy,
-} from "./settings-format";
-import { UsageLedgerCard } from "./settings-ledger-card";
-import { UsageSpendingCard } from "./settings-spending-card";
+import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
 import {
   buildUsageScopeOptions,
   type CurrentComputeSnapshot,
@@ -31,6 +23,10 @@ import {
   type RetryUsageSave,
   refreshComputeSilently,
   resolveForcedScope,
+  resolveUsageAuthority,
+  SANDBOX_PRESETS,
+  SPENDING_PRESETS,
+  samePolicy,
   submitUsagePolicy,
   subscribeComputeRefresh,
 } from "./settings-state";

@@ -101,14 +101,6 @@ export const project = kabiroSchema.table(
       "project_staging_preview_check",
       sql`${table.stagingPreview} IS NULL OR (jsonb_typeof(${table.stagingPreview}) = 'object'::text AND (${table.stagingPreview}->>'state') = ANY (ARRAY['pending'::text, 'attached'::text]))`,
     ),
-    check(
-      "project_learning_policy_check",
-      sql`${table.learningPolicy} IS NULL OR jsonb_typeof(${table.learningPolicy}) = 'object'::text`,
-    ),
-    check(
-      "project_setup_readiness_check",
-      sql`jsonb_typeof(${table.setupReadiness}) = 'object'::text`,
-    ),
   ],
 );
 
@@ -185,10 +177,6 @@ export const projectEnvironment = kabiroSchema.table(
       sql`${table.environment} = ANY (ARRAY['development'::text, 'main-preview'::text])`,
     ),
     check("project_environment_version_check", sql`${table.version} >= 0`),
-    check(
-      "project_environment_manifest_check",
-      sql`jsonb_typeof(${table.manifest}) = 'object'::text`,
-    ),
   ],
 );
 
@@ -234,10 +222,6 @@ export const projectSetupDraft = kabiroSchema.table(
     check(
       "project_setup_draft_created_completed_check",
       sql`(${table.state} <> 'created'::text) OR (${table.completedAt} IS NOT NULL)`,
-    ),
-    check(
-      "project_setup_draft_payload_check",
-      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
     ),
   ],
 );

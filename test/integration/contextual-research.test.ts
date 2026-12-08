@@ -494,7 +494,7 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
       proposalEntryID: null,
     });
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${proposalIdentity(entryID, "export")}`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${proposalIdentity(entryID, "export")} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       (await db.client`SELECT converted_to_epic_id FROM kabiro.ticket WHERE id=${origin}`)[0]?.[
@@ -572,7 +572,7 @@ test("Epic confirmation keeps an implemented origin and its admitted scope witho
     expect(res.ticketIds[0]).toBe(o.ticketID);
     expect(
       (
-        await db.client`SELECT approval.requirement_revision_id FROM kabiro.change change JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id WHERE change.id=${o.changeID}`
+        await db.client`SELECT ticket.approved_requirement_revision_id AS requirement_revision_id FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.requirement_approval_id=change.requirement_approval_id WHERE change.id=${o.changeID}`
       )[0]?.["requirement_revision_id"],
     ).toBe(o.revisionID);
     expect(
@@ -630,7 +630,7 @@ test("draft Epic confirmation remains personal and handles an empty reused-Ticke
       await db.client`SELECT id FROM kabiro.agent_turn WHERE conversation_id=${convID}`,
     ).toHaveLength(0);
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=ANY(${saved.ticketIds}::uuid[])`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=ANY(${saved.ticketIds}::uuid[]) AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await db.client`SELECT id FROM kabiro.change WHERE ticket_id=ANY(${saved.ticketIds}::uuid[])`,

@@ -71,8 +71,9 @@ export function createCandidateReviewController(
       LEFT JOIN kabiro.candidate_review source ON source.id=review.finding_source_id
       LEFT JOIN kabiro.candidate_review focus ON focus.id=review.focus_review_id AND focus.change_id=change.id
       JOIN kabiro.project project ON project.id=change.project_id
-      JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
-      JOIN kabiro.requirement_revision revision ON revision.id=approval.requirement_revision_id
+      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
+        AND ticket.requirement_approval_id=change.requirement_approval_id
+      JOIN kabiro.requirement_revision revision ON revision.id=ticket.approved_requirement_revision_id
       JOIN kabiro.agent_turn turn ON turn.id=review.turn_id AND turn.coding_prompt_id IS NOT NULL
       JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
       WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')

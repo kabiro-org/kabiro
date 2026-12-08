@@ -4,7 +4,6 @@ import { drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   monitoringIncident,
-  requirementApproval,
   requirementRevision,
   ticket,
   ticketConversation,
@@ -124,14 +123,17 @@ async function insertClarifiedTicketIn(
     createdBy: userId,
   });
   if (automatic) {
-    await db.insert(requirementApproval).values({
-      id: crypto.randomUUID(),
-      ticketId,
-      requirementRevisionId: revision.id,
-      approvedBy: userId,
-      monitoringIncidentId: incident.id,
-      monitoringPolicyId: policyId,
-    });
+    await db
+      .update(ticket)
+      .set({
+        requirementApprovalId: crypto.randomUUID(),
+        approvedRequirementRevisionId: revision.id,
+        requirementApprovedBy: userId,
+        requirementApprovedAt: query`now()`,
+        approvedMonitoringIncidentId: incident.id,
+        approvedMonitoringPolicyId: policyId,
+      })
+      .where(eq(ticket.id, ticketId));
   }
   await db.insert(ticketRevision).values({
     id: crypto.randomUUID(),

@@ -176,15 +176,6 @@ END) text_ops`,
       "agent_turn_coding_session_title_check",
       sql`(${table.codingSessionTitle} IS NULL) OR ((length(${table.codingSessionTitle}) >= 1) AND (length(${table.codingSessionTitle}) <= 200))`,
     ),
-    check(
-      "agent_turn_coding_terminal_check",
-      sql`(${table.codingTerminalOutcome} IS NULL) OR ((jsonb_typeof(${table.codingTerminalOutcome}) = 'object'::text) AND (octet_length((${table.codingTerminalOutcome})::text) <= 8192) AND (${table.codingTerminalOutcome} ?& ARRAY['version'::text, 'turnID'::text, 'attemptID'::text, 'sessionID'::text, 'promptID'::text, 'outcome'::text]) AND ((${table.codingTerminalOutcome} ->> 'turnID'::text) = (${table.id})::text) AND (${table.codingRuntimeAttemptId} IS NOT NULL) AND ((${table.codingTerminalOutcome} ->> 'attemptID'::text) = (${table.codingRuntimeAttemptId})::text) AND ((${table.codingTerminalOutcome} ->> 'sessionID'::text) = ${table.codingSessionId}) AND ((${table.codingTerminalOutcome} ->> 'promptID'::text) = ${table.codingPromptId}) AND (jsonb_typeof((${table.codingTerminalOutcome} -> 'outcome'::text)) = 'object'::text) AND ((((${table.codingTerminalOutcome} -> 'outcome'::text) ->> 'state'::text) = ANY (ARRAY['succeeded'::text, 'failed'::text]))))`,
-    ),
-    check(
-      "agent_turn_input_check",
-      sql`(jsonb_typeof(${table.input}) = 'object'::text) AND (${table.input} ? 'kind'::text) AND (octet_length((${table.input})::text) <= 100000)`,
-    ),
-    check("agent_turn_input_digest_check", sql`${table.inputDigest} ~ '^[a-f0-9]{64}$'::text`),
     check("agent_turn_outcome_summary_check", sql`length(${table.outcomeSummary}) <= 2000`),
     check(
       "agent_turn_review_authority",
@@ -275,7 +266,6 @@ export const buildBrowserSession = kabiroSchema.table(
       "build_browser_session_outcome_summary_check",
       sql`octet_length(${table.outcomeSummary}) <= 512`,
     ),
-    check("build_browser_session_owner_id_check", sql`${table.ownerId} ~ '^[a-f0-9]{64}$'::text`),
     check(
       "build_browser_session_state_check",
       sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,

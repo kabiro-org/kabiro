@@ -28,7 +28,7 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { candidateReview } from "./review";
 import { runtimeAttempt } from "./runtime";
-import { requirementApproval, ticket } from "./tickets";
+import { ticket } from "./tickets";
 
 export const change = kabiroSchema.table(
   "change",
@@ -108,7 +108,7 @@ export const change = kabiroSchema.table(
     }),
     foreignKey({
       columns: [table.requirementApprovalId, table.ticketId],
-      foreignColumns: [requirementApproval.id, requirementApproval.ticketId],
+      foreignColumns: [ticket.requirementApprovalId, ticket.id],
       name: "change_requirement_approval_id_ticket_id_fkey",
     }),
     foreignKey({

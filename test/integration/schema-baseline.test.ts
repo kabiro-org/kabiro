@@ -260,8 +260,9 @@ for (const kind of ["staging", "publication", "verification"] as const)
             (id,ticket_id,ordinal,canonical_content,content_digest,created_by)
             VALUES(${requirementID},${ticketID},1,${content},
               ${createHash("sha256").update(content).digest("hex")},${actorID})`;
-          await tx`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
-            VALUES(${approvalID},${ticketID},${requirementID},${actorID})`;
+          await tx`UPDATE kabiro.ticket
+            SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${requirementID},requirement_approved_by=${actorID},requirement_approved_at=now()
+            WHERE id=${ticketID}`;
           await tx`INSERT INTO kabiro.change
             (id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
             VALUES(${changeID},${projectID},${ticketID},${approvalID},
@@ -542,7 +543,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "kabiro.knowledge_revision",
       "kabiro.project",
       "kabiro.project_membership",
-      "kabiro.requirement_approval",
       "kabiro.requirement_revision",
       "kabiro.review_feedback",
       "kabiro.review_message",
@@ -710,8 +710,9 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       const content = '{"summary":"Keep this approval pinned"}';
       await tx`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
         VALUES(${revisionID},${ticketID},1,${content},${createHash("sha256").update(content).digest("hex")},${actorID})`;
-      await tx`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
-        VALUES(${approvalID},${ticketID},${revisionID},${actorID})`;
+      await tx`UPDATE kabiro.ticket
+        SET requirement_approval_id=${approvalID},approved_requirement_revision_id=${revisionID},requirement_approved_by=${actorID},requirement_approved_at=now()
+        WHERE id=${ticketID}`;
     });
     const records = () => sql`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
       UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
@@ -719,7 +720,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       UNION ALL SELECT 'provision',to_jsonb(p) FROM kabiro.substrate_provision p
       UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a
       UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.requirement_revision r
-      UNION ALL SELECT 'approval',to_jsonb(a) FROM kabiro.requirement_approval a
+      UNION ALL SELECT 'ticket',to_jsonb(t) FROM kabiro.ticket t
       UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.installation_setting s WHERE s.key='attachment_storage'
       ORDER BY kind`;
     const retained = await records();

@@ -4,7 +4,6 @@ import {
   agentTurn,
   change,
   conversationEntry,
-  requirementApproval,
   ticket,
   ticketConversation,
   ticketRevision,
@@ -119,12 +118,7 @@ export async function collectPlanningSources(
             ),
         ),
         eq(ticketRevision.requirementRevisionId, latestRequirementRevisionId(db, ticket.id)),
-        notExists(
-          db
-            .select({ id: requirementApproval.id })
-            .from(requirementApproval)
-            .where(eq(requirementApproval.technicalDesignRevisionId, ticketRevision.id)),
-        ),
+        sql`${ticket.approvedTechnicalDesignRevisionId} IS DISTINCT FROM ${ticketRevision.id}`,
         notExists(db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticket.id))),
         notExists(
           db

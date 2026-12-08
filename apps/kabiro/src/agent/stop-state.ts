@@ -417,9 +417,9 @@ export async function confirmUndispatchedReviewStopsIn(
           AND turn.authority->'review'->>'verificationId'=review.verification_id::text
           AND turn.authority->'review'->>'commitSha'=review.commit_sha
           AND turn.authority->'review'->>'baseSha'=review.base_sha
-          AND EXISTS(SELECT 1 FROM kabiro.requirement_approval approval
-            WHERE approval.id=change.requirement_approval_id AND approval.ticket_id=change.ticket_id
-              AND turn.authority->>'requirementRevisionId'=approval.requirement_revision_id::text))
+          AND EXISTS(SELECT 1 FROM kabiro.ticket ticket
+            WHERE ticket.id=change.ticket_id AND ticket.requirement_approval_id=change.requirement_approval_id
+              AND turn.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text))
       )
       AND turn.input->>'reviewId'=review.id::text
       AND turn.authority->'review'->>'reviewId'=review.id::text
@@ -448,8 +448,7 @@ export async function requirePendingWriterHandoffIn(
       AND change.project_id=change.project_id
     JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.id=workspace.ticket_id
       AND ticket.project_id=change.project_id
-    JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
-      AND approval.ticket_id=ticket.id
+      AND ticket.requirement_approval_id=change.requirement_approval_id
     JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.change_id=change.id
       AND turn.project_id=change.project_id AND turn.ticket_id=ticket.id
       AND turn.coding_prompt_id IS NOT NULL
@@ -461,8 +460,8 @@ export async function requirePendingWriterHandoffIn(
       AND change.writer_fence_attempt_id=attempt.id
       AND turn.state='pending' AND turn.owner_token IS NOT NULL
       AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
-      AND turn.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
-      AND approval.requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
+      AND turn.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text
+      AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
         WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
       AND turn.coding_runtime_attempt_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer

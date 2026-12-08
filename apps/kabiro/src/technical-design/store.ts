@@ -1,14 +1,8 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, exists, sql as expression, notExists } from "drizzle-orm";
+import { and, desc, eq, sql as expression, notExists } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  requirementApproval,
-  requirementRevision,
-  ticket,
-  ticketRevision,
-} from "#db/schema";
+import { agentTurn, requirementRevision, ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation/conversation";
 import { requirementContentInput } from "#domain/requirement/content";
 import {
@@ -81,12 +75,7 @@ export async function saveTechnicalDesignIn(
     .select({
       projectID: ticket.projectId,
       trashed: expression<boolean>`${ticket.trashedAt} IS NOT NULL OR ${ticket.convertedToEpicId} IS NOT NULL OR ${ticket.state} IN ('cancelled','done')`,
-      admitted: exists(
-        db
-          .select({ id: requirementApproval.id })
-          .from(requirementApproval)
-          .where(eq(requirementApproval.ticketId, ticket.id)),
-      ),
+      admitted: expression<boolean>`${ticket.requirementApprovalId} IS NOT NULL`,
     })
     .from(ticket)
     .where(eq(ticket.id, input.ticketID))

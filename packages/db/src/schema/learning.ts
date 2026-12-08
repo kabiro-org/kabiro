@@ -105,7 +105,6 @@ export const learningCase = kabiroSchema.table(
       "learning_case_outcome_check",
       sql`${table.outcome} = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])`,
     ),
-    check("learning_case_snapshot_check", sql`octet_length((${table.snapshot})::text) <= 65536`),
   ],
 );
 
@@ -144,15 +143,10 @@ export const learningProposal = kabiroSchema.table(
     }),
     unique("learning_proposal_review_id_ordinal_key").on(table.reviewId, table.ordinal),
     unique("learning_proposal_decision_id_key").on(table.decisionId),
-    check("learning_proposal_content_check", sql`octet_length((${table.content})::text) <= 32000`),
     check("learning_proposal_ordinal_check", sql`${table.ordinal} >= 0`),
     check(
       "learning_proposal_state_check",
       sql`${table.state} = ANY (ARRAY['proposed'::text, 'dismissed'::text, 'ticket-created'::text, 'applied'::text])`,
-    ),
-    check(
-      "learning_proposal_application_check",
-      sql`${table.application} IS NULL OR jsonb_typeof(${table.application}) = 'object'::text`,
     ),
   ],
 );
@@ -203,13 +197,10 @@ export const learningReview = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "learning_review_reviewer_id_fkey",
     }),
-    check("learning_review_input_check", sql`octet_length((${table.input})::text) <= 262144`),
-    check("learning_review_input_digest_check", sql`${table.inputDigest} ~ '^[a-f0-9]{64}$'::text`),
     check(
       "learning_review_kind_check",
       sql`${table.kind} = ANY (ARRAY['calibration'::text, 'work'::text])`,
     ),
-    check("learning_review_result_check", sql`octet_length((${table.result})::text) <= 65536`),
     check(
       "learning_review_state_check",
       sql`${table.state} = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text])`,

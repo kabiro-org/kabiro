@@ -5,6 +5,7 @@ import { type TranslationKey, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getContractPrices, saveContractPrices } from "../server-functions/usage";
 import { Input } from "../ui/input";
+import { isClientValidationError } from "./settings-state";
 
 type ContractPriceRows = Extract<
   Awaited<ReturnType<typeof getContractPrices>>,
@@ -58,14 +59,6 @@ function buildPriceSaveCommand(
   };
 }
 
-function isClientRejection(cause: unknown): boolean {
-  const status =
-    typeof cause === "object" && cause !== null && "status" in cause
-      ? Number((cause as { status?: unknown }).status)
-      : 0;
-  return status >= 400 && status < 500;
-}
-
 export function ContractPrices() {
   const [rates, setRates] = createSignal<ContractPriceRows>([]);
   const [provider, setProvider] = createSignal("openai"),
@@ -117,7 +110,7 @@ export function ContractPrices() {
       setNotice(t("settingsCore.usagePricesSaved"));
     } catch (cause) {
       if (!disposed) {
-        if (isClientRejection(cause)) retry = undefined;
+        if (isClientValidationError(cause)) retry = undefined;
         setError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)

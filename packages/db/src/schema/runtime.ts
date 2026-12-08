@@ -126,10 +126,6 @@ export const runtimeAttempt = kabiroSchema.table(
     unique("runtime_attempt_atespace_key").on(table.atespace),
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
     check(
-      "runtime_attempt_app_ready_shape",
-      sql`(jsonb_typeof(${table.appReadyAt}) = 'object'::text) AND (octet_length((${table.appReadyAt})::text) <= 4096)`,
-    ),
-    check(
       "runtime_attempt_binding_actor_check",
       sql`(${table.actorUid} IS NULL) OR (${table.createAttemptedAt} IS NOT NULL)`,
     ),
@@ -138,16 +134,8 @@ export const runtimeAttempt = kabiroSchema.table(
       sql`(${table.deletedAt} IS NULL) OR (${table.deleteIntendedAt} IS NOT NULL)`,
     ),
     check(
-      "runtime_attempt_binding_intent_check",
-      sql`(${table.bindingIntent} IS NULL) OR (jsonb_typeof(${table.bindingIntent}) = 'object'::text)`,
-    ),
-    check(
       "runtime_attempt_binding_tuple_check",
       sql`((${table.atespace} IS NULL) = (${table.actorName} IS NULL)) AND ((${table.atespace} IS NULL) = (${table.bindingIntent} IS NULL))`,
-    ),
-    check(
-      "runtime_attempt_declared_apps_check",
-      sql`jsonb_typeof(${table.declaredApps}) = 'array'::text`,
     ),
     check("runtime_attempt_generation_check", sql`${table.generation} > 0`),
     check(
@@ -159,10 +147,6 @@ export const runtimeAttempt = kabiroSchema.table(
           OR (${table.isolatedKind} = ANY (ARRAY['staging'::isolated_runtime_kind, 'publication'::isolated_runtime_kind]) AND ${table.verificationId} IS NULL)
         ))
       ) IS TRUE`,
-    ),
-    check(
-      "runtime_attempt_environment_intent_check",
-      sql`(${table.environmentIntent} IS NULL) OR (jsonb_typeof(${table.environmentIntent}) = 'object'::text)`,
     ),
     check(
       "runtime_attempt_compute_wait_reason_check",
@@ -212,21 +196,6 @@ export const substrateProvision = kabiroSchema.table(
     check(
       "substrate_provision_generation_check",
       sql`(${table.generation} > 0) AND (${table.generation} <= '9007199254740991'::bigint)`,
-    ),
-    check("substrate_provision_intent_check", sql`jsonb_typeof(${table.intent}) = 'object'::text`),
-    check(
-      "substrate_provision_resources_check",
-      sql`jsonb_typeof(${table.resources}) = 'object'::text
-        AND ((${table.resources} - ARRAY['atespace','policy','template']) = '{}'::jsonb)
-        AND ((${table.resources} -> 'atespace') IS NULL OR (jsonb_typeof(${table.resources} -> 'atespace') = 'object'::text
-          AND ((${table.resources} -> 'atespace' -> 'value') IS NULL OR (${table.resources} -> 'atespace' -> 'value') = 'null'::jsonb
-            OR (jsonb_typeof(${table.resources} -> 'atespace' -> 'value') = 'object'::text AND jsonb_typeof(${table.resources} -> 'atespace' -> 'attemptedAt') = 'string'::text))))
-        AND ((${table.resources} -> 'policy') IS NULL OR (jsonb_typeof(${table.resources} -> 'policy') = 'object'::text
-          AND ((${table.resources} -> 'policy' -> 'value') IS NULL OR (${table.resources} -> 'policy' -> 'value') = 'null'::jsonb
-            OR (jsonb_typeof(${table.resources} -> 'policy' -> 'value') = 'object'::text AND jsonb_typeof(${table.resources} -> 'policy' -> 'attemptedAt') = 'string'::text))))
-        AND ((${table.resources} -> 'template') IS NULL OR (jsonb_typeof(${table.resources} -> 'template') = 'object'::text
-          AND ((${table.resources} -> 'template' -> 'value') IS NULL OR (${table.resources} -> 'template' -> 'value') = 'null'::jsonb
-            OR (jsonb_typeof(${table.resources} -> 'template' -> 'value') = 'object'::text AND jsonb_typeof(${table.resources} -> 'template' -> 'attemptedAt') = 'string'::text))))`,
     ),
     check(
       "substrate_provision_attempt_check",

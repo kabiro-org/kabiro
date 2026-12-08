@@ -19,8 +19,8 @@ import {
   change,
   changeCommitOperation,
   deliveryApproval,
-  requirementApproval,
   reviewFeedback,
+  ticket,
   verification,
 } from "#db/schema";
 import type { AttentionCapability } from "#domain/ticket/attention";
@@ -93,7 +93,13 @@ export async function collectDeliverySources(
       candidateReview,
       and(eq(candidateReview.verificationId, verification.id), eq(candidateReview.state, "passed")),
     )
-    .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
+    .innerJoin(
+      ticket,
+      and(
+        eq(ticket.id, change.ticketId),
+        eq(ticket.requirementApprovalId, change.requirementApprovalId),
+      ),
+    )
     .where(
       and(
         inArray(change.projectId, projectIDs),
@@ -104,10 +110,7 @@ export async function collectDeliverySources(
         inArray(change.writerState, ["agent", "unassigned"]),
         eq(verification.commitSha, currentCommitForChange(db)),
         eq(candidateReview.ordinal, latestReviewOrdinal(db, verification.id)),
-        eq(
-          requirementApproval.requirementRevisionId,
-          latestRequirementRevisionId(db, change.ticketId),
-        ),
+        eq(ticket.approvedRequirementRevisionId, latestRequirementRevisionId(db, change.ticketId)),
         notExists(
           db
             .select({ id: deliveryApproval.id })

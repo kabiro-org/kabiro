@@ -1,9 +1,14 @@
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
+import { createForgejoAccess } from "#forge/access";
+import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
 import { createAccountRevocation } from "../access/account-revocation";
+import { createAccessController } from "../access/controller";
+import { createForgeAccessReconciliation } from "../access/forge";
 import { createForgeIdentityRoutes } from "../access/forge-routes";
+import { createIdentityConfiguration } from "../access/identity-configuration";
 import { createProjectAppPreviews } from "../access/previews";
 import { createAccessRevocation } from "../access/revocation";
 import { createRuntimeAccess } from "../access/runtime";
@@ -19,10 +24,23 @@ import { createAttachmentRoutes } from "../attachments/routes";
 import { createAttachmentStore } from "../attachments/store";
 import { createAttachmentTools } from "../attachments/tools";
 import { CommandError } from "../command-error";
+import { createEnvironmentController } from "../environments/controller";
+import { createOpenBaoEnvironmentSecrets } from "../environments/openbao";
 import { createRuntimeEnvironmentEndpoint } from "../environments/runtime";
 import { logFailure, reportFailure } from "../failure-log";
+import { createLearningService } from "../learning/service";
+import { createLearningWorker } from "../learning/worker";
+import { createMCPConnections } from "../mcp/connections";
+import { createMCPOAuthCallback } from "../mcp/oauth-callback";
+import { createMCPSecrets } from "../mcp/secrets";
 import { createMCPSourceEndpoint } from "../mcp/sources";
+import { createModelConnections } from "../models/connections";
+import { createModelSettingsController } from "../models/controller";
 import { createModelRelay } from "../models/relay";
+import { createOpenBaoModelSecrets } from "../models/secrets";
+import { createModelService } from "../models/service";
+import { createUIPreferenceController } from "../preferences/controller";
+import { createDesktopStateController } from "../preferences/desktop-state";
 import { projectResearchTools } from "../project-agent/research-service";
 import { createReleaseController } from "../releases/controller";
 import { createReleaseSecrets } from "../releases/secrets";
@@ -36,7 +54,10 @@ import { createRuntimeDemand } from "../runtime/demand";
 import { RuntimeHub } from "../runtime/hub";
 import { createIdleCompute } from "../runtime/idle";
 import type { SubstrateInstallationConfiguration } from "../runtime/substrate-workspaces";
+import { createSkillController } from "../skills/controller";
+import { createSkillService } from "../skills/service";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
+import { createUsageService } from "../usage/service";
 import { createWorkspaceCollaboration } from "../workspace/collaboration";
 import { createWorkspaceCommands } from "../workspace/commands";
 import { createWorkspaceComputeAccess } from "../workspace/compute-access";
@@ -54,7 +75,121 @@ import { createSubstrateSources } from "../workspace/substrate-source";
 import { createWorkspaceTransferRoutes } from "../workspace/transfer-routes";
 import type { ServerConfig } from "./config";
 import type { WiringHooks } from "./wiring-hooks";
-import type { PlatformSubsystem } from "./wiring-platform";
+
+export type PlatformWiringInput = {
+  config: ServerConfig;
+  database: ReturnType<typeof createDatabase>;
+  runtimeSecret: string;
+};
+
+/**
+ * Wires foundational platform services: identity, access control, Forgejo
+ * reconciliation, UI preferences, models, environments, skills, MCP, usage
+ * and learning, running their startup bootstrap and recovery hooks in order.
+ */
+export async function wirePlatform({ config, database, runtimeSecret }: PlatformWiringInput) {
+  const { kabiroOrigin } = config;
+  const {
+    apiURL: forgeAPIURL,
+    owner: forgeOwner,
+    token: forgeToken,
+    adminToken: forgeAdminToken,
+    transportOrigin: forgeTransportOrigin,
+    publicOrigin: forgePublicOrigin,
+  } = config.forge;
+
+  const forgeClient = createForgejoClient({ apiURL: forgeAPIURL, token: forgeToken });
+
+  const kabiroAuth = createIdentityConfiguration(database, runtimeSecret, undefined, [
+    ...config.identityAllowedOrigins,
+  ]);
+  await kabiroAuth.bootstrap();
+
+  const accessController = createAccessController(database);
+  const forgeAccess = forgeAdminToken
+    ? createForgeAccessReconciliation({
+        database,
+        forge: createForgejoAccess({
+          apiURL: forgeAPIURL,
+          token: forgeAdminToken,
+        }),
+        owner: forgeOwner,
+        origin: forgeTransportOrigin,
+        publicOrigin: forgePublicOrigin,
+      })
+    : undefined;
+
+  const uiPreferenceController = createUIPreferenceController(database);
+  const desktopStateController = createDesktopStateController(database, accessController);
+  const modelSettingsController = createModelSettingsController(database);
+  const modelConnections = createModelConnections(
+    database,
+    createOpenBaoModelSecrets(),
+    runtimeSecret,
+    [...config.modelAllowedOrigins],
+  );
+  const modelService = createModelService({
+    settings: modelSettingsController,
+    connections: modelConnections,
+    access: accessController,
+    signingKey: runtimeSecret,
+  });
+  const environmentSecrets = createOpenBaoEnvironmentSecrets();
+  const environmentController = createEnvironmentController(
+    database,
+    environmentSecrets,
+    runtimeSecret,
+  );
+
+  const skillService = createSkillService(createSkillController(database), accessController);
+  const mcpConnections = createMCPConnections(
+    database,
+    createMCPSecrets(),
+    runtimeSecret,
+    kabiroOrigin,
+  );
+  const mcpOAuthCallback = createMCPOAuthCallback(mcpConnections);
+  await Promise.all([
+    modelConnections
+      .recover()
+      .catch(reportFailure("Model connection save recovery is unavailable")),
+    environmentController
+      .recover()
+      .catch(reportFailure("Environment save recovery is unavailable")),
+    mcpConnections.recover().catch(reportFailure("MCP credential recovery is unavailable")),
+  ]);
+
+  const usageService = createUsageService(database, accessController);
+  const learningService = createLearningService(database, accessController);
+  const learningWorker = createLearningWorker(database, { signingKey: runtimeSecret });
+
+  async function requireSession(request: Request) {
+    return kabiroAuth.session(request);
+  }
+
+  return {
+    kabiroAuth,
+    requireSession,
+    accessController,
+    forgeClient,
+    forgeAccess,
+    uiPreferenceController,
+    desktopStateController,
+    modelSettingsController,
+    modelConnections,
+    modelService,
+    environmentSecrets,
+    environmentController,
+    skillService,
+    mcpConnections,
+    mcpOAuthCallback,
+    usageService,
+    learningService,
+    learningWorker,
+  };
+}
+
+export type PlatformSubsystem = Awaited<ReturnType<typeof wirePlatform>>;
 
 export type RuntimeWiringInput = {
   config: ServerConfig;
@@ -151,6 +286,10 @@ export async function wireRuntime({
       substrateBrowsers.ensurePreviewDesktop(attemptID, userID),
     onPreviewIdle: (attemptID) => substrateBrowsers.closePreviewDesktop(attemptID),
   });
+  const cleanupAttemptDesktop = async (attemptID: string) => {
+    desktopVncHandler.cleanupAttempt(attemptID);
+    await substrateBrowsers.closePreviewDesktop(attemptID).catch(() => {});
+  };
   const buildBrowserController = createBuildBrowserController(
     database,
     runtimeSecret,
@@ -194,10 +333,7 @@ export async function wireRuntime({
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
     stopCoding: (changeID, handoff) => hooks.stopCoding(changeID, handoff),
-    onAttemptDeactivated: async (attemptID) => {
-      desktopVncHandler.cleanupAttempt(attemptID);
-      await substrateBrowsers.closePreviewDesktop(attemptID).catch(() => {});
-    },
+    onAttemptDeactivated: cleanupAttemptDesktop,
     sources: nativeSources,
     forge: forgeClient,
     forgeConfig: {
@@ -328,8 +464,7 @@ export async function wireRuntime({
     reconcileEditor: (userID) => developerIDEEdge.sweep(userID),
     reconcileSources: (userID) => workspaceSources.reconcileUserAccess(userID),
     stopRuntime: async (attemptID) => {
-      desktopVncHandler.cleanupAttempt(attemptID);
-      await substrateBrowsers.closePreviewDesktop(attemptID).catch(() => {});
+      await cleanupAttemptDesktop(attemptID);
       return runtimeController.stop(attemptID);
     },
     stopAgent: (changeID) => hooks.tryStopCoding(changeID),

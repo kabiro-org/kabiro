@@ -5,10 +5,8 @@ import { usageCatalogue } from "../usage/rates";
 import { createReadInvalidationHub } from "../zero/invalidation-hub";
 import { readServerConfig } from "./config";
 import { createWiringHooks } from "./wiring-hooks";
-import { wirePlatform } from "./wiring-platform";
-import { wireProduct } from "./wiring-product";
-import { wireRuntime } from "./wiring-runtime";
-import { wireServices } from "./wiring-services";
+import { wireProduct, wireServices } from "./wiring-product";
+import { wirePlatform, wireRuntime } from "./wiring-runtime";
 
 export async function createKabiroApplication() {
   const config = readServerConfig();

@@ -138,7 +138,7 @@ test("complete manual requirements move an Idea without approval or inference", 
       )[0]?.state,
     ).toBe("ready");
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(
       await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
@@ -200,7 +200,7 @@ test("partial manual drafts acknowledge the next write base without making incom
     expect(final.requirementRevisionId).toBe(final.id);
     expect(await documents.save(ticketID, owned.userID, partialInput)).toEqual(partial);
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${ticketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
   });
 }, 60_000);
@@ -238,8 +238,8 @@ test("post-start human edits are immutable documents, never new Build scope or i
     >`SELECT (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ${owned.ticketID} AND kind = 'document') AS documents,
         (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ${owned.ticketID}) AS requirements,
         (SELECT count(*)::integer FROM kabiro.agent_turn WHERE ticket_id = ${owned.ticketID}) AS turns,
-        approval.requirement_revision_id AS "revisionID", ticket.title
-      FROM kabiro.ticket ticket JOIN kabiro.requirement_approval approval ON approval.ticket_id = ticket.id WHERE ticket.id = ${owned.ticketID}`;
+        ticket.approved_requirement_revision_id AS "revisionID", ticket.title
+      FROM kabiro.ticket ticket WHERE ticket.id = ${owned.ticketID} AND ticket.requirement_approval_id IS NOT NULL`;
     expect(counts).toEqual({
       documents: 1,
       requirements: 1,
@@ -330,7 +330,7 @@ test.each([false, true])(
           (follow.payload->>'sourceRevisionId')::uuid AS "sourceRevisionID",
           ticket.title,ticket.description,revision.canonical_content AS canonical,revision.content_digest AS digest,
           revision.ordinal,revision.created_by AS "createdBy",
-          (SELECT count(*)::integer FROM kabiro.requirement_approval WHERE ticket_id = ticket.id) AS approved,
+          (CASE WHEN ticket.requirement_approval_id IS NOT NULL THEN 1 ELSE 0 END) AS approved,
           (SELECT count(*)::integer FROM kabiro.change WHERE ticket_id = ticket.id) AS changes,
           (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ticket.id) AS revisions,
           (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'document') AS documents
