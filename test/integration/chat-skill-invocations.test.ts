@@ -14,6 +14,8 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
+const uid = () => crypto.randomUUID();
+
 test("chat Skill discovery follows eligible guidance and freezes an existing Change's exact revisions", async () => {
   const owned = await fixture();
   const skills = createSkillController(owned.database);
@@ -30,11 +32,25 @@ test("chat Skill discovery follows eligible guidance and freezes an existing Cha
     requireFresh: async () => {},
     handle: async (request, options) => entry.default.fetch(request, options),
   });
-  const revisionID = crypto.randomUUID();
-  const libraryID = crypto.randomUUID();
-  const [administrator] = await owned.database.client<{ id: string }[]>`
+  const revisionID = uid(),
+    libraryID = uid();
+  const [admin] = await owned.database.client<{ id: string }[]>`
     SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
-  if (!administrator) throw new Error("Owned Skill administrator missing");
+  if (!admin) throw new Error("Owned Skill administrator missing");
+  const setRoles = async (state: "enable" | "disable", expectedVersion: number) => {
+    for (const role of ["planning", "build"])
+      await skills.chooseLibrary(
+        {
+          libraryId: libraryID,
+          revisionId: revisionID,
+          scope: "system",
+          role,
+          state,
+          expectedVersion,
+        },
+        admin.id,
+      );
+  };
   try {
     await skills.library.save(
       {
@@ -52,20 +68,9 @@ test("chat Skill discovery follows eligible guidance and freezes an existing Cha
           manualOnly: true,
         },
       },
-      administrator.id,
+      admin.id,
     );
-    for (const role of ["planning", "build"])
-      await skills.chooseLibrary(
-        {
-          libraryId: libraryID,
-          revisionId: revisionID,
-          scope: "system",
-          role,
-          state: "enable",
-          expectedVersion: 0,
-        },
-        administrator.id,
-      );
+    await setRoles("enable", 0);
     const planned = await skills.invocations(owned.projectID, owned.userID, "planning");
     expect(planned.skills).toEqual([
       {
@@ -76,47 +81,33 @@ test("chat Skill discovery follows eligible guidance and freezes an existing Cha
       },
     ]);
     expect(JSON.stringify(planned)).not.toContain("private instruction body");
-    const admission = createChangeAdmission(owned.database, buildModelID);
-    await admission.admit(owned.changeID, owned.userID, {
+
+    await createChangeAdmission(owned.database, buildModelID).admit(owned.changeID, owned.userID, {
       kind: "change-start",
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
     });
-    for (const role of ["planning", "build"])
-      await skills.chooseLibrary(
-        {
-          libraryId: libraryID,
-          revisionId: revisionID,
-          scope: "system",
-          role,
-          state: "disable",
-          expectedVersion: 1,
-        },
-        administrator.id,
-      );
+    await setRoles("disable", 1);
     expect((await skills.invocations(owned.projectID, owned.userID, "planning")).skills).toEqual(
       [],
     );
     expect(
       (await skills.invocations(owned.projectID, owned.userID, "build", owned.changeID)).skills,
     ).toEqual(planned.skills);
-    await expect(
-      skills.invocations(owned.projectID, owned.userID, "build", crypto.randomUUID()),
-    ).rejects.toThrow("Change not found");
-    const invalid = await endpoint(
-      await kabiroFunctionRequest("http://kabiro.test", "getSkillInvocations", [
-        owned.projectID,
-        "unknown",
-      ]),
+    await expect(skills.invocations(owned.projectID, owned.userID, "build", uid())).rejects.toThrow(
+      "Change not found",
     );
-    expect(await decodeResponse(invalid)).toMatchObject({ ok: false, status: 400 });
-    const response = await endpoint(
-      await kabiroFunctionRequest("http://kabiro.test", "getSkillInvocations", [
-        owned.projectID,
-        "build",
-        owned.changeID,
-      ]),
-    );
-    expect(await decodeResponse(response)).toEqual({ ok: true, value: planned });
+
+    const invoke = async (args: unknown[]) =>
+      decodeResponse(
+        await endpoint(
+          await kabiroFunctionRequest("http://kabiro.test", "getSkillInvocations", args),
+        ),
+      );
+    expect(await invoke([owned.projectID, "unknown"])).toMatchObject({ ok: false, status: 400 });
+    expect(await invoke([owned.projectID, "build", owned.changeID])).toEqual({
+      ok: true,
+      value: planned,
+    });
   } finally {
     await owned.dispose();
   }

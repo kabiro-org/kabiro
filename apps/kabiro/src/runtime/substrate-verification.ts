@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, exists, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { auditEvent, runtimeAttempt, substrateProvision, verification } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { runtimeIdentity } from "#domain/runtime/identity";
@@ -21,18 +21,15 @@ import {
   readProvisionResources,
 } from "./substrate-bound-provisioning";
 import {
+  assertCurrentSubstrateDatabase,
+  buildBoundSubstrateBase,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
   type ProjectConfigurationReader,
-} from "./substrate-project-configuration";
-import {
-  assertCurrentSubstrateDatabase,
-  buildBoundSubstrateBase,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   renderBoundSubstrateTemplate,
   substrateAtespaceName,
-  withSubstrateAdvisoryLock,
 } from "./substrate-provisioning-shared";
 import { substrateVerificationAuthorityIn } from "./substrate-verification-grant";
 import {
@@ -262,7 +259,7 @@ export function createSubstrateVerification(
       for (const row of rows) await (await this.forAttempt(row.id))?.recover();
     },
     async start(verificationID: string, userID: string) {
-      const row = await withSubstrateAdvisoryLock(
+      const row = await withAdvisoryLock(
         database,
         `native-verification:${verificationID}`,
         async (sql) => {

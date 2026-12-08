@@ -10,43 +10,74 @@ import {
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
-// Real controller, Mastra adapter and PostgreSQL. Only model output is injected.
-// Owned Docker/database setup and teardown need their own bounded integration budget.
-// Run separately: bun test --timeout 30000 test/integration/project-agent-turns.test.ts
-async function fixture(
+const uid = () => crypto.randomUUID();
+type FixtureOpts = {
+  failResponse?: boolean | number | undefined;
+  maxConnections?: number | undefined;
+  searchQuery?: string | undefined;
+  searchSource?: "knowledge" | "ticket" | "epic" | undefined;
+  splitAnswer?: boolean | undefined;
+};
+
+const answer: ProjectAgentOutput = {
+  kind: "answer",
+  message: "This is injected output for the lifecycle regression.",
+  citations: [],
+};
+
+async function withFixture<T>(
   output: ProjectAgentOutput,
-  failResponse: boolean | number = false,
-  maxConnections = 10,
-  searchQuery?: string,
-  searchSource?: "knowledge" | "ticket" | "epic",
-  splitAnswer = false,
+  run: (o: Awaited<ReturnType<typeof createFixture>>) => Promise<T>,
+  opts: FixtureOpts = {},
 ) {
-  const isolated = await kabiroProcess();
-  const database = isolated.connect(maxConnections);
-  const userID = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
-  const suffix = projectID.slice(0, 8);
-  const release = Promise.withResolvers<void>();
-  const requested = Promise.withResolvers<void>();
-  const secondRequest = Promise.withResolvers<void>();
-  const tail = Promise.withResolvers<void>();
-  let requests = 0;
+  const o = await createFixture(output, opts);
+  try {
+    return await run(o);
+  } finally {
+    await o.dispose();
+  }
+}
+
+async function createFixture(output: ProjectAgentOutput, opts: FixtureOpts = {}) {
+  const {
+    failResponse = false,
+    maxConnections = 10,
+    searchQuery,
+    searchSource,
+    splitAnswer = false,
+  } = opts;
+  const iso = await kabiroProcess(),
+    db = iso.connect(maxConnections);
+  const u = uid(),
+    pid = uid(),
+    suffix = pid.slice(0, 8);
+  const release = Promise.withResolvers<void>(),
+    requested = Promise.withResolvers<void>(),
+    secondRequest = Promise.withResolvers<void>(),
+    tail = Promise.withResolvers<void>();
+  let reqs = 0;
   const requestedModels: string[] = [];
   const requestedBodies: string[] = [];
+  const pending: Promise<unknown>[] = [];
+  const common = {
+    id: "chatcmpl-turn-regression",
+    created: 1_789_423_600,
+    model: "kabiro-turn-regression",
+  };
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
   const model = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
-      if (new URL(request.url).pathname !== "/v1/chat/completions") {
+    async fetch(req) {
+      if (new URL(req.url).pathname !== "/v1/chat/completions")
         return new Response("Not found", { status: 404 });
-      }
-      const rawBody = await request.text();
-      requestedBodies.push(rawBody);
-      const body = JSON.parse(rawBody) as { stream?: boolean; model: string };
-      requests += 1;
+      const raw = await req.text();
+      requestedBodies.push(raw);
+      const body = JSON.parse(raw) as { stream?: boolean; model: string };
+      reqs += 1;
       requestedModels.push(body.model);
       requested.resolve();
-      if (requests === 2) secondRequest.resolve();
+      if (reqs === 2) secondRequest.resolve();
       await release.promise;
       if (failResponse)
         return Response.json(
@@ -54,363 +85,352 @@ async function fixture(
           { status: typeof failResponse === "number" ? failResponse : 503 },
         );
       const content = JSON.stringify({ output });
-      const searchOnly = requests === 1 && searchQuery;
-      const message = searchOnly
-        ? {
-            role: "assistant",
-            tool_calls: [
-              {
-                id: "owned-search",
-                type: "function",
-                function: {
-                  name: "searchProject",
-                  arguments: JSON.stringify({ query: searchQuery, source: searchSource }),
-                },
-              },
-            ],
-          }
-        : { role: "assistant", content };
-      const finish_reason = searchOnly ? "tool_calls" : "stop";
-      const common = {
-        id: "chatcmpl-turn-regression",
-        created: 1_789_423_600,
-        model: "kabiro-turn-regression",
+      const searchOnly = reqs === 1 && searchQuery;
+      const toolCall = {
+        id: "owned-search",
+        type: "function",
+        function: {
+          name: "searchProject",
+          arguments: JSON.stringify({ query: searchQuery, source: searchSource }),
+        },
       };
-      if (!body.stream) {
+      const finish_reason = searchOnly ? "tool_calls" : "stop";
+      if (!body.stream)
         return Response.json({
           ...common,
           object: "chat.completion",
-          choices: [{ index: 0, message, finish_reason }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          choices: [
+            {
+              index: 0,
+              message: searchOnly
+                ? { role: "assistant", tool_calls: [toolCall] }
+                : { role: "assistant", content },
+              finish_reason,
+            },
+          ],
+          usage,
         });
-      }
+      const sse = (chunk: object) =>
+        `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", ...chunk })}\n\n`;
       if (splitAnswer) {
+        const enc = new TextEncoder();
         return new Response(
           new ReadableStream({
-            async start(controller) {
-              const send = (content: string, finished = false) =>
-                controller.enqueue(
-                  new TextEncoder().encode(
-                    `data: ${JSON.stringify({
-                      ...common,
-                      object: "chat.completion.chunk",
+            async start(c) {
+              const send = (text: string, done = false) =>
+                c.enqueue(
+                  enc.encode(
+                    sse({
                       choices: [
-                        { index: 0, delta: { content }, finish_reason: finished ? "stop" : null },
+                        { index: 0, delta: { content: text }, finish_reason: done ? "stop" : null },
                       ],
-                    })}\n\n`,
+                    }),
                   ),
                 );
               send('{"output":{"kind":"answer","message":"Hello');
               await tail.promise;
               send(' world","citations":[]}}');
               send("", true);
-              controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
-              controller.close();
+              c.enqueue(enc.encode("data: [DONE]\n\n"));
+              c.close();
             },
           }),
           { headers: { "content-type": "text/event-stream" } },
         );
       }
-      const chunks = searchOnly
-        ? [
-            {
-              ...common,
-              object: "chat.completion.chunk",
-              choices: [
-                {
-                  index: 0,
-                  delta: {
-                    role: "assistant",
-                    tool_calls: [
-                      {
-                        index: 0,
-                        id: "owned-search",
-                        type: "function",
-                        function: {
-                          name: "searchProject",
-                          arguments: JSON.stringify({ query: searchQuery, source: searchSource }),
-                        },
-                      },
-                    ],
-                  },
-                  finish_reason: null,
-                },
-              ],
-            },
-            {
-              ...common,
-              object: "chat.completion.chunk",
-              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-            },
-          ]
-        : [
-            {
-              ...common,
-              object: "chat.completion.chunk",
-              choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
-            },
-            {
-              ...common,
-              object: "chat.completion.chunk",
-              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-            },
-          ];
+      const delta = searchOnly
+        ? { role: "assistant", tool_calls: [{ index: 0, ...toolCall }] }
+        : { role: "assistant", content };
       return new Response(
-        `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
+        `${sse({ choices: [{ index: 0, delta, finish_reason: null }] })}${sse({ choices: [{ index: 0, delta: {}, finish_reason }], usage })}data: [DONE]\n\n`,
+        {
+          headers: { "content-type": "text/event-stream" },
+        },
       );
     },
   });
-  const controlledEnvironment = {
+  const env = {
     KABIRO_PLANNING_MODEL_BASE_URL: "",
     KABIRO_PLANNING_MODEL_API_KEY: "",
     KABIRO_MODEL_BASE_URL: `http://127.0.0.1:${model.port}/v1`,
     KABIRO_MODEL_API_KEY: "owned-test-model-not-a-credential",
     KABIRO_PROJECT_AGENT_MODEL: "kabiro-turn-regression",
   };
-  const previousEnvironment = Object.keys(controlledEnvironment).map(
-    (key) => [key, process.env[key]] as const,
-  );
-  for (const [key, value] of Object.entries(controlledEnvironment)) process.env[key] = value;
+  const prevEnv = Object.keys(env).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, env);
   const controllers = new Set<ReturnType<typeof createProjectAgentController>>();
 
   async function dispose() {
     release.resolve();
     tail.resolve();
-    await Promise.all([...controllers].map((controller) => controller.shutdown()));
+    await Promise.allSettled(pending);
+    await Promise.all([...controllers].map((c) => c.shutdown()));
     await model.stop(true);
-    for (const [key, value] of previousEnvironment) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    // This fixture owns a separate temporary database, not product resources.
-    // Its owner-checked disposal removes the whole database, including bootstrap
-    // Skills attributed to the fixture user. Row-by-row deletion breaks those FKs.
+    for (const [k, v] of prevEnv)
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
     try {
-      await database.client.end();
+      await db.client.end();
     } finally {
-      await isolated.dispose();
+      await iso.dispose();
     }
   }
 
   try {
-    await database.client.begin(async (transaction) => {
-      await transaction`
-        INSERT INTO auth."user"(id, name, email, email_verified)
-        VALUES (${userID}, 'Owned Turn Regression', ${`turn-${suffix}@kabiro.local`}, true)
-      `;
-      await transaction`
-        INSERT INTO kabiro.project(
-          id, slug, name, repository_url, default_branch, actor_template_path, created_by
-        ) VALUES (
-          ${projectID}, ${`turn-${suffix}`}, 'Owned Turn Regression',
-          'https://example.invalid/turn-regression.git', 'main', '.kabiro/actor-template.json', ${userID}
-        )
-      `;
-      await transaction`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
-        VALUES (${projectID}, ${userID}, 'developer', ${userID})`;
+    await db.client.begin(async (tx) => {
+      await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${u},'Owned Turn Regression',${`turn-${suffix}@kabiro.local`},true)`;
+      await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+        VALUES(${pid},${`turn-${suffix}`},'Owned Turn Regression','https://example.invalid/turn-regression.git','main','.kabiro/actor-template.json',${u})`;
+      await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${pid},${u},'developer',${u})`;
     });
   } catch (cause) {
     await dispose();
     throw cause;
   }
 
+  const ctrl = () => {
+    const inst = createProjectAgentController(db);
+    controllers.add(inst);
+    return inst;
+  };
+  const entries = () =>
+    db.client<Array<{ kind: string; body: string }>>`
+      SELECT entry.kind,entry.body FROM kabiro.conversation_entry entry
+      JOIN kabiro.ticket_conversation c ON c.id=entry.conversation_id WHERE c.project_id=${pid} ORDER BY entry.ordinal`;
+
   return {
-    database,
-    projectID,
-    userID,
-    controller() {
-      const controller = createProjectAgentController(database);
-      controllers.add(controller);
-      return controller;
-    },
+    db,
+    pid,
+    u,
+    ctrl,
     requested: requested.promise,
     secondRequest: secondRequest.promise,
     release: () => release.resolve(),
     releaseTail: () => tail.resolve(),
-    requests: () => requests,
+    requests: () => reqs,
     requestedModels,
     requestedBodies,
-    async turns() {
-      return database.client<
-        Array<{ id: string; commandId: string; state: string; authority: unknown }>
-      >`
-        SELECT id, command_id AS "commandId", state, authority FROM kabiro.agent_turn
-        WHERE project_id = ${projectID} ORDER BY created_at
-      `;
+    track<P extends Promise<unknown>>(p: P): P {
+      pending.push(p);
+      return p;
     },
-    async entries() {
-      return database.client<Array<{ kind: string; body: string }>>`
-        SELECT entry.kind, entry.body FROM kabiro.conversation_entry entry
-        JOIN kabiro.ticket_conversation conversation ON conversation.id = entry.conversation_id
-        WHERE conversation.project_id = ${projectID} ORDER BY entry.ordinal
-      `;
+    send(
+      text: string,
+      o: {
+        ctrl?: ReturnType<typeof createProjectAgentController> | undefined;
+        ticketID?: string | undefined;
+        commandID?: string | undefined;
+        intent?: "requirements-interview" | undefined;
+        pid?: string | undefined;
+        callbacks?:
+          | Parameters<ReturnType<typeof createProjectAgentController>["message"]>[6]
+          | undefined;
+      } = {},
+    ) {
+      return (o.ctrl ?? ctrl()).message(
+        o.pid ?? pid,
+        o.ticketID,
+        text,
+        u,
+        o.commandID ?? uid(),
+        o.intent,
+        o.callbacks,
+      );
     },
+    addTicket(title: string, desc = "") {
+      const id = uid();
+      return db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by) VALUES(${id},${pid},${title},${desc},${u})`.then(
+        () => id,
+      );
+    },
+    addWiki(slug: string, title: string, body: string) {
+      const id = uid();
+      return db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,citations,created_by)
+        VALUES(${id},${pid},${slug},${title},${body},${body},${"a".repeat(40)},'[]'::jsonb,${u})`.then(
+        () => id,
+      );
+    },
+    turns: () =>
+      db.client<Array<{ id: string; commandId: string; state: string; authority: unknown }>>`
+        SELECT id,command_id AS "commandId",state,authority FROM kabiro.agent_turn WHERE project_id=${pid} ORDER BY created_at`,
+    entries,
+    count: async (kind: string) => (await entries()).filter((e) => e.kind === kind).length,
     dispose,
   };
+}
+
+async function until(check: () => Promise<boolean>) {
+  for (let i = 0; i < 250; i++) {
+    if (await check()) return;
+    await Bun.sleep(10);
+  }
+  throw new Error("Owned Project recovery assertion did not become true");
+}
+
+async function pendingProject(o: Awaited<ReturnType<typeof createFixture>>) {
+  const cur = await o.db.client.begin((sql) => ensureConversationIn(sql, o.pid, undefined, o.u));
+  const cmd = {
+    kind: "project-message" as const,
+    commandId: uid(),
+    projectId: o.pid,
+    ticketId: null,
+    conversationId: cur.id,
+    createdBy: o.u,
+    text: "Recover this exact saved Project input",
+  };
+  return createAgentTurnStore(o.db).admit(
+    cmd,
+    { mode: "plan", conversationVersion: cur.version, modelId: "kabiro-turn-regression" },
+    (sql, turn) =>
+      appendConversationEntry(sql, cur.id, {
+        kind: "user-message",
+        actor: "user",
+        mode: "plan",
+        body: cmd.text,
+        payload: { commandId: cmd.commandId, turnId: turn.id },
+        citations: [],
+        inReplyToEntryId: null,
+        requirementRevisionId: null,
+        createdBy: o.u,
+      }).then(() => {}),
+  );
 }
 
 test.each([false, true])(
   "answering a planning question retains its original single-Ticket interview scope: %s",
   async (singleTicket) => {
-    const owned = await fixture({
-      kind: "round",
-      message: "One unresolved decision",
-      questions: [
-        singleTicket
-          ? {
-              type: "multi-select",
-              prompt: "What should the follow-up include?",
-              options: [
-                {
-                  id: "views",
-                  label: "Private saved views",
-                  description: "Retain each person's filters.",
-                },
-                {
-                  id: "export",
-                  label: "Filtered CSV export",
-                  description: "Export only matching rows.",
-                },
-              ],
-              allowCustom: true,
-            }
-          : { type: "free-text", prompt: "What should the follow-up include?", placeholder: "" },
-      ],
-      citations: [],
-    });
-    const ticketID = singleTicket ? crypto.randomUUID() : undefined;
-    try {
-      if (ticketID)
-        await owned.database
-          .client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
-          VALUES(${ticketID},${owned.projectID},'Selected requirement','One selected Ticket',${owned.userID})`;
-      const controller = owned.controller();
-      owned.release();
-      const first = await controller.message(
-        owned.projectID,
-        ticketID,
-        singleTicket ? "Clarify this Ticket" : "Plan an Epic with two related follow-ups",
-        owned.userID,
-        crypto.randomUUID(),
-        singleTicket ? "requirements-interview" : undefined,
-      );
-      const question = first?.entries.findLast((entry) => entry.kind === "question");
-      if (!question) throw new Error("Missing planning question");
-      await controller.answer(
-        owned.projectID,
-        ticketID,
-        question.id,
-        { selectedOptionIds: [], customText: "Private saved views and filtered CSV export" },
-        owned.userID,
-        crypto.randomUUID(),
-      );
-      expect(owned.requests()).toBe(2);
-      for (const body of owned.requestedBodies)
-        expect(body.includes("This explicit Interview clarifies one selected Ticket:")).toBe(
-          singleTicket,
+    await withFixture(
+      {
+        kind: "round",
+        message: "One unresolved decision",
+        questions: [
+          singleTicket
+            ? {
+                type: "multi-select",
+                prompt: "What should the follow-up include?",
+                options: [
+                  {
+                    id: "views",
+                    label: "Private saved views",
+                    description: "Retain each person's filters.",
+                  },
+                  {
+                    id: "export",
+                    label: "Filtered CSV export",
+                    description: "Export only matching rows.",
+                  },
+                ],
+                allowCustom: true,
+              }
+            : { type: "free-text", prompt: "What should the follow-up include?", placeholder: "" },
+        ],
+        citations: [],
+      },
+      async (o) => {
+        const ticketID = singleTicket
+          ? await o.addTicket("Selected requirement", "One selected Ticket")
+          : undefined;
+        const c = o.ctrl();
+        o.release();
+        const first = await o.send(
+          singleTicket ? "Clarify this Ticket" : "Plan an Epic with two related follow-ups",
+          {
+            ctrl: c,
+            ticketID,
+            intent: singleTicket ? "requirements-interview" : undefined,
+          },
         );
-    } finally {
-      await owned.dispose();
-    }
+        const q = first?.entries.findLast((e) => e.kind === "question");
+        if (!q) throw new Error("Missing planning question");
+        await c.answer(
+          o.pid,
+          ticketID,
+          q.id,
+          { selectedOptionIds: [], customText: "Private saved views and filtered CSV export" },
+          o.u,
+          uid(),
+        );
+        expect(o.requests()).toBe(2);
+        for (const body of o.requestedBodies)
+          expect(body.includes("This explicit Interview clarifies one selected Ticket:")).toBe(
+            singleTicket,
+          );
+      },
+    );
   },
   30_000,
 );
 
 test("each live answer snapshot validates account access once through its durable owner", async () => {
-  const owned = await fixture(
+  await withFixture(
     { kind: "answer", message: "Hello world", citations: [] },
-    false,
-    1,
-    undefined,
-    undefined,
-    true,
-  );
-  const first = Promise.withResolvers<void>();
-  let accountReads = 0;
-  let firstSnapshotAccountReads = 0;
-  let secondSnapshotAccountReads = -1;
-  let pending: Promise<unknown> | undefined;
-  owned.database.client.options.debug = (_connection, query, parameters) => {
-    if (query.includes('from "auth"."user"')) {
-      expect(query).toContain('from "auth"."user" inner join "kabiro"."account_access"');
-      expect(query).toContain('where "auth"."user"."id" = $1 for share');
-      expect(parameters).toEqual([owned.userID]);
-      accountReads++;
-    }
-  };
-  try {
-    owned.release();
-    pending = owned
-      .controller()
-      .message(
-        owned.projectID,
-        undefined,
-        "Say hello",
-        owned.userID,
-        crypto.randomUUID(),
-        undefined,
-        {
-          admitted: () => {},
-          answerText: (_turnID, text) => {
-            if (text === "Hello") {
-              firstSnapshotAccountReads = accountReads;
-              accountReads = 0;
-              first.resolve();
-            } else if (text === "Hello world") secondSnapshotAccountReads = accountReads;
+    async (o) => {
+      const first = Promise.withResolvers<void>();
+      let reads = 0,
+        firstReads = 0,
+        secondReads = -1;
+      o.db.client.options.debug = (_c, query, params) => {
+        if (query.includes('from "auth"."user"')) {
+          expect(query).toContain('from "auth"."user" inner join "kabiro"."account_access"');
+          expect(query).toContain('where "auth"."user"."id" = $1 for share');
+          expect(params).toEqual([o.u]);
+          reads++;
+        }
+      };
+      o.release();
+      const pending = o.track(
+        o.send("Say hello", {
+          callbacks: {
+            admitted: () => {},
+            answerText: (_t, text) => {
+              if (text === "Hello") {
+                firstReads = reads;
+                reads = 0;
+                first.resolve();
+              } else if (text === "Hello world") secondReads = reads;
+            },
           },
-        },
+        }),
       );
-    void pending.catch(() => {});
-    await Promise.race([
-      first.promise,
-      Bun.sleep(5000).then(() => {
-        throw new Error("No first streamed snapshot");
-      }),
-    ]);
-    await Bun.sleep(50);
-    owned.releaseTail();
-    await pending;
-    expect(firstSnapshotAccountReads).toBeGreaterThanOrEqual(1);
-    expect(secondSnapshotAccountReads).toBe(0);
-    expect(owned.requests()).toBe(1);
-  } finally {
-    owned.releaseTail();
-    await pending?.catch(() => {});
-    await owned.dispose();
-  }
+      void pending.catch(() => {});
+      await Promise.race([
+        first.promise,
+        Bun.sleep(5000).then(() => {
+          throw new Error("No first streamed snapshot");
+        }),
+      ]);
+      await Bun.sleep(50);
+      o.releaseTail();
+      await pending;
+      expect(firstReads).toBeGreaterThanOrEqual(1);
+      expect(secondReads).toBe(0);
+      expect(o.requests()).toBe(1);
+    },
+    { maxConnections: 1, splitAnswer: true },
+  );
 }, 30_000);
 
 test("a search snippet cannot authorize an unread Wiki citation or unsupported footnote", async () => {
-  const pageID = crypto.randomUUID();
-  const owned = await fixture(
-    {
-      kind: "answer",
-      message: "Unsupported conclusion.[^1]",
-      citations: [{ source: "knowledge", id: pageID, label: "Owned Wiki", reference: 1 }],
+  const output: ProjectAgentOutput = {
+    kind: "answer",
+    message: "Unsupported conclusion.[^1]",
+    citations: [],
+  };
+  await withFixture(
+    output,
+    async (o) => {
+      const pageID = await o.addWiki("owned-wiki", "Owned Wiki", "A snippet is not a full read");
+      output.citations.push({ source: "knowledge", id: pageID, label: "Owned Wiki", reference: 1 });
+      o.release();
+      const res = await o.send("Explain Owned Wiki");
+      expect(o.requests()).toBe(2);
+      expect((await o.turns())[0]?.state).toBe("completed");
+      const last = res?.entries.findLast((e) => e.kind === "agent-message");
+      expect(last?.body).toBe("Unsupported conclusion.");
+      expect(last?.citations).toEqual([]);
     },
-    false,
-    10,
-    "Owned Wiki",
+    { searchQuery: "Owned Wiki" },
   );
-  try {
-    await owned.database
-      .client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,citations,created_by)
-      VALUES(${pageID},${owned.projectID},'owned-wiki','Owned Wiki','A snippet is not a full read','A snippet is not a full read',${"a".repeat(40)},'[]'::jsonb,${owned.userID})`;
-    owned.release();
-    const result = await owned
-      .controller()
-      .message(owned.projectID, undefined, "Explain Owned Wiki", owned.userID, crypto.randomUUID());
-    expect(owned.requests()).toBe(2);
-    expect((await owned.turns())[0]?.state).toBe("completed");
-    const answer = result?.entries.findLast((entry) => entry.kind === "agent-message");
-    expect(answer?.body).toBe("Unsupported conclusion.");
-    expect(answer?.citations).toEqual([]);
-  } finally {
-    await owned.dispose();
-  }
 }, 30_000);
 
 test("Contributor citation filtering preserves the supported inline reference number", async () => {
@@ -419,765 +439,533 @@ test("Contributor citation filtering preserves the supported inline reference nu
     message: "The Ticket describes the intended outcome.[^2]",
     citations: [],
   };
-  const owned = await fixture(output);
-  const ticketID = crypto.randomUUID();
-  try {
-    await owned.database
-      .client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
-      VALUES(${ticketID},${owned.projectID},'Supported outcome','A clear outcome',${owned.userID})`;
-    await owned.database
-      .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+  await withFixture(output, async (o) => {
+    const ticketID = await o.addTicket("Supported outcome", "A clear outcome");
+    await o.db
+      .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${o.pid} AND user_id=${o.u}`;
     output.citations.push(
       {
         source: "code",
-        id: owned.projectID,
+        id: o.pid,
         label: "Uninspected code",
         commitSha: "a".repeat(40),
         path: "src/private.ts",
       },
       { source: "ticket", id: ticketID, label: "Supported outcome" },
     );
-    owned.release();
-    const result = await owned
-      .controller()
-      .message(
-        owned.projectID,
-        ticketID,
-        "Explain this Ticket's intended outcome.",
-        owned.userID,
-        crypto.randomUUID(),
-      );
-    const answer = result?.entries.findLast((entry) => entry.kind === "agent-message");
-    expect(answer?.body).toContain("[^2]");
-    expect(answer?.citations).toEqual([
+    o.release();
+    const res = await o.send("Explain this Ticket's intended outcome.", { ticketID });
+    const last = res?.entries.findLast((e) => e.kind === "agent-message");
+    expect(last?.body).toContain("[^2]");
+    expect(last?.citations).toEqual([
       { source: "ticket", id: ticketID, label: "Supported outcome", reference: 2 },
     ]);
-    expect(answer?.payload["visibility"]).not.toBe("developer");
-  } finally {
-    await owned.dispose();
-  }
+    expect(last?.payload["visibility"]).not.toBe("developer");
+  });
 }, 30_000);
 
 test("a Ticket interview receives its admitted Ticket and immutable Spec context", async () => {
-  const owned = await fixture({
-    kind: "question",
-    message: "One consequential product decision remains.",
-    question: {
-      type: "single-select",
-      prompt: "What should the first run explain?",
-      options: [
-        {
-          id: "workflow",
-          label: "The product workflow",
-          description: "Explain how to start the first task.",
-        },
-        {
-          id: "account",
-          label: "Account setup",
-          description: "Explain the initial account configuration.",
-        },
-      ],
-      allowCustom: true,
+  await withFixture(
+    {
+      kind: "question",
+      message: "One consequential product decision remains.",
+      question: {
+        type: "single-select",
+        prompt: "What should the first run explain?",
+        options: [
+          {
+            id: "workflow",
+            label: "The product workflow",
+            description: "Explain how to start the first task.",
+          },
+          {
+            id: "account",
+            label: "Account setup",
+            description: "Explain the initial account configuration.",
+          },
+        ],
+        allowCustom: true,
+      },
+      citations: [],
     },
-    citations: [],
-  });
-  const ticketID = crypto.randomUUID();
-  const revisionID = crypto.randomUUID();
-  const canonical = JSON.stringify({
-    summary: "SPEC CONTEXT ONLY FOR THIS TICKET",
-    acceptanceCriteria: ["First run is clear"],
-    nonGoals: [],
-  });
-  const controller = owned.controller();
-  const commandID = crypto.randomUUID();
-  let response: Promise<unknown> | undefined;
-  try {
-    await owned.database
-      .client`INSERT INTO kabiro.ticket(id, project_id, title, description, created_by)
-      VALUES(${ticketID}, ${owned.projectID}, 'Selected starter onboarding', 'TICKET CONTEXT ONLY FOR THIS TICKET', ${owned.userID})`;
-    await owned.database
-      .client`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES(${revisionID}, ${ticketID}, 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${owned.userID})`;
-    response = controller.message(
-      owned.projectID,
-      ticketID,
-      "Conduct a requirements interview",
-      owned.userID,
-      commandID,
-      "requirements-interview",
-    );
-    await owned.requested;
-    const request = owned.requestedBodies[0];
-    expect(request).toContain(ticketID);
-    expect(request).toContain(revisionID);
-    expect(request).toContain("Selected starter onboarding");
-    expect(request).toContain("TICKET CONTEXT ONLY FOR THIS TICKET");
-    expect(request).toContain("SPEC CONTEXT ONLY FOR THIS TICKET");
-    const snapshots = await owned.database.client<Array<{ payload: Record<string, unknown> }>>`
-      SELECT payload FROM kabiro.conversation_entry WHERE kind='user-message'
-        AND conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE ticket_id=${ticketID})`;
-    expect(snapshots[0]?.payload["ticketContext"]).toMatchObject({
-      id: ticketID,
-      revisionId: revisionID,
-    });
-    expect(snapshots[0]?.payload["intent"]).toBe("requirements-interview");
-    await owned.database
-      .client`UPDATE kabiro.ticket SET title='Changed after admission' WHERE id=${ticketID}`;
-    owned.release();
-    await response;
-    await controller.message(
-      owned.projectID,
-      ticketID,
-      "Conduct a requirements interview",
-      owned.userID,
-      commandID,
-      "requirements-interview",
-    );
-    expect(owned.requests()).toBe(1);
-    const frozen = await owned.database.client<Array<{ payload: Record<string, unknown> }>>`
-      SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${commandID}`;
-    expect(frozen[0]?.payload["ticketContext"]).toEqual(snapshots[0]?.payload["ticketContext"]);
-  } finally {
-    owned.release();
-    await response?.catch(() => undefined);
-    await owned.dispose();
-  }
+    async (o) => {
+      const ticketID = await o.addTicket(
+        "Selected starter onboarding",
+        "TICKET CONTEXT ONLY FOR THIS TICKET",
+      );
+      const revID = uid();
+      const canonical = JSON.stringify({
+        summary: "SPEC CONTEXT ONLY FOR THIS TICKET",
+        acceptanceCriteria: ["First run is clear"],
+        nonGoals: [],
+      });
+      await o.db
+        .client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+        VALUES(${revID},${ticketID},1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${o.u})`;
+      const c = o.ctrl(),
+        commandID = uid();
+      const response = o.track(
+        o.send("Conduct a requirements interview", {
+          ctrl: c,
+          ticketID,
+          commandID,
+          intent: "requirements-interview",
+        }),
+      );
+      await o.requested;
+      const req = o.requestedBodies[0];
+      for (const s of [
+        ticketID,
+        revID,
+        "Selected starter onboarding",
+        "TICKET CONTEXT ONLY FOR THIS TICKET",
+        "SPEC CONTEXT ONLY FOR THIS TICKET",
+      ])
+        expect(req).toContain(s);
+      const snaps = await o.db.client<Array<{ payload: Record<string, unknown> }>>`
+        SELECT payload FROM kabiro.conversation_entry WHERE kind='user-message' AND conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE ticket_id=${ticketID})`;
+      expect(snaps[0]?.payload["ticketContext"]).toMatchObject({ id: ticketID, revisionId: revID });
+      expect(snaps[0]?.payload["intent"]).toBe("requirements-interview");
+      await o.db
+        .client`UPDATE kabiro.ticket SET title='Changed after admission' WHERE id=${ticketID}`;
+      o.release();
+      await response;
+      await o.send("Conduct a requirements interview", {
+        ctrl: c,
+        ticketID,
+        commandID,
+        intent: "requirements-interview",
+      });
+      expect(o.requests()).toBe(1);
+      const frozen = await o.db.client<
+        Array<{ payload: Record<string, unknown> }>
+      >`SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${commandID}`;
+      expect(frozen[0]?.payload["ticketContext"]).toEqual(snaps[0]?.payload["ticketContext"]);
+    },
+  );
 });
 
-const answer = {
-  kind: "answer",
-  message: "This is injected output for the lifecycle regression.",
-  citations: [],
-} satisfies ProjectAgentOutput;
-
 test("the unified Project search preserves the requested source filter through the controller", async () => {
-  const owned = await fixture(answer, false, 10, "Release guide", "knowledge");
-  const pageID = crypto.randomUUID();
-  const ticketID = crypto.randomUUID();
-  try {
-    await owned.database
-      .client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,citations,created_by)
-      VALUES(${pageID},${owned.projectID},'release-guide','Release guide','Owned Wiki','Owned Wiki',${"a".repeat(40)},'[]'::jsonb,${owned.userID})`;
-    await owned.database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
-      VALUES(${ticketID},${owned.projectID},'Release guide',${owned.userID})`;
-    owned.release();
-    await owned
-      .controller()
-      .message(
-        owned.projectID,
-        undefined,
-        "Read the Release guide Wiki",
-        owned.userID,
-        crypto.randomUUID(),
+  await withFixture(
+    answer,
+    async (o) => {
+      const pageID = await o.addWiki("release-guide", "Release guide", "Owned Wiki");
+      const ticketID = await o.addTicket("Release guide");
+      o.release();
+      await o.send("Read the Release guide Wiki");
+      expect(o.requests()).toBe(2);
+      const body = JSON.parse(o.requestedBodies[1] ?? "{}");
+      const tools = JSON.stringify(
+        body.messages.filter((m: { role: string }) => m.role === "tool"),
       );
-    expect(owned.requests()).toBe(2);
-    const body = JSON.parse(owned.requestedBodies[1] ?? "{}");
-    const result = body.messages.filter((item: { role: string }) => item.role === "tool");
-    expect(JSON.stringify(result)).toContain(pageID);
-    expect(JSON.stringify(result)).not.toContain(ticketID);
-  } finally {
-    await owned.dispose();
-  }
+      expect(tools).toContain(pageID);
+      expect(tools).not.toContain(ticketID);
+    },
+    { searchQuery: "Release guide", searchSource: "knowledge" },
+  );
 });
 
 test("Project permission loss fails without publishing or continuing paid work", async () => {
-  const owned = await fixture(answer, false, 10, "Any source");
-  const pending = owned
-    .controller()
-    .message(
-      owned.projectID,
-      undefined,
-      "Research this Project",
-      owned.userID,
-      crypto.randomUUID(),
-    );
-  try {
-    await owned.requested;
-    await owned.database.client`UPDATE kabiro.account_access SET disabled_at=now()
-      WHERE user_id=${owned.userID}`;
-    owned.release();
-    await expect(pending).rejects.toThrow();
-    expect((await owned.turns())[0]?.state).toBe("failed");
-    const [turn] = await owned.database.client`SELECT outcome_summary FROM kabiro.agent_turn
-      WHERE project_id=${owned.projectID}`;
-    expect(turn?.["outcome_summary"]).toContain("authority");
-    expect(owned.requests()).toBe(1);
-    expect((await owned.entries()).filter((entry) => entry.kind === "agent-message")).toHaveLength(
-      0,
-    );
-    await owned.controller().recover();
-    expect(owned.requests()).toBe(1);
-  } finally {
-    owned.release();
-    await Promise.allSettled([pending]);
-    await owned.dispose();
-  }
+  await withFixture(
+    answer,
+    async (o) => {
+      const pending = o.track(o.send("Research this Project"));
+      await o.requested;
+      await o.db.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${o.u}`;
+      o.release();
+      await expect(pending).rejects.toThrow();
+      expect((await o.turns())[0]?.state).toBe("failed");
+      expect(
+        (
+          await o.db.client`SELECT outcome_summary FROM kabiro.agent_turn WHERE project_id=${o.pid}`
+        )[0]?.["outcome_summary"],
+      ).toContain("authority");
+      expect(o.requests()).toBe(1);
+      expect(await o.count("agent-message")).toBe(0);
+      await o.ctrl().recover();
+      expect(o.requests()).toBe(1);
+    },
+    { searchQuery: "Any source" },
+  );
 });
 
-for (const status of [401, 429]) {
-  test(`Project provider ${status} is a definite failure and is never retried`, async () => {
-    const owned = await fixture(answer, status);
-    const commandID = crypto.randomUUID();
-    try {
-      owned.release();
-      await expect(
-        owned
-          .controller()
-          .message(owned.projectID, undefined, "One request", owned.userID, commandID),
-      ).rejects.toThrow();
-      expect((await owned.turns())[0]?.state).toBe("failed");
-      await owned
-        .controller()
-        .message(owned.projectID, undefined, "One request", owned.userID, commandID);
-      expect(owned.requests()).toBe(1);
-      expect(
-        (await owned.entries()).filter((entry) => entry.kind === "agent-message"),
-      ).toHaveLength(0);
-    } finally {
-      await owned.dispose();
-    }
-  });
-}
+test.each([401, 429])(
+  "Project provider %d is a definite failure and is never retried",
+  async (status) => {
+    await withFixture(
+      answer,
+      async (o) => {
+        const commandID = uid();
+        o.release();
+        await expect(o.send("One request", { commandID })).rejects.toThrow();
+        expect((await o.turns())[0]?.state).toBe("failed");
+        await o.send("One request", { commandID });
+        expect(o.requests()).toBe(1);
+        expect(await o.count("agent-message")).toBe(0);
+      },
+      { failResponse: status },
+    );
+  },
+);
 
 test("an explicit Stop remains stopped when native inference returns late", async () => {
-  const owned = await fixture(answer);
-  const pending = owned
-    .controller()
-    .message(owned.projectID, undefined, "An admitted request", owned.userID, crypto.randomUUID());
-  try {
-    await owned.requested;
-    await owned.database.client`UPDATE kabiro.agent_turn SET state='stopped', owner_token=NULL,
-      owner_expires_at=NULL WHERE project_id=${owned.projectID}`;
-    owned.release();
+  await withFixture(answer, async (o) => {
+    const pending = o.track(o.send("An admitted request"));
+    await o.requested;
+    await o.db
+      .client`UPDATE kabiro.agent_turn SET state='stopped',owner_token=NULL,owner_expires_at=NULL WHERE project_id=${o.pid}`;
+    o.release();
     await expect(pending).rejects.toThrow();
-    expect((await owned.turns())[0]?.state).toBe("stopped");
-    expect((await owned.entries()).filter((entry) => entry.kind === "agent-message")).toHaveLength(
-      0,
-    );
-    await owned.controller().recover();
-    expect(owned.requests()).toBe(1);
-  } finally {
-    owned.release();
-    await Promise.allSettled([pending]);
-    await owned.dispose();
-  }
+    expect((await o.turns())[0]?.state).toBe("stopped");
+    expect(await o.count("agent-message")).toBe(0);
+    await o.ctrl().recover();
+    expect(o.requests()).toBe(1);
+  });
 });
 
 test("a custom choice answer replans instead of publishing an obsolete prefetched question", async () => {
-  const owned = await fixture({
-    kind: "question",
-    message: "Clarify the changed scope",
-    question: {
-      type: "free-text",
-      prompt: "Which external users need access?",
-      placeholder: "Users",
+  await withFixture(
+    {
+      kind: "question",
+      message: "Clarify the changed scope",
+      question: {
+        type: "free-text",
+        prompt: "Which external users need access?",
+        placeholder: "Users",
+      },
+      citations: [],
     },
-    citations: [],
-  });
-  try {
-    const controller = owned.controller();
-    const conversation = await owned.database.client.begin((sql) =>
-      ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
-    );
-    const firstQuestion = {
-      type: "single-select" as const,
-      prompt: "Who uses this?",
-      allowCustom: true,
-      options: [
-        { id: "internal", label: "Internal users", description: "Company accounts only" },
-        { id: "dev", label: "Developers", description: "Development staff only" },
-      ],
-    };
-    const obsolete = {
-      type: "free-text" as const,
-      prompt: "Which company department?",
-      placeholder: "Department",
-    };
-    const entry = await owned.database.client.begin((sql) =>
-      appendConversationEntry(sql, conversation.id, {
-        kind: "question",
-        actor: "project-agent",
-        mode: "plan",
-        body: firstQuestion.prompt,
-        payload: {
-          question: firstQuestion,
-          roundId: crypto.randomUUID(),
-          roundQuestions: [firstQuestion, obsolete],
-          roundIndex: 0,
-        },
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-      }),
-    );
-    owned.release();
-    const commandID = crypto.randomUUID();
-    const response = await controller.answer(
-      owned.projectID,
-      undefined,
-      entry.id,
-      { selectedOptionIds: [], customText: "External customers instead" },
-      owned.userID,
-      commandID,
-    );
-    expect(owned.requests()).toBe(1);
-    expect(
-      response?.entries.filter((item) => item.kind === "question").map((item) => item.body),
-    ).toEqual([firstQuestion.prompt, "Which external users need access?"]);
-    expect(response?.entries.filter((item) => item.kind === "answer")).toHaveLength(1);
-    expect(owned.requestedBodies[0]).toContain("External customers instead");
-    await controller.answer(
-      owned.projectID,
-      undefined,
-      entry.id,
-      { selectedOptionIds: [], customText: "External customers instead" },
-      owned.userID,
-      commandID,
-    );
-    expect(owned.requests()).toBe(1);
-  } finally {
-    await owned.dispose();
-  }
+    async (o) => {
+      const c = o.ctrl();
+      const conv = await o.db.client.begin((sql) =>
+        ensureConversationIn(sql, o.pid, undefined, o.u),
+      );
+      const firstQ = {
+        type: "single-select" as const,
+        prompt: "Who uses this?",
+        allowCustom: true,
+        options: [
+          { id: "internal", label: "Internal users", description: "Company accounts only" },
+          { id: "dev", label: "Developers", description: "Development staff only" },
+        ],
+      };
+      const obsolete = {
+        type: "free-text" as const,
+        prompt: "Which company department?",
+        placeholder: "Department",
+      };
+      const entry = await o.db.client.begin((sql) =>
+        appendConversationEntry(sql, conv.id, {
+          kind: "question",
+          actor: "project-agent",
+          mode: "plan",
+          body: firstQ.prompt,
+          payload: {
+            question: firstQ,
+            roundId: uid(),
+            roundQuestions: [firstQ, obsolete],
+            roundIndex: 0,
+          },
+          citations: [],
+          inReplyToEntryId: null,
+          requirementRevisionId: null,
+        }),
+      );
+      o.release();
+      const cmdID = uid();
+      const ans = { selectedOptionIds: [], customText: "External customers instead" };
+      const res = await c.answer(o.pid, undefined, entry.id, ans, o.u, cmdID);
+      expect(o.requests()).toBe(1);
+      expect(res?.entries.filter((i) => i.kind === "question").map((i) => i.body)).toEqual([
+        firstQ.prompt,
+        "Which external users need access?",
+      ]);
+      expect(res?.entries.filter((i) => i.kind === "answer")).toHaveLength(1);
+      expect(o.requestedBodies[0]).toContain("External customers instead");
+      await c.answer(o.pid, undefined, entry.id, ans, o.u, cmdID);
+      expect(o.requests()).toBe(1);
+    },
+  );
 });
 
-async function until(check: () => Promise<boolean>) {
-  for (let observation = 0; observation < 250; observation += 1) {
-    if (await check()) return;
-    await Bun.sleep(10);
-  }
-  throw new Error("Owned Project recovery assertion did not become true");
-}
-
-async function pendingProject(owned: Awaited<ReturnType<typeof fixture>>) {
-  const current = await owned.database.client.begin((sql) =>
-    ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
-  );
-  const command = {
-    kind: "project-message" as const,
-    commandId: crypto.randomUUID(),
-    projectId: owned.projectID,
-    ticketId: null,
-    conversationId: current.id,
-    createdBy: owned.userID,
-    text: "Recover this exact saved Project input",
-  };
-  return createAgentTurnStore(owned.database).admit(
-    command,
-    {
-      mode: "plan",
-      conversationVersion: current.version,
-      modelId: "kabiro-turn-regression",
-    },
-    (sql, turn) =>
-      appendConversationEntry(sql, current.id, {
-        kind: "user-message",
-        actor: "user",
-        mode: "plan",
-        body: command.text,
-        payload: { commandId: command.commandId, turnId: turn.id },
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-        createdBy: owned.userID,
-      }).then(() => {}),
-  );
-}
-
 test("Project startup recovery dispatches saved pending input once with its admitted model", async () => {
-  const owned = await fixture(answer);
-  try {
-    const admitted = await pendingProject(owned);
+  await withFixture(answer, async (o) => {
+    const admitted = await pendingProject(o);
     process.env["KABIRO_PROJECT_AGENT_MODEL"] = "changed-default";
-    owned.release();
-    await Promise.all([owned.controller().recover(), owned.controller().recover()]);
-    await until(async () => (await owned.turns())[0]?.state === "completed");
-    expect(owned.requests()).toBe(1);
-    expect(owned.requestedModels).toEqual(["kabiro-turn-regression"]);
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
-    expect((await owned.entries()).filter((entry) => entry.kind === "agent-message")).toHaveLength(
-      1,
-    );
-    expect((await owned.turns())[0]?.id).toBe(admitted.turn.id);
-    await owned.controller().recover();
-    expect(owned.requests()).toBe(1);
-  } finally {
-    owned.release();
-    await owned.dispose();
-  }
+    o.release();
+    await Promise.all([o.ctrl().recover(), o.ctrl().recover()]);
+    await until(async () => (await o.turns())[0]?.state === "completed");
+    expect(o.requests()).toBe(1);
+    expect(o.requestedModels).toEqual(["kabiro-turn-regression"]);
+    expect(await o.count("user-message")).toBe(1);
+    expect(await o.count("agent-message")).toBe(1);
+    expect((await o.turns())[0]?.id).toBe(admitted.turn.id);
+    await o.ctrl().recover();
+    expect(o.requests()).toBe(1);
+  });
 });
 
 test("Project startup recovery quarantines expired dispatch without replaying inference or late output", async () => {
-  const owned = await fixture(answer);
-  let original: Promise<unknown> | undefined;
-  try {
-    original = owned
-      .controller()
-      .message(
-        owned.projectID,
-        undefined,
-        "Original paid boundary",
-        owned.userID,
-        crypto.randomUUID(),
-      );
-    await owned.requested;
-    await owned.database
-      .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second'
-      WHERE project_id = ${owned.projectID}`;
-    await owned.controller().recover();
-    await until(async () => (await owned.turns())[0]?.state === "uncertain");
-    expect(owned.requests()).toBe(1);
-    owned.release();
-    await expect(original).rejects.toMatchObject({ code: "conflict" });
-    expect((await owned.entries()).filter((entry) => entry.kind === "agent-message")).toHaveLength(
-      0,
-    );
-    await owned.controller().recover();
-    expect(owned.requests()).toBe(1);
-    expect((await owned.turns())[0]?.state).toBe("uncertain");
-    await owned
-      .controller()
-      .message(
-        owned.projectID,
-        undefined,
-        "Explicit new attempt",
-        owned.userID,
-        crypto.randomUUID(),
-      );
-    expect(owned.requests()).toBe(2);
-    expect((await owned.turns()).map((turn) => turn.state)).toEqual(["uncertain", "completed"]);
-  } finally {
-    owned.release();
-    if (original) await Promise.allSettled([original]);
-    await owned.dispose();
-  }
+  await withFixture(answer, async (o) => {
+    const orig = o.track(o.send("Original paid boundary"));
+    await o.requested;
+    await o.db
+      .client`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=${o.pid}`;
+    await o.ctrl().recover();
+    await until(async () => (await o.turns())[0]?.state === "uncertain");
+    expect(o.requests()).toBe(1);
+    o.release();
+    await expect(orig).rejects.toMatchObject({ code: "conflict" });
+    expect(await o.count("agent-message")).toBe(0);
+    await o.ctrl().recover();
+    expect(o.requests()).toBe(1);
+    expect((await o.turns())[0]?.state).toBe("uncertain");
+    await o.send("Explicit new attempt");
+    expect(o.requests()).toBe(2);
+    expect((await o.turns()).map((t) => t.state)).toEqual(["uncertain", "completed"]);
+  });
 });
 
-for (const startup of [false, true]) {
-  test(`Project live recovery observes lease loss without requiring a process restart (${startup ? "pending startup" : "direct dispatch"})`, async () => {
-    const owned = await fixture(answer);
-    const sleep = timers.setTimeout;
-    const waiting = spyOn(timers, "setTimeout").mockImplementation((duration, value, options) =>
-      sleep(Math.min(duration ?? 0, 25), value, options),
-    );
-    let original: Promise<unknown> | undefined;
-    try {
-      if (startup) {
-        await pendingProject(owned);
-        await owned.controller().recover();
-      } else {
-        original = owned
-          .controller()
-          .message(
-            owned.projectID,
-            undefined,
-            "Keep observing this admitted execution",
-            owned.userID,
-            crypto.randomUUID(),
-          );
-        void original.catch(() => {});
+test.each([
+  { startup: false, label: "direct dispatch" },
+  { startup: true, label: "pending startup" },
+])(
+  "Project live recovery observes lease loss without requiring a process restart ($label)",
+  async ({ startup }) => {
+    await withFixture(answer, async (o) => {
+      const sleep = timers.setTimeout;
+      const waiting = spyOn(timers, "setTimeout").mockImplementation((d, v, opt) =>
+        sleep(Math.min(d ?? 0, 25), v, opt),
+      );
+      let orig: Promise<unknown> | undefined;
+      try {
+        if (startup) {
+          await pendingProject(o);
+          await o.ctrl().recover();
+        } else {
+          orig = o.track(o.send("Keep observing this admitted execution"));
+          void orig.catch(() => {});
+        }
+        await o.requested;
+        await o.db
+          .client`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE project_id=${o.pid}`;
+        await until(async () => (await o.turns())[0]?.state === "uncertain");
+        expect(o.requests()).toBe(1);
+        o.release();
+        if (orig) await expect(orig).rejects.toMatchObject({ code: "conflict" });
+        expect(await o.count("agent-message")).toBe(0);
+        expect((await o.turns())[0]?.state).toBe("uncertain");
+      } finally {
+        waiting.mockRestore();
       }
-      await owned.requested;
-      await owned.database.client`UPDATE kabiro.agent_turn
-      SET owner_expires_at=clock_timestamp()-interval '1 second'
-      WHERE project_id=${owned.projectID}`;
-      // No additional recover(), new controller or restart may be needed here.
-      await until(async () => (await owned.turns())[0]?.state === "uncertain");
-      expect(owned.requests()).toBe(1);
-      owned.release();
-      if (original) await expect(original).rejects.toMatchObject({ code: "conflict" });
-      expect(
-        (await owned.entries()).filter((entry) => entry.kind === "agent-message"),
-      ).toHaveLength(0);
-      expect((await owned.turns())[0]?.state).toBe("uncertain");
-    } finally {
-      waiting.mockRestore();
-      owned.release();
-      if (original) await Promise.allSettled([original]);
-      await owned.dispose();
-    }
-  });
-}
+    });
+  },
+);
 
 test("Project startup recovery rejects pending input whose Conversation authority changed", async () => {
-  const owned = await fixture(answer);
-  try {
-    await pendingProject(owned);
-    await owned.database
-      .client`UPDATE kabiro.ticket_conversation SET version = version + 1 WHERE project_id = ${owned.projectID}`;
-    await owned.controller().recover();
-    await until(async () => (await owned.turns())[0]?.state === "failed");
-    expect(owned.requests()).toBe(0);
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
-  } finally {
-    owned.release();
-    await owned.dispose();
-  }
+  await withFixture(answer, async (o) => {
+    await pendingProject(o);
+    await o.db
+      .client`UPDATE kabiro.ticket_conversation SET version=version+1 WHERE project_id=${o.pid}`;
+    await o.ctrl().recover();
+    await until(async () => (await o.turns())[0]?.state === "failed");
+    expect(o.requests()).toBe(0);
+    expect(await o.count("user-message")).toBe(1);
+  });
 });
 
 test("Project startup recovery waits for a pending lease instead of stealing or losing input", async () => {
-  const owned = await fixture(answer);
-  try {
-    const { turn } = await pendingProject(owned);
-    const store = createAgentTurnStore(owned.database);
+  await withFixture(answer, async (o) => {
+    const { turn } = await pendingProject(o);
+    const store = createAgentTurnStore(o.db);
     const owner = await store.claimPending(turn.id, 300);
     if (!owner?.ownerToken) throw new Error("Owned pending lease required");
-    owned.release();
-    await owned.controller().recover();
+    o.release();
+    await o.ctrl().recover();
     expect((await store.get(turn.id))?.ownerToken).toBe(owner.ownerToken);
-    expect(owned.requests()).toBe(0);
-    await until(async () => (await owned.turns())[0]?.state === "completed");
-    expect(owned.requests()).toBe(1);
-  } finally {
-    owned.release();
-    await owned.dispose();
-  }
+    expect(o.requests()).toBe(0);
+    await until(async () => (await o.turns())[0]?.state === "completed");
+    expect(o.requests()).toBe(1);
+  });
 });
 
 test("Project startup recovery retains pending intent beyond its first observation window", async () => {
-  const owned = await fixture(answer);
-  const sleep = timers.setTimeout;
-  const leaseBoundary = Promise.withResolvers<void>();
-  let simulatedWait = 0;
-  let expiredOriginalOwner = false;
-  let waiting: ReturnType<typeof spyOn> | undefined;
-  try {
-    const { turn } = await pendingProject(owned);
-    const owner = await createAgentTurnStore(owned.database).claimPending(turn.id, 60_000);
-    if (!owner?.ownerToken) throw new Error("Owned pending lease required");
-    // Exercise the real SQL/claim path across a whole ownership window without
-    // waiting a minute. SQL expiry remains authoritative, not the test's clock.
-    waiting = spyOn(timers, "setTimeout").mockImplementation(async (duration, value, options) => {
-      options?.signal?.throwIfAborted();
-      if (!expiredOriginalOwner && typeof duration === "number" && duration >= 1_000) {
-        simulatedWait += duration;
-        if (simulatedWait >= 60_000) {
-          const expired = await owned.database.client`UPDATE kabiro.agent_turn
-            SET owner_expires_at = clock_timestamp() - interval '1 second'
-            WHERE id = ${turn.id} AND owner_token=${owner.ownerToken} RETURNING id`;
-          expect(expired).toHaveLength(1);
-          expiredOriginalOwner = true;
-          leaseBoundary.resolve();
+  await withFixture(answer, async (o) => {
+    const sleep = timers.setTimeout;
+    const leaseBoundary = Promise.withResolvers<void>();
+    let simulatedWait = 0,
+      expired = false;
+    let waiting: ReturnType<typeof spyOn> | undefined;
+    try {
+      const { turn } = await pendingProject(o);
+      const owner = await createAgentTurnStore(o.db).claimPending(turn.id, 60_000);
+      if (!owner?.ownerToken) throw new Error("Owned pending lease required");
+      waiting = spyOn(timers, "setTimeout").mockImplementation(async (d, v, opt) => {
+        opt?.signal?.throwIfAborted();
+        if (!expired && typeof d === "number" && d >= 1_000) {
+          simulatedWait += d;
+          if (simulatedWait >= 60_000) {
+            expect(
+              await o.db
+                .client`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE id=${turn.id} AND owner_token=${owner.ownerToken} RETURNING id`,
+            ).toHaveLength(1);
+            expired = true;
+            leaseBoundary.resolve();
+          }
+          return sleep(0, v, opt);
         }
-        return sleep(0, value, options);
-      } else return sleep(duration, value, options);
-    });
-    owned.release();
-    await owned.controller().recover();
-    await Promise.race([
-      leaseBoundary.promise,
-      sleep(5_000, undefined, { ref: false }).then(() => {
-        throw new Error("Owned recovery did not observe the simulated lease boundary");
-      }),
-    ]);
-    await until(async () => (await owned.turns())[0]?.state === "completed");
-    expect(expiredOriginalOwner).toBe(true);
-    expect(simulatedWait).toBeGreaterThanOrEqual(60_000);
-    expect(owned.requests()).toBe(1);
-    expect((await owned.turns())[0]?.id).toBe(turn.id);
-  } finally {
-    waiting?.mockRestore();
-    owned.release();
-    await owned.dispose();
-  }
+        return sleep(d, v, opt);
+      });
+      o.release();
+      await o.ctrl().recover();
+      await Promise.race([
+        leaseBoundary.promise,
+        sleep(5_000, undefined, { ref: false }).then(() => {
+          throw new Error("Owned recovery did not observe the simulated lease boundary");
+        }),
+      ]);
+      await until(async () => (await o.turns())[0]?.state === "completed");
+      expect(expired).toBe(true);
+      expect(simulatedWait).toBeGreaterThanOrEqual(60_000);
+      expect(o.requests()).toBe(1);
+      expect((await o.turns())[0]?.id).toBe(turn.id);
+    } finally {
+      waiting?.mockRestore();
+    }
+  });
 });
 
 test("Project startup recovery cannot quarantine or repeat a live provider owner", async () => {
-  const owned = await fixture(answer);
-  let original: Promise<unknown> | undefined;
-  try {
-    original = owned
-      .controller()
-      .message(owned.projectID, undefined, "Live owner", owned.userID, crypto.randomUUID());
-    await owned.requested;
-    const turn = (await owned.turns())[0];
+  await withFixture(answer, async (o) => {
+    const orig = o.track(o.send("Live owner"));
+    await o.requested;
+    const turn = (await o.turns())[0];
     if (!turn) throw new Error("Owned live Turn required");
-    expect(await createAgentTurnStore(owned.database).quarantineExpiredProject(turn.id)).toBe(
-      false,
-    );
-    await owned.controller().recover();
+    expect(await createAgentTurnStore(o.db).quarantineExpiredProject(turn.id)).toBe(false);
+    await o.ctrl().recover();
     await Bun.sleep(30);
-    expect((await owned.turns())[0]?.state).toBe("dispatching");
-    expect(owned.requests()).toBe(1);
-    owned.release();
-    await original;
-    expect((await owned.turns())[0]?.state).toBe("completed");
-  } finally {
-    owned.release();
-    if (original) await Promise.allSettled([original]);
-    await owned.dispose();
-  }
+    expect((await o.turns())[0]?.state).toBe("dispatching");
+    expect(o.requests()).toBe(1);
+    o.release();
+    await orig;
+    expect((await o.turns())[0]?.state).toBe("completed");
+  });
 });
 
 test("Project startup recovery preserves stopped intent without dispatch", async () => {
-  const owned = await fixture(answer);
-  try {
-    const { turn } = await pendingProject(owned);
-    await owned.database.client`UPDATE kabiro.agent_turn SET state = 'stopped', owner_token = NULL,
-      owner_expires_at = NULL, outcome_summary = 'Owned persisted Stop' WHERE id = ${turn.id}`;
-    await owned.controller().recover();
-    expect((await owned.turns())[0]?.state).toBe("stopped");
-    expect(await createAgentTurnStore(owned.database).claimPending(turn.id)).toBeNull();
-    expect(owned.requests()).toBe(0);
-  } finally {
-    owned.release();
-    await owned.dispose();
-  }
+  await withFixture(answer, async (o) => {
+    const { turn } = await pendingProject(o);
+    await o.db
+      .client`UPDATE kabiro.agent_turn SET state='stopped',owner_token=NULL,owner_expires_at=NULL,outcome_summary='Owned persisted Stop' WHERE id=${turn.id}`;
+    await o.ctrl().recover();
+    expect((await o.turns())[0]?.state).toBe("stopped");
+    expect(await createAgentTurnStore(o.db).claimPending(turn.id)).toBeNull();
+    expect(o.requests()).toBe(0);
+  });
 });
 
 test("Project startup recovery records unavailable before dispatch and does not silently retry it", async () => {
-  const owned = await fixture(answer);
-  try {
-    await pendingProject(owned);
+  await withFixture(answer, async (o) => {
+    await pendingProject(o);
     delete process.env["KABIRO_MODEL_API_KEY"];
-    await owned.controller().recover();
-    await until(async () => (await owned.turns())[0]?.state === "failed");
-    expect(owned.requests()).toBe(0);
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
+    await o.ctrl().recover();
+    await until(async () => (await o.turns())[0]?.state === "failed");
+    expect(o.requests()).toBe(0);
+    expect(await o.count("user-message")).toBe(1);
     process.env["KABIRO_MODEL_API_KEY"] = "owned-test-model-not-a-credential";
-    await owned.controller().recover();
-    expect(owned.requests()).toBe(0);
-  } finally {
-    owned.release();
-    await owned.dispose();
-  }
+    await o.ctrl().recover();
+    expect(o.requests()).toBe(0);
+  });
 });
 
 test("a rejected competing Project prompt does not append unadmitted input", async () => {
-  const owned = await fixture(answer);
-  const controller = owned.controller();
-  const first = controller.message(
-    owned.projectID,
-    undefined,
-    "First prompt",
-    owned.userID,
-    crypto.randomUUID(),
-  );
-  try {
-    await owned.requested;
-    const second = await Promise.allSettled([
-      controller.message(
-        owned.projectID,
-        undefined,
-        "Competing prompt",
-        owned.userID,
-        crypto.randomUUID(),
-      ),
-    ]);
-    expect(second[0]?.status).toBe("rejected");
-    owned.release();
+  await withFixture(answer, async (o) => {
+    const c = o.ctrl();
+    const first = o.track(o.send("First prompt", { ctrl: c }));
+    await o.requested;
+    const [second] = await Promise.allSettled([o.send("Competing prompt", { ctrl: c })]);
+    expect(second?.status).toBe("rejected");
+    o.release();
     await first;
-    const inputs = (await owned.entries()).filter((entry) => entry.kind === "user-message");
-    expect(inputs.map((entry) => entry.body)).toEqual(["First prompt"]);
-    expect(owned.requests()).toBe(1);
-  } finally {
-    owned.release();
-    await Promise.allSettled([first]);
-    await owned.dispose();
-  }
+    expect((await o.entries()).filter((e) => e.kind === "user-message").map((e) => e.body)).toEqual(
+      ["First prompt"],
+    );
+    expect(o.requests()).toBe(1);
+  });
 });
 
 test("independent controllers cannot both dispatch work for one Conversation", async () => {
-  const owned = await fixture(answer);
-  const first = owned
-    .controller()
-    .message(owned.projectID, undefined, "First owner", owned.userID, crypto.randomUUID());
-  let second: Promise<unknown> | undefined;
-  try {
-    await owned.requested;
-    second = owned
-      .controller()
-      .message(owned.projectID, undefined, "Second owner", owned.userID, crypto.randomUUID());
-    await Promise.race([owned.secondRequest, second.catch(() => undefined)]);
-    owned.release();
-    const results = await Promise.allSettled([first, second]);
-    expect(owned.requests()).toBe(1);
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
-  } finally {
-    owned.release();
-    await Promise.allSettled(second ? [first, second] : [first]);
-    await owned.dispose();
-  }
+  await withFixture(answer, async (o) => {
+    const first = o.track(o.send("First owner"));
+    await o.requested;
+    const second = o.track(o.send("Second owner"));
+    await Promise.race([o.secondRequest, second.catch(() => undefined)]);
+    o.release();
+    const res = await Promise.allSettled([first, second]);
+    expect(o.requests()).toBe(1);
+    expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await o.count("user-message")).toBe(1);
+  });
 });
 
-test("a late Plan question cannot publish after conversation authority advances", async () => {
-  const owned = await fixture(
+test.each([
+  {
+    name: "a late Plan question cannot publish after conversation authority advances",
+    delta: 1,
+    searchQuery: "Any source" as string | undefined,
+    expectConflict: false,
+  },
+  {
+    name: "advancing conversation version does not restore an earlier turn's authority",
+    delta: 2,
+    searchQuery: undefined,
+    expectConflict: true,
+  },
+])("$name", async ({ delta, searchQuery, expectConflict }) => {
+  await withFixture(
     {
       kind: "question",
-      message: "One decision remains.",
-      question: { type: "free-text", prompt: "What changes?", placeholder: "Describe it" },
+      message: "Late decision",
+      question: { type: "free-text", prompt: "What changes?", placeholder: "Answer" },
       citations: [],
     },
-    false,
-    10,
-    "Any source",
+    async (o) => {
+      const pending = o.track(o.send("Plan this"));
+      await o.requested;
+      await o.db
+        .client`UPDATE kabiro.ticket_conversation SET version=version+${delta} WHERE project_id=${o.pid}`;
+      o.release();
+      if (expectConflict) await expect(pending).rejects.toMatchObject({ code: "conflict" });
+      else await Promise.allSettled([pending]);
+      expect(await o.count("question")).toBe(0);
+      expect(o.requests()).toBe(1);
+      expect((await o.turns())[0]?.state).toBe("failed");
+    },
+    { searchQuery },
   );
-  const controller = owned.controller();
-  let pending: Promise<unknown> | undefined;
-  try {
-    pending = controller.message(
-      owned.projectID,
-      undefined,
-      "Plan this",
-      owned.userID,
-      crypto.randomUUID(),
-    );
-    await owned.requested;
-    await owned.database
-      .client`UPDATE kabiro.ticket_conversation SET version = version + 1 WHERE project_id = ${owned.projectID}`;
-    owned.release();
-    await Promise.allSettled([pending]);
-    expect((await owned.entries()).filter((entry) => entry.kind === "question")).toHaveLength(0);
-    expect(owned.requests()).toBe(1);
-    expect((await owned.turns())[0]?.state).toBe("failed");
-  } finally {
-    owned.release();
-    if (pending) await Promise.allSettled([pending]);
-    await owned.dispose();
-  }
 });
 
 test("the same authenticated Project command replays before and after completion", async () => {
-  const owned = await fixture(answer);
-  const commandID = crypto.randomUUID();
-  const first = owned
-    .controller()
-    .message(owned.projectID, undefined, "One command", owned.userID, commandID);
-  try {
-    await owned.requested;
-    await owned
-      .controller()
-      .message(owned.projectID, undefined, "One command", owned.userID, commandID);
-    owned.release();
+  await withFixture(answer, async (o) => {
+    const commandID = uid();
+    const first = o.track(o.send("One command", { commandID }));
+    await o.requested;
+    await o.send("One command", { commandID });
+    o.release();
     await first;
     process.env["KABIRO_PROJECT_AGENT_MODEL"] = "changed-default";
-    await owned
-      .controller()
-      .message(owned.projectID, undefined, "One command", owned.userID, commandID);
-    expect(owned.requests()).toBe(1);
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
-    expect([...(await owned.turns())]).toMatchObject([
+    await o.send("One command", { commandID });
+    expect(o.requests()).toBe(1);
+    expect(await o.count("user-message")).toBe(1);
+    expect([...(await o.turns())]).toMatchObject([
       {
         commandId: commandID,
         state: "completed",
         authority: { modelId: "kabiro-turn-regression" },
       },
     ]);
-    const usage = await owned.database.client`
-      SELECT operation.purpose, operation.outcome, entry.counters, entry.source
-      FROM kabiro.usage_operation operation
-      JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-      WHERE operation.project_id=${owned.projectID}`;
+    const usage = await o.db
+      .client`SELECT op.purpose,op.outcome,e.counters,e.source FROM kabiro.usage_operation op JOIN kabiro.usage_entry e ON e.operation_id=op.id WHERE op.project_id=${o.pid}`;
     expect(usage).toHaveLength(1);
     expect(usage[0]).toMatchObject({
       purpose: "requirements",
@@ -1185,279 +973,181 @@ test("the same authenticated Project command replays before and after completion
       source: "step",
       counters: { output: 1, cacheRead: null, input: null },
     });
-    await expect(
-      owned
-        .controller()
-        .message(owned.projectID, undefined, "Changed input", owned.userID, commandID),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      owned
-        .controller()
-        .message(crypto.randomUUID(), undefined, "One command", owned.userID, commandID),
-    ).rejects.toMatchObject({ code: "conflict" });
-  } finally {
-    owned.release();
-    await Promise.allSettled([first]);
-    await owned.dispose();
-  }
+    await expect(o.send("Changed input", { commandID })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await expect(o.send("One command", { pid: uid(), commandID })).rejects.toMatchObject({
+      code: "conflict",
+    });
+  });
 }, 30_000);
 
 test("replay of a draft bound to a Ticket does not create another draft or Requirement", async () => {
-  const owned = await fixture({
-    kind: "requirement",
-    message: "A bounded proposal.",
-    citations: [],
-    ticket: { title: "Owned admission proposal", description: "One change" },
-    requirement: {
-      summary: "One change",
-      acceptanceCriteria: ["One recorded proposal"],
-      nonGoals: [],
+  await withFixture(
+    {
+      kind: "requirement",
+      message: "A bounded proposal.",
+      citations: [],
+      ticket: { title: "Owned admission proposal", description: "One change" },
+      requirement: {
+        summary: "One change",
+        acceptanceCriteria: ["One recorded proposal"],
+        nonGoals: [],
+      },
     },
-  });
-  try {
-    const commandID = crypto.randomUUID();
-    owned.release();
-    const first = await owned
-      .controller()
-      .message(owned.projectID, undefined, "Propose this", owned.userID, commandID);
-    const replay = await owned
-      .controller()
-      .message(owned.projectID, undefined, "Propose this", owned.userID, commandID);
-    expect(replay?.id).toBe(first?.id);
-    expect(replay?.ticketId).toBe(first?.ticketId);
-    expect(owned.requests()).toBe(1);
-    expect((await owned.entries()).filter((entry) => entry.kind === "requirement")).toHaveLength(1);
-    const conversations = await owned.database.client<Array<{ id: string }>>`
-      SELECT id FROM kabiro.ticket_conversation WHERE project_id = ${owned.projectID}
-    `;
-    expect(conversations).toHaveLength(1);
-  } finally {
-    await owned.dispose();
-  }
+    async (o) => {
+      const commandID = uid();
+      o.release();
+      const first = await o.send("Propose this", { commandID });
+      const replay = await o.send("Propose this", { commandID });
+      expect([replay?.id, replay?.ticketId]).toEqual([first?.id, first?.ticketId]);
+      expect(o.requests()).toBe(1);
+      expect(await o.count("requirement")).toBe(1);
+      expect(
+        await o.db.client`SELECT id FROM kabiro.ticket_conversation WHERE project_id=${o.pid}`,
+      ).toHaveLength(1);
+    },
+  );
 });
 
 test("an unavailable model retains admitted input but never dispatches", async () => {
-  const owned = await fixture(answer);
-  const commandID = crypto.randomUUID();
-  try {
+  await withFixture(answer, async (o) => {
+    const commandID = uid();
     delete process.env["KABIRO_MODEL_API_KEY"];
-    await expect(
-      owned
-        .controller()
-        .message(owned.projectID, undefined, "Saved intent", owned.userID, commandID),
-    ).rejects.toMatchObject({ code: "unavailable", status: 503 });
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
-    expect([...(await owned.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
-    await owned
-      .controller()
-      .message(owned.projectID, undefined, "Saved intent", owned.userID, commandID);
-    expect(owned.requests()).toBe(0);
-  } finally {
-    await owned.dispose();
-  }
+    await expect(o.send("Saved intent", { commandID })).rejects.toMatchObject({
+      code: "unavailable",
+      status: 503,
+    });
+    expect(await o.count("user-message")).toBe(1);
+    expect([...(await o.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
+    await o.send("Saved intent", { commandID });
+    expect(o.requests()).toBe(0);
+  });
 });
 
 test("an unknown provider outcome requires a new explicit command rather than replay", async () => {
-  const owned = await fixture(answer, true);
-  const commandID = crypto.randomUUID();
-  try {
-    owned.release();
-    await expect(
-      owned
-        .controller()
-        .message(owned.projectID, undefined, "One request", owned.userID, commandID),
-    ).rejects.toThrow();
-    expect([...(await owned.turns())]).toMatchObject([
-      { commandId: commandID, state: "uncertain" },
-    ]);
-    await owned
-      .controller()
-      .message(owned.projectID, undefined, "One request", owned.userID, commandID);
-    expect(owned.requests()).toBe(1);
-    await expect(
-      owned
-        .controller()
-        .message(owned.projectID, undefined, "One request", owned.userID, crypto.randomUUID()),
-    ).rejects.toThrow();
-    expect(owned.requests()).toBe(2);
-  } finally {
-    await owned.dispose();
-  }
+  await withFixture(
+    answer,
+    async (o) => {
+      const commandID = uid();
+      o.release();
+      await expect(o.send("One request", { commandID })).rejects.toThrow();
+      expect([...(await o.turns())]).toMatchObject([{ commandId: commandID, state: "uncertain" }]);
+      await o.send("One request", { commandID });
+      expect(o.requests()).toBe(1);
+      await expect(o.send("One request")).rejects.toThrow();
+      expect(o.requests()).toBe(2);
+    },
+    { failResponse: true },
+  );
 });
 
 test("a known local structured-output rejection is failed, not an unknown provider outcome", async () => {
-  const owned = await fixture({ ...answer, message: "" });
-  const commandID = crypto.randomUUID();
-  try {
-    owned.release();
-    await expect(
-      owned
-        .controller()
-        .message(owned.projectID, undefined, "Retain this input", owned.userID, commandID),
-    ).rejects.toMatchObject({ name: "ProjectAgentOutputError" });
-    expect([...(await owned.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
-    expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-      1,
-    );
-    const current = await owned.controller().get(owned.projectID, undefined, owned.userID);
-    expect(current?.turn?.summary).toBe(
+  await withFixture({ ...answer, message: "" }, async (o) => {
+    const commandID = uid();
+    o.release();
+    await expect(o.send("Retain this input", { commandID })).rejects.toMatchObject({
+      name: "ProjectAgentOutputError",
+    });
+    expect([...(await o.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
+    expect(await o.count("user-message")).toBe(1);
+    expect((await o.ctrl().get(o.pid, undefined, o.u))?.turn?.summary).toBe(
       "The Project Agent returned an invalid response. Your input is saved. Validation: output.message: too_small",
     );
-    await owned
-      .controller()
-      .message(owned.projectID, undefined, "Retain this input", owned.userID, commandID);
-    await owned.controller().recover();
-    expect(owned.requests()).toBe(1);
-  } finally {
-    await owned.dispose();
-  }
+    await o.send("Retain this input", { commandID });
+    await o.ctrl().recover();
+    expect(o.requests()).toBe(1);
+  });
 });
 
 test.each(["input", "requests"] as const)(
   "a serialized native %s bound exposes a definite saved failure, never an unknown command",
   async (bound) => {
-    const owned = await fixture(answer);
-    const commandID = crypto.randomUUID();
-    const adapter = await import("../../apps/kabiro/src/project-agent/adapter");
-    const generate = spyOn(adapter, "generateProjectResponse").mockRejectedValue({
-      name: "WrappedNativeError",
-      message: "Private provider detail must not reach the caller",
-      cause: {
-        name: "ModelExecutionBoundError",
-        message: `Model ${bound} bound reached. No additional provider request was started.`,
-      },
-    });
-    try {
-      const controller = owned.controller();
-      const failure = await controller
-        .message(owned.projectID, undefined, "Preserve the authored scope", owned.userID, commandID)
-        .catch((cause: unknown) => cause);
-      expect(failure).toMatchObject({
-        name: "CommandError",
-        code: "unavailable",
-        status: 503,
+    await withFixture(answer, async (o) => {
+      const commandID = uid();
+      const adapter = await import("../../apps/kabiro/src/project-agent/adapter");
+      const gen = spyOn(adapter, "generateProjectResponse").mockRejectedValue({
+        name: "WrappedNativeError",
+        message: "Private provider detail must not reach the caller",
+        cause: {
+          name: "ModelExecutionBoundError",
+          message: `Model ${bound} bound reached. No additional provider request was started.`,
+        },
       });
-      if (!(failure instanceof Error)) throw new Error("Missing public command error");
-      expect(failure.message).toContain(
-        bound === "input" ? "model input limit" : "model request allowance",
-      );
-      expect(failure.message).not.toContain("Private provider detail");
-      expect(failure.message).not.toContain("unconfirmed");
-      expect([...(await owned.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
-      const current = await controller.get(owned.projectID, undefined, owned.userID);
-      expect(current?.turn?.summary).toBe(failure.message);
-      expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
-        1,
-      );
-      await controller.message(
-        owned.projectID,
-        undefined,
-        "Preserve the authored scope",
-        owned.userID,
-        commandID,
-      );
-      await controller.recover();
-      expect(generate).toHaveBeenCalledTimes(1);
-      expect(owned.requests()).toBe(0);
-    } finally {
-      generate.mockRestore();
-      await owned.dispose();
-    }
+      try {
+        const c = o.ctrl();
+        const failure = await o
+          .send("Preserve the authored scope", { ctrl: c, commandID })
+          .catch((e: unknown) => e);
+        expect(failure).toMatchObject({ name: "CommandError", code: "unavailable", status: 503 });
+        if (!(failure instanceof Error)) throw new Error("Missing public command error");
+        expect(failure.message).toContain(
+          bound === "input" ? "model input limit" : "model request allowance",
+        );
+        expect(failure.message).not.toContain("Private provider detail");
+        expect(failure.message).not.toContain("unconfirmed");
+        expect([...(await o.turns())]).toMatchObject([{ commandId: commandID, state: "failed" }]);
+        expect((await c.get(o.pid, undefined, o.u))?.turn?.summary).toBe(failure.message);
+        expect(await o.count("user-message")).toBe(1);
+        await o.send("Preserve the authored scope", { ctrl: c, commandID });
+        await c.recover();
+        expect(gen).toHaveBeenCalledTimes(1);
+        expect(o.requests()).toBe(0);
+      } finally {
+        gen.mockRestore();
+      }
+    });
   },
 );
 
 test("interview answers are admitted once and invalid answers leave no turn or input", async () => {
-  const owned = await fixture({
-    kind: "question",
-    message: "One question",
-    citations: [],
-    question: {
-      type: "single-select",
-      prompt: "Which option?",
-      allowCustom: true,
-      options: [
-        { id: "one", label: "One", description: "" },
-        { id: "two", label: "Two", description: "" },
-      ],
+  await withFixture(
+    {
+      kind: "question",
+      message: "One question",
+      citations: [],
+      question: {
+        type: "single-select",
+        prompt: "Which option?",
+        allowCustom: true,
+        options: [
+          { id: "one", label: "One", description: "" },
+          { id: "two", label: "Two", description: "" },
+        ],
+      },
     },
-  });
-  try {
-    owned.release();
-    const first = await owned
-      .controller()
-      .message(owned.projectID, undefined, "Plan", owned.userID, crypto.randomUUID());
-    const questionID = first?.entries.find((entry) => entry.kind === "question")?.id;
-    if (!questionID) throw new Error("Question required");
-    await expect(
-      owned
-        .controller()
-        .answer(
-          owned.projectID,
-          undefined,
-          questionID,
-          { selectedOptionIds: ["not-allowed"], customText: "" },
-          owned.userID,
-          crypto.randomUUID(),
-        ),
-    ).rejects.toThrow("unknown option");
-    expect(await owned.turns()).toHaveLength(1);
-    expect((await owned.entries()).filter((entry) => entry.kind === "answer")).toHaveLength(0);
-    const commandID = crypto.randomUUID();
-    await Promise.all(
-      Array.from({ length: 4 }, () =>
-        owned
-          .controller()
-          .answer(
-            owned.projectID,
-            undefined,
-            questionID,
-            { selectedOptionIds: ["one"], customText: "" },
-            owned.userID,
-            commandID,
-          ),
-      ),
-    );
-    expect(owned.requests()).toBe(2);
-    expect((await owned.entries()).filter((entry) => entry.kind === "answer")).toHaveLength(1);
-    await expect(
-      owned
-        .controller()
-        .answer(
-          owned.projectID,
-          undefined,
-          questionID,
-          { selectedOptionIds: ["one"], customText: "" },
-          owned.userID,
-          crypto.randomUUID(),
-        ),
-    ).rejects.toMatchObject({ code: "conflict" });
-    expect(await owned.turns()).toHaveLength(2);
-  } finally {
-    await owned.dispose();
-  }
+    async (o) => {
+      o.release();
+      const first = await o.send("Plan");
+      const qID = first?.entries.find((e) => e.kind === "question")?.id;
+      if (!qID) throw new Error("Question required");
+      const reply = (selectedOptionIds: string[], commandID = uid()) =>
+        o
+          .ctrl()
+          .answer(o.pid, undefined, qID, { selectedOptionIds, customText: "" }, o.u, commandID);
+      await expect(reply(["not-allowed"])).rejects.toThrow("unknown option");
+      expect(await o.turns()).toHaveLength(1);
+      expect(await o.count("answer")).toBe(0);
+      const commandID = uid();
+      await Promise.all(Array.from({ length: 4 }, () => reply(["one"], commandID)));
+      expect(o.requests()).toBe(2);
+      expect(await o.count("answer")).toBe(1);
+      await expect(reply(["one"])).rejects.toMatchObject({ code: "conflict" });
+      expect(await o.turns()).toHaveLength(2);
+    },
+  );
 });
 
 test("Interview supersession compares exact nullable context identity", async () => {
-  const owned = await fixture(answer);
-  const controller = owned.controller();
-  try {
-    owned.release();
-    const root = await owned.database.client.begin((sql) =>
-      ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
-    );
-    const research = await controller.newConversation(
-      owned.projectID,
-      undefined,
-      owned.userID,
-      crypto.randomUUID(),
-    );
-    const contextID = research?.contextId;
-    if (!contextID) throw new Error("Research context required");
-    const question = async (contextId?: string) =>
-      owned.database.client.begin((transaction) =>
-        appendConversationEntry(transaction, root.id, {
+  await withFixture(answer, async (o) => {
+    const c = o.ctrl();
+    o.release();
+    const root = await o.db.client.begin((sql) => ensureConversationIn(sql, o.pid, undefined, o.u));
+    const ctxID = (await c.newConversation(o.pid, undefined, o.u, uid()))?.contextId;
+    if (!ctxID) throw new Error("Research context required");
+    const addQ = (contextId?: string) =>
+      o.db.client.begin((tx) =>
+        appendConversationEntry(tx, root.id, {
           kind: "question",
           actor: "project-agent",
           mode: "plan",
@@ -1475,9 +1165,9 @@ test("Interview supersession compares exact nullable context identity", async ()
           ...(contextId ? { contextId } : {}),
         }),
       );
-    const direction = async (contextId?: string, intent?: string) =>
-      owned.database.client.begin((transaction) =>
-        appendConversationEntry(transaction, root.id, {
+    const addDir = (contextId?: string, intent?: string) =>
+      o.db.client.begin((tx) =>
+        appendConversationEntry(tx, root.id, {
           kind: "user-message",
           actor: "user",
           mode: "plan",
@@ -1486,92 +1176,57 @@ test("Interview supersession compares exact nullable context identity", async ()
           citations: [],
           inReplyToEntryId: null,
           requirementRevisionId: null,
-          createdBy: owned.userID,
+          createdBy: o.u,
           ...(contextId ? { contextId } : {}),
         }),
       );
     const respond = (id: string, contextId?: string) =>
-      controller.answer(
-        owned.projectID,
+      c.answer(
+        o.pid,
         undefined,
         id,
         { selectedOptionIds: [], customText: "Keep it manual" },
-        owned.userID,
-        crypto.randomUUID(),
+        o.u,
+        uid(),
         contextId,
       );
-    const original = await question();
-    await direction(contextID);
-    expect(owned.requests()).toBe(0);
-    await respond(original.id);
-    const current = await question(contextID);
-    await direction();
-    await expect(respond(current.id)).rejects.toThrow("question not found");
-    await respond(current.id, contextID);
-    const obsolete = await question(contextID);
-    await direction(contextID, "requirements-interview");
-    await expect(respond(obsolete.id, contextID)).rejects.toThrow("direction changed");
-    expect(owned.requests()).toBe(2);
-    expect((await owned.entries()).filter((entry) => entry.kind === "answer")).toHaveLength(2);
-    expect(await owned.turns()).toHaveLength(2);
-  } finally {
-    await owned.dispose();
-  }
-});
-
-test("advancing conversation version does not restore an earlier turn's authority", async () => {
-  const owned = await fixture({
-    kind: "question",
-    message: "Late decision",
-    citations: [],
-    question: { type: "free-text", prompt: "Must not publish", placeholder: "Answer" },
+    const orig = await addQ();
+    await addDir(ctxID);
+    expect(o.requests()).toBe(0);
+    await respond(orig.id);
+    const cur = await addQ(ctxID);
+    await addDir();
+    await expect(respond(cur.id)).rejects.toThrow("question not found");
+    await respond(cur.id, ctxID);
+    const obs = await addQ(ctxID);
+    await addDir(ctxID, "requirements-interview");
+    await expect(respond(obs.id, ctxID)).rejects.toThrow("direction changed");
+    expect(o.requests()).toBe(2);
+    expect(await o.count("answer")).toBe(2);
+    expect(await o.turns()).toHaveLength(2);
   });
-  let pending: Promise<unknown> | undefined;
-  try {
-    pending = owned
-      .controller()
-      .message(owned.projectID, undefined, "Plan", owned.userID, crypto.randomUUID());
-    await owned.requested;
-    await owned.database
-      .client`UPDATE kabiro.ticket_conversation SET version = version + 2 WHERE project_id = ${owned.projectID}`;
-    owned.release();
-    await expect(pending).rejects.toMatchObject({ code: "conflict" });
-    expect((await owned.entries()).filter((entry) => entry.kind === "question")).toHaveLength(0);
-    expect([...(await owned.turns())]).toMatchObject([{ state: "failed" }]);
-  } finally {
-    owned.release();
-    if (pending) await Promise.allSettled([pending]);
-    await owned.dispose();
-  }
 });
 
 test("a long Project request renews ownership without holding a database connection", async () => {
-  const owned = await fixture(answer, false, 1);
-  let pending: Promise<unknown> | undefined;
-  try {
-    pending = owned
-      .controller()
-      .message(owned.projectID, undefined, "Long request", owned.userID, crypto.randomUUID());
-    await owned.requested;
-    const before = await owned.database.client<Array<{ expires: number; token: string }>>`
-      SELECT (extract(epoch FROM owner_expires_at) * 1000)::float8 AS expires, owner_token AS token FROM kabiro.agent_turn
-      WHERE project_id = ${owned.projectID}
-    `;
-    if (!before[0]) throw new Error("Owned turn required");
-    // A real interval tick, with only the loopback model held. There is no genuine inference.
-    await Bun.sleep(10_300);
-    const after = await owned.database.client<Array<{ expires: number; token: string }>>`
-      SELECT (extract(epoch FROM owner_expires_at) * 1000)::float8 AS expires, owner_token AS token FROM kabiro.agent_turn
-      WHERE project_id = ${owned.projectID}
-    `;
-    expect(after[0]?.token).toBe(before[0].token);
-    expect(after[0]?.expires).toBeGreaterThan(before[0].expires);
-    owned.release();
-    await pending;
-    expect([...(await owned.turns())]).toMatchObject([{ state: "completed" }]);
-  } finally {
-    owned.release();
-    if (pending) await Promise.allSettled([pending]);
-    await owned.dispose();
-  }
+  await withFixture(
+    answer,
+    async (o) => {
+      const pending = o.track(o.send("Long request"));
+      await o.requested;
+      const readOwner = () =>
+        o.db.client<
+          Array<{ expires: number; token: string }>
+        >`SELECT (extract(epoch FROM owner_expires_at)*1000)::float8 AS expires,owner_token AS token FROM kabiro.agent_turn WHERE project_id=${o.pid}`;
+      const [before] = await readOwner();
+      if (!before) throw new Error("Owned turn required");
+      await Bun.sleep(10_300);
+      const [after] = await readOwner();
+      expect(after?.token).toBe(before.token);
+      expect(after?.expires).toBeGreaterThan(before.expires);
+      o.release();
+      await pending;
+      expect([...(await o.turns())]).toMatchObject([{ state: "completed" }]);
+    },
+    { maxConnections: 1 },
+  );
 }, 30_000);

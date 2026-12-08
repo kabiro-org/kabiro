@@ -8,13 +8,11 @@ import { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../command-error";
 import {
   completeReviewScenarioIn,
-  readActiveReviewScenarioIn,
-  startReviewScenarioIn,
-} from "./candidate-review-scenarios";
-import {
   computeReviewUiRequired,
+  readActiveReviewScenarioIn,
   settleFindingCheckIn,
   settlePrimaryReviewIn,
+  startReviewScenarioIn,
 } from "./candidate-review-settlement";
 import { createReviewSourceReader, executeReviewSourceTool } from "./candidate-review-tools";
 import {

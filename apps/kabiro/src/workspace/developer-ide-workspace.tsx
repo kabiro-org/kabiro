@@ -16,7 +16,6 @@ import {
 } from "../server-functions/workspaces";
 import { resolvedTheme } from "../theme";
 import { createWaitElapsed, waitLabel } from "../wait-elapsed";
-import { createDeveloperIDEActions } from "./developer-ide-actions";
 import {
   type EditorPhase,
   editorErrorMessage,
@@ -31,7 +30,11 @@ import {
   setEditorSlowPhase,
   TERMINAL_STATES,
 } from "./developer-ide-model";
-import { syncEditorObservation, syncSourceObservation } from "./developer-ide-operations";
+import {
+  createDeveloperIDEActions,
+  syncEditorObservation,
+  syncSourceObservation,
+} from "./developer-ide-operations";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import {
   bindEditorWindowMessages,

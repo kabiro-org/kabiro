@@ -23,10 +23,12 @@ import { policyIn } from "../usage/api";
 import { admitComputeIn } from "../usage/compute";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { trackNativeOperation } from "./native-lock";
-import { isOomOrMemoryCrash } from "./substrate-browser-binding";
 import {
+  applyOomStepUp,
   type BrowserConnection,
   closeBrowserResources,
+  contractPreviewApps,
+  isOomOrMemoryCrash,
   prepareBrowserConnection,
 } from "./substrate-browser-lifecycle";
 import {
@@ -51,43 +53,12 @@ const PREVIEW_DESKTOP_KIND = "runtime.preview_desktop";
 const PREVIEW_DESKTOP_SCOPE = "runtime_attempt";
 
 type PreviewMetadata = { metadata?: { uid?: string; version?: string } };
-
-async function deletePreviewResource(
-  call: SubstrateCall,
-  kind: "actor" | "template",
-  ref: { atespace: string; name: string },
-  expectedUid?: string,
-): Promise<boolean> {
-  const getMethod = kind === "actor" ? "GetActor" : "GetActorTemplate";
-  const deleteMethod = kind === "actor" ? "DeleteActor" : "DeleteActorTemplate";
-  const request = kind === "actor" ? { actor: ref } : { actorTemplate: ref };
-  let observed: PreviewMetadata | undefined;
-  try {
-    observed = (await call(getMethod, request)) as PreviewMetadata;
-  } catch (cause) {
-    if (cause instanceof SubstrateRPCError && cause.code === "NotFound") return true;
-    return false;
-  }
-  const uid = observed?.metadata?.uid;
-  const version = observed?.metadata?.version;
-  if (!uid || !version) return false;
-  if (expectedUid && uid !== expectedUid) return true;
-  try {
-    await call(deleteMethod, { ...request, options: { uid, version } });
-    return true;
-  } catch (cause) {
-    if (cause instanceof SubstrateRPCError && cause.code === "NotFound") return true;
-    return false;
-  }
-}
-
 type PreviewAppSpec = {
   name: string;
   kind: "app";
   target: string;
   healthPath?: string | undefined;
 };
-
 type PreviewParentAttempt = {
   id: string;
   workspaceId: string | null;
@@ -97,6 +68,34 @@ type PreviewParentAttempt = {
   uid: string;
   intent: unknown;
 };
+
+async function deletePreviewResource(
+  call: SubstrateCall,
+  kind: "actor" | "template",
+  ref: { atespace: string; name: string },
+  expectedUid?: string,
+): Promise<boolean> {
+  const isActor = kind === "actor";
+  const request = isActor ? { actor: ref } : { actorTemplate: ref };
+  let observed: PreviewMetadata | undefined;
+  try {
+    observed = (await call(isActor ? "GetActor" : "GetActorTemplate", request)) as PreviewMetadata;
+  } catch (cause) {
+    return cause instanceof SubstrateRPCError && cause.code === "NotFound";
+  }
+  const { uid, version } = observed?.metadata ?? {};
+  if (!uid || !version) return false;
+  if (expectedUid && uid !== expectedUid) return true;
+  try {
+    await call(isActor ? "DeleteActor" : "DeleteActorTemplate", {
+      ...request,
+      options: { uid, version },
+    });
+    return true;
+  } catch (cause) {
+    return cause instanceof SubstrateRPCError && cause.code === "NotFound";
+  }
+}
 
 async function loadPreviewParentApps(
   database: BrowserDatabase,
@@ -114,15 +113,9 @@ async function loadPreviewParentApps(
         ),
       );
     if (!provision) return undefined;
-    const contract = systemContract.parse(
-      z.object({ systemContract }).parse(provision.intent).systemContract,
+    return contractPreviewApps(
+      systemContract.parse(z.object({ systemContract }).parse(provision.intent).systemContract),
     );
-    return contract.apps.map((app) => ({
-      name: app.id === contract.primaryApp ? "app" : `app-${app.id}`,
-      kind: "app" as const,
-      target: `http://127.0.0.1:${app.port}`,
-      healthPath: app.healthPath,
-    }));
   }
   const isolatedMeta = z
     .object({
@@ -167,10 +160,8 @@ async function loadPreviewParentApps(
     }));
 }
 
-function readOptionalString(payload: Record<string, unknown>, key: string): string | undefined {
-  const value = payload[key];
-  return typeof value === "string" ? value : undefined;
-}
+const readOptionalString = (payload: Record<string, unknown>, key: string) =>
+  typeof payload[key] === "string" ? (payload[key] as string) : undefined;
 
 // Two concrete native resources in the existing Attempt's Atespace. No private
 // Docker, global Owner credential, WorkerPool provisioning or lifecycle loop.
@@ -198,21 +189,6 @@ export function createSubstrateBrowsers(
     }
   >();
   const previewInFlight = new Map<string, Promise<string | undefined>>();
-
-  async function readAttemptPreviewStepUp(attemptID: string): Promise<ComputeSize | null> {
-    const [failed] = await database.client<Array<{ cpuMilli: number; memoryMiB: number }>>`
-      SELECT (payload->>'cpuMilli')::int AS "cpuMilli",
-             (payload->>'memoryMiB')::int AS "memoryMiB"
-      FROM kabiro.operation
-      WHERE kind = ${PREVIEW_DESKTOP_KIND}
-        AND scope_type = ${PREVIEW_DESKTOP_SCOPE}
-        AND scope_id = ${attemptID}
-        AND (payload->>'oomCrashed')::boolean = true
-      ORDER BY (payload->>'memoryMiB')::int DESC
-      LIMIT 1`;
-    if (!failed?.memoryMiB || !failed.cpuMilli) return null;
-    return nextOomStepUp(failed);
-  }
   const call = options.call ?? createPersistentSubstrateControl(installation.connection);
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
@@ -227,7 +203,41 @@ export function createSubstrateBrowsers(
     token,
   };
 
-  async function locked<T>(id: string, work: () => Promise<T>) {
+  const updatePreviewOperation = (
+    id: string,
+    values: {
+      state?: string;
+      completedAt?: ReturnType<typeof query> | null;
+      patch?: Record<string, unknown>;
+    },
+  ) =>
+    database.db
+      .update(operationTable)
+      .set({
+        ...(values.state !== undefined ? { state: values.state } : {}),
+        ...(values.completedAt !== undefined ? { completedAt: values.completedAt } : {}),
+        ...(values.patch
+          ? { payload: query`${operationTable.payload} || ${JSON.stringify(values.patch)}::jsonb` }
+          : {}),
+      })
+      .where(and(eq(operationTable.id, id), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)))
+      .catch(() => {});
+
+  async function readAttemptPreviewStepUp(attemptID: string): Promise<ComputeSize | null> {
+    const [failed] = await database.client<Array<{ cpuMilli: number; memoryMiB: number }>>`
+      SELECT (payload->>'cpuMilli')::int AS "cpuMilli",
+             (payload->>'memoryMiB')::int AS "memoryMiB"
+      FROM kabiro.operation
+      WHERE kind = ${PREVIEW_DESKTOP_KIND}
+        AND scope_type = ${PREVIEW_DESKTOP_SCOPE}
+        AND scope_id = ${attemptID}
+        AND (payload->>'oomCrashed')::boolean = true
+      ORDER BY (payload->>'memoryMiB')::int DESC
+      LIMIT 1`;
+    return failed?.memoryMiB && failed.cpuMilli ? nextOomStepUp(failed) : null;
+  }
+
+  function locked<T>(id: string, work: () => Promise<T>) {
     return trackNativeOperation(
       withAdvisoryLock(
         database,
@@ -236,17 +246,14 @@ export function createSubstrateBrowsers(
           const [current] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
           if (current?.name !== installation.database)
             throw new Error("Native Browser database differs from its installation");
-          return await work();
+          return work();
         },
         { hash: "64" },
       ),
     );
   }
 
-  async function resolveInitialPreviewSize(
-    projectID: string,
-    attemptID: string,
-  ): Promise<ComputeSize> {
+  async function resolveInitialPreviewSize(projectID: string, attemptID: string) {
     const projectPolicy = await policyIn(database.client, projectID);
     const tierPreview = computeTierResources(projectPolicy.effective.computeTier, "preview");
     const baseAllocated: ComputeSize =
@@ -262,43 +269,7 @@ export function createSubstrateBrowsers(
             ),
           }
         : tierPreview;
-    const priorEscalation = await readAttemptPreviewStepUp(attemptID);
-    if (priorEscalation && priorEscalation.memoryMiB > baseAllocated.memoryMiB) {
-      return {
-        cpuMilli: Math.max(baseAllocated.cpuMilli, priorEscalation.cpuMilli),
-        memoryMiB: priorEscalation.memoryMiB,
-      };
-    }
-    return baseAllocated;
-  }
-
-  function createPreviewRelay(
-    attemptID: string,
-    parent: PreviewParentAttempt,
-    apps: PreviewAppSpec[],
-  ) {
-    return {
-      async openAppSocket(app: string, request: Request, path: string) {
-        const declared = apps.find((value) => value.name === app);
-        if (!declared) throw new Error("Preview Desktop App is not declared");
-        return hub.openBrowserAppSocket(
-          attemptID,
-          app,
-          request,
-          path,
-          { actorUID: parent.uid, generation: parent.generation, target: declared.target },
-          async (send) => send(),
-        );
-      },
-      async requestApp(app: string, request: Request, path: string) {
-        if (!apps.some((value) => value.name === app))
-          throw new Error("Preview Desktop App is not declared");
-        return hub.requestBrowserApp(attemptID, app, request, path, async (send) => send());
-      },
-      async inspect() {
-        return {};
-      },
-    };
+    return applyOomStepUp(baseAllocated, await readAttemptPreviewStepUp(attemptID));
   }
 
   async function launchPreviewAttempt(input: {
@@ -319,6 +290,7 @@ export function createSubstrateBrowsers(
     const ownerId = createHmac("sha256", secret)
       .update(`preview-desktop:${attemptID}:${userID}:${sessionId}`)
       .digest("hex");
+    const agentSessionId = `ses_preview_${sessionId.slice(0, 8)}`;
     const rendered = renderSubstrateBrowserTemplate({
       atespace: parent.atespace,
       image: selected.image,
@@ -328,7 +300,7 @@ export function createSubstrateBrowsers(
       generation: parent.generation,
       sessionId,
       turnId,
-      agentSessionId: `ses_preview_${sessionId.slice(0, 8)}`,
+      agentSessionId,
       ownerId,
       token: token(sessionId),
       apps,
@@ -336,13 +308,8 @@ export function createSubstrateBrowsers(
     const actorName = rendered.metadata.name;
     const ref = { atespace: parent.atespace, name: actorName };
 
-    // Persist intent and admit compute budget (with burstable overcommit)
-    // BEFORE creating any external Substrate resource so pod restarts can
-    // always reconcile orphans.
     await database.client.begin(async (sql) => {
-      const reserved = await admitComputeIn(sql, parent.projectID, allocated, {
-        burstable: true,
-      });
+      const reserved = await admitComputeIn(sql, parent.projectID, allocated, { burstable: true });
       await drizzleTransaction(sql)
         .insert(operationTable)
         .values({
@@ -371,32 +338,25 @@ export function createSubstrateBrowsers(
         });
     });
 
-    const patchPreviewIntent = (patch: Record<string, unknown>) =>
-      database.db
-        .update(operationTable)
-        .set({
-          payload: query`${operationTable.payload} || ${JSON.stringify(patch)}::jsonb`,
-        })
-        .where(and(eq(operationTable.id, sessionId), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)))
-        .catch(() => {});
-
     let templateUid: string | undefined;
     let actorUid: string | undefined;
     try {
-      const createdTemplate = (await call("CreateActorTemplate", {
-        actorTemplate: rendered,
-      })) as { metadata: { uid: string } };
-      templateUid = createdTemplate.metadata.uid;
-      await patchPreviewIntent({ templateUid });
-      const created = (await call("CreateActor", {
-        actor: {
-          metadata: ref,
-          actorTemplate: ref,
-          workerSelector: { matchLabels: frozen.actorSelector },
-        },
-      })) as { metadata: { uid: string } };
-      actorUid = created.metadata.uid;
-      await patchPreviewIntent({ actorUid });
+      templateUid = (
+        (await call("CreateActorTemplate", { actorTemplate: rendered })) as {
+          metadata: { uid: string };
+        }
+      ).metadata.uid;
+      await updatePreviewOperation(sessionId, { patch: { templateUid } });
+      actorUid = (
+        (await call("CreateActor", {
+          actor: {
+            metadata: ref,
+            actorTemplate: ref,
+            workerSelector: { matchLabels: frozen.actorSelector },
+          },
+        })) as { metadata: { uid: string } }
+      ).metadata.uid;
+      await updatePreviewOperation(sessionId, { patch: { actorUid } });
       await call("ResumeActor", { actor: ref });
 
       const { image: _image, ...transport } = selected;
@@ -406,7 +366,7 @@ export function createSubstrateBrowsers(
         changeID: null,
         attemptID,
         generation: parent.generation,
-        agentSessionID: `ses_preview_${sessionId.slice(0, 8)}`,
+        agentSessionID: agentSessionId,
         ownerID: ownerId,
       };
       const client = await connect(
@@ -417,11 +377,32 @@ export function createSubstrateBrowsers(
           actorUID: actorUid,
           runtimeAttemptId: attemptID,
           generation: parent.generation,
-          scope: { sessionId, turnId, agentSessionId: scope.agentSessionID, ownerId },
+          scope: { sessionId, turnId, agentSessionId, ownerId },
           token: token(sessionId),
           apps: apps.map((app) => app.name),
         },
-        createPreviewRelay(attemptID, parent, apps),
+        {
+          async openAppSocket(app: string, request: Request, path: string) {
+            const declared = apps.find((value) => value.name === app);
+            if (!declared) throw new Error("Preview Desktop App is not declared");
+            return hub.openBrowserAppSocket(
+              attemptID,
+              app,
+              request,
+              path,
+              { actorUID: parent.uid, generation: parent.generation, target: declared.target },
+              async (send) => send(),
+            );
+          },
+          async requestApp(app: string, request: Request, path: string) {
+            if (!apps.some((value) => value.name === app))
+              throw new Error("Preview Desktop App is not declared");
+            return hub.requestBrowserApp(attemptID, app, request, path, async (send) => send());
+          },
+          async inspect() {
+            return {};
+          },
+        },
         AbortSignal.timeout(30_000),
       );
       connections.set(sessionId, { scope, actorUID: actorUid, client });
@@ -433,50 +414,26 @@ export function createSubstrateBrowsers(
         templateName: actorName,
         templateUid,
       });
-      await database.db
-        .update(operationTable)
-        .set({ state: "active" })
-        .where(and(eq(operationTable.id, sessionId), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)))
-        .catch(() => {});
+      await updatePreviewOperation(sessionId, { state: "active" });
       return { ok: true, sessionId };
     } catch (cause) {
       const now = new Date().toISOString();
       const actorGone = actorUid ? await deletePreviewResource(call, "actor", ref, actorUid) : true;
       const templateGone = templateUid
-        ? await deletePreviewResource(
-            call,
-            "template",
-            { atespace: parent.atespace, name: actorName },
-            templateUid,
-          )
+        ? await deletePreviewResource(call, "template", ref, templateUid)
         : true;
       const oomFailure = isOomOrMemoryCrash(cause);
-      await database.db
-        .update(operationTable)
-        .set({
-          state: "failed",
-          completedAt: actorGone && templateGone ? query`now()` : null,
-          payload: query`${operationTable.payload} || ${JSON.stringify({
-            ...(actorGone ? { actorDeletedAt: now } : {}),
-            ...(templateGone ? { templateDeletedAt: now } : {}),
-            ...(oomFailure ? { oomCrashed: true } : {}),
-          })}::jsonb`,
-        })
-        .where(and(eq(operationTable.id, sessionId), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)))
-        .catch(() => {});
+      await updatePreviewOperation(sessionId, {
+        state: "failed",
+        completedAt: actorGone && templateGone ? query`now()` : null,
+        patch: {
+          ...(actorGone ? { actorDeletedAt: now } : {}),
+          ...(templateGone ? { templateDeletedAt: now } : {}),
+          ...(oomFailure ? { oomCrashed: true } : {}),
+        },
+      });
       return { ok: false, cause, oomFailure };
     }
-  }
-
-  async function deleteOrphanResourceIfNeeded(
-    alreadyDeleted: boolean,
-    kind: "actor" | "template",
-    atespace: string,
-    name: string,
-    uid: string | undefined,
-  ) {
-    if (alreadyDeleted || !atespace || !name) return true;
-    return deletePreviewResource(call, kind, { atespace, name }, uid);
   }
 
   async function reconcilePreviewOrphan(row: { id: string; payload: Record<string, unknown> }) {
@@ -487,39 +444,36 @@ export function createSubstrateBrowsers(
     const actorAlreadyDeleted = readOptionalString(row.payload, "actorDeletedAt") !== undefined;
     const templateAlreadyDeleted =
       readOptionalString(row.payload, "templateDeletedAt") !== undefined;
-
-    const actorGone = await deleteOrphanResourceIfNeeded(
-      actorAlreadyDeleted,
-      "actor",
-      atespace,
-      actorName,
-      readOptionalString(row.payload, "actorUid"),
-    );
+    const deleteIfPending = (
+      done: boolean,
+      kind: "actor" | "template",
+      name: string,
+      uidKey: string,
+    ) =>
+      done || !atespace || !name
+        ? Promise.resolve(true)
+        : deletePreviewResource(
+            call,
+            kind,
+            { atespace, name },
+            readOptionalString(row.payload, uidKey),
+          );
+    const actorGone = await deleteIfPending(actorAlreadyDeleted, "actor", actorName, "actorUid");
     const templateGone = actorGone
-      ? await deleteOrphanResourceIfNeeded(
-          templateAlreadyDeleted,
-          "template",
-          atespace,
-          templateName,
-          readOptionalString(row.payload, "templateUid"),
-        )
+      ? await deleteIfPending(templateAlreadyDeleted, "template", templateName, "templateUid")
       : templateAlreadyDeleted || !atespace || !templateName;
-
     const now = new Date().toISOString();
-    const patch: Record<string, string> = {};
-    if (actorGone && !actorAlreadyDeleted) patch["actorDeletedAt"] = now;
-    if (templateGone && !templateAlreadyDeleted) patch["templateDeletedAt"] = now;
+    const patch: Record<string, string> = {
+      ...(actorGone && !actorAlreadyDeleted ? { actorDeletedAt: now } : {}),
+      ...(templateGone && !templateAlreadyDeleted ? { templateDeletedAt: now } : {}),
+    };
     const completed = actorGone && templateGone;
     if (Object.keys(patch).length === 0 && !completed) return;
-    await database.db
-      .update(operationTable)
-      .set({
-        state: completed ? "completed" : "intended",
-        completedAt: completed ? query`now()` : null,
-        payload: query`${operationTable.payload} || ${JSON.stringify(patch)}::jsonb`,
-      })
-      .where(and(eq(operationTable.id, row.id), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)))
-      .catch(() => {});
+    await updatePreviewOperation(row.id, {
+      state: completed ? "completed" : "intended",
+      completedAt: completed ? query`now()` : null,
+      patch,
+    });
   }
 
   async function createPreviewDesktop(attemptID: string, userID: string) {
@@ -554,16 +508,10 @@ export function createSubstrateBrowsers(
     };
     const frozen = parentInput.parse(boundParent.intent);
     const apps = await loadPreviewParentApps(database, boundParent);
-    if (
-      !apps ||
-      apps.length === 0 ||
-      !apps.every((app) => hub.hasAppChannel(attemptID, app.name))
-    ) {
+    if (!apps?.length || !apps.every((app) => hub.hasAppChannel(attemptID, app.name)))
       return undefined;
-    }
     let allocated = await resolveInitialPreviewSize(boundParent.projectID, attemptID);
     let steppedUpFrom: ComputeSize | null = null;
-    const maxOomStepUps = 2;
     for (let stepAttempt = 0; ; stepAttempt++) {
       const outcome = await launchPreviewAttempt({
         attemptID,
@@ -576,7 +524,7 @@ export function createSubstrateBrowsers(
         steppedUpFrom,
       });
       if (outcome.ok) return outcome.sessionId;
-      if (stepAttempt < maxOomStepUps && outcome.oomFailure) {
+      if (stepAttempt < 2 && outcome.oomFailure) {
         const nextSize = nextOomStepUp(allocated);
         if (nextSize) {
           steppedUpFrom = allocated;
@@ -589,15 +537,12 @@ export function createSubstrateBrowsers(
   }
 
   return {
-    async prepare(
+    prepare: (
       scope: BrowserExecutionScope,
       authorize: BrowserExecutionAuthority,
       signal?: AbortSignal,
-    ) {
-      return locked(scope.id, () =>
-        prepareBrowserConnection(deps, connections, scope, authorize, signal),
-      );
-    },
+    ) =>
+      locked(scope.id, () => prepareBrowserConnection(deps, connections, scope, authorize, signal)),
     async operation(
       scope: BrowserExecutionScope,
       operation: SubstrateBrowserOperation,
@@ -636,15 +581,12 @@ export function createSubstrateBrowsers(
     findLiveSessionForAttempt(attemptId: string) {
       const preview = previewSessions.get(attemptId);
       if (preview && connections.has(preview.sessionId)) return preview.sessionId;
-      for (const [sessionId, connection] of connections) {
+      for (const [sessionId, connection] of connections)
         if (connection.scope.attemptID === attemptId) return sessionId;
-      }
       return undefined;
     },
-    sessionBelongsToChange(sessionId: string, changeId: string) {
-      const live = connections.get(sessionId);
-      return Boolean(live && live.scope.changeID === changeId);
-    },
+    sessionBelongsToChange: (sessionId: string, changeId: string) =>
+      connections.get(sessionId)?.scope.changeID === changeId,
     async ensurePreviewDesktop(attemptID: string, userID: string): Promise<string | undefined> {
       const existing = this.findLiveSessionForAttempt(attemptID);
       if (existing) return existing;
@@ -662,11 +604,14 @@ export function createSubstrateBrowsers(
       const preview = previewSessions.get(attemptID);
       if (!preview) return;
       previewSessions.delete(attemptID);
-      const live = connections.get(preview.sessionId);
-      live?.client.close();
+      connections.get(preview.sessionId)?.client.close();
       connections.delete(preview.sessionId);
-      const ref = { atespace: preview.atespace, name: preview.actorName };
-      const actorGone = await deletePreviewResource(call, "actor", ref, preview.uid);
+      const actorGone = await deletePreviewResource(
+        call,
+        "actor",
+        { atespace: preview.atespace, name: preview.actorName },
+        preview.uid,
+      );
       const templateGone = actorGone
         ? await deletePreviewResource(
             call,
@@ -676,30 +621,18 @@ export function createSubstrateBrowsers(
           )
         : false;
       const now = new Date().toISOString();
-      await database.db
-        .update(operationTable)
-        .set({
-          state: actorGone && templateGone ? "completed" : "intended",
-          completedAt: actorGone && templateGone ? query`now()` : null,
-          payload: query`${operationTable.payload} || ${JSON.stringify({
-            ...(actorGone ? { actorDeletedAt: now } : {}),
-            ...(templateGone ? { templateDeletedAt: now } : {}),
-          })}::jsonb`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, preview.sessionId),
-            eq(operationTable.kind, PREVIEW_DESKTOP_KIND),
-          ),
-        )
-        .catch(() => {});
+      await updatePreviewOperation(preview.sessionId, {
+        state: actorGone && templateGone ? "completed" : "intended",
+        completedAt: actorGone && templateGone ? query`now()` : null,
+        patch: {
+          ...(actorGone ? { actorDeletedAt: now } : {}),
+          ...(templateGone ? { templateDeletedAt: now } : {}),
+        },
+      });
     },
     async reconcilePreviewDesktops() {
       const orphans = await database.db
-        .select({
-          id: operationTable.id,
-          payload: operationTable.payload,
-        })
+        .select({ id: operationTable.id, payload: operationTable.payload })
         .from(operationTable)
         .where(
           and(
@@ -708,13 +641,10 @@ export function createSubstrateBrowsers(
             query`((${operationTable.payload}->>'actorDeletedAt') IS NULL OR (${operationTable.payload}->>'templateDeletedAt') IS NULL)`,
           ),
         );
-      for (const row of orphans) {
-        await reconcilePreviewOrphan(row);
-      }
+      for (const row of orphans) await reconcilePreviewOrphan(row);
     },
-    async close(scope: BrowserExecutionScope) {
-      const connection = connections.get(scope.id);
-      connection?.client.close();
+    close(scope: BrowserExecutionScope) {
+      connections.get(scope.id)?.client.close();
       connections.delete(scope.id);
       return locked(scope.id, () => closeBrowserResources(deps, scope));
     },

@@ -18,94 +18,85 @@ import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/su
 const ClientSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions): WebSocket;
 };
+
 async function verifyEditorIngress(protocol: string) {
-  const fixture = await substrateFixture();
-  const database = fixture.database;
-  const userID = fixture.userID;
-  const otherUserID = crypto.randomUUID();
-  const projectID = fixture.projectID;
-  const sessionID = crypto.randomUUID();
-  const previous = {
-    editor: process.env["KABIRO_DEVELOPER_IDE_IMAGE"],
-  };
-  const image = `registry.invalid/ide@sha256:${"4".repeat(64)}`;
-  process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = image;
+  const f = await substrateFixture();
+  const { database, userID, projectID, hub } = f;
+  const sql = database.client;
+  const [otherUserID, sessionID] = [crypto.randomUUID(), crypto.randomUUID()];
+  const previousEditor = process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
+  process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = `registry.invalid/ide@sha256:${"4".repeat(64)}`;
   const upstreamHeaders: Headers[] = [];
   const backend = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request, server) {
       upstreamHeaders.push(request.headers);
-      if (request.headers.get("upgrade") === "websocket") {
-        if (server.upgrade(request)) return;
-        return new Response(null, { status: 400 });
-      }
-      if (new URL(request.url).pathname === "/redirect")
-        return Response.redirect("https://untrusted.invalid/", 302);
-      if (new URL(request.url).pathname === "/__browser")
+      if (request.headers.get("upgrade") === "websocket")
+        return server.upgrade(request) ? undefined : new Response(null, { status: 400 });
+      const { pathname } = new URL(request.url);
+      if (pathname === "/redirect") return Response.redirect("https://untrusted.invalid/", 302);
+      if (pathname === "/__browser") {
         return new Response('<main id="theia-app-shell">Authenticated editor</main>', {
           headers: { "content-type": "text/html" },
         });
+      }
       return new Response("theia proof", {
         headers: {
           "set-cookie":
-            new URL(request.url).pathname === "/other-cookie"
+            pathname === "/other-cookie"
               ? "provider_session=must-not-forward"
               : "theia-connection-token=frontend-token; Path=/, provider_session=must-not-forward",
         },
       });
     },
     websocket: {
-      message(socket, message) {
+      message: (socket, message) => {
         socket.send(message);
       },
     },
   });
   const editors = createDeveloperIDEController(database, {
-    async prepare() {
-      return { namespaceUID: "namespace", podUID: "pod", ready: true, failed: false };
-    },
-    async observe() {
-      return null;
-    },
-    async endpoint() {
-      return backend.url.origin;
-    },
-    async stop() {},
+    prepare: async () => ({ namespaceUID: "namespace", podUID: "pod", ready: true, failed: false }),
+    observe: async () => null,
+    endpoint: async () => backend.url.origin,
+    stop: async () => {},
     close() {},
   });
-  const hub = fixture.hub;
   hub.sourceConnected = () => true;
   hub.request = async (_attempt, channel, request, path) => {
     expect(channel).toBe("source");
-    const operation = path.split("/").at(-1);
-    const signal = request.signal;
-    if (operation === "events")
+    if (path.split("/").at(-1) === "events") {
       return new Response(
         new ReadableStream({
           start(controller) {
             controller.enqueue(new TextEncoder().encode('data: {"kind":"resync","path":""}\n\n'));
-            signal.addEventListener("abort", () => controller.close(), { once: true });
+            request.signal.addEventListener("abort", () => controller.close(), { once: true });
           },
         }),
         { headers: { "content-type": "text/event-stream" } },
       );
+    }
     return Response.json({ content: "aHVtYW4=", version: "version" });
   };
-  const nativeSource = createSubstrateSources(database, hub);
-  const sources = createWorkspaceSourceController(database, hub, nativeSource);
+  const sources = createWorkspaceSourceController(
+    database,
+    hub,
+    createSubstrateSources(database, hub),
+  );
   let edge: ReturnType<typeof createDeveloperIDEEdge>;
   const frontend = Bun.serve<DeveloperEditorSocketData>({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request, server) {
       try {
-        if (new URL(request.url).pathname === "/__editor-access") {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/__editor-access") {
           const issued = new URL(await edge.issue(userID, sessionID, true));
           issued.pathname += "__browser";
           return Response.redirect(issued.href, 302);
         }
-        if (new URL(request.url).pathname === "/__embed") {
+        if (pathname === "/__embed") {
           return new Response('<iframe title="Editor" src="/__editor-access"></iframe>', {
             headers: { "content-type": "text/html" },
           });
@@ -113,8 +104,9 @@ async function verifyEditorIngress(protocol: string) {
         if (request.headers.get("upgrade") === "websocket") {
           const data = await edge.socketData(request);
           if (data instanceof Response) return data;
-          if (server.upgrade(request, { data })) return;
-          return new Response(null, { status: 400 });
+          return server.upgrade(request, { data })
+            ? undefined
+            : new Response(null, { status: 400 });
         }
         return await edge.route(request);
       } catch (cause) {
@@ -125,15 +117,9 @@ async function verifyEditorIngress(protocol: string) {
       }
     },
     websocket: {
-      open(socket) {
-        edge.open(socket);
-      },
-      message(socket, message) {
-        edge.message(socket, message);
-      },
-      close(socket) {
-        edge.close(socket);
-      },
+      open: (socket) => edge.open(socket),
+      message: (socket, message) => edge.message(socket, message),
+      close: (socket) => edge.close(socket),
     },
   });
   const noCompute = async (): Promise<never> => {
@@ -163,28 +149,26 @@ async function verifyEditorIngress(protocol: string) {
   );
   let socket: WebSocket | undefined;
   try {
-    const runtime = await startSubstrateFixtureWorkspace(fixture);
-    const actorUID = (await runtime.get(fixture.attemptID))?.native?.actorUID;
+    const runtime = await startSubstrateFixtureWorkspace(f);
+    const actorUID = (await runtime.get(f.attemptID))?.native?.actorUID;
     if (!actorUID) throw Error("Owned native Source Actor missing");
-    // The edge proof controls an already imported Actor Source. Allocation
-    // alone is not the authenticated initial-import protocol.
-    await fixture.admitActorSource(actorUID);
-    await database.client`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${fixture.attemptID}`;
+    await f.admitActorSource(actorUID);
+    await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     const originalAttempts =
-      await database.client`SELECT * FROM kabiro.runtime_attempt WHERE project_id=${projectID}`;
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${otherUserID},'Edge fixture',${`${otherUserID}@kabiro.invalid`})`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${otherUserID},'developer',${userID})`;
-    await database.client`INSERT INTO auth.session(id,token,user_id,expires_at) VALUES(${sessionID},${crypto.randomUUID()},${userID},now()+interval '1 hour')`;
+      await sql`SELECT * FROM kabiro.runtime_attempt WHERE project_id=${projectID}`;
+    await sql`INSERT INTO auth."user"(id,name,email) VALUES(${otherUserID},'Edge fixture',${`${otherUserID}@kabiro.invalid`})`;
+    await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${otherUserID},'developer',${userID})`;
+    await sql`INSERT INTO auth.session(id,token,user_id,expires_at) VALUES(${sessionID},${crypto.randomUUID()},${userID},now()+interval '1 hour')`;
     await editors.ensure(projectID, userID);
     const source = await sources.ensurePersonal(projectID, userID);
     await eventually(
       () => editors.get(userID),
-      (value) => value.state === "ready",
+      (v) => v.state === "ready",
       "Editor did not prepare",
     );
     await eventually(
       () => sources.get(source.workspaceID, userID),
-      (value) => value.state === "ready",
+      (v) => v.state === "ready",
       "Source did not prepare",
     );
     if (protocol === "http:") {
@@ -222,20 +206,17 @@ async function verifyEditorIngress(protocol: string) {
       protocol === "https:",
     );
     expect((await edge.route(new Request(issued))).status).toBe(401);
-    const wrongHost = new URL(editorURL);
-    wrongHost.hostname = "127.0.0.1";
-    expect((await edge.route(new Request(wrongHost, { headers: { cookie } }))).status).toBe(401);
-    const oldHost = new URL(editorURL);
-    oldHost.hostname = `${userID.replaceAll("-", "")}.1.editor.runtime.localhost`;
-    expect((await edge.route(new Request(oldHost, { headers: { cookie } }))).status).toBe(401);
-    const otherListener = new URL(editorURL);
-    otherListener.hostname = `${userID.replaceAll("-", "")}.1.h1.editor.runtime.localhost`;
-    expect((await edge.route(new Request(otherListener, { headers: { cookie } }))).status).toBe(
-      401,
-    );
-    const wrongUser = new URL(editorURL);
-    wrongUser.pathname = wrongUser.pathname.replace(userID, otherUserID);
-    expect((await edge.route(new Request(wrongUser, { headers: { cookie } }))).status).toBe(401);
+    const uidHex = userID.replaceAll("-", "");
+    for (const mutate of [
+      (u: URL) => (u.hostname = "127.0.0.1"),
+      (u: URL) => (u.hostname = `${uidHex}.1.editor.runtime.localhost`),
+      (u: URL) => (u.hostname = `${uidHex}.1.h1.editor.runtime.localhost`),
+      (u: URL) => (u.pathname = u.pathname.replace(userID, otherUserID)),
+    ]) {
+      const bad = new URL(editorURL);
+      mutate(bad);
+      expect((await edge.route(new Request(bad, { headers: { cookie } }))).status).toBe(401);
+    }
     const response = await edge.route(
       new Request(editorURL, {
         headers: {
@@ -266,41 +247,37 @@ async function verifyEditorIngress(protocol: string) {
     ).toEqual({
       workspaceID: source.workspaceID,
       kind: "personal",
-      attemptID: fixture.attemptID,
+      attemptID: f.attemptID,
       state: "reconnecting",
       failure: null,
     });
-    expect(
-      (
-        await edge.route(
-          new Request(`${runtimeURL}/ensure`, {
-            method: "POST",
-            headers: { cookie, origin: "https://untrusted.invalid" },
-          }),
-        )
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await edge.route(
-          new Request(sourceURL, {
-            method: "POST",
-            body: '{"path":"src/version.txt"}',
-            headers: { cookie, origin: "https://untrusted.invalid" },
-          }),
-        )
-      ).status,
-    ).toBe(403);
-    const sourceBackendURL = new URL(sourceURL);
-    sourceBackendURL.protocol = "http:";
-    const sourceResponse = await edge.route(
-      new Request(sourceBackendURL, {
+    for (const req of [
+      new Request(`${runtimeURL}/ensure`, {
+        method: "POST",
+        headers: { cookie, origin: "https://untrusted.invalid" },
+      }),
+      new Request(sourceURL, {
         method: "POST",
         body: '{"path":"src/version.txt"}',
-        headers: { cookie, origin: editorURL.origin },
+        headers: { cookie, origin: "https://untrusted.invalid" },
       }),
-    );
-    expect(await sourceResponse.json()).toEqual({ content: "aHVtYW4=", version: "version" });
+    ]) {
+      expect((await edge.route(req)).status).toBe(403);
+    }
+    const sourceBackendURL = new URL(sourceURL);
+    sourceBackendURL.protocol = "http:";
+    const readSource = (url: URL) =>
+      edge.route(
+        new Request(url, {
+          method: "POST",
+          body: '{"path":"src/version.txt"}',
+          headers: { cookie, origin: editorURL.origin },
+        }),
+      );
+    expect(await (await readSource(sourceBackendURL)).json()).toEqual({
+      content: "aHVtYW4=",
+      version: "version",
+    });
     const watcher = await edge.route(
       new Request(new URL(`__kabiro/workspaces/${source.workspaceID}/source/events`, editorURL), {
         headers: { cookie },
@@ -309,7 +286,11 @@ async function verifyEditorIngress(protocol: string) {
     const reader = watcher.body?.getReader();
     expect(reader).toBeDefined();
     await reader?.read();
-    const closeResult = Promise.withResolvers<void>();
+    const [closeResult, connected, echoed] = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<string>(),
+    ];
     socket = new ClientSocket(
       `${frontend.url.origin.replace("http:", "ws:")}${editorURL.pathname}socket.io/`,
       {
@@ -320,8 +301,6 @@ async function verifyEditorIngress(protocol: string) {
         },
       },
     );
-    const connected = Promise.withResolvers<void>();
-    const echoed = Promise.withResolvers<string>();
     socket.addEventListener("open", () => {
       connected.resolve();
       socket?.send("queued immediately");
@@ -347,8 +326,6 @@ async function verifyEditorIngress(protocol: string) {
       }),
     );
     try {
-      // A failed external reconciliation is retried. The real editor grant,
-      // source stream and socket must survive while their authority is unchanged.
       for (let attempt = 0; attempt < 2; attempt++) {
         await expect(revocations.drain()).rejects.toThrow(
           "Owned unavailable Forge rights reconciliation",
@@ -356,43 +333,35 @@ async function verifyEditorIngress(protocol: string) {
         expect((await edge.route(new Request(editorURL, { headers: { cookie } }))).status).toBe(
           200,
         );
-        const read = await edge.route(
-          new Request(sourceURL, {
-            method: "POST",
-            body: '{"path":"src/version.txt"}',
-            headers: { cookie, origin: editorURL.origin },
-          }),
-        );
-        expect(await read.json()).toEqual({ content: "aHVtYW4=", version: "version" });
+        expect(await (await readSource(sourceURL)).json()).toEqual({
+          content: "aHVtYW4=",
+          version: "version",
+        });
         expect(socket.readyState).toBe(WebSocket.OPEN);
       }
     } finally {
       await revocations.close();
     }
-    await database.client`DELETE FROM auth.session WHERE id=${sessionID}`;
+    await sql`DELETE FROM auth.session WHERE id=${sessionID}`;
     await edge.sweep();
     await closeResult.promise;
     expect((await reader?.read())?.done).toBe(true);
     expect((await edge.route(new Request(editorURL, { headers: { cookie } }))).status).toBe(401);
-    expect(
-      await database.client`SELECT * FROM kabiro.runtime_attempt WHERE project_id=${projectID}`,
-    ).toEqual(originalAttempts);
+    expect(await sql`SELECT * FROM kabiro.runtime_attempt WHERE project_id=${projectID}`).toEqual(
+      originalAttempts,
+    );
   } finally {
     socket?.close();
-    // Bun 1.3.14 leaves the stop promise pending after server-initiated WS close.
-    // Assert the real listener shutdown rather than that stale connection counter.
     void frontend.stop(true);
     await backend.stop(true);
     await editors.close();
     await sources.close();
-    for (const [key, value] of [["KABIRO_DEVELOPER_IDE_IMAGE", previous.editor]] as const) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    if (previousEditor === undefined) delete process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
+    else process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = previousEditor;
     try {
       await expect(fetch(frontend.url, { signal: AbortSignal.timeout(1_000) })).rejects.toThrow();
     } finally {
-      await fixture.dispose();
+      await f.dispose();
     }
   }
 }

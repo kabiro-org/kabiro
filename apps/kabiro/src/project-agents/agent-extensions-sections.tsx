@@ -1,47 +1,371 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, type Element, For, Show } from "solid-js";
 import {
   evaluateMastraIntegrationStatus,
   MASTRA_CHANNEL_CATALOG,
   MASTRA_GUARDRAIL_PII_OPTIONS,
+  MASTRA_VOICE_LANGUAGES,
+  MASTRA_VOICE_PROVIDERS,
+  type MastraIntegrationReadiness,
   type ProjectAgentCapabilities,
   type ProjectAgentChannelKind,
   type ProjectAgentPiiRule,
-  type RepoProcessorSummary,
-  type RepoScorerSummary,
+  type ProjectAgentVoiceConfig,
+  requiredPackagesForVoice,
 } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon, type IconName } from "../icon";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
-import { ReadinessBadge } from "./agent-extensions-voice";
+import { ChoiceSelect } from "../ui/select";
+import { toggleListItem } from "./agent-detail-helpers";
+import type { AgentExtensionsStripProps } from "./agent-extensions-strip";
+
+function ReadinessBadge(props: {
+  readiness: MastraIntegrationReadiness;
+  onInstallWithAi: () => void;
+  onOpenSettings?: (() => void) | undefined;
+}) {
+  return (
+    <Show
+      when={props.readiness.status === "ready"}
+      fallback={
+        <Show
+          when={props.readiness.status === "needs-package"}
+          fallback={
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1 rounded-pill border border-[color-mix(in_srgb,var(--color-warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_12%,transparent)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink transition-colors hover:border-line-accent"
+              onClick={() => props.onOpenSettings?.()}
+            >
+              <span>
+                {t("desktop.agentsStatusMissingEnv", {
+                  keys: props.readiness.missingEnvVars.slice(0, 2).join(", "),
+                })}
+              </span>
+              <span>→</span>
+            </button>
+          }
+        >
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-window px-2 py-0.5 text-[10.5px] font-medium text-river-deep transition-colors hover:border-line-accent hover:bg-accent [&_svg]:size-3"
+            title={props.readiness.missingPackages.join(", ")}
+            onClick={props.onInstallWithAi}
+          >
+            <Icon name="agent" />
+            <span>{t("desktop.agentsStatusInstallWithAi")} →</span>
+          </button>
+        </Show>
+      }
+    >
+      <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2 py-0.5 text-[10.5px] font-medium text-ink-soft">
+        <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
+        <span>{t("desktop.agentsStatusReady")}</span>
+      </span>
+    </Show>
+  );
+}
+
+function VoiceSelectField(props: {
+  label: string;
+  value: string;
+  options: readonly { value: string; label: string }[];
+  onChange: (next: string) => void;
+}) {
+  return (
+    <label class="grid gap-1">
+      <span class="text-[11px] font-medium text-ink-muted">{props.label}</span>
+      <ChoiceSelect
+        aria-label={props.label}
+        class="w-full text-xs"
+        value={props.value}
+        options={[...props.options]}
+        onChange={props.onChange}
+      />
+    </label>
+  );
+}
+
+const REALTIME_PROVIDERS = MASTRA_VOICE_PROVIDERS.filter((p) => p.roles.includes("realtime"));
+const STT_PROVIDERS = MASTRA_VOICE_PROVIDERS.filter((p) => p.roles.includes("stt"));
+const TTS_PROVIDERS = MASTRA_VOICE_PROVIDERS.filter((p) => p.roles.includes("tts"));
+
+export function VoiceExtensionRow(props: {
+  strip: AgentExtensionsStripProps;
+  voice: ProjectAgentVoiceConfig;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onUpdateVoice: (next: ProjectAgentVoiceConfig | null) => void;
+  onWireVoice: () => void;
+}) {
+  const voiceReadiness = createMemo(() => {
+    const req = requiredPackagesForVoice(props.voice);
+    return evaluateMastraIntegrationStatus({
+      installedPackages: props.strip.installedPackages,
+      configuredEnvKeys: props.strip.configuredEnvKeys,
+      requiredPackages: req.packages,
+      requiredEnvVars: req.envVars,
+    });
+  });
+
+  const voiceSummaryText = createMemo(() => {
+    const v = props.voice;
+    if (v.mode === "off") return "";
+    if (v.mode === "realtime") {
+      const p = REALTIME_PROVIDERS.find((item) => item.id === (v.provider ?? "google-gemini-live"));
+      return [t("desktop.agentsVoiceModeRealtime"), p?.label ?? v.provider, v.speaker, v.language]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    const stt = STT_PROVIDERS.find((item) => item.id === (v.inputProvider ?? "deepgram"));
+    const tts = TTS_PROVIDERS.find((item) => item.id === (v.outputProvider ?? "elevenlabs"));
+    return [
+      `${stt?.label ?? v.inputProvider} → ${tts?.label ?? v.outputProvider}`,
+      v.speaker,
+      v.language,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  });
+
+  return (
+    <div class="grid gap-3 px-3.5 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          class="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left [&_svg]:size-3.5"
+          onClick={props.onToggleExpand}
+        >
+          <span class="text-river-deep">
+            <Icon name="mic" />
+          </span>
+          <span class="text-xs font-semibold text-ink">{t("desktop.agentsVoiceTitle")}</span>
+          <span class="truncate text-xs text-ink-muted">{voiceSummaryText()}</span>
+        </button>
+        <div class="flex items-center gap-2">
+          <ReadinessBadge
+            readiness={voiceReadiness()}
+            onInstallWithAi={props.onWireVoice}
+            onOpenSettings={props.strip.onOpenSettings}
+          />
+          <button
+            type="button"
+            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+            aria-label="Remove voice"
+            onClick={() => props.onUpdateVoice(null)}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      <Show when={props.expanded}>
+        <div class="grid gap-3 border-t border-line-subtle pt-3">
+          <div class="flex flex-wrap gap-1.5">
+            <For
+              each={[
+                {
+                  mode: "realtime" as const,
+                  label: () => t("desktop.agentsVoiceModeRealtime"),
+                  patch: () => ({
+                    mode: "realtime" as const,
+                    provider: props.voice.provider || "google-gemini-live",
+                    speaker: props.voice.speaker || "Puck",
+                  }),
+                },
+                {
+                  mode: "composite" as const,
+                  label: () => t("desktop.agentsVoiceModeComposite"),
+                  patch: () => ({
+                    mode: "composite" as const,
+                    inputProvider: props.voice.inputProvider || "deepgram",
+                    outputProvider: props.voice.outputProvider || "elevenlabs",
+                    speaker: props.voice.speaker || "Rachel",
+                  }),
+                },
+              ]}
+            >
+              {(opt) => (
+                <button
+                  type="button"
+                  data-active={props.voice.mode === opt.mode ? "true" : "false"}
+                  class="cursor-pointer rounded-pill border border-line-subtle bg-window px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                  onClick={() => props.onUpdateVoice({ ...props.voice, ...opt.patch() })}
+                >
+                  {opt.label()}
+                </button>
+              )}
+            </For>
+          </div>
+
+          <Show
+            when={props.voice.mode === "realtime"}
+            fallback={
+              <div class="grid gap-2.5 sm:grid-cols-2">
+                <VoiceSelectField
+                  label={t("desktop.agentsVoiceSttProvider")}
+                  value={props.voice.inputProvider ?? "deepgram"}
+                  options={STT_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+                  onChange={(next) => props.onUpdateVoice({ ...props.voice, inputProvider: next })}
+                />
+                <VoiceSelectField
+                  label={t("desktop.agentsVoiceTtsProvider")}
+                  value={props.voice.outputProvider ?? "elevenlabs"}
+                  options={TTS_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+                  onChange={(next) => {
+                    const meta = TTS_PROVIDERS.find((p) => p.id === next);
+                    props.onUpdateVoice({
+                      ...props.voice,
+                      outputProvider: next,
+                      speaker: meta?.defaultSpeaker ?? props.voice.speaker,
+                    });
+                  }}
+                />
+              </div>
+            }
+          >
+            <VoiceSelectField
+              label={t("desktop.agentsVoiceProvider")}
+              value={props.voice.provider ?? "google-gemini-live"}
+              options={REALTIME_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+              onChange={(next) => {
+                const meta = REALTIME_PROVIDERS.find((p) => p.id === next);
+                props.onUpdateVoice({
+                  ...props.voice,
+                  provider: next,
+                  speaker: meta?.defaultSpeaker ?? props.voice.speaker,
+                  model: meta?.defaultModel ?? props.voice.model,
+                });
+              }}
+            />
+          </Show>
+
+          <div class="grid gap-2.5 sm:grid-cols-2">
+            <label class="grid gap-1">
+              <span class="text-[11px] font-medium text-ink-muted">
+                {t("desktop.agentsVoiceSpeaker")}
+              </span>
+              <Input
+                class="h-8 text-xs"
+                value={props.voice.speaker ?? ""}
+                placeholder="Puck / alloy / Rachel"
+                onValueChange={(val) => props.onUpdateVoice({ ...props.voice, speaker: val })}
+              />
+            </label>
+            <VoiceSelectField
+              label={t("desktop.agentsVoiceLanguage")}
+              value={props.voice.language ?? "auto"}
+              options={MASTRA_VOICE_LANGUAGES.map((l) => ({ value: l.value, label: l.label }))}
+              onChange={(next) => props.onUpdateVoice({ ...props.voice, language: next })}
+            />
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function ExtensionItemRow(props: {
+  icon: IconName;
+  content: Element;
+  action: Element;
+  removeLabel: string;
+  onRemove: () => void;
+}) {
+  return (
+    <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+      <div class="flex min-w-0 items-center gap-2 [&_svg]:size-3.5">
+        <span class="text-ink-muted">
+          <Icon name={props.icon} />
+        </span>
+        {props.content}
+      </div>
+      <div class="flex items-center gap-2">
+        {props.action}
+        <button
+          type="button"
+          class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+          aria-label={props.removeLabel}
+          onClick={props.onRemove}
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function WireAiLink(props: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
+      onClick={props.onClick}
+    >
+      {t("desktop.agentsStatusInstallWithAi")} →
+    </button>
+  );
+}
+
+function RepoToggleChipList(props: {
+  label: string;
+  items: readonly { id: string; description?: string | undefined; path: string }[];
+  activeIds: readonly string[];
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <Show when={props.items.length > 0}>
+      <div class="grid gap-1.5">
+        <span class="text-[11px] font-medium text-ink-faint">{props.label}</span>
+        <div class="flex flex-wrap gap-1.5">
+          <For each={props.items}>
+            {(item) => (
+              <button
+                type="button"
+                data-active={props.activeIds.includes(item.id) ? "true" : "false"}
+                title={item.description || item.path}
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
+                onClick={() => props.onToggle(item.id)}
+              >
+                <Icon name="check" />
+                <span class="font-mono text-[11px]">{item.id}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+    </Show>
+  );
+}
 
 export function ChannelsSchedulesA2aRows(props: {
-  capabilities: ProjectAgentCapabilities;
-  installedPackages: readonly string[];
-  configuredEnvKeys: readonly string[];
+  strip: AgentExtensionsStripProps;
   addingSchedule: boolean;
-  onCancelAddSchedule: () => void;
-  onCommitSchedule: (cron: string, prompt: string) => void;
-  onRemoveChannel: (kind: ProjectAgentChannelKind) => void;
-  onRemoveSchedule: (id: string) => void;
-  onDisableA2a: () => void;
+  onCloseSchedule: () => void;
+  patchCaps: (patch: Partial<ProjectAgentCapabilities>) => void;
   onWireWithAi: (
     kind: "channel" | "schedules" | "a2a",
     title: string,
     channelKind?: ProjectAgentChannelKind,
   ) => void;
-  onOpenSettings?: (() => void) | undefined;
 }) {
+  const s = () => props.strip;
   const [scheduleCron, setScheduleCron] = createSignal("0 9 * * 1-5");
   const [schedulePrompt, setSchedulePrompt] = createSignal("");
-  const activeChannels = createMemo(() => props.capabilities.channels.filter((ch) => ch.enabled));
+  const activeChannels = createMemo(() => s().capabilities.channels.filter((ch) => ch.enabled));
 
   function handleCommitSchedule() {
     const cron = scheduleCron().trim();
     const prompt = schedulePrompt().trim();
     if (!cron || !prompt) return;
-    props.onCommitSchedule(cron, prompt);
+    props.patchCaps({
+      schedules: [
+        ...s().capabilities.schedules,
+        { id: crypto.randomUUID(), cron, prompt, enabled: true },
+      ],
+    });
     setSchedulePrompt("");
+    props.onCloseSchedule();
   }
 
   return (
@@ -52,75 +376,67 @@ export function ChannelsSchedulesA2aRows(props: {
           const readiness = createMemo(() => {
             const m = meta();
             return evaluateMastraIntegrationStatus({
-              installedPackages: props.installedPackages,
-              configuredEnvKeys: props.configuredEnvKeys,
+              installedPackages: s().installedPackages,
+              configuredEnvKeys: s().configuredEnvKeys,
               requiredPackages: m ? [m.mastraPackage] : [],
               requiredEnvVars: m ? m.requiredEnvVars : [],
             });
           });
           return (
-            <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-              <div class="flex min-w-0 items-center gap-2 [&_svg]:size-3.5">
-                <span class="text-ink-muted">
-                  <Icon name="comment" />
-                </span>
-                <span class="text-xs font-medium text-ink">{meta()?.label ?? ch.kind}</span>
-                <Show when={meta()?.description}>
-                  {(desc) => <span class="truncate text-xs text-ink-faint">· {desc()}</span>}
-                </Show>
-              </div>
-              <div class="flex items-center gap-2">
+            <ExtensionItemRow
+              icon="comment"
+              removeLabel={`Remove ${ch.kind}`}
+              onRemove={() =>
+                props.patchCaps({
+                  channels: s().capabilities.channels.filter((c) => c.kind !== ch.kind),
+                })
+              }
+              content={
+                <>
+                  <span class="text-xs font-medium text-ink">{meta()?.label ?? ch.kind}</span>
+                  <Show when={meta()?.description}>
+                    {(desc) => <span class="truncate text-xs text-ink-faint">· {desc()}</span>}
+                  </Show>
+                </>
+              }
+              action={
                 <ReadinessBadge
                   readiness={readiness()}
                   onInstallWithAi={() =>
                     props.onWireWithAi("channel", meta()?.label ?? ch.kind, ch.kind)
                   }
-                  onOpenSettings={props.onOpenSettings}
+                  onOpenSettings={s().onOpenSettings}
                 />
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                  aria-label={`Remove ${ch.kind}`}
-                  onClick={() => props.onRemoveChannel(ch.kind)}
-                >
-                  ×
-                </button>
-              </div>
-            </div>
+              }
+            />
           );
         }}
       </For>
 
-      <For each={props.capabilities.schedules}>
+      <For each={s().capabilities.schedules}>
         {(sched) => (
-          <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-            <div class="flex min-w-0 items-center gap-2 [&_svg]:size-3.5">
-              <span class="text-ink-muted">
-                <Icon name="history" />
-              </span>
-              <code class="rounded-xs bg-code px-1.5 py-0.5 font-mono text-[11px] text-ink">
-                {sched.cron}
-              </code>
-              <span class="truncate text-xs text-ink-muted">{sched.prompt}</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
+          <ExtensionItemRow
+            icon="history"
+            removeLabel="Remove schedule"
+            onRemove={() =>
+              props.patchCaps({
+                schedules: s().capabilities.schedules.filter((item) => item.id !== sched.id),
+              })
+            }
+            content={
+              <>
+                <code class="rounded-xs bg-code px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                  {sched.cron}
+                </code>
+                <span class="truncate text-xs text-ink-muted">{sched.prompt}</span>
+              </>
+            }
+            action={
+              <WireAiLink
                 onClick={() => props.onWireWithAi("schedules", t("desktop.agentsSchedulesTitle"))}
-              >
-                {t("desktop.agentsStatusInstallWithAi")} →
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                aria-label="Remove schedule"
-                onClick={() => props.onRemoveSchedule(sched.id)}
-              >
-                ×
-              </button>
-            </div>
-          </div>
+              />
+            }
+          />
         )}
       </For>
 
@@ -151,7 +467,7 @@ export function ChannelsSchedulesA2aRows(props: {
               <button
                 type="button"
                 class="cursor-pointer border-0 bg-transparent px-1.5 text-xs text-ink-muted hover:text-ink"
-                onClick={props.onCancelAddSchedule}
+                onClick={props.onCloseSchedule}
               >
                 ×
               </button>
@@ -160,86 +476,44 @@ export function ChannelsSchedulesA2aRows(props: {
         </div>
       </Show>
 
-      <Show when={props.capabilities.a2a.enabled}>
-        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-          <div class="flex min-w-0 items-center gap-2 [&_svg]:size-3.5">
-            <span class="text-ink-muted">
-              <Icon name="link" />
-            </span>
-            <span class="text-xs font-medium text-ink">{t("desktop.agentsA2aTitle")}</span>
-            <span class="truncate text-xs text-ink-faint">· {t("desktop.agentsA2aHint")}</span>
-          </div>
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
-              onClick={() => props.onWireWithAi("a2a", t("desktop.agentsA2aTitle"))}
-            >
-              {t("desktop.agentsStatusInstallWithAi")} →
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-              aria-label="Disable A2A"
-              onClick={props.onDisableA2a}
-            >
-              ×
-            </button>
-          </div>
-        </div>
+      <Show when={s().capabilities.a2a.enabled}>
+        <ExtensionItemRow
+          icon="link"
+          removeLabel="Disable A2A"
+          onRemove={() => props.patchCaps({ a2a: { enabled: false } })}
+          content={
+            <>
+              <span class="text-xs font-medium text-ink">{t("desktop.agentsA2aTitle")}</span>
+              <span class="truncate text-xs text-ink-faint">· {t("desktop.agentsA2aHint")}</span>
+            </>
+          }
+          action={
+            <WireAiLink onClick={() => props.onWireWithAi("a2a", t("desktop.agentsA2aTitle"))} />
+          }
+        />
       </Show>
     </>
   );
 }
 
 export function SafetyAndQualitySection(props: {
-  capabilities: ProjectAgentCapabilities;
-  installedPackages: readonly string[];
-  configuredEnvKeys: readonly string[];
-  repoProcessors: readonly RepoProcessorSummary[];
-  repoScorers: readonly RepoScorerSummary[];
-  onChangeCapabilities: (next: ProjectAgentCapabilities) => void;
+  strip: AgentExtensionsStripProps;
+  patchCaps: (patch: Partial<ProjectAgentCapabilities>) => void;
   onWireGuardrails: () => void;
-  onOpenSettings?: (() => void) | undefined;
 }) {
+  const s = () => props.strip;
+  const guardrails = () => s().capabilities.guardrails;
   const guardrailsReadiness = createMemo(() =>
     evaluateMastraIntegrationStatus({
-      installedPackages: props.installedPackages,
-      configuredEnvKeys: props.configuredEnvKeys,
+      installedPackages: s().installedPackages,
+      configuredEnvKeys: s().configuredEnvKeys,
       requiredPackages: ["@mastra/core"],
       requiredEnvVars: [],
     }),
   );
 
-  function togglePiiRule(rule: ProjectAgentPiiRule) {
-    const current = props.capabilities.guardrails.pii;
-    const next = current.includes(rule)
-      ? current.filter((item) => item !== rule)
-      : [...current, rule];
-    props.onChangeCapabilities({
-      ...props.capabilities,
-      guardrails: { ...props.capabilities.guardrails, pii: next },
-    });
-  }
-
-  function toggleProcessor(processorId: string) {
-    const current = props.capabilities.guardrails.customProcessors;
-    const next = current.includes(processorId)
-      ? current.filter((id) => id !== processorId)
-      : [...current, processorId];
-    props.onChangeCapabilities({
-      ...props.capabilities,
-      guardrails: { ...props.capabilities.guardrails, customProcessors: next },
-    });
-  }
-
-  function toggleScorer(scorerId: string) {
-    const current = props.capabilities.scorers;
-    const next = current.includes(scorerId)
-      ? current.filter((id) => id !== scorerId)
-      : [...current, scorerId];
-    props.onChangeCapabilities({ ...props.capabilities, scorers: next });
-  }
+  const patchGuardrails = (patch: Partial<ProjectAgentCapabilities["guardrails"]>) =>
+    props.patchCaps({ guardrails: { ...guardrails(), ...patch } });
 
   return (
     <section class="grid gap-3 border-t border-line-subtle pt-5">
@@ -250,61 +524,29 @@ export function SafetyAndQualitySection(props: {
           </h2>
           <span class="text-xs text-ink-muted">{t("desktop.agentsSafetyHint")}</span>
         </div>
-        <Show
-          when={
-            props.capabilities.guardrails.pii.length > 0 ||
-            props.capabilities.guardrails.promptInjection
-          }
-        >
+        <Show when={guardrails().pii.length > 0 || guardrails().promptInjection}>
           <ReadinessBadge
             readiness={guardrailsReadiness()}
             onInstallWithAi={props.onWireGuardrails}
-            onOpenSettings={props.onOpenSettings}
+            onOpenSettings={s().onOpenSettings}
           />
         </Show>
       </div>
 
-      <Show when={props.repoProcessors.length > 0}>
-        <div class="grid gap-1.5">
-          <span class="text-[11px] font-medium text-ink-faint">
-            {t("desktop.agentsSafetyProcessorsLabel")}
-          </span>
-          <div class="flex flex-wrap gap-1.5">
-            <For each={props.repoProcessors}>
-              {(proc) => {
-                const active = () =>
-                  props.capabilities.guardrails.customProcessors.includes(proc.id);
-                return (
-                  <button
-                    type="button"
-                    data-active={active() ? "true" : "false"}
-                    title={proc.description || proc.path}
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
-                    onClick={() => toggleProcessor(proc.id)}
-                  >
-                    <Icon name="check" />
-                    <span class="font-mono text-[11px]">{proc.id}</span>
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-        </div>
-      </Show>
+      <RepoToggleChipList
+        label={t("desktop.agentsSafetyProcessorsLabel")}
+        items={s().repoProcessors}
+        activeIds={guardrails().customProcessors}
+        onToggle={(id) =>
+          patchGuardrails({ customProcessors: toggleListItem(guardrails().customProcessors, id) })
+        }
+      />
 
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
           <Checkbox
-            checked={props.capabilities.guardrails.promptInjection}
-            onCheckedChange={(checked) =>
-              props.onChangeCapabilities({
-                ...props.capabilities,
-                guardrails: {
-                  ...props.capabilities.guardrails,
-                  promptInjection: Boolean(checked),
-                },
-              })
-            }
+            checked={guardrails().promptInjection}
+            onCheckedChange={(checked) => patchGuardrails({ promptInjection: Boolean(checked) })}
           />
           <span>{t("desktop.agentsSafetyPromptInjection")}</span>
         </label>
@@ -312,49 +554,32 @@ export function SafetyAndQualitySection(props: {
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="text-[11px] text-ink-faint">{t("desktop.agentsSafetyPiiLabel")}:</span>
           <For each={MASTRA_GUARDRAIL_PII_OPTIONS}>
-            {(opt) => {
-              const active = () => props.capabilities.guardrails.pii.includes(opt.id);
-              return (
-                <button
-                  type="button"
-                  data-active={active() ? "true" : "false"}
-                  class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
-                  onClick={() => togglePiiRule(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              );
-            }}
+            {(opt) => (
+              <button
+                type="button"
+                data-active={guardrails().pii.includes(opt.id) ? "true" : "false"}
+                class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                onClick={() =>
+                  patchGuardrails({
+                    pii: toggleListItem(guardrails().pii, opt.id as ProjectAgentPiiRule),
+                  })
+                }
+              >
+                {opt.label}
+              </button>
+            )}
           </For>
         </div>
       </div>
 
-      <Show when={props.repoScorers.length > 0}>
-        <div class="grid gap-1.5">
-          <span class="text-[11px] font-medium text-ink-faint">
-            {t("desktop.agentsSafetyScorersLabel")}
-          </span>
-          <div class="flex flex-wrap gap-1.5">
-            <For each={props.repoScorers}>
-              {(scorer) => {
-                const active = () => props.capabilities.scorers.includes(scorer.id);
-                return (
-                  <button
-                    type="button"
-                    data-active={active() ? "true" : "false"}
-                    title={scorer.description || scorer.path}
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
-                    onClick={() => toggleScorer(scorer.id)}
-                  >
-                    <Icon name="check" />
-                    <span class="font-mono text-[11px]">{scorer.id}</span>
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-        </div>
-      </Show>
+      <RepoToggleChipList
+        label={t("desktop.agentsSafetyScorersLabel")}
+        items={s().repoScorers}
+        activeIds={s().capabilities.scorers}
+        onToggle={(id) =>
+          props.patchCaps({ scorers: toggleListItem(s().capabilities.scorers, id) })
+        }
+      />
     </section>
   );
 }

@@ -45,119 +45,121 @@ export function createConversationService(options: {
       );
     return result;
   }
+  const withProject = async <T>(userID: string, projectID: string, fn: () => Promise<T>) => {
+    await access.requireProject(userID, projectID);
+    return fn();
+  };
   return {
-    async get(userID: string, projectID: string, input: z.output<typeof conversationReadInput>) {
-      await access.requireProject(userID, projectID);
-      return dto(
-        await controller.get(projectID, input.ticketId, userID, input.contextId, input.space),
-      );
-    },
-    async newConversation(
+    get: (userID: string, projectID: string, input: z.output<typeof conversationReadInput>) =>
+      withProject(userID, projectID, async () =>
+        dto(await controller.get(projectID, input.ticketId, userID, input.contextId, input.space)),
+      ),
+    newConversation: (
       userID: string,
       projectID: string,
       input: z.output<typeof newConversationInput>,
-    ) {
-      await access.requireProject(userID, projectID);
-      return required(
-        await controller.newConversation(
-          projectID,
-          input.ticketId,
-          userID,
-          input.commandId,
-          input.space,
+    ) =>
+      withProject(userID, projectID, async () =>
+        required(
+          await controller.newConversation(
+            projectID,
+            input.ticketId,
+            userID,
+            input.commandId,
+            input.space,
+          ),
         ),
-      );
-    },
-    async message(
+      ),
+    message: (
       userID: string,
       projectID: string,
       input: z.output<typeof conversationMessageInput>,
       signal: AbortSignal,
-    ) {
-      await access.requireProject(userID, projectID);
-      return projectResponseStream(
-        async (observer) =>
-          required(
-            await controller.message(
-              projectID,
-              input.ticketId,
-              input.text,
-              userID,
-              input.commandId,
-              input.intent,
-              observer,
-              input.contextId,
-              input.space,
-              input.studioFocus,
+    ) =>
+      withProject(userID, projectID, async () =>
+        projectResponseStream(
+          async (observer) =>
+            required(
+              await controller.message(
+                projectID,
+                input.ticketId,
+                input.text,
+                userID,
+                input.commandId,
+                input.intent,
+                observer,
+                input.contextId,
+                input.space,
+                input.studioFocus,
+              ),
             ),
-          ),
-        signal,
-      );
-    },
-    async observe(
+          signal,
+        ),
+      ),
+    observe: (
       userID: string,
       projectID: string,
       input: z.output<typeof conversationObserveInput>,
       signal: AbortSignal,
-    ) {
-      await access.requireProject(userID, projectID);
-      return projectResponseStream(
-        async (observer) =>
-          required(
-            await controller.observe(
-              projectID,
-              input.turnId,
-              input.ticketId,
-              input.contextId,
-              userID,
-              observer,
-              signal,
-              input.space,
+    ) =>
+      withProject(userID, projectID, async () =>
+        projectResponseStream(
+          async (observer) =>
+            required(
+              await controller.observe(
+                projectID,
+                input.turnId,
+                input.ticketId,
+                input.contextId,
+                userID,
+                observer,
+                signal,
+                input.space,
+              ),
             ),
-          ),
-        signal,
-      );
-    },
-    async answer(
+          signal,
+        ),
+      ),
+    answer: (
       userID: string,
       projectID: string,
       input: z.output<typeof interviewAnswerCommandInput>,
-    ) {
-      await access.requireProject(userID, projectID);
-      return required(
-        await controller.answer(
-          projectID,
-          input.ticketId,
-          input.questionEntryId,
-          input.answer,
-          userID,
-          input.commandId,
-          input.contextId,
-          input.space,
+    ) =>
+      withProject(userID, projectID, async () =>
+        required(
+          await controller.answer(
+            projectID,
+            input.ticketId,
+            input.questionEntryId,
+            input.answer,
+            userID,
+            input.commandId,
+            input.contextId,
+            input.space,
+          ),
         ),
-      );
-    },
-    async confirmEpic(
+      ),
+    confirmEpic: (
       userID: string,
       projectID: string,
       entryID: string,
       input: z.output<typeof confirmEpicProposalInput>,
-    ) {
-      await access.requireProject(userID, projectID);
-      return controller.confirmEpic(projectID, entryID, userID, input);
-    },
-    async stop(userID: string, projectID: string, input: z.output<typeof conversationStopInput>) {
-      await access.requireProject(userID, projectID);
-      return required(
-        await controller.stop(
-          projectID,
-          input.turnId,
-          input.ticketId,
-          input.contextId,
-          userID,
-          input.space,
+    ) =>
+      withProject(userID, projectID, () =>
+        controller.confirmEpic(projectID, entryID, userID, input),
+      ),
+    stop: (userID: string, projectID: string, input: z.output<typeof conversationStopInput>) =>
+      withProject(userID, projectID, async () =>
+        required(
+          await controller.stop(
+            projectID,
+            input.turnId,
+            input.ticketId,
+            input.contextId,
+            userID,
+            input.space,
+          ),
         ),
-      );
-    },
+      ),
   };
 }

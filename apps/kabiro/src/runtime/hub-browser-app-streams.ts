@@ -1,19 +1,17 @@
 import type { ServerWebSocket } from "bun";
 import type { RuntimeChannelState } from "./hub-channels";
 import {
-  browserAppRequestHeaders,
-  parseBrowserAppSocketProtocol,
-  validateBrowserAppSocketPath,
-} from "./hub-frames";
-import {
   type BrowserAppFrame,
   type BrowserAppIdentity,
+  browserAppRequestHeaders,
   type ConnectorMessage,
   createControlledStream,
   MAX_BROWSER_SOCKET_FRAME_BYTES,
   MAX_BROWSER_SOCKET_QUEUE_BYTES,
+  parseBrowserAppSocketProtocol,
   type RuntimeSocketData,
-} from "./hub-types";
+  validateBrowserAppSocketPath,
+} from "./hub-frames";
 
 type BrowserAppStreamState =
   | {

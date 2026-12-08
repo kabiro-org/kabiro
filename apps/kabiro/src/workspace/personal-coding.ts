@@ -13,7 +13,10 @@ import type {
 } from "./contracts";
 import {
   buildFocusPrefix,
+  createPersonalCodingStream,
   deriveSessionTitle,
+  ensureOpenCodeSession,
+  loadPersonalSessions,
   newPromptID,
   newSessionID,
   parseCachedMessages,
@@ -21,19 +24,14 @@ import {
   personalCodingPromptInput,
   personalCodingShipInput,
   personalCodingViewInput,
-} from "./personal-coding-projection";
-import {
-  ensureOpenCodeSession,
-  loadPersonalSessions,
   readPersonalGitStatus,
   resolveCodingModel,
   resolveOpenCodeModelID,
   resolvePersonalWorkspace,
   shipWorkspaceToReview,
-  syncLiveViewMessages,
+  syncSessionMessages,
   upsertCodingSession,
 } from "./personal-coding-sessions";
-import { createPersonalCodingStream } from "./personal-coding-stream";
 import { createPersonalGit } from "./personal-git";
 
 export type { PersonalCodingView } from "./contracts";
@@ -115,12 +113,13 @@ async function readPersonalCodingView(
         activeRow.opencodeSessionId,
       );
     }
-    const synced = await syncLiveViewMessages(
+    const synced = await syncSessionMessages(
       ctx.database,
       ctx.clientFor(target.attemptID),
-      activeRow,
+      activeRow.id,
+      activeRow.opencodeSessionId,
       messages,
-      checkpoint,
+      { initialCheckpoint: checkpoint, skipIfUnchanged: true },
     );
     messages = synced.messages;
     checkpoint = synced.checkpoint;

@@ -21,84 +21,109 @@ import { kabiroProcess } from "../fixtures/kabiro-process";
 import { planningDesign, planningProduct } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
 
-test("technical revisions are exact, immutable, retry-safe and developer-only", async () => {
-  const host = await kabiroProcess();
-  const db = host.connect();
+const uid = () => crypto.randomUUID();
+const must = <T>(v: T | undefined | null, label = "fixture") => fixtureValue(v, label);
+type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+
+async function withTechDb<T>(
+  run: (ctx: { db: Db; o: Awaited<ReturnType<typeof fixture>>; tid: string }) => Promise<T>,
+  description = "",
+) {
+  const host = await kabiroProcess(),
+    db = host.connect();
   try {
-    const owned = await fixture(undefined, undefined, db);
-    const ticketID = crypto.randomUUID();
-    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-      VALUES(${ticketID},${owned.projectID},'Export invoices','ready',${owned.userID})`;
-    const documents = createTicketDocumentController(db);
-    const product = await documents.save(ticketID, owned.userID, {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 1,
-      expectedDocumentId: null,
-      requirementRevisionId: null,
-      title: "Export invoices",
-      description: "",
-      requirement: planningProduct,
-    });
-    const id = crypto.randomUUID();
+    const o = await fixture(undefined, undefined, db);
+    const tid = uid();
+    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by) VALUES(${tid},${o.projectID},'Export invoices',${description},'ready',${o.userID})`;
+    return await run({ db, o, tid });
+  } finally {
+    await db.client.end();
+    await host.dispose();
+  }
+}
+
+function readOnlySvc(db: Db, documents: ReturnType<typeof createTicketDocumentController>) {
+  const unused = async () => {
+    throw new Error("This proof starts no Build or inference.");
+  };
+  return createTicketService({
+    database: db,
+    access: createAccessController(db),
+    documents,
+    trash: { trash: unused, restore: unused },
+    changes: { start: unused },
+    agent: { admitStartIn: unused },
+  });
+}
+
+const saveProduct = (
+  docs: ReturnType<typeof createTicketDocumentController>,
+  tid: string,
+  u: string,
+  extra: Partial<Parameters<typeof docs.save>[2]> = {},
+) =>
+  docs.save(tid, u, {
+    commandId: uid(),
+    expectedVersion: 1,
+    expectedDocumentId: null,
+    requirementRevisionId: null,
+    title: "Export invoices",
+    description: "",
+    requirement: planningProduct,
+    ...extra,
+  });
+
+test("technical revisions are exact, immutable, retry-safe and developer-only", async () => {
+  await withTechDb(async ({ db, o, tid }) => {
+    const docs = createTicketDocumentController(db);
+    const prod = await saveProduct(docs, tid, o.userID);
+    const id = uid();
     const base = {
-      requirementRevisionId: fixtureValue(
-        product.requirementRevisionId,
-        "product.requirementRevisionId",
-      ),
-      documentId: product.id,
+      requirementRevisionId: must(prod.requirementRevisionId),
+      documentId: prod.id,
       previousDesignId: null,
       sourceCommit: "a".repeat(40),
     };
-    const renders = await renderArchitectureDiagrams(planningDesign);
     const input = {
       id,
-      ticketID,
-      userID: owned.userID,
+      ticketID: tid,
+      userID: o.userID,
       base,
       content: planningDesign,
       citations: [
         {
           source: "code" as const,
-          id: owned.projectID,
+          id: o.projectID,
           label: "Inspected invoices",
           path: "src/invoices.ts",
           commitSha: base.sourceCommit,
         },
       ],
-      renders,
+      renders: await renderArchitectureDiagrams(planningDesign),
     };
     await db.client.begin((sql) => saveTechnicalDesignIn(sql, input));
     await db.client.begin((sql) => saveTechnicalDesignIn(sql, input));
     expect(
-      await db.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${tid}`,
     ).toHaveLength(1);
-    const unused = async () => {
-      throw new Error("This read-only proof starts no Build.");
-    };
-    const service = createTicketService({
-      database: db,
-      access: createAccessController(db),
-      documents,
-      trash: { trash: unused, restore: unused },
-      changes: { start: unused },
-      agent: { admitStartIn: unused },
-    });
-    const detail = await service.detail(owned.userID, ticketID);
+
+    const svc = readOnlySvc(db, docs);
+    const detail = await svc.detail(o.userID, tid);
     expect(detail.technicalDesigns?.[0]?.content).toEqual(planningDesign);
     expect(detail.technicalDesigns?.[0]?.diagramRenders[0]).toContain("<svg");
-    const editID = crypto.randomUUID();
+    const editID = uid();
     const edited = { ...planningDesign, diagrams: [] };
     expect(
-      await service.saveTechnicalDesign(owned.userID, ticketID, {
+      await svc.saveTechnicalDesign(o.userID, tid, {
         commandId: editID,
         expectedRevisionId: id,
         content: edited,
       }),
     ).toEqual({ id: editID });
-    const history = await service.detail(owned.userID, ticketID);
-    expect(history.technicalDesigns?.map((design) => design.id)).toEqual([editID, id]);
+    const history = await svc.detail(o.userID, tid);
+    expect(history.technicalDesigns?.map((d) => d.id)).toEqual([editID, id]);
     expect(history.technicalDesigns?.[0]).toMatchObject({
-      requirementRevisionId: product.requirementRevisionId,
+      requirementRevisionId: prod.requirementRevisionId,
       sourceCommit: base.sourceCommit,
       content: edited,
       citations: input.citations,
@@ -107,84 +132,70 @@ test("technical revisions are exact, immutable, retry-safe and developer-only", 
     });
     expect(history.technicalDesigns?.[0]?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
     await expect(
-      service.saveTechnicalDesign(owned.userID, owned.ticketID, {
-        commandId: crypto.randomUUID(),
+      svc.saveTechnicalDesign(o.userID, o.ticketID, {
+        commandId: uid(),
         expectedRevisionId: editID,
         content: edited,
       }),
     ).rejects.toThrow("unavailable");
-    await db.client`UPDATE kabiro.project_membership SET role='product-contributor'
-      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-    const contributor = await service.detail(owned.userID, ticketID);
-    expect(contributor.technicalDesignPresent).toBe(true);
-    expect(contributor.technicalDesigns).toEqual([]);
+
+    await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+    const contrib = await svc.detail(o.userID, tid);
+    expect(contrib).toMatchObject({ technicalDesignPresent: true, technicalDesigns: [] });
     await expect(
-      service.saveTechnicalDesign(owned.userID, ticketID, {
-        commandId: crypto.randomUUID(),
+      svc.saveTechnicalDesign(o.userID, tid, {
+        commandId: uid(),
         expectedRevisionId: id,
         content: planningDesign,
       }),
     ).rejects.toThrow();
-    await db.client`UPDATE kabiro.project_membership SET role='developer'
-      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-    const changed = await documents.save(ticketID, owned.userID, {
-      commandId: crypto.randomUUID(),
-      expectedVersion: product.ticketVersion,
-      expectedDocumentId: product.id,
-      requirementRevisionId: product.requirementRevisionId,
-      title: "Export invoices",
-      description: "",
+
+    await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+    const changed = await saveProduct(docs, tid, o.userID, {
+      expectedVersion: prod.ticketVersion,
+      expectedDocumentId: prod.id,
+      requirementRevisionId: prod.requirementRevisionId,
       requirement: { ...planningProduct, summary: "A different product scope" },
     });
-    expect(changed.requirementRevisionId).not.toBe(product.requirementRevisionId);
+    expect(changed.requirementRevisionId).not.toBe(prod.requirementRevisionId);
     await expect(
       db.client.begin((sql) =>
         saveTechnicalDesignIn(sql, {
           ...input,
-          id: crypto.randomUUID(),
+          id: uid(),
           base: { ...base, previousDesignId: id },
         }),
       ),
     ).rejects.toThrow("Ticket changed");
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${tid}`,
     ).toHaveLength(0);
-  } finally {
-    await db.client.end();
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("full Planning confirmation durably admits exactly one technical task against the pinned source", async () => {
-  const host = await kabiroProcess();
-  const db = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, db);
-    const ticketID = crypto.randomUUID(),
-      conversationID = crypto.randomUUID(),
-      commandID = crypto.randomUUID();
-    const requestDetails =
-      "Observed failure in test/invoices.test.ts:42: expected 200, received 502. " +
-      "Use the existing reference commit 1234567890abcdef1234567890abcdef12345678. " +
-      "Keep the synthetic endpoint and do not call production.";
-    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
-      VALUES(${ticketID},${owned.projectID},'Export invoices',${requestDetails},'ready',${owned.userID})`;
-    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
-      VALUES(${conversationID},${owned.projectID},${ticketID},'plan',${owned.userID})`;
+  const details =
+    "Observed failure in test/invoices.test.ts:42: expected 200, received 502. " +
+    "Use the existing reference commit 1234567890abcdef1234567890abcdef12345678. " +
+    "Keep the synthetic endpoint and do not call production.";
+  await withTechDb(async ({ db, o, tid }) => {
+    const convID = uid(),
+      cmdID = uid();
+    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by) VALUES(${convID},${o.projectID},${tid},'plan',${o.userID})`;
     const turn: AgentTurnRecord = {
-      id: crypto.randomUUID(),
-      commandId: commandID,
+      id: uid(),
+      commandId: cmdID,
       state: "completed",
       ownerToken: null,
       ownerExpiresAt: null,
       outcomeSummary: null,
       command: {
         kind: "project-message",
-        commandId: commandID,
-        conversationId: conversationID,
-        projectId: owned.projectID,
-        ticketId: ticketID,
-        createdBy: owned.userID,
+        commandId: cmdID,
+        conversationId: convID,
+        projectId: o.projectID,
+        ticketId: tid,
+        createdBy: o.userID,
         text: "Plan product and tech",
         intent: "full-planning",
         sourceCommit: "a".repeat(40),
@@ -198,14 +209,14 @@ test("full Planning confirmation durably admits exactly one technical task again
       },
     };
     await db.client.begin(async (sql) => {
-      const ticketContext = await admittedTicketContext(sql, owned.projectID, ticketID);
-      await appendConversationEntry(sql, conversationID, {
+      const ticketContext = await admittedTicketContext(sql, o.projectID, tid);
+      await appendConversationEntry(sql, convID, {
         kind: "user-message",
         actor: "user",
         mode: "plan",
         body: "Plan product and tech",
         payload: {
-          commandId: commandID,
+          commandId: cmdID,
           ticketContext,
           intent: "full-planning",
           sourceCommit: "a".repeat(40),
@@ -231,26 +242,27 @@ test("full Planning confirmation durably admits exactly one technical task again
     });
     const [proposal] = await db.client<
       { id: string; payload: { ticket: { title: string; description: string } } }[]
-    >`SELECT id,payload FROM kabiro.conversation_entry WHERE conversation_id=${conversationID} AND kind='requirement'`;
-    expect(proposal?.payload.ticket.description).toBe(requestDetails);
-    const controller = createProjectAgentController(db);
-    const documents = createTicketDocumentController(db, (sql, input) =>
-      controller.admitTechnicalIn(sql, input),
-    );
+    >`SELECT id,payload FROM kabiro.conversation_entry WHERE conversation_id=${convID} AND kind='requirement'`;
+    expect(proposal?.payload.ticket.description).toBe(details);
+
+    const ctrl = createProjectAgentController(db);
+    const docs = createTicketDocumentController(db, (sql, inp) => ctrl.admitTechnicalIn(sql, inp));
+    const p = must(proposal);
     const input = {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: null,
-      proposalEntryId: fixtureValue(proposal, "proposal").id,
+      proposalEntryId: p.id,
       title: "Export invoices",
-      description: fixtureValue(proposal, "proposal").payload.ticket.description,
+      description: p.payload.ticket.description,
       requirement: planningProduct,
     };
-    const confirmed = await documents.save(ticketID, owned.userID, input);
-    expect(await documents.save(ticketID, owned.userID, input)).toEqual(confirmed);
-    const tasks = await db.client<{ input: Record<string, unknown>; state: string }[]>`
-      SELECT input,state FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`;
+    const confirmed = await docs.save(tid, o.userID, input);
+    expect(await docs.save(tid, o.userID, input)).toEqual(confirmed);
+    const tasks = await db.client<
+      { input: Record<string, unknown>; state: string }[]
+    >`SELECT input,state FROM kabiro.agent_turn WHERE ticket_id=${tid}`;
     expect(tasks).toHaveLength(1);
     expect(tasks[0]?.state).toBe("pending");
     expect(tasks[0]?.input).toMatchObject({
@@ -259,28 +271,30 @@ test("full Planning confirmation durably admits exactly one technical task again
       commandId: input.commandId,
     });
     expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${tid}`,
     ).toHaveLength(0);
-    const [entry] = await db.client<{ payload: Record<string, unknown> }[]>`
-      SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${input.commandId}`;
+    const [entry] = await db.client<
+      { payload: Record<string, unknown> }[]
+    >`SELECT payload FROM kabiro.conversation_entry WHERE payload->>'commandId'=${input.commandId}`;
     expect(entry?.payload["technicalBase"]).toMatchObject({
       requirementRevisionId: confirmed.requirementRevisionId,
       documentId: confirmed.id,
     });
-    expect(entry?.payload["ticketContext"]).toMatchObject({ description: requestDetails });
+    expect(entry?.payload["ticketContext"]).toMatchObject({ description: details });
     expect(
       await db.client.begin((sql) =>
-        technicalPlanningOutstandingIn(sql, ticketID, confirmed.requirementRevisionId),
+        technicalPlanningOutstandingIn(sql, tid, confirmed.requirementRevisionId),
       ),
     ).toBe(true);
-    const designID = crypto.randomUUID();
-    const technicalBase = technicalPlanningBaseInput.parse(entry?.payload["technicalBase"]);
+
+    const designID = uid();
+    const techBase = technicalPlanningBaseInput.parse(entry?.payload["technicalBase"]);
     await db.client.begin((sql) =>
       saveTechnicalDesignIn(sql, {
         id: designID,
-        ticketID,
-        userID: owned.userID,
-        base: technicalBase,
+        ticketID: tid,
+        userID: o.userID,
+        base: techBase,
         content: { ...planningDesign, diagrams: [] },
         renders: [],
         citations: [],
@@ -288,59 +302,41 @@ test("full Planning confirmation durably admits exactly one technical task again
     );
     expect(
       await db.client.begin((sql) =>
-        technicalPlanningOutstandingIn(sql, ticketID, confirmed.requirementRevisionId),
+        technicalPlanningOutstandingIn(sql, tid, confirmed.requirementRevisionId),
       ),
     ).toBe(false);
-    const unused = async () => {
-      throw new Error("Editing a technical document must not start Coding or inference");
-    };
-    const service = createTicketService({
-      database: db,
-      access: createAccessController(db),
-      documents,
-      trash: { trash: unused, restore: unused },
-      changes: { start: unused },
-      agent: { admitStartIn: unused },
-    });
-    const manualID = crypto.randomUUID();
-    await service.saveTechnicalDesign(owned.userID, ticketID, {
+    const svc = readOnlySvc(db, docs);
+    const manualID = uid();
+    await svc.saveTechnicalDesign(o.userID, tid, {
       commandId: manualID,
       expectedRevisionId: designID,
       content: { ...planningDesign, diagrams: [] },
     });
-    const [manual] = await db.client`
-      SELECT planning_turn_id AS request,source_commit AS source,
-        requirement_revision_id AS revision,previous_revision_id AS previous
-      FROM kabiro.technical_design_revision WHERE id=${manualID}`;
-    expect(manual).toEqual({
-      request: technicalBase.requestId,
+    expect(
+      (
+        await db.client`SELECT planning_turn_id AS request,source_commit AS source,requirement_revision_id AS revision,previous_revision_id AS previous FROM kabiro.technical_design_revision WHERE id=${manualID}`
+      )[0],
+    ).toEqual({
+      request: techBase.requestId,
       source: "a".repeat(40),
       revision: confirmed.requirementRevisionId,
       previous: designID,
     });
-    expect(
-      await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
-    ).toHaveLength(1);
-  } finally {
-    await db.client.end();
-    await host.dispose();
-  }
+    expect(await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${tid}`).toHaveLength(
+      1,
+    );
+  }, details);
 }, 60_000);
 
 test("Implement freezes the exact technical revision, rejects stale source and passes the design into Build", async () => {
-  const host = await kabiroProcess();
-  const db = host.connect();
-  const env = {
-    KABIRO_FORGEJO_API_URL: process.env["KABIRO_FORGEJO_API_URL"],
-    KABIRO_FORGEJO_TOKEN: process.env["KABIRO_FORGEJO_TOKEN"],
-    KABIRO_FORGEJO_OWNER: process.env["KABIRO_FORGEJO_OWNER"],
-  };
+  const keys = ["KABIRO_FORGEJO_API_URL", "KABIRO_FORGEJO_TOKEN", "KABIRO_FORGEJO_OWNER"] as const;
+  const env = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   let head = "b".repeat(40);
   const forge = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
-      const path = new URL(request.url).pathname;
+    fetch(req) {
+      const path = new URL(req.url).pathname;
       if (path.endsWith("/repos/owned/planning"))
         return Response.json({
           owner: { login: "owned" },
@@ -353,100 +349,78 @@ test("Implement freezes the exact technical revision, rejects stale source and p
     },
   });
   try {
-    const owned = await fixture(undefined, undefined, db),
-      ticketID = crypto.randomUUID();
-    await db.client`UPDATE kabiro.project SET repository_url=${`http://127.0.0.1:${forge.port}/owned/planning.git`} WHERE id=${owned.projectID}`;
-    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${ticketID},${owned.projectID},'Export invoices','ready',${owned.userID})`;
-    const documents = createTicketDocumentController(db);
-    const product = await documents.save(ticketID, owned.userID, {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 1,
-      expectedDocumentId: null,
-      requirementRevisionId: null,
-      title: "Export invoices",
-      description: "",
-      requirement: planningProduct,
-    });
-    const designID = crypto.randomUUID();
-    await db.client.begin((sql) =>
-      saveTechnicalDesignIn(sql, {
-        id: designID,
-        ticketID,
-        userID: owned.userID,
-        base: {
-          requirementRevisionId: fixtureValue(
-            product.requirementRevisionId,
-            "product.requirementRevisionId",
-          ),
-          documentId: product.id,
-          previousDesignId: null,
-          sourceCommit: "a".repeat(40),
-        },
-        content: { ...planningDesign, diagrams: [] },
-        citations: [],
-        renders: [],
-      }),
-    );
-    Object.assign(process.env, {
-      KABIRO_FORGEJO_API_URL: `http://127.0.0.1:${forge.port}/api/v1`,
-      KABIRO_FORGEJO_TOKEN: "owned-token",
-      KABIRO_FORGEJO_OWNER: "owned",
-    });
-    const changes = createChangeController(
-      db,
-      { stop: async () => null },
-      undefined,
-      undefined,
-      envForgejoClient(),
-    );
-    const admission = createChangeAdmission(db, "owned-coding-model"),
-      commandID = crypto.randomUUID();
-    const input = {
-      commandID,
-      revisionID: fixtureValue(product.requirementRevisionId, "product.requirementRevisionId"),
-      technicalDesignRevisionID: designID,
-      admitBuild: (sql: Parameters<typeof admission.admitIn>[0], changeID: string) =>
-        admission.admitIn(sql, changeID, owned.userID, {
-          kind: "change-start",
-          commandId: commandID,
+    await withTechDb(async ({ db, o, tid }) => {
+      await db.client`UPDATE kabiro.project SET repository_url=${`http://127.0.0.1:${forge.port}/owned/planning.git`} WHERE id=${o.projectID}`;
+      const docs = createTicketDocumentController(db);
+      const prod = await saveProduct(docs, tid, o.userID);
+      const designID = uid(),
+        revID = must(prod.requirementRevisionId);
+      await db.client.begin((sql) =>
+        saveTechnicalDesignIn(sql, {
+          id: designID,
+          ticketID: tid,
+          userID: o.userID,
+          base: {
+            requirementRevisionId: revID,
+            documentId: prod.id,
+            previousDesignId: null,
+            sourceCommit: "a".repeat(40),
+          },
+          content: { ...planningDesign, diagrams: [] },
+          citations: [],
+          renders: [],
         }),
-    };
-    const { technicalDesignRevisionID: _designID, ...withoutDesign } = input;
-    await expect(changes.start(ticketID, owned.userID, withoutDesign)).rejects.toThrow(
-      "current technical design",
-    );
-    await expect(changes.start(ticketID, owned.userID, input)).rejects.toThrow("source changed");
-    expect(
-      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
-    ).toHaveLength(0);
-    head = "a".repeat(40);
-    const change = await changes.start(ticketID, owned.userID, input);
-    const [scope] = await db.client<{ technicalID: string; prompt: string }[]>`
-      SELECT approval.technical_design_revision_id AS "technicalID",intent.prompt_text AS prompt
-      FROM kabiro.requirement_approval approval JOIN kabiro.change change ON change.requirement_approval_id=approval.id
-      JOIN kabiro.agent_turn turn ON turn.change_id=change.id
-      JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id WHERE change.id=${fixtureValue(change, "change").id}`;
-    expect(scope?.technicalID).toBe(designID);
-    expect(scope?.prompt).toContain("Approved technical design:");
-    expect(scope?.prompt).toContain(JSON.stringify(planningDesign.proposedChanges));
-    await expect(
-      documents.save(ticketID, owned.userID, {
-        commandId: crypto.randomUUID(),
-        expectedVersion: product.ticketVersion,
-        expectedDocumentId: product.id,
-        requirementRevisionId: product.requirementRevisionId,
-        title: "Export invoices",
-        description: "",
-        requirement: planningProduct,
-      }),
-    ).rejects.toThrow();
+      );
+      Object.assign(process.env, {
+        KABIRO_FORGEJO_API_URL: `http://127.0.0.1:${forge.port}/api/v1`,
+        KABIRO_FORGEJO_TOKEN: "owned-token",
+        KABIRO_FORGEJO_OWNER: "owned",
+      });
+      const changes = createChangeController(
+        db,
+        { stop: async () => null },
+        undefined,
+        undefined,
+        envForgejoClient(),
+      );
+      const adm = createChangeAdmission(db, "owned-coding-model"),
+        cmdID = uid();
+      const input = {
+        commandID: cmdID,
+        revisionID: revID,
+        technicalDesignRevisionID: designID,
+        admitBuild: (sql: Parameters<typeof adm.admitIn>[0], changeID: string) =>
+          adm.admitIn(sql, changeID, o.userID, { kind: "change-start", commandId: cmdID }),
+      };
+      const { technicalDesignRevisionID: _d, ...withoutDesign } = input;
+      await expect(changes.start(tid, o.userID, withoutDesign)).rejects.toThrow(
+        "current technical design",
+      );
+      await expect(changes.start(tid, o.userID, input)).rejects.toThrow("source changed");
+      expect(
+        await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${tid}`,
+      ).toHaveLength(0);
+      head = "a".repeat(40);
+      const change = await changes.start(tid, o.userID, input);
+      const [scope] = await db.client<{ technicalID: string; prompt: string }[]>`
+        SELECT a.technical_design_revision_id AS "technicalID",i.prompt_text AS prompt FROM kabiro.requirement_approval a
+        JOIN kabiro.change c ON c.requirement_approval_id=a.id JOIN kabiro.agent_turn t ON t.change_id=c.id
+        JOIN kabiro.change_agent_turn_intent i ON i.turn_id=t.id WHERE c.id=${must(change).id}`;
+      expect(scope?.technicalID).toBe(designID);
+      expect(scope?.prompt).toContain("Approved technical design:");
+      expect(scope?.prompt).toContain(JSON.stringify(planningDesign.proposedChanges));
+      await expect(
+        saveProduct(docs, tid, o.userID, {
+          expectedVersion: prod.ticketVersion,
+          expectedDocumentId: prod.id,
+          requirementRevisionId: prod.requirementRevisionId,
+        }),
+      ).rejects.toThrow();
+    });
   } finally {
-    for (const [key, value] of Object.entries(env)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    for (const [k, v] of Object.entries(env))
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
     await forge.stop(true);
-    await db.client.end();
-    await host.dispose();
   }
 }, 60_000);

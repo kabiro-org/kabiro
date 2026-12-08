@@ -127,10 +127,8 @@ export function buildProjectModelContext(input: {
   };
 }
 
-export function projectModelContext(input: {
+export const projectModelContext = (input: {
   prompt: string;
   history: ConversationEntry[];
   inputEntryId?: string;
-}) {
-  return buildProjectModelContext(input).json;
-}
+}) => buildProjectModelContext(input).json;

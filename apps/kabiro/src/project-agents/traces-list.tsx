@@ -1,8 +1,12 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { ProjectAgentRunView, ProjectAgentView } from "#domain/project/agents";
+import type {
+  ProjectAgentRunStep,
+  ProjectAgentRunView,
+  ProjectAgentView,
+} from "#domain/project/agents";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { markdownHTML } from "../editor/client";
-import { formatTime, t } from "../i18n/client";
+import { formatPlural, formatTime, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { createProjectAgentEval } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
@@ -10,12 +14,243 @@ import { Button } from "../ui/button";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
-import { formatDuration } from "./format";
-import {
-  summarizePromptVersions,
-  TraceStepWaterfall,
-  VersionCompareTable,
-} from "./traces-list-helpers";
+import { estimateCostPer1kRuns, formatDuration } from "./format";
+
+type PromptVersionSummary = {
+  version: string;
+  count: number;
+  errorRatePct: number;
+  avgDurationMs: number;
+  avgTokens: number | null;
+  avgScorePct: number | null;
+  costPer1k: ReturnType<typeof estimateCostPer1kRuns>;
+};
+
+const matchesSourceFilter = (
+  run: ProjectAgentRunView,
+  sourceFilter: "all" | "production" | "studio",
+) =>
+  sourceFilter === "all" ||
+  (sourceFilter === "production" ? run.source === "production" : run.source !== "production");
+
+function summarizePromptVersions(
+  runs: readonly ProjectAgentRunView[],
+  sourceFilter: "all" | "production" | "studio",
+): PromptVersionSummary[] {
+  const newGroup = (version: string) => ({
+    version,
+    count: 0,
+    errors: 0,
+    durationSum: 0,
+    inputTokenSum: 0,
+    outputTokenSum: 0,
+    tokenCount: 0,
+    modelId: null as string | null,
+    scoreSum: 0,
+    scoreCount: 0,
+  });
+  const groups = new Map<string, ReturnType<typeof newGroup>>();
+  for (const run of runs) {
+    if (!matchesSourceFilter(run, sourceFilter) || !run.promptVersion) continue;
+    const item = groups.get(run.promptVersion) ?? newGroup(run.promptVersion);
+    item.count += 1;
+    if (run.status === "error") item.errors += 1;
+    item.durationSum += run.durationMs;
+    if (run.modelId && !item.modelId) item.modelId = run.modelId;
+    if (run.inputTokens !== null || run.outputTokens !== null) {
+      item.inputTokenSum += run.inputTokens ?? 0;
+      item.outputTokenSum += run.outputTokens ?? 0;
+      item.tokenCount += 1;
+    }
+    if (run.feedbackScore !== null) {
+      item.scoreSum += run.feedbackScore;
+      item.scoreCount += 1;
+    }
+    groups.set(run.promptVersion, item);
+  }
+  return [...groups.values()].map((g) => ({
+    version: g.version,
+    count: g.count,
+    errorRatePct: Math.round((g.errors / g.count) * 100),
+    avgDurationMs: Math.round(g.durationSum / g.count),
+    avgTokens:
+      g.tokenCount > 0 ? Math.round((g.inputTokenSum + g.outputTokenSum) / g.tokenCount) : null,
+    avgScorePct: g.scoreCount > 0 ? Math.round((g.scoreSum / g.scoreCount) * 100) : null,
+    costPer1k: estimateCostPer1kRuns({
+      avgInputTokens: g.tokenCount > 0 ? g.inputTokenSum / g.tokenCount : null,
+      avgOutputTokens: g.tokenCount > 0 ? g.outputTokenSum / g.tokenCount : null,
+      modelId: g.modelId,
+    }),
+  }));
+}
+
+function MetricCell(props: {
+  label: string;
+  value: string | number;
+  valueClass?: string;
+  hideOnMobile?: boolean;
+}) {
+  return (
+    <div
+      class={`${props.hideOnMobile ? "hidden sm:flex" : "flex"} items-baseline justify-end gap-1.5 text-xs tabular-nums`}
+    >
+      <span class="text-[11px] text-ink-faint">{props.label}</span>
+      <span class={`font-mono ${props.valueClass ?? "font-medium text-ink"}`}>{props.value}</span>
+    </div>
+  );
+}
+
+function VersionCompareTable(props: {
+  summaries: readonly PromptVersionSummary[];
+  hasCostData: boolean;
+  activeVersion: string;
+  onSelectVersion: (version: string) => void;
+}) {
+  return (
+    <section class="grid gap-1.5">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="m-0 text-[11px] font-semibold tracking-[0.06em] text-ink-faint uppercase">
+          {t("desktop.agentsTracesCompareTitle")}
+        </h2>
+        <span class="text-[11px] text-ink-faint">{t("desktop.agentsTracesCompareHint")}</span>
+      </div>
+      <div class="divide-y divide-line-subtle border-y border-line-subtle">
+        <For each={props.summaries}>
+          {(row) => (
+            <button
+              type="button"
+              data-active={props.activeVersion === row.version ? "true" : "false"}
+              data-has-cost={props.hasCostData ? "true" : "false"}
+              class="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-cost=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))]"
+              onClick={() =>
+                props.onSelectVersion(props.activeVersion === row.version ? "all" : row.version)
+              }
+            >
+              <div class="flex min-w-0 items-center gap-2.5">
+                <span
+                  class={`size-1.5 flex-none rounded-full ${row.errorRatePct === 0 ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
+                />
+                <span class="truncate font-mono text-xs font-semibold text-ink">{row.version}</span>
+                <span class="text-xs text-ink-faint">
+                  {formatPlural(row.count, {
+                    one: "desktop.agentsTracesRunsOne",
+                    other: "desktop.agentsTracesRunsOther",
+                  })}
+                </span>
+              </div>
+              <MetricCell
+                label={t("desktop.agentsTracesMetricSuccess")}
+                value={`${100 - row.errorRatePct}%`}
+                valueClass={`font-semibold ${
+                  row.errorRatePct === 0
+                    ? "text-[var(--color-success)]"
+                    : row.errorRatePct >= 40
+                      ? "text-[var(--color-danger)]"
+                      : "text-ink"
+                }`}
+              />
+              <MetricCell
+                hideOnMobile
+                label={t("desktop.agentsTracesMetricLatency")}
+                value={formatDuration(row.avgDurationMs)}
+              />
+              <MetricCell
+                hideOnMobile
+                label={
+                  row.avgScorePct !== null
+                    ? t("desktop.agentsTracesMetricScore")
+                    : t("desktop.agentsTracesMetricTokens")
+                }
+                value={row.avgScorePct !== null ? `${row.avgScorePct}%` : (row.avgTokens ?? "—")}
+              />
+              <Show when={props.hasCostData}>
+                <MetricCell
+                  hideOnMobile
+                  label={t("desktop.agentsTracesMetricCost")}
+                  value={row.costPer1k?.label ?? "—"}
+                />
+              </Show>
+            </button>
+          )}
+        </For>
+      </div>
+    </section>
+  );
+}
+
+const STEP_KIND_TONE: Record<string, string> = {
+  "workflow-step": "bg-[var(--color-success)]",
+  "sub-agent": "bg-river-deep",
+  tool: "bg-ink-soft",
+};
+
+function TraceStepWaterfall(props: {
+  runDurationMs: number;
+  steps: readonly ProjectAgentRunStep[];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const totalMs = () =>
+    Math.max(
+      props.runDurationMs,
+      props.steps.reduce((sum, s) => sum + s.durationMs, 0),
+      1,
+    );
+  return (
+    <div class="pt-1">
+      <button
+        type="button"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent p-0 font-mono text-[11px] text-ink-faint transition-colors hover:text-ink"
+        onClick={props.onToggle}
+      >
+        <span>{props.expanded ? "▾" : "▸"}</span>
+        <span>
+          {t("desktop.agentsTraceWaterfallTitle")} ({props.steps.length})
+        </span>
+        <Show when={!props.expanded}>
+          <span class="truncate text-ink-faint">
+            ·{" "}
+            {props.steps
+              .slice(0, 3)
+              .map((s) => `${s.name} (${formatDuration(s.durationMs)})`)
+              .join(" → ")}
+          </span>
+        </Show>
+      </button>
+      <Show when={props.expanded}>
+        <div class="mt-2 grid gap-1.5 border-l border-line-subtle pl-3">
+          <For each={props.steps}>
+            {(step) => (
+              <div class="grid gap-0.5 py-0.5 text-[11px]">
+                <div class="grid grid-cols-[minmax(0,160px)_minmax(0,1fr)_auto] items-center gap-2.5 font-mono">
+                  <span class="truncate font-medium text-ink">{step.name}</span>
+                  <div class="h-2 overflow-hidden rounded-pill bg-code">
+                    <div
+                      class={`h-full rounded-pill ${
+                        step.status === "error"
+                          ? "bg-[var(--color-danger)]"
+                          : (STEP_KIND_TONE[step.kind] ?? "bg-river-deep/75")
+                      }`}
+                      style={{
+                        width: `${Math.max(6, Math.min(100, Math.round((step.durationMs / totalMs()) * 100)))}%`,
+                      }}
+                    />
+                  </div>
+                  <span class="tabular-nums text-ink-faint">{formatDuration(step.durationMs)}</span>
+                </div>
+                <Show when={step.outputPreview || step.error}>
+                  <span class="truncate font-mono text-[10.5px] text-ink-muted">
+                    {step.error ?? step.outputPreview}
+                  </span>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
 
 function buildInvestigatePrompt(run: ProjectAgentRunView): string {
   return [
@@ -28,6 +263,9 @@ function buildInvestigatePrompt(run: ProjectAgentRunView): string {
     .filter(Boolean)
     .join("\n\n");
 }
+
+const TRACE_ACTION_BTN =
+  "cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink";
 
 function TraceRunCard(props: {
   run: ProjectAgentRunView;
@@ -137,7 +375,7 @@ function TraceRunCard(props: {
             <Show when={props.onReplayWorkflow && props.run.kind === "workflow"}>
               <button
                 type="button"
-                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink"
+                class={TRACE_ACTION_BTN}
                 onClick={() =>
                   props.onReplayWorkflow?.(
                     props.run.threadId || props.run.entityName,
@@ -158,12 +396,10 @@ function TraceRunCard(props: {
             >
               <button
                 type="button"
-                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink"
+                class={TRACE_ACTION_BTN}
                 onClick={() => {
                   const targetAgentId = props.run.agentId ?? props.agents[0]?.id;
-                  if (targetAgentId) {
-                    props.onReplayInChat?.(targetAgentId, props.run.inputText);
-                  }
+                  if (targetAgentId) props.onReplayInChat?.(targetAgentId, props.run.inputText);
                 }}
               >
                 {t("desktop.agentsTraceReplayInChat")}
@@ -172,7 +408,7 @@ function TraceRunCard(props: {
             <Show when={props.agents.length > 0}>
               <button
                 type="button"
-                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50"
+                class={`${TRACE_ACTION_BTN} disabled:opacity-50`}
                 disabled={props.promoted || props.promoting}
                 onClick={props.onPromoteToEval}
               >
@@ -222,21 +458,15 @@ export function TracesList(props: {
   const prodCount = createMemo(() => props.runs.filter((r) => r.source === "production").length);
   const studioCount = createMemo(() => props.runs.filter((r) => r.source !== "production").length);
 
-  const availableVersions = createMemo(() => {
-    const versions = new Set<string>();
-    for (const run of props.runs) {
-      if (run.promptVersion) versions.add(run.promptVersion);
-    }
-    return [...versions].sort();
-  });
-
+  const availableVersions = createMemo(() =>
+    [...new Set(props.runs.flatMap((r) => (r.promptVersion ? [r.promptVersion] : [])))].sort(),
+  );
   const filteredRuns = createMemo(() =>
-    props.runs.filter((run) => {
-      if (sourceFilter() === "production" && run.source !== "production") return false;
-      if (sourceFilter() === "studio" && run.source === "production") return false;
-      if (versionFilter() !== "all" && run.promptVersion !== versionFilter()) return false;
-      return true;
-    }),
+    props.runs.filter(
+      (run) =>
+        matchesSourceFilter(run, sourceFilter()) &&
+        (versionFilter() === "all" || run.promptVersion === versionFilter()),
+    ),
   );
 
   const versionSummaries = createMemo(() => summarizePromptVersions(props.runs, sourceFilter()));

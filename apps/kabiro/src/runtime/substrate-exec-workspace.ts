@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   and,
   desc,
@@ -11,7 +12,7 @@ import {
   notExists,
   or,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -25,13 +26,15 @@ import {
   substrateProvision,
   substrateSource,
 } from "#db/schema";
-import { hashConnectorToken } from "#domain/runtime/identity";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
-import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import {
+  nativeActor,
+  nativeSnapshot,
+  SubstrateRPCError,
+} from "#runtime-kubernetes/substrate-control";
 import { templateInitialSourceRole } from "../access/api";
-import type { PendingWriterHandoff } from "../agent/api";
+import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../agent/api";
 import { CommandError } from "../command-error";
-import { admitComputeIn } from "../usage/compute";
 import { trackNativeOperation } from "./native-lock";
 import {
   allow,
@@ -39,21 +42,36 @@ import {
   currentGrant,
   egress,
   getActor,
+  insertAttemptIntentIn,
   locked,
+  noNewerWorkspaceAttempt,
   observe,
   profile,
   remember,
+  requireDurableROOTFS,
+  requireResumeContinuity,
   requireSettledBootstrap,
+  retainedTicketPause,
+  type SubstrateExecContext,
+  validateObservation,
 } from "./substrate-exec-actor";
-import { requireDurableROOTFS, type SubstrateExecContext } from "./substrate-exec-helpers";
 import {
   createIsolatedStartIntentIn,
   createVerificationStartIntentIn,
-} from "./substrate-exec-isolated";
-import { resumeActorIn } from "./substrate-exec-resume";
-import { stopIn, suspendIn } from "./substrate-exec-suspend";
-import { substrateWorkspaceGrantIn, substrateWorkspaceRevisionIn } from "./substrate-grant";
-import { substrateResourceReservation } from "./substrate-resources";
+  resumeActorIn,
+  stopHandoffIn,
+  stopIn,
+  suspendIn,
+} from "./substrate-exec-lifecycle";
+import {
+  substrateRetainedSourceIn,
+  substrateRuntimePrincipalIn,
+  substrateWorkspaceGrantIn,
+  substrateWorkspaceRevisionIn,
+} from "./substrate-grant";
+import { substrateIsolatedPrincipalIn } from "./substrate-isolated-grant";
+import { actorRPCIn, actorRPCOrigin } from "./substrate-rpc-facts";
+import { substrateVerificationPrincipalIn } from "./substrate-verification-grant";
 
 type ExecSQL = SubstrateExecContext["database"]["client"];
 type ExecTx = DatabaseTransaction;
@@ -146,45 +164,13 @@ async function createWorkspaceAttemptIntentIn(
       "conflict",
       "Workspace execution revision differs from its native provisioning intent",
     );
-  await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
-  await db.insert(runtimeAttempt).values({
-    id: ctx.attemptID,
+  await insertAttemptIntentIn(ctx, tx, {
     projectId: grant.projectID,
     workspaceId: ctx.workspaceID,
     changeId: grant.changeID,
-    generation: ctx.config.generation,
     revision,
-    state: "create-intended",
-    parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
-    createIntendedAt: expression`now()`,
-    createdBy: userID,
-    atespace: ctx.atespace,
-    actorName: ctx.actorName,
-    bindingIntent: ctx.retainedIntent,
+    userID,
   });
-}
-
-async function recordEnvironmentIntentIn(ctx: SubstrateExecContext, tx: ExecTx) {
-  if (!ctx.config.environment) return;
-  const environment =
-    "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
-  if (
-    ctx.isolated?.isolatedKind === "publication" &&
-    (environment !== "development" ||
-      ctx.config.environment.version !== 0 ||
-      ctx.config.environment.secretKey !== null)
-  )
-    throw new Error("Publication cannot inherit Project environments");
-  await drizzleTransaction(tx)
-    .update(runtimeAttempt)
-    .set({
-      environmentIntent: {
-        environment,
-        version: ctx.config.environment.version,
-        secretKey: ctx.config.environment.secretKey,
-      },
-    })
-    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.environmentIntent)));
 }
 
 async function persistInitialStartIntentIn(
@@ -196,14 +182,31 @@ async function persistInitialStartIntentIn(
   await assertWorkspaceSuccessorEligible(ctx, sql);
   await sql.begin(async (tx) => {
     const db = drizzleTransaction(tx);
-    if (ctx.verificationID) {
+    if (ctx.verificationID)
       await createVerificationStartIntentIn(ctx, tx, ctx.verificationID, userID);
-    } else if (ctx.isolated) {
-      await createIsolatedStartIntentIn(ctx, tx, ctx.isolated, userID);
-    } else {
-      await createWorkspaceAttemptIntentIn(ctx, tx, userID);
+    else if (ctx.isolated) await createIsolatedStartIntentIn(ctx, tx, ctx.isolated, userID);
+    else await createWorkspaceAttemptIntentIn(ctx, tx, userID);
+    if (ctx.config.environment) {
+      const environment =
+        "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
+      if (
+        ctx.isolated?.isolatedKind === "publication" &&
+        (environment !== "development" ||
+          ctx.config.environment.version !== 0 ||
+          ctx.config.environment.secretKey !== null)
+      )
+        throw new Error("Publication cannot inherit Project environments");
+      await db
+        .update(runtimeAttempt)
+        .set({
+          environmentIntent: {
+            environment,
+            version: ctx.config.environment.version,
+            secretKey: ctx.config.environment.secretKey,
+          },
+        })
+        .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.environmentIntent)));
     }
-    await recordEnvironmentIntentIn(ctx, tx);
     if (ctx.config.declaredApps)
       await db
         .update(runtimeAttempt)
@@ -271,42 +274,22 @@ export function startExecution(ctx: SubstrateExecContext, userID: string) {
       .select({ attemptID: runtimeAttempt.id })
       .from(runtimeAttempt)
       .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
-    if (!existing) {
-      await persistInitialStartIntentIn(ctx, sql, userID, workspace.changeID);
-    }
+    if (!existing) await persistInitialStartIntentIn(ctx, sql, userID, workspace.changeID);
     let saved = await binding(ctx, sql);
     if (saved.stopping || saved.deleting || saved.deleted)
       throw new Error("Native name is retired; it cannot be recreated");
     await profile(ctx);
-    if (!saved.attemptedAt) {
-      saved = await createNativeActorOnce(ctx, sql, userID);
-    }
+    if (!saved.attemptedAt) saved = await createNativeActorOnce(ctx, sql, userID);
     let actor = await observe(ctx, sql, saved);
     await requireSettledBootstrap(ctx, sql, saved, actor.status.lastAssignedGeneration);
     if (ctx.workspaceID) await ctx.sources?.attach(ctx.workspaceID, actor.metadata.uid, sql);
     await egress(ctx);
-    await drizzleTransaction(sql)
-      .update(runtimeAttempt)
-      .set({
-        state: "starting",
-        updatedAt: expression`now()`,
-      })
-      .where(
-        and(
-          eq(runtimeAttempt.id, ctx.attemptID),
-          eq(runtimeAttempt.state, "create-intended"),
-          isNull(runtimeAttempt.stopIntendedAt),
-        ),
-      );
-    // Create produces a natively SUSPENDED Actor. Resume uses that same
-    // original identity; no source hooks, prompts or model queues are replayed.
-    actor = await resumeActorIn(ctx, sql, saved, actor, userID);
-    if (actor.status.state === "ACTOR_STATE_RUNNING") {
-      await drizzleTransaction(sql)
+    const markStarting = (clearFailure: boolean) =>
+      drizzleTransaction(sql)
         .update(runtimeAttempt)
         .set({
           state: "starting",
-          failure: null,
+          ...(clearFailure ? { failure: null } : {}),
           updatedAt: expression`now()`,
         })
         .where(
@@ -316,6 +299,12 @@ export function startExecution(ctx: SubstrateExecContext, userID: string) {
             isNull(runtimeAttempt.stopIntendedAt),
           ),
         );
+    await markStarting(false);
+    // Create produces a natively SUSPENDED Actor. Resume uses that same
+    // original identity; no source hooks, prompts or model queues are replayed.
+    actor = await resumeActorIn(ctx, sql, saved, actor, userID);
+    if (actor.status.state === "ACTOR_STATE_RUNNING") {
+      await markStarting(true);
       allow(ctx, actor.metadata.uid);
     }
     return ctx.attemptID;
@@ -372,8 +361,7 @@ export function getExecution(ctx: SubstrateExecContext) {
     if (source && actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint) {
       // A generic suspended state or an old local snapshot is not a Source
       // handoff. Independently re-observe the exact recorded durable ROOTFS.
-      const recorded = nativeSnapshot.parse(saved.checkpoint);
-      requireDurableROOTFS(actor, saved, recorded);
+      requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
       sourceHandoff = "confirmed-same-node";
     }
     return {
@@ -396,22 +384,15 @@ export function resumeExecution(ctx: SubstrateExecContext, userID: string, sourc
       throw new Error("Native Actor is stopping");
     const before = await observe(ctx, sql, saved);
     await requireSettledBootstrap(ctx, sql, saved, before.status.lastAssignedGeneration);
-    // Public Resume/Suspend have ObjectRef only, no UID/version options.
-    // Names are never reused; Get + pinned template + post-observation fence.
-    // ROOTFS starts fresh processes during the native wakeup probe. Their
-    // frozen environment endpoint must be admitted before dispatch, while
-    // Connector upgrades still require the independently observed RUNNING allocation.
     await resumeActorIn(ctx, sql, saved, before, userID, sourceOnly);
   });
 }
 
-export function suspendExecution(ctx: SubstrateExecContext) {
-  return locked(ctx, (sql) => suspendIn(ctx, sql));
-}
+export const suspendExecution = (ctx: SubstrateExecContext) =>
+  locked(ctx, (sql) => suspendIn(ctx, sql));
 
-export function stopExecution(ctx: SubstrateExecContext, handoff?: PendingWriterHandoff) {
-  return locked(ctx, (sql) => stopIn(ctx, sql, handoff));
-}
+export const stopExecution = (ctx: SubstrateExecContext, handoff?: PendingWriterHandoff) =>
+  locked(ctx, (sql) => stopIn(ctx, sql, handoff));
 
 // The maintenance caller holds the installation fence and this Workspace's
 // transaction lock. This permits retaining stopped work across an upgrade,
@@ -422,7 +403,6 @@ export async function stoppedWorkRetainedIn(
   stopID: string,
 ) {
   const db = drizzleTransaction(sql);
-  const newer = alias(runtimeAttempt, "newer");
   const [retained] = await db
     .select({
       id: runtimeAttempt.id,
@@ -515,24 +495,20 @@ export async function stoppedWorkRetainedIn(
               ),
             ),
         ),
-        notExists(
-          db
-            .select({ id: newer.id })
-            .from(newer)
-            .where(
-              and(
-                eq(newer.workspaceId, developmentWorkspace.id),
-                gt(newer.generation, runtimeAttempt.generation),
-              ),
-            ),
-        ),
+        noNewerWorkspaceAttempt(db, developmentWorkspace.id),
       ),
     );
   if (!retained) return false;
   const saved = await binding(ctx, sql);
-  if (saved.stopping || saved.deleting || saved.deleted || !saved.actorUID || !saved.attemptedAt)
+  if (
+    saved.stopping ||
+    saved.deleting ||
+    saved.deleted ||
+    !saved.actorUID ||
+    !saved.attemptedAt ||
+    retained.sourceActorUID !== saved.actorUID
+  )
     return false;
-  if (retained.sourceActorUID !== saved.actorUID) return false;
   if (
     retained.sourceOwner === "actor" &&
     (!ctx.sources || saved.intent.sourceRestoreProtocol !== 2)
@@ -542,9 +518,6 @@ export async function stoppedWorkRetainedIn(
     return false;
   const actor = await observe(ctx, sql, saved);
   if (retained.sourceOwner === "actor") {
-    // The control plane does not replace or resume the canonical Actor.
-    // Keeping an explicitly stopped, unconfirmed input is not quiescence
-    // or execution authority; its Stop barrier survives the upgrade.
     if (retained.state === "ready") return actor.status.state === "ACTOR_STATE_RUNNING";
     if (!saved.checkpoint) return false;
     requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
@@ -571,10 +544,7 @@ export async function stoppedWorkRetainedIn(
   return Boolean(source);
 }
 
-export async function supportsInitialSourceRole(
-  ctx: SubstrateExecContext,
-  sql: DatabaseTransaction,
-) {
+export function supportsInitialSourceRole(ctx: SubstrateExecContext, sql: DatabaseTransaction) {
   return trackNativeOperation(
     (async () => {
       if (!ctx.workspaceID || ctx.config.deployment !== "fresh-workspaces") return false;
@@ -598,8 +568,6 @@ export async function supportsInitialSourceRole(
           ),
         );
       if (!provision?.workloadImage) return false;
-      // The caller already owns the runtime try-lock. Do not acquire another
-      // connection/lock here. Native reads validate UID/version/full spec hash.
       return templateInitialSourceRole(await profile(ctx), {
         workspaceID: ctx.workspaceID,
         attemptID: ctx.attemptID,
@@ -609,4 +577,300 @@ export async function supportsInitialSourceRole(
       });
     })(),
   );
+}
+
+function resolveExecutionPrincipal(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  allowRetainedSource: boolean,
+) {
+  return sql.begin((tx) => {
+    if (ctx.verificationID) return substrateVerificationPrincipalIn(tx, ctx.attemptID);
+    if (ctx.isolated) return substrateIsolatedPrincipalIn(tx, ctx.attemptID);
+    return substrateRuntimePrincipalIn(tx, ctx.attemptID, allowRetainedSource);
+  });
+}
+
+async function recoverRunningExecutionIn(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  actorUID: string,
+) {
+  if (await retainedTicketPause(ctx, sql)) {
+    allow(ctx, actorUID);
+    if (ctx.hub.sourceConnected(ctx.attemptID)) await suspendIn(ctx, sql);
+    return;
+  }
+  const db = drizzleTransaction(sql);
+  const [attempt] = await db
+    .select({ userID: runtimeAttempt.createdBy })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.id, ctx.attemptID),
+        or(
+          inArray(runtimeAttempt.state, ["starting", "ready"]),
+          and(
+            expression`${Boolean(ctx.workspaceID && ctx.sources)}`,
+            inArray(runtimeAttempt.state, ["failed", "pausing"]),
+            exists(
+              db
+                .select({ workspaceID: developmentWorkspace.id })
+                .from(developmentWorkspace)
+                .innerJoin(
+                  substrateSource,
+                  and(
+                    eq(substrateSource.workspaceId, developmentWorkspace.id),
+                    eq(runtimeAttempt.actorUid, substrateSource.actorUid),
+                  ),
+                )
+                .where(
+                  and(
+                    eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
+                    eq(developmentWorkspace.kind, "personal"),
+                    eq(substrateSource.owner, "actor"),
+                    or(
+                      and(isNull(runtimeAttempt.readyAt), isNotNull(runtimeAttempt.failure)),
+                      and(
+                        eq(runtimeAttempt.state, "pausing"),
+                        isNotNull(runtimeAttempt.readyAt),
+                        eq(substrateSource.writable, false),
+                        isNotNull(substrateSource.checkpointId),
+                      ),
+                    ),
+                  ),
+                ),
+            ),
+          ),
+        ),
+        isNull(runtimeAttempt.stopIntendedAt),
+      ),
+    );
+  if (!attempt) return;
+  const principal = await resolveExecutionPrincipal(
+    ctx,
+    sql,
+    Boolean(ctx.workspaceID && ctx.sources),
+  );
+  await currentGrant(ctx, sql, principal);
+  allow(ctx, actorUID);
+}
+
+export function recoverExecution(ctx: SubstrateExecContext) {
+  return locked(ctx, async (sql) => {
+    const [present] = await drizzleTransaction(sql)
+      .select({ attemptID: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
+    if (!present) return;
+    const saved = await binding(ctx, sql);
+    if (saved.deleting || saved.stopping) return stopIn(ctx, sql);
+    if (saved.deleted || !saved.attemptedAt) return;
+    const actor = await observe(ctx, sql, saved);
+    const workspaceID = ctx.workspaceID;
+    if (
+      workspaceID &&
+      ctx.sources &&
+      actor.status.state === "ACTOR_STATE_RUNNING" &&
+      (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
+    ) {
+      allow(ctx, actor.metadata.uid);
+      return;
+    }
+    if (actor.status.state === "ACTOR_STATE_RESUMING") {
+      const principal = await resolveExecutionPrincipal(
+        ctx,
+        sql,
+        Boolean(ctx.workspaceID && ctx.sources),
+      );
+      await resumeActorIn(ctx, sql, saved, actor, principal);
+      return;
+    }
+    if (["ACTOR_STATE_SUSPENDING", "ACTOR_STATE_SUSPENDED"].includes(actor.status.state)) {
+      const [pausing] = await drizzleTransaction(sql)
+        .select({ id: runtimeAttempt.id })
+        .from(runtimeAttempt)
+        .where(
+          and(
+            eq(runtimeAttempt.id, ctx.attemptID),
+            eq(runtimeAttempt.state, "pausing"),
+            isNull(runtimeAttempt.stopIntendedAt),
+          ),
+        );
+      if (pausing) await suspendIn(ctx, sql);
+      return;
+    }
+    if (actor.status.state === "ACTOR_STATE_RUNNING")
+      await recoverRunningExecutionIn(ctx, sql, actor.metadata.uid);
+  });
+}
+
+async function authorizeRetainedSourceReconnect(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  workspaceID: string,
+  saved: Awaited<ReturnType<typeof binding>>,
+  actorUID: string,
+  allocation: () => Promise<Awaited<ReturnType<typeof validateObservation>>>,
+) {
+  const origin = actorRPCOrigin(saved.checkpoint);
+  const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
+  if (
+    !resumed?.attempted ||
+    resumed.actorUID !== actorUID ||
+    !isDeepStrictEqual(resumed.originCheckpoint, saved.checkpoint) ||
+    (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
+  )
+    return false;
+  const actor = await allocation();
+  if (
+    !(await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID))) ||
+    (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
+  )
+    return false;
+  if (!resumed.outcome) requireResumeContinuity(actor, saved, resumed);
+  else {
+    const completed = z
+      .object({
+        actorUID: z.literal(actorUID),
+        state: z.literal("ACTOR_STATE_RUNNING"),
+        version: z.string().regex(/^\d+$/),
+      })
+      .safeParse(resumed.outcome);
+    if (
+      !completed.success ||
+      actor.status.state !== "ACTOR_STATE_RUNNING" ||
+      BigInt(actor.metadata.version) < BigInt(completed.data.version)
+    )
+      return false;
+  }
+  return ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(actor.status.state);
+}
+
+async function observeConnectorAllocation(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  saved: Awaited<ReturnType<typeof binding>>,
+  actorUID: string,
+) {
+  await profile(ctx);
+  const value = await getActor(ctx);
+  if (!value) throw new Error("Original native Actor not observed");
+  const actor = await validateObservation(ctx, sql, saved, value);
+  if (
+    actor.status.state === "ACTOR_STATE_RESUMING" &&
+    saved.observation &&
+    nativeActor.parse(saved.observation).status.state === "ACTOR_STATE_SUSPENDED"
+  ) {
+    await drizzleTransaction(sql)
+      .update(runtimeAttempt)
+      .set({ observation: actor })
+      .where(
+        and(
+          eq(runtimeAttempt.id, ctx.attemptID),
+          eq(runtimeAttempt.actorUid, actorUID),
+          eq(runtimeAttempt.observation, saved.observation),
+          isNull(runtimeAttempt.deleteIntendedAt),
+          isNull(runtimeAttempt.deletedAt),
+        ),
+      );
+  }
+  return actor;
+}
+
+async function authorizeStandardConnector(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  saved: Awaited<ReturnType<typeof binding>>,
+  retainedSourceParent: boolean,
+  allocation: () => Promise<Awaited<ReturnType<typeof validateObservation>>>,
+) {
+  const principal = await resolveExecutionPrincipal(ctx, sql, retainedSourceParent);
+  await currentGrant(ctx, sql, principal);
+  const actor = await allocation();
+  await currentGrant(ctx, sql, principal);
+  if (actor.status.state === "ACTOR_STATE_RUNNING") return true;
+  if (actor.status.state !== "ACTOR_STATE_RESUMING") return false;
+  const origin = actorRPCOrigin(saved.checkpoint);
+  const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
+  if (!resumed?.attempted || (await actorRPCIn(sql, ctx.attemptID, "suspend", origin)))
+    return false;
+  requireResumeContinuity(actor, saved, resumed);
+  return true;
+}
+
+export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) {
+  if (
+    request.headers.get("x-kabiro-runtime-attempt") !== ctx.attemptID ||
+    request.headers.get("x-kabiro-runtime-generation") !== String(ctx.config.generation)
+  )
+    return false;
+  const authorize = async () => {
+    const sql = ctx.database.client;
+    const db = drizzleTransaction(sql);
+    const saved = await binding(ctx, sql);
+    const actorUID = saved.actorUID;
+    if (
+      !actorUID ||
+      saved.deleting ||
+      saved.deleted ||
+      request.headers.get("x-kabiro-runtime-actor-uid") !== actorUID
+    )
+      return false;
+    const retainedSourceParent = Boolean(
+      ctx.workspaceID && ctx.sources && request.headers.get("x-kabiro-connector-role") === "parent",
+    );
+    const allocation = () => observeConnectorAllocation(ctx, sql, saved, actorUID);
+    if (retainedSourceParent) {
+      const [cleanup] = await db
+        .select({ id: runtimeAttempt.id })
+        .from(runtimeAttempt)
+        .innerJoin(substrateSource, eq(substrateSource.workspaceId, runtimeAttempt.workspaceId))
+        .where(
+          and(
+            eq(runtimeAttempt.id, ctx.attemptID),
+            eq(runtimeAttempt.state, "stopping"),
+            isNotNull(runtimeAttempt.stopIntendedAt),
+            eq(substrateSource.actorUid, actorUID),
+            eq(substrateSource.owner, "actor"),
+            noNewerWorkspaceAttempt(db),
+          ),
+        );
+      if (cleanup) {
+        await requireStoppedAgentInputsIn(sql, ctx.attemptID, await stopHandoffIn(ctx, sql));
+        return (await allocation()).status.state === "ACTOR_STATE_RUNNING";
+      }
+    }
+    const [attempt] = await db
+      .select({ userID: runtimeAttempt.createdBy })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          eq(runtimeAttempt.id, ctx.attemptID),
+          eq(runtimeAttempt.generation, ctx.config.generation),
+          or(
+            inArray(runtimeAttempt.state, ["starting", "ready"]),
+            and(
+              expression`${retainedSourceParent}`,
+              inArray(runtimeAttempt.state, ["failed", "pausing"]),
+            ),
+          ),
+          isNull(runtimeAttempt.stopIntendedAt),
+          noNewerWorkspaceAttempt(db),
+        ),
+      );
+    if (!attempt) return false;
+    if (retainedSourceParent) {
+      if (await retainedTicketPause(ctx, sql))
+        return (await allocation()).status.state === "ACTOR_STATE_RUNNING";
+      const workspaceID = ctx.workspaceID;
+      if (
+        workspaceID &&
+        (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
+      )
+        return authorizeRetainedSourceReconnect(ctx, sql, workspaceID, saved, actorUID, allocation);
+    }
+    return authorizeStandardConnector(ctx, sql, saved, retainedSourceParent, allocation);
+  };
+  return trackNativeOperation(authorize()).catch(() => false);
 }

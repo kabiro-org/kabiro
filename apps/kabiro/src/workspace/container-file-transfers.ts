@@ -7,22 +7,52 @@ import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
-import {
-  assertDownloadChunkAllowed,
-  assertTransferUsable,
-  assertUploadChunkAllowed,
-  assertUploadCommitAllowed,
-  CHUNK_BYTES,
-  canPollTransferStatus,
-  FILE_TRANSFER_KIND,
-  formatTransferView,
-  type NativeFileResult,
-  nativeFileSchema,
-  parseTransferPhase,
-  type TransferRecord,
-  validateDownloadChunkResult,
-  validateTransferObservation,
-} from "./container-file-transfer-state";
+
+export const CHUNK_BYTES = 256 << 10;
+export const FILE_OP_KIND = "workspace.file_op";
+const FILE_TRANSFER_KIND = "workspace.file_transfer";
+const OFFSET_SCHEMA = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(128 << 20);
+
+export const nativeFileSchema = z.object({
+  id: z.uuid().optional(),
+  path: z.string().optional(),
+  version: z.string().optional(),
+  bytes: OFFSET_SCHEMA,
+  directory: z.boolean().default(false),
+  content: z.string().max(350_000).default(""),
+  offset: z.number().int().nonnegative().default(0),
+  nextOffset: OFFSET_SCHEMA.default(0),
+  complete: z.boolean().default(false),
+});
+
+type NativeFileResult = z.infer<typeof nativeFileSchema>;
+const TRANSFER_PHASES = new Set([
+  "preparing",
+  "active",
+  "committing",
+  "committed",
+  "releasing",
+  "released",
+  "uncertain",
+] as const);
+type TransferPhase = typeof TRANSFER_PHASES extends Set<infer T> ? T : never;
+
+type TransferRecord = {
+  id: string;
+  workspaceID: string;
+  attemptID: string;
+  actorID: string;
+  direction: "upload" | "download";
+  digest: string;
+  path: string;
+  state: TransferPhase;
+  result: unknown;
+  expiresAt: Date;
+};
 
 type TransferDeps = {
   database: ReturnType<typeof createDatabase>;
@@ -40,6 +70,24 @@ type TransferDeps = {
     write: boolean,
   ): Promise<unknown>;
 };
+
+function formatTransferView(row: TransferRecord, now = Date.now()) {
+  const result = row.result ? nativeFileSchema.parse(row.result) : undefined;
+  return {
+    transferID: row.id,
+    workspaceID: row.workspaceID,
+    attemptID: row.attemptID,
+    direction: row.direction,
+    path: row.path,
+    state: row.state,
+    expiresAt: row.expiresAt.toISOString(),
+    bytes: result?.bytes ?? null,
+    sha256: result?.version ?? null,
+    nextOffset: result?.nextOffset ?? 0,
+    chunkBytes: CHUNK_BYTES,
+    expired: row.expiresAt.getTime() <= now,
+  };
+}
 
 export function createContainerFileTransfers(deps: TransferDeps) {
   const { database, hub, digest, authorize, ready, call } = deps;
@@ -71,14 +119,26 @@ export function createContainerFileTransfers(deps: TransferDeps) {
       .from(operation)
       .where(and(transferRowWhere(z.uuid().parse(id)), eq(operation.createdBy, userID)));
     if (!row?.actorID) throw new CommandError("not-found", "File transfer not found");
+    const state: TransferPhase = TRANSFER_PHASES.has(row.state as TransferPhase)
+      ? (row.state as TransferPhase)
+      : "uncertain";
     const record: TransferRecord = {
       ...row,
       actorID: row.actorID,
-      state: parseTransferPhase(row.state),
+      state,
       expiresAt: z.coerce.date().parse(row.expiresAt),
     };
     await authorize(userID, record.workspaceID, record.direction === "upload");
-    if (active) assertTransferUsable(record);
+    if (
+      active &&
+      (record.expiresAt.getTime() <= Date.now() ||
+        record.state === "released" ||
+        record.state === "releasing")
+    )
+      throw new CommandError(
+        "conflict",
+        "File transfer expired or was released. Its identity cannot be reused.",
+      );
     return record;
   }
 
@@ -97,7 +157,13 @@ export function createContainerFileTransfers(deps: TransferDeps) {
   }
 
   async function observe(row: TransferRecord, result: NativeFileResult) {
-    const { compact, committed } = validateTransferObservation(row, result);
+    if (result.id !== row.id || result.path !== row.path)
+      throw new CommandError(
+        "unavailable",
+        "Native transfer identity differs from its retained intent",
+      );
+    const { content: _content, ...compact } = result;
+    const committed = row.direction === "upload" && result.complete;
     await database.db
       .update(operation)
       .set({
@@ -114,7 +180,11 @@ export function createContainerFileTransfers(deps: TransferDeps) {
 
   async function status(userID: string, id: string) {
     const row = await loadTransfer(userID, id, false);
-    if (canPollTransferStatus(row) && hub.connected(row.attemptID)) {
+    if (
+      row.state !== "released" &&
+      row.expiresAt.getTime() > Date.now() &&
+      hub.connected(row.attemptID)
+    ) {
       try {
         await observe(
           row,
@@ -216,17 +286,13 @@ export function createContainerFileTransfers(deps: TransferDeps) {
   }
 
   async function upload(userID: string, id: string, offset: number, content: Uint8Array) {
-    z.number()
-      .int()
-      .nonnegative()
-      .max(128 << 20)
-      .parse(offset);
+    OFFSET_SCHEMA.parse(offset);
     if (content.byteLength > CHUNK_BYTES)
       throw new CommandError("invalid", "Upload chunk exceeds 256 KiB");
     const row = await loadTransfer(userID, id);
-    assertUploadChunkAllowed(row);
+    if (row.direction !== "upload" || row.state !== "active")
+      throw new CommandError("conflict", "Upload is not active. Observe its existing transfer ID.");
     await readyTransfer(userID, row);
-    // Row locking orders concurrent chunks before commit, without creating a second native upload.
     await database.client.begin(async (sql) => {
       await workspaceWriteAuthorityIn(sql, row.workspaceID, userID);
       const db = drizzleTransaction(sql);
@@ -241,11 +307,7 @@ export function createContainerFileTransfers(deps: TransferDeps) {
         {
           operationId: crypto.randomUUID(),
           action: "file-upload-chunk",
-          data: JSON.stringify({
-            id,
-            offset,
-            content: Buffer.from(content).toString("base64"),
-          }),
+          data: JSON.stringify({ id, offset, content: Buffer.from(content).toString("base64") }),
         },
         async (send) => {
           if (deps.isClosing()) throw new CommandError("unavailable", "Kabiro is stopping");
@@ -266,14 +328,11 @@ export function createContainerFileTransfers(deps: TransferDeps) {
   }
 
   async function download(userID: string, id: string, offset: number, limit = CHUNK_BYTES) {
-    z.number()
-      .int()
-      .nonnegative()
-      .max(128 << 20)
-      .parse(offset);
+    OFFSET_SCHEMA.parse(offset);
     z.number().int().positive().max(CHUNK_BYTES).parse(limit);
     const row = await loadTransfer(userID, id);
-    assertDownloadChunkAllowed(row);
+    if (row.direction !== "download" || row.state !== "active")
+      throw new CommandError("conflict", "Download is not active");
     await readyTransfer(userID, row);
     const result = nativeFileSchema.parse(
       await call(
@@ -285,12 +344,32 @@ export function createContainerFileTransfers(deps: TransferDeps) {
         false,
       ),
     );
-    return validateDownloadChunkResult(row, offset, limit, result);
+    const retained = nativeFileSchema.parse(row.result);
+    const content = Buffer.from(result.content, "base64");
+    if (
+      result.id !== row.id ||
+      result.path !== row.path ||
+      result.version !== retained.version ||
+      result.bytes !== retained.bytes ||
+      result.offset !== offset ||
+      result.nextOffset !== offset + content.length ||
+      content.length > limit
+    )
+      throw new CommandError("unavailable", "Download bytes do not match the pinned transfer");
+    return {
+      content,
+      offset,
+      nextOffset: result.nextOffset,
+      complete: result.complete,
+      bytes: result.bytes,
+      sha256: result.version,
+    };
   }
 
   async function commit(userID: string, id: string) {
     const row = await loadTransfer(userID, id);
-    if (assertUploadCommitAllowed(row) === "already-committed") return formatTransferView(row);
+    if (row.direction !== "upload") throw new CommandError("conflict", "Only uploads commit");
+    if (row.state === "committed") return formatTransferView(row);
     await readyTransfer(userID, row);
     const [claimed] = await database.db
       .update(operation)

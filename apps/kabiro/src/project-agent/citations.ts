@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
-import { sourceCitationInput } from "#domain/conversation/conversation";
 import { epic, knowledgePage, ticket } from "#db/schema";
+import { sourceCitationInput } from "#domain/conversation/conversation";
 import { readableAttachmentIn } from "../attachments/api";
 import type { Citation } from "../conversations/api";
 import type { ProjectAgentDatabase, ProjectKnowledgeTools } from "./turn-types";
@@ -22,36 +22,6 @@ function nextCharAfterUnsupportedCitations(
   return lookahead[0] ?? "";
 }
 
-function replaceUnsupportedCitation(params: {
-  match: string;
-  fence: string | undefined;
-  ticks: string | undefined;
-  before: string | undefined;
-  ref: string | undefined;
-  after: string | undefined;
-  offset: number;
-  source: string;
-  supported: ReadonlySet<number>;
-}): string {
-  const { match, fence, ticks, before, ref, after, offset, source, supported } = params;
-  if (fence !== undefined || ticks !== undefined || ref === undefined) return match;
-  if (supported.has(Number(ref))) return match;
-  const lead = before ?? "";
-  const trail = after ?? "";
-  if (lead && trail) return " ";
-  if (lead) {
-    const nextChar = nextCharAfterUnsupportedCitations(source, offset + match.length, supported);
-    return nextChar && !/[\n.,;:!?)\]}]/.test(nextChar) ? lead : "";
-  }
-  if (trail && (offset === 0 || source[offset - 1] === "\n")) return "";
-  return trail;
-}
-
-/**
- * Removes inline [^N] footnote markers outside code blocks/spans when N has no
- * matching validated citation, so valid answers are never discarded because a
- * citation was filtered out or misnumbered.
- */
 export function stripUnsupportedCitationReferences(
   message: string,
   citations: readonly Pick<Citation, "reference">[],
@@ -72,18 +42,23 @@ export function stripUnsupportedCitationReferences(
       after: string | undefined,
       offset: number,
       source: string,
-    ) =>
-      replaceUnsupportedCitation({
-        match,
-        fence,
-        ticks,
-        before,
-        ref,
-        after,
-        offset,
-        source,
-        supported,
-      }),
+    ) => {
+      if (fence !== undefined || ticks !== undefined || ref === undefined) return match;
+      if (supported.has(Number(ref))) return match;
+      const lead = before ?? "";
+      const trail = after ?? "";
+      if (lead && trail) return " ";
+      if (lead) {
+        const nextChar = nextCharAfterUnsupportedCitations(
+          source,
+          offset + match.length,
+          supported,
+        );
+        return nextChar && !/[\n.,;:!?)\]}]/.test(nextChar) ? lead : "";
+      }
+      if (trail && (offset === 0 || source[offset - 1] === "\n")) return "";
+      return trail;
+    },
   );
 }
 

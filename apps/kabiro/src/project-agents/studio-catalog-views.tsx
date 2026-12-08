@@ -13,8 +13,24 @@ import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
+import { evalStatusIndicator } from "./agent-studio-evals-pane";
 import { CodeSnippetBlock } from "./code-snippet-block";
 import { TracesList } from "./traces-list";
+
+function ManageMcpButton(props: { onOpenSettings?: (() => void) | undefined; compact?: boolean }) {
+  return (
+    <Show when={props.onOpenSettings}>
+      <Button
+        type="button"
+        class={props.compact ? "quiet-button h-8 px-3 text-xs" : "quiet-button"}
+        onClick={() => props.onOpenSettings?.()}
+      >
+        <Icon name="settings" />
+        <span>{t("desktop.agentsMcpManage")}</span>
+      </Button>
+    </Show>
+  );
+}
 
 export function ToolsAndMcpsCatalogView(props: {
   tools: readonly RepoToolSummary[];
@@ -50,18 +66,7 @@ export function ToolsAndMcpsCatalogView(props: {
 
           <Show
             when={tab() === "tools"}
-            fallback={
-              <Show when={props.onOpenSettings}>
-                <Button
-                  type="button"
-                  class="quiet-button h-8 px-3 text-xs"
-                  onClick={() => props.onOpenSettings?.()}
-                >
-                  <Icon name="settings" />
-                  <span>{t("desktop.agentsMcpManage")}</span>
-                </Button>
-              </Show>
-            }
+            fallback={<ManageMcpButton onOpenSettings={props.onOpenSettings} compact />}
           >
             <Button
               type="button"
@@ -171,16 +176,7 @@ export function ToolsAndMcpsCatalogView(props: {
               fallback={
                 <div class="mx-auto flex max-w-md flex-col items-center gap-3 py-12 text-center">
                   <p class="m-0 text-sm text-ink-muted">{t("desktop.agentsMcpEmpty")}</p>
-                  <Show when={props.onOpenSettings}>
-                    <Button
-                      type="button"
-                      class="quiet-button"
-                      onClick={() => props.onOpenSettings?.()}
-                    >
-                      <Icon name="settings" />
-                      <span>{t("desktop.agentsMcpManage")}</span>
-                    </Button>
-                  </Show>
+                  <ManageMcpButton onOpenSettings={props.onOpenSettings} />
                 </div>
               }
             >
@@ -310,20 +306,8 @@ export function ActivityCatalogView(props: {
                     <div class="grid min-w-0 flex-1 gap-0.5">
                       <div class="flex flex-wrap items-center gap-2">
                         <span
-                          class={`size-2 flex-none rounded-full ${
-                            item.lastStatus === "pass"
-                              ? "bg-[var(--color-success)]"
-                              : item.lastStatus === "fail"
-                                ? "bg-[var(--color-danger)]"
-                                : "bg-ink-faint"
-                          }`}
-                          title={
-                            item.lastStatus === "pass"
-                              ? t("desktop.agentsEvalsPass")
-                              : item.lastStatus === "fail"
-                                ? t("desktop.agentsEvalsFail")
-                                : t("desktop.agentsEvalsPending")
-                          }
+                          class={`size-2 flex-none rounded-full ${evalStatusIndicator(item.lastStatus).dot}`}
+                          title={evalStatusIndicator(item.lastStatus).label}
                         />
                         <strong class="text-xs font-semibold text-ink">{item.name}</strong>
                         <Show when={item.lastScore !== null}>

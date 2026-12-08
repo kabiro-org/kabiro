@@ -90,32 +90,13 @@ const FEEDBACK_FORGE_EVENTS = new Set([
   "issue_comment",
 ]);
 
-function extractFeedbackBody(data: z.infer<typeof forgeEventSchema>): string {
-  return (data.review?.content ?? data.review?.body ?? data.comment?.body ?? "").trim();
-}
-
-function buildEventDedupeKey(
-  deliveryID: string,
-  event: string,
-  prNumber: number | undefined,
-  changeId: string,
-  data: z.infer<typeof forgeEventSchema>,
-): string {
-  const trimmed = deliveryID.trim();
-  if (trimmed) return trimmed;
-  const suffix = data.review?.id ?? data.comment?.id ?? data.action ?? "event";
-  return `${event}:${prNumber ?? changeId}:${suffix}`;
-}
-
-function isIgnoredForgeEvent(
-  event: string,
-  data: z.infer<typeof forgeEventSchema>,
-  forgeOwner: string,
-): boolean {
-  if (isBotOrSelf(data.sender, forgeOwner)) return true;
-  if (event === "issue_comment" && !data.issue?.pull_request) return true;
-  return data.action === "deleted";
-}
+const subscribedChangeColumns = {
+  changeId: change.id,
+  ticketId: change.ticketId,
+  state: change.state,
+  createdBy: change.createdBy,
+  title: ticket.title,
+};
 
 export function createOrchestratorTriggerRouter(deps: {
   database: Database;
@@ -135,13 +116,7 @@ export function createOrchestratorTriggerRouter(deps: {
   ) {
     if (headBranch) {
       const [byBranch] = await deps.database.db
-        .select({
-          changeId: change.id,
-          ticketId: change.ticketId,
-          state: change.state,
-          createdBy: change.createdBy,
-          title: ticket.title,
-        })
+        .select(subscribedChangeColumns)
         .from(change)
         .innerJoin(ticket, eq(ticket.id, change.ticketId))
         .where(
@@ -157,13 +132,7 @@ export function createOrchestratorTriggerRouter(deps: {
     }
     if (prNumber !== undefined) {
       const [byPR] = await deps.database.db
-        .select({
-          changeId: change.id,
-          ticketId: change.ticketId,
-          state: change.state,
-          createdBy: change.createdBy,
-          title: ticket.title,
-        })
+        .select(subscribedChangeColumns)
         .from(operation)
         .innerJoin(change, eq(query<string>`${change.id}::text`, operation.scopeId))
         .innerJoin(ticket, eq(ticket.id, change.ticketId))
@@ -196,16 +165,15 @@ export function createOrchestratorTriggerRouter(deps: {
     return { disposition: "broadcast" as const };
   }
 
-  async function routeFeedbackEvent(params: {
-    projectID: string;
-    event: string;
-    prNumber: number | undefined;
-    author: string;
-    dedupeKey: string;
-    feedbackBody: string;
-    subscribed: NonNullable<Awaited<ReturnType<typeof findSubscribedChange>>>;
-  }): Promise<{ disposition: "routed" | "broadcast" }> {
-    const { projectID, event, prNumber, author, dedupeKey, feedbackBody, subscribed } = params;
+  async function routeFeedbackEvent(
+    projectID: string,
+    event: string,
+    prNumber: number | undefined,
+    author: string,
+    dedupeKey: string,
+    feedbackBody: string,
+    subscribed: NonNullable<Awaited<ReturnType<typeof findSubscribedChange>>>,
+  ): Promise<{ disposition: "routed" | "broadcast" }> {
     const commandID = deterministicUUID(
       `forge-pr-trigger:${projectID}:${subscribed.changeId}:${dedupeKey}`,
     );
@@ -214,12 +182,7 @@ export function createOrchestratorTriggerRouter(deps: {
       try {
         await deps.promptWorker(
           subscribed.changeId,
-          formatFeedbackForWorker({
-            prNumber: prNumber ?? 0,
-            author,
-            event,
-            body: feedbackBody,
-          }),
+          formatFeedbackForWorker({ prNumber: prNumber ?? 0, author, event, body: feedbackBody }),
           subscribed.createdBy,
           commandID,
         );
@@ -264,6 +227,58 @@ export function createOrchestratorTriggerRouter(deps: {
     return { disposition: routedDirectly ? "routed" : "broadcast" };
   }
 
+  async function dispatchForgeOutcome(
+    projectID: string,
+    event: string,
+    deliveryID: string,
+    prNumber: number | undefined,
+    author: string,
+    data: z.infer<typeof forgeEventSchema>,
+    subscribed: NonNullable<Awaited<ReturnType<typeof findSubscribedChange>>>,
+  ): Promise<{ disposition: "routed" | "broadcast" | "ignored" }> {
+    const dedupeKey =
+      deliveryID.trim() ||
+      `${event}:${prNumber ?? subscribed.changeId}:${data.review?.id ?? data.comment?.id ?? data.action ?? "event"}`;
+
+    if (event === "pull_request" && data.action === "closed" && data.pull_request?.merged) {
+      return broadcastGate({
+        projectId: projectID,
+        ticketId: subscribed.ticketId,
+        gate: "delivered",
+        gateKey: `forge-merged:${subscribed.changeId}:${prNumber ?? dedupeKey}`,
+        summary: `PR #${prNumber ?? ""} merged by ${author}.`.trim(),
+      });
+    }
+    if (event === "pull_request_review_approved") {
+      return broadcastGate({
+        projectId: projectID,
+        ticketId: subscribed.ticketId,
+        gate: "ready-for-review",
+        gateKey: `forge-approved:${subscribed.changeId}:${dedupeKey}`,
+        summary: `PR #${prNumber ?? ""} approved by ${author} — ready to deliver.`.trim(),
+      });
+    }
+    if (FEEDBACK_FORGE_EVENTS.has(event)) {
+      const feedbackBody = (
+        data.review?.content ??
+        data.review?.body ??
+        data.comment?.body ??
+        ""
+      ).trim();
+      if (!feedbackBody) return { disposition: "ignored" };
+      return routeFeedbackEvent(
+        projectID,
+        event,
+        prNumber,
+        author,
+        dedupeKey,
+        feedbackBody,
+        subscribed,
+      );
+    }
+    return { disposition: "ignored" };
+  }
+
   return {
     async handleForgeEvent(input: {
       projectID: string;
@@ -276,67 +291,33 @@ export function createOrchestratorTriggerRouter(deps: {
       const data = parsed.data;
 
       // Fast Path Gate 1: drop bot/self loops and non-PR issue comments.
-      if (isIgnoredForgeEvent(input.event, data, deps.forgeOwner))
+      if (
+        isBotOrSelf(data.sender, deps.forgeOwner) ||
+        (input.event === "issue_comment" && !data.issue?.pull_request) ||
+        data.action === "deleted"
+      )
         return { disposition: "ignored" };
 
       const prNumber = data.pull_request?.number ?? data.issue?.number;
-      const headBranch = data.pull_request?.head?.ref;
       const author = (data.sender?.login ?? data.sender?.username ?? "reviewer").trim();
 
       // Fast Path Gate 2: Thread Subscription lookup (change branch or persisted PR number).
-      const subscribed = await findSubscribedChange(input.projectID, headBranch, prNumber);
+      const subscribed = await findSubscribedChange(
+        input.projectID,
+        data.pull_request?.head?.ref,
+        prNumber,
+      );
       if (!subscribed) return { disposition: "ignored" };
 
-      const dedupeKey = buildEventDedupeKey(
-        input.deliveryID,
+      return dispatchForgeOutcome(
+        input.projectID,
         input.event,
+        input.deliveryID,
         prNumber,
-        subscribed.changeId,
+        author,
         data,
+        subscribed,
       );
-
-      // PR merged -> delivered broadcast.
-      if (
-        input.event === "pull_request" &&
-        data.action === "closed" &&
-        data.pull_request?.merged === true
-      ) {
-        return broadcastGate({
-          projectId: input.projectID,
-          ticketId: subscribed.ticketId,
-          gate: "delivered",
-          gateKey: `forge-merged:${subscribed.changeId}:${prNumber ?? dedupeKey}`,
-          summary: `PR #${prNumber ?? ""} merged by ${author}.`.trim(),
-        });
-      }
-
-      // PR approved -> ready-for-review broadcast.
-      if (input.event === "pull_request_review_approved") {
-        return broadcastGate({
-          projectId: input.projectID,
-          ticketId: subscribed.ticketId,
-          gate: "ready-for-review",
-          gateKey: `forge-approved:${subscribed.changeId}:${dedupeKey}`,
-          summary: `PR #${prNumber ?? ""} approved by ${author} — ready to deliver.`.trim(),
-        });
-      }
-
-      // Review changes requested / review comment / PR comment -> Fast Path direct delivery to Worker.
-      if (FEEDBACK_FORGE_EVENTS.has(input.event)) {
-        const feedbackBody = extractFeedbackBody(data);
-        if (!feedbackBody) return { disposition: "ignored" };
-        return routeFeedbackEvent({
-          projectID: input.projectID,
-          event: input.event,
-          prNumber,
-          author,
-          dedupeKey,
-          feedbackBody,
-          subscribed,
-        });
-      }
-
-      return { disposition: "ignored" };
     },
   };
 }

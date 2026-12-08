@@ -184,19 +184,14 @@ export function createDeveloperIDERuntime(
   }
 
   function parseTakeoverInput(input: unknown) {
-    if (
-      !input ||
-      typeof input !== "object" ||
-      !("commandID" in input) ||
-      !("epoch" in input) ||
-      typeof input.epoch !== "number" ||
-      !Number.isSafeInteger(input.epoch) ||
-      input.epoch <= 0 ||
-      typeof input.commandID !== "string" ||
-      !/^[0-9a-f-]{36}$/.test(input.commandID)
-    )
-      throw new CommandError("conflict", "Editing takeover identity is invalid");
-    return { commandID: input.commandID, epoch: input.epoch };
+    const parsed = z
+      .object({
+        commandID: z.string().regex(/^[0-9a-f-]{36}$/),
+        epoch: z.number().int().positive(),
+      })
+      .safeParse(input);
+    if (!parsed.success) throw new CommandError("conflict", "Editing takeover identity is invalid");
+    return parsed.data;
   }
 
   async function handleWriterRoute(

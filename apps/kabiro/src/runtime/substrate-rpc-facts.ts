@@ -16,9 +16,16 @@ export type ActorRPC = {
   outcome: unknown;
 };
 
-function actorRPCKey(attemptID: string, action: ActorRPC["action"], originKey: string) {
-  return `runtime.actor_rpc:${attemptID}:${action}:${originKey}`;
-}
+const actorRPCKey = (attemptID: string, action: ActorRPC["action"], originKey: string) =>
+  `runtime.actor_rpc:${attemptID}:${action}:${originKey}`;
+
+const actorRPCWhere = (attemptID: string, action: ActorRPC["action"], originKey: string) =>
+  and(
+    eq(operationTable.idempotencyKey, actorRPCKey(attemptID, action, originKey)),
+    eq(operationTable.kind, "runtime.actor_rpc"),
+    eq(operationTable.scopeType, "runtime_attempt"),
+    eq(operationTable.scopeId, attemptID),
+  );
 
 export function actorRPCOrigin(checkpoint: unknown) {
   return checkpoint === null ? "initial" : z.object({ uuid: z.uuid() }).parse(checkpoint).uuid;
@@ -41,14 +48,7 @@ export async function actorRPCIn(
       outcome: query<unknown>`${operationTable.result}`,
     })
     .from(operationTable)
-    .where(
-      and(
-        eq(operationTable.idempotencyKey, actorRPCKey(attemptID, action, originKey)),
-        eq(operationTable.kind, "runtime.actor_rpc"),
-        eq(operationTable.scopeType, "runtime_attempt"),
-        eq(operationTable.scopeId, attemptID),
-      ),
-    );
+    .where(actorRPCWhere(attemptID, action, originKey));
   return row ?? null;
 }
 
@@ -80,9 +80,7 @@ export async function intendActorRPCIn(
         originCheckpoint: checkpoint ?? null,
       },
     })
-    .onConflictDoNothing({
-      target: operationTable.idempotencyKey,
-    });
+    .onConflictDoNothing({ target: operationTable.idempotencyKey });
   const row = await actorRPCIn(sql, attemptID, action, originKey);
   if (!row || row.actorUID !== actor.metadata.uid)
     throw new Error("Native lifecycle intent differs from the original Actor");
@@ -99,13 +97,7 @@ export async function dispatchActorRPCIn(sql: SQL, attemptID: string, operation:
     })
     .where(
       and(
-        eq(
-          operationTable.idempotencyKey,
-          actorRPCKey(attemptID, operation.action, operation.originKey),
-        ),
-        eq(operationTable.kind, "runtime.actor_rpc"),
-        eq(operationTable.scopeType, "runtime_attempt"),
-        eq(operationTable.scopeId, attemptID),
+        actorRPCWhere(attemptID, operation.action, operation.originKey),
         query`${operationTable.payload}->>'actorUid' = ${operation.actorUID}`,
         query`(${operationTable.payload}->>'attemptedAt') IS NULL`,
       ),
@@ -141,13 +133,7 @@ export async function observeActorRPCIn(
     })
     .where(
       and(
-        eq(
-          operationTable.idempotencyKey,
-          actorRPCKey(attemptID, operation.action, operation.originKey),
-        ),
-        eq(operationTable.kind, "runtime.actor_rpc"),
-        eq(operationTable.scopeType, "runtime_attempt"),
-        eq(operationTable.scopeId, attemptID),
+        actorRPCWhere(attemptID, operation.action, operation.originKey),
         query`${operationTable.payload}->>'actorUid' = ${operation.actorUID}`,
         query`(${operationTable.payload}->>'attemptedAt') IS NOT NULL`,
         isNull(operationTable.result),

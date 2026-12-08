@@ -303,6 +303,12 @@ async function readCandidateExecutionReceipts(
   };
 }
 
+const unavailableResult = (candidate: string, unavailable: string) => ({
+  candidate,
+  unavailable,
+  limits,
+});
+
 async function resolveHiddenExecutionSecrets(
   roots: ExecutionRootRow[],
   secrets: EnvironmentSecrets | undefined,
@@ -313,15 +319,12 @@ async function resolveHiddenExecutionSecrets(
 > {
   const hidden: string[] = [];
   for (const key of roots) {
-    if (!key.frozenID)
+    if (!key.frozenID) {
       return {
         ok: false,
-        unavailable: {
-          candidate: commitSHA,
-          unavailable: "Historical environment identity is unavailable",
-          limits,
-        },
+        unavailable: unavailableResult(commitSHA, "Historical environment identity is unavailable"),
       };
+    }
     if (!key.key) continue;
     const stored = await secrets?.read(key.key);
     if (
@@ -330,66 +333,61 @@ async function resolveHiddenExecutionSecrets(
       stored.fingerprint !== key.fingerprint ||
       JSON.stringify(environmentManifest.parse(environmentMetadata(stored.bundle))) !==
         JSON.stringify(environmentManifest.parse(key.manifest))
-    )
+    ) {
       return {
         ok: false,
-        unavailable: {
-          candidate: commitSHA,
-          unavailable: "Historical input redaction is unavailable",
-          limits,
-        },
+        unavailable: unavailableResult(commitSHA, "Historical input redaction is unavailable"),
       };
+    }
     hidden.push(...stored.bundle.variables.map((variable) => variable.value));
   }
   return { ok: true, hidden };
 }
 
-function buildExecutionInventoryResult(params: {
+type ExecutionPageParams = {
   commitSHA: string;
   completedAt: string;
   input: ExecutionRead;
   session: string;
   totalSessions: number;
   projected: ReturnType<typeof projectExecutionActions>;
-}) {
+};
+
+function buildExecutionPageResult(params: ExecutionPageParams) {
   const { commitSHA, completedAt, input, session, totalSessions, projected } = params;
-  const tools = new Map<string, number[]>();
-  projected.actions.forEach((action, index) => {
-    const indexes = tools.get(action.tool) ?? [];
-    indexes.push(index);
-    tools.set(action.tool, indexes);
-  });
-  const result = {
+  const base = {
     candidate: commitSHA,
     through: completedAt,
     sessionIndex: input.session,
     sessionID: session,
     totalSessions,
-    tools: [...tools].map(([name, actions]) => ({ name, actions })),
     actionsInPage: projected.actions.length,
     nextCursor: projected.nextCursor,
-    nextSession:
-      projected.nextCursor === null && input.session + 1 < totalSessions ? input.session + 1 : null,
     unclassified: projected.unclassified,
     laterActions: projected.laterActions,
     limits,
   };
-  if (Buffer.byteLength(JSON.stringify(result)) > 24_000)
-    throw new Error(
-      "Execution inventory exceeds the response limit. Inspect actions at this same session and cursor before advancing.",
-    );
-  return result;
-}
-
-function buildExecutionActionsResult(params: {
-  commitSHA: string;
-  completedAt: string;
-  input: ExecutionRead;
-  session: string;
-  totalSessions: number;
-  projected: ReturnType<typeof projectExecutionActions>;
-}) {
-  const { commitSHA, completedAt, input, session, totalSessions, projected } = params;
+  if (input.section === "inventory") {
+    const tools = new Map<string, number[]>();
+    projected.actions.forEach((action, index) => {
+      const indexes = tools.get(action.tool) ?? [];
+      indexes.push(index);
+      tools.set(action.tool, indexes);
+    });
+    const result = {
+      ...base,
+      tools: [...tools].map(([name, actions]) => ({ name, actions })),
+      nextSession:
+        projected.nextCursor === null && input.session + 1 < totalSessions
+          ? input.session + 1
+          : null,
+    };
+    if (Buffer.byteLength(JSON.stringify(result)) > 24_000)
+      throw new Error(
+        "Execution inventory exceeds the response limit. Inspect actions at this same session and cursor before advancing.",
+      );
+    return result;
+  }
   if (input.action !== undefined && !projected.actions[input.action])
     throw new Error("Choose an action from this native page");
   if (input.offset > projected.actions.length)
@@ -398,29 +396,18 @@ function buildExecutionActionsResult(params: {
     input.action === undefined
       ? projected.actions.slice(input.offset, input.offset + 12)
       : projected.actions.slice(input.action, input.action + 1);
+  const start = input.action === undefined ? 0 : input.inputOffset;
+  const size = input.action === undefined ? 1_024 : 8_000;
   return {
-    candidate: commitSHA,
-    through: completedAt,
-    sessionIndex: input.session,
-    sessionID: session,
-    totalSessions,
-    actions: selected.map((action) => {
-      const start = input.action === undefined ? 0 : input.inputOffset;
-      const size = input.action === undefined ? 1_024 : 8_000;
-      return {
-        ...action,
-        ...executionInputChunk(action.input, start, size),
-      };
-    }),
-    actionsInPage: projected.actions.length,
+    ...base,
+    actions: selected.map((action) => ({
+      ...action,
+      ...executionInputChunk(action.input, start, size),
+    })),
     nextOffset:
       input.action === undefined && input.offset + 12 < projected.actions.length
         ? input.offset + 12
         : null,
-    nextCursor: projected.nextCursor,
-    unclassified: projected.unclassified,
-    laterActions: projected.laterActions,
-    limits,
   };
 }
 
@@ -464,11 +451,7 @@ export function createReviewExecutionReader(
       return readCandidateExecutionReceipts(database, scope, candidate.completedAt, input.offset);
     }
     if (!hub || !candidate.workspaceID)
-      return {
-        candidate: scope.commitSHA,
-        unavailable: "Native action reader is unavailable",
-        limits,
-      };
+      return unavailableResult(scope.commitSHA, "Native action reader is unavailable");
     const roots = await database.client<ExecutionRootRow[]>`
       SELECT DISTINCT intent.session_id AS "sessionID",original.workspace_id AS "workspaceID",
         original.environment_intent->>'secretKey' AS key,
@@ -483,11 +466,10 @@ export function createReviewExecutionReader(
       WHERE intent.change_id=${scope.changeID} AND NOT (turn.authority ? 'review')
         AND turn.created_at<=${candidate.completedAt}::timestamptz ORDER BY intent.session_id`;
     if (!roots.length || roots.some((root) => root.workspaceID !== candidate.workspaceID))
-      return {
-        candidate: scope.commitSHA,
-        unavailable: "Implementation history has an uninspectable Workspace identity",
-        limits,
-      };
+      return unavailableResult(
+        scope.commitSHA,
+        "Implementation history has an uninspectable Workspace identity",
+      );
     const secretCheck = await resolveHiddenExecutionSecrets(roots, secrets, scope.commitSHA);
     if (!secretCheck.ok) return secretCheck.unavailable;
     const client = createOpenCodeClient((request, path) =>
@@ -507,16 +489,13 @@ export function createReviewExecutionReader(
     const through = Date.parse(candidate.completedAt);
     if (!Number.isFinite(through)) throw new Error("Candidate execution time is unavailable");
     const projected = projectExecutionActions(page, secretCheck.hidden, through, input.action);
-    const responseParams = {
+    return buildExecutionPageResult({
       commitSHA: scope.commitSHA,
       completedAt: candidate.completedAt,
       input,
       session,
       totalSessions: sessions.length,
       projected,
-    };
-    return input.section === "inventory"
-      ? buildExecutionInventoryResult(responseParams)
-      : buildExecutionActionsResult(responseParams);
+    });
   };
 }

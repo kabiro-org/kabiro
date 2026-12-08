@@ -21,10 +21,10 @@ import {
   runtimeAttempt,
   ticketConversation,
 } from "#db/schema";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { RuntimeParentOperationError } from "#domain/runtime/errors";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { advanceCandidateCommit, earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import { createAgentCommitTransport } from "./commit-transport";
 import { bounded, readableError } from "./native-errors";
@@ -88,6 +88,47 @@ export function createAgentCandidates(
     }
   }
 
+  function waitingSessionForOperation(
+    db: ReturnType<typeof drizzleTransaction>,
+    operation: { id: string; changeID: string; attemptID: string },
+    requireCurrentChange = false,
+  ) {
+    return and(
+      eq(changeAgentSession.changeId, operation.changeID),
+      eq(changeAgentSession.state, "waiting"),
+      eq(changeAgentSession.activeTurnId, operation.id),
+      eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
+      eq(changeAgentSession.stopPending, false),
+      ...(requireCurrentChange
+        ? [
+            exists(
+              db
+                .select({ id: change.id })
+                .from(change)
+                .where(
+                  and(
+                    eq(change.id, operation.changeID),
+                    eq(change.runtimeAttemptId, operation.attemptID),
+                  ),
+                ),
+            ),
+          ]
+        : []),
+      exists(
+        db
+          .select({ id: changeAgentTurnIntent.turnId })
+          .from(changeAgentTurnIntent)
+          .where(
+            and(
+              eq(changeAgentTurnIntent.turnId, operation.id),
+              eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
+              eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
+            ),
+          ),
+      ),
+    );
+  }
+
   async function recordMissingCommitFailure(
     operation: { id: string; changeID: string; attemptID: string },
     emptyCheckout: boolean,
@@ -142,27 +183,7 @@ export function createAgentCandidates(
           activeInboxId: null,
           updatedAt: query`now()`,
         })
-        .where(
-          and(
-            eq(changeAgentSession.changeId, operation.changeID),
-            eq(changeAgentSession.state, "waiting"),
-            eq(changeAgentSession.activeTurnId, operation.id),
-            eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
-            eq(changeAgentSession.stopPending, false),
-            exists(
-              db
-                .select({ id: changeAgentTurnIntent.turnId })
-                .from(changeAgentTurnIntent)
-                .where(
-                  and(
-                    eq(changeAgentTurnIntent.turnId, operation.id),
-                    eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
-                    eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
-                  ),
-                ),
-            ),
-          ),
-        );
+        .where(waitingSessionForOperation(db, operation));
     });
   }
 
@@ -268,38 +289,7 @@ export function createAgentCandidates(
                 lastError: null,
                 updatedAt: query`now()`,
               })
-              .where(
-                and(
-                  eq(changeAgentSession.changeId, operation.changeID),
-                  eq(changeAgentSession.state, "waiting"),
-                  eq(changeAgentSession.activeTurnId, operation.id),
-                  eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
-                  eq(changeAgentSession.stopPending, false),
-                  exists(
-                    db
-                      .select({ id: change.id })
-                      .from(change)
-                      .where(
-                        and(
-                          eq(change.id, operation.changeID),
-                          eq(change.runtimeAttemptId, operation.attemptID),
-                        ),
-                      ),
-                  ),
-                  exists(
-                    db
-                      .select({ id: changeAgentTurnIntent.turnId })
-                      .from(changeAgentTurnIntent)
-                      .where(
-                        and(
-                          eq(changeAgentTurnIntent.turnId, operation.id),
-                          eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
-                          eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
-                        ),
-                      ),
-                  ),
-                ),
-              );
+              .where(waitingSessionForOperation(db, operation, true));
           });
         },
       );
@@ -353,38 +343,7 @@ export function createAgentCandidates(
             lastError: query`(${db.select({ lastError: changeCommitOperation.lastError }).from(changeCommitOperation).where(eq(changeCommitOperation.id, operation.id))})`,
             updatedAt: query`now()`,
           })
-          .where(
-            and(
-              eq(changeAgentSession.changeId, operation.changeID),
-              eq(changeAgentSession.state, "waiting"),
-              eq(changeAgentSession.activeTurnId, operation.id),
-              eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
-              eq(changeAgentSession.stopPending, false),
-              exists(
-                db
-                  .select({ id: change.id })
-                  .from(change)
-                  .where(
-                    and(
-                      eq(change.id, operation.changeID),
-                      eq(change.runtimeAttemptId, operation.attemptID),
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ id: changeAgentTurnIntent.turnId })
-                  .from(changeAgentTurnIntent)
-                  .where(
-                    and(
-                      eq(changeAgentTurnIntent.turnId, operation.id),
-                      eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
-                      eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
-                    ),
-                  ),
-              ),
-            ),
-          );
+          .where(waitingSessionForOperation(db, operation, true));
       });
     }
   }

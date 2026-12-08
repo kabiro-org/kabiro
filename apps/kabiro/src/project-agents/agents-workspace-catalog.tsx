@@ -7,25 +7,27 @@ import { Input, Textarea } from "../ui/input";
 import { AgentOrb } from "./agent-orb";
 import type { UnifiedAgentEntry } from "./agents-workspace-sidebar";
 
-const STARTER_PRESETS = [
-  {
-    seed: "customer-support-agent",
-    name: () => t("desktop.agentsStarterSupportName"),
-    description: () => t("desktop.agentsStarterSupportDesc"),
-    instructions: () => t("desktop.agentsStarterSupportInstructions"),
-  },
-  {
-    seed: "document-reviewer-jade",
-    name: () => t("desktop.agentsStarterDocsName"),
-    description: () => t("desktop.agentsStarterDocsDesc"),
-    instructions: () => t("desktop.agentsStarterDocsInstructions"),
-  },
-  {
-    seed: "daily-briefing-iris",
-    name: () => t("desktop.agentsStarterBriefingName"),
-    description: () => t("desktop.agentsStarterBriefingDesc"),
-    instructions: () => t("desktop.agentsStarterBriefingInstructions"),
-  },
+const STARTER_PRESETS: ReadonlyArray<
+  [string, Parameters<typeof t>[0], Parameters<typeof t>[0], Parameters<typeof t>[0]]
+> = [
+  [
+    "customer-support-agent",
+    "desktop.agentsStarterSupportName",
+    "desktop.agentsStarterSupportDesc",
+    "desktop.agentsStarterSupportInstructions",
+  ],
+  [
+    "document-reviewer-jade",
+    "desktop.agentsStarterDocsName",
+    "desktop.agentsStarterDocsDesc",
+    "desktop.agentsStarterDocsInstructions",
+  ],
+  [
+    "daily-briefing-iris",
+    "desktop.agentsStarterBriefingName",
+    "desktop.agentsStarterBriefingDesc",
+    "desktop.agentsStarterBriefingInstructions",
+  ],
 ];
 
 export function AgentsCatalogHome(props: {
@@ -95,26 +97,24 @@ export function AgentsCatalogHome(props: {
 
               <div class="grid w-full divide-y divide-line-subtle border-y border-line-subtle text-left">
                 <For each={STARTER_PRESETS}>
-                  {(preset) => (
+                  {([seed, nameKey, descKey, instrKey]) => (
                     <button
                       type="button"
                       disabled={props.creating}
                       class="flex w-full cursor-pointer items-center justify-between gap-4 border-0 bg-transparent px-2 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
                       onClick={() =>
                         props.onCreatePreset({
-                          name: preset.name(),
-                          description: preset.description(),
-                          instructions: preset.instructions(),
+                          name: t(nameKey),
+                          description: t(descKey),
+                          instructions: t(instrKey),
                         })
                       }
                     >
                       <div class="flex min-w-0 items-center gap-3">
-                        <AgentOrb seed={preset.seed} size={28} />
+                        <AgentOrb seed={seed} size={28} />
                         <div class="grid min-w-0 gap-0.5">
-                          <strong class="text-sm font-semibold text-ink">{preset.name()}</strong>
-                          <span class="text-xs leading-relaxed text-ink-muted">
-                            {preset.description()}
-                          </span>
+                          <strong class="text-sm font-semibold text-ink">{t(nameKey)}</strong>
+                          <span class="text-xs leading-relaxed text-ink-muted">{t(descKey)}</span>
                         </div>
                       </div>
                       <span class="flex-none text-xs text-ink-faint">→</span>

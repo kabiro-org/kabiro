@@ -5,6 +5,7 @@ import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { CommandError } from "../command-error";
 import type { BroadcastPhraser } from "../conversations/api";
+import { reportFailure } from "../failure-log";
 import {
   createModelConnections,
   createModelSettingsController,
@@ -14,24 +15,88 @@ import type { RuntimeHub } from "../runtime/api";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission } from "./change-admission";
-import { createAgentActivity, createExecutionRenewer } from "./controller-activity";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
 import { createAgentRecovery, createStopReconciler } from "./controller-recovery";
 import {
+  type AgentActivity,
   type AgentBrowser,
   type AgentWriters,
   type Database,
   opencode,
+  type RenewExecution,
   type RuntimeController,
   readAgentRow,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
+import { createOpenCodeEvents } from "./opencode-events";
 import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive-store";
 import { createChangeAgentStop, type PendingWriterHandoff } from "./stop";
 import { createAgentTurnStore } from "./turn-store";
 import { createWorkerWatchdog } from "./watchdog";
+
+type ActivityListener = { notify(): void; attemptID?: string; detach?: () => void };
+
+function createAgentActivity(hub: RuntimeHub, browser: AgentBrowser | undefined): AgentActivity {
+  const observationController = new AbortController();
+  const nativeEvents = createOpenCodeEvents((attemptID) => opencode(hub, attemptID));
+  const activityListeners = new Map<string, Set<ActivityListener>>();
+  const background = new Set<Promise<void>>();
+  let closed = false;
+
+  const notifyActivity = (changeID?: string) => {
+    for (const [id, listeners] of activityListeners)
+      if (!changeID || id === changeID) for (const listener of listeners) listener.notify();
+  };
+
+  return {
+    isClosed: () => closed,
+    signal: observationController.signal,
+    notifyActivity,
+    bindActivity(changeID: string, attemptID?: string) {
+      if (closed) return;
+      for (const listener of activityListeners.get(changeID) ?? []) {
+        if (listener.attemptID === attemptID) continue;
+        const detach = attemptID ? nativeEvents.subscribe(attemptID, listener.notify) : undefined;
+        listener.detach?.();
+        if (attemptID) listener.attemptID = attemptID;
+        else delete listener.attemptID;
+        if (detach) listener.detach = detach;
+        else delete listener.detach;
+      }
+    },
+    subscribeActivity(changeID: string, notify: () => void) {
+      if (closed) return () => {};
+      const listeners = activityListeners.get(changeID) ?? new Set<ActivityListener>();
+      const listener: ActivityListener = { notify };
+      listeners.add(listener);
+      activityListeners.set(changeID, listeners);
+      return () => {
+        listener.detach?.();
+        listeners.delete(listener);
+        if (!listeners.size) activityListeners.delete(changeID);
+      };
+    },
+    subscribeAttemptEvents: (attemptID, listener) => nativeEvents.subscribe(attemptID, listener),
+    run(work: Promise<void>) {
+      background.add(work);
+      void work.catch(reportFailure("Background agent work")).finally(() => {
+        background.delete(work);
+        notifyActivity();
+      });
+    },
+    // Stop observing and join owned work before its database/transport is
+    // disposed. Durable intent remains recoverable; this does not issue Stop.
+    async shutdown() {
+      closed = true;
+      observationController.abort();
+      await nativeEvents.shutdown();
+      while (background.size) await Promise.allSettled([...background]);
+      await browser?.recover();
+    },
+  };
+}
 
 export function createAgentController(
   database: Database,
@@ -77,48 +142,44 @@ export function createAgentController(
     return { modelId, ...(modelConnection ? { modelConnection } : {}) };
   });
   const candidates = createAgentCandidates(database, hub, activity.isClosed);
-  const renewExecution = createExecutionRenewer(turns, activity, browser);
+  const renewExecution: RenewExecution = async (turnID, ownerToken) => {
+    const renewed = await turns.renew(turnID, ownerToken);
+    // Browser renewal coalesces per turn and can await slow owned cleanup.
+    // Join it as background work without occupying the owner keepalive.
+    if (renewed && !activity.isClosed() && browser)
+      activity.run(browser.renewTurn(turnID, ownerToken));
+    return renewed;
+  };
   const reconcileStop = createStopReconciler({ database, stop, activity });
-  const monitoring = createAgentMonitor({
+  const shared = {
     database,
     hub,
     browser,
     turns,
     admission,
     usageJournal,
+    activity,
+    renewExecution,
+  };
+  const monitoring = createAgentMonitor({
+    ...shared,
     archives,
     candidates,
     stop,
-    activity,
-    renewExecution,
     reconcileStop,
   });
   const dispatcher = createAgentDispatcher({
-    database,
-    hub,
+    ...shared,
     runtime,
-    browser,
     writers,
-    turns,
-    admission,
-    usageJournal,
-    activity,
-    renewExecution,
     monitor: monitoring.monitor,
   });
   const recovery = createAgentRecovery({
-    database,
-    hub,
+    ...shared,
     runtime,
-    browser,
     writers,
-    turns,
-    admission,
-    usageJournal,
     archives,
     candidates,
-    activity,
-    renewExecution,
     reconcileStop,
     monitor: monitoring.monitor,
     execute: dispatcher.execute,
@@ -136,49 +197,54 @@ export function createAgentController(
     ...(models?.broadcastPhraser ? { broadcastPhraser: models.broadcastPhraser } : {}),
   });
 
+  async function admitAndDispatch(
+    changeID: string,
+    admit: () => Promise<{ turn: { id: string }; replayed: boolean }>,
+  ) {
+    if (activity.isClosed()) throw new Error("Agent controller is closed");
+    const accepted = await admit();
+    if (!accepted.replayed) activity.run(dispatcher.execute(accepted.turn.id));
+    return views.get(changeID, accepted.turn.id);
+  }
+
   return {
     shutdown: activity.shutdown,
     subscribeActivity: activity.subscribeActivity,
-    runtimeActivityChanged() {
-      activity.notifyActivity();
-    },
+    runtimeActivityChanged: () => activity.notifyActivity(),
     recover: recovery.recover,
     recoverRuntimeWork: recovery.recoverRuntimeWork,
     dispatchRuntimePending: recovery.dispatchRuntimePending,
     recoverRetainedStops: recovery.recoverRetainedStops,
     dispatchReadyPending: recovery.dispatchReadyPending,
 
-    async start(
+    start: (
       changeID: string,
       userID: string,
       commandId: string,
       codingReasoning?: CodingReasoning,
       contextID?: string,
-    ) {
-      if (activity.isClosed()) throw new Error("Agent controller is closed");
-      const accepted = await admission.admit(changeID, userID, {
-        kind: "change-start",
-        commandId,
-        ...(codingReasoning ? { codingReasoning } : {}),
-        ...(contextID ? { contextId: contextID } : {}),
-      });
-      if (!accepted.replayed) activity.run(dispatcher.execute(accepted.turn.id));
-      return views.get(changeID, accepted.turn.id);
-    },
+    ) =>
+      admitAndDispatch(changeID, () =>
+        admission.admit(changeID, userID, {
+          kind: "change-start",
+          commandId,
+          ...(codingReasoning ? { codingReasoning } : {}),
+          ...(contextID ? { contextId: contextID } : {}),
+        }),
+      ),
 
-    admitStartIn(
+    admitStartIn: (
       sql: DatabaseTransaction,
       changeID: string,
       userID: string,
       commandId: string,
       codingReasoning?: CodingReasoning,
-    ) {
-      return admission.admitIn(sql, changeID, userID, {
+    ) =>
+      admission.admitIn(sql, changeID, userID, {
         kind: "change-start",
         commandId,
         ...(codingReasoning ? { codingReasoning } : {}),
-      });
-    },
+      }),
 
     async dispatchPending(changeID: string) {
       const pending = await database.db
@@ -195,24 +261,22 @@ export function createAgentController(
       for (const turn of pending) activity.run(dispatcher.execute(turn.id));
     },
 
-    async prompt(
+    prompt: (
       changeID: string,
       text: string,
       userID: string,
       commandId: string,
       repair = false,
       contextID?: string,
-    ) {
-      if (activity.isClosed()) throw new Error("Agent controller is closed");
-      const accepted = await admission.admit(changeID, userID, {
-        kind: repair ? "change-repair" : "change-prompt",
-        commandId,
-        text,
-        ...(contextID ? { contextId: contextID } : {}),
-      });
-      if (!accepted.replayed) activity.run(dispatcher.execute(accepted.turn.id));
-      return views.get(changeID, accepted.turn.id);
-    },
+    ) =>
+      admitAndDispatch(changeID, () =>
+        admission.admit(changeID, userID, {
+          kind: repair ? "change-repair" : "change-prompt",
+          commandId,
+          text,
+          ...(contextID ? { contextId: contextID } : {}),
+        }),
+      ),
 
     async admitPromptIn(
       sql: DatabaseTransaction,
@@ -230,12 +294,8 @@ export function createAgentController(
       return accepted.turn.id;
     },
 
-    async review(changeID: string, reviewID: string, userID: string) {
-      if (activity.isClosed()) throw new Error("Agent controller is closed");
-      const accepted = await admitReview(changeID, reviewID, userID);
-      if (!accepted.replayed) activity.run(dispatcher.execute(accepted.turn.id));
-      return views.get(changeID, accepted.turn.id);
-    },
+    review: (changeID: string, reviewID: string, userID: string) =>
+      admitAndDispatch(changeID, () => admitReview(changeID, reviewID, userID)),
 
     async stop(changeID: string, handoff?: PendingWriterHandoff) {
       await stop.persist(changeID, handoff);

@@ -40,45 +40,27 @@ test("the running Kabiro observes an ambiguous repository create without a manua
   try {
     await host.start();
     const cookie = await host.signIn();
-    const draft = await serverCall(
-      callKabiroFunction(host.base, "beginSetupDraft", [], { cookie }),
-    );
+    const call = <T>(name: Parameters<typeof callKabiroFunction>[1], args: unknown[] = []) =>
+      serverCall(callKabiroFunction(host.base, name, args as never, { cookie })) as Promise<T>;
+    const draft = await call<{ id: string; version: number } | null>("beginSetupDraft");
     if (!draft) throw new Error("Owned setup draft missing");
-    const saved = await serverCall(
-      callKabiroFunction(
-        host.base,
-        "saveSetupDraft",
-        [
-          {
-            id: draft.id,
-            version: draft.version,
-            name: "Observed repository",
-            slug: `observe-${host.id.slice(0, 8)}`,
-            kind: "import",
-            sourceURL: "https://github.com/owned/fixture.git",
-          },
-        ],
-        { cookie },
-      ),
-    );
-    const submitted = await serverCall(
-      callKabiroFunction(
-        host.base,
-        "createSetupProject",
-        [
-          {
-            id: saved.id,
-            version: saved.version,
-            commandID: crypto.randomUUID(),
-          },
-        ],
-        { cookie },
-      ),
-    );
+    const saved = await call<{ id: string; version: number }>("saveSetupDraft", [
+      {
+        id: draft.id,
+        version: draft.version,
+        name: "Observed repository",
+        slug: `observe-${host.id.slice(0, 8)}`,
+        kind: "import",
+        sourceURL: "https://github.com/owned/fixture.git",
+      },
+    ]);
+    const submitted = await call<{ state: string }>("createSetupProject", [
+      { id: saved.id, version: saved.version, commandID: crypto.randomUUID() },
+    ]);
     expect(submitted.state).toBe("checking");
     const finished = await eventually(
-      () => serverCall(callKabiroFunction(host.base, "getSetupDraft", [], { cookie })),
-      (value) => value?.state === "created",
+      () => call<{ id: string; state: string; projectID: string } | null>("getSetupDraft"),
+      (v) => v?.state === "created",
       "Repository setup required a manual status check",
       20_000,
     );

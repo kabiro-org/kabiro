@@ -8,13 +8,30 @@ import { createTicketDocumentController } from "../../apps/kabiro/src/change/doc
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
-test("initial Ticket authoring uses the caller transaction and keeps planning replay checks", async () => {
+const uid = () => crypto.randomUUID();
+
+async function withDocDb<T>(
+  run: (ctx: {
+    db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+    owned: Awaited<ReturnType<typeof fixture>>;
+    documents: ReturnType<typeof createTicketDocumentController>;
+  }) => Promise<T>,
+) {
   const host = await kabiroProcess();
-  const database = host.connect();
+  const db = host.connect();
   try {
-    const owned = await fixture(undefined, undefined, database);
+    const owned = await fixture(undefined, undefined, db);
+    return await run({ db, owned, documents: createTicketDocumentController(db) });
+  } finally {
+    await db.client.end();
+    await host.dispose();
+  }
+}
+
+test("initial Ticket authoring uses the caller transaction and keeps planning replay checks", async () => {
+  await withDocDb(async ({ db, owned }) => {
     const input = {
-      id: crypto.randomUUID(),
+      id: uid(),
       projectId: owned.projectID,
       title: "Initial authoring",
       description: "Save requirements without starting work.",
@@ -22,21 +39,17 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
     };
     const authoring = {
       requirement: {
-        id: crypto.randomUUID(),
+        id: uid(),
         canonicalContent: canonicalRequirementContent({
           summary: input.description,
           acceptanceCriteria: ["The text is retained."],
           nonGoals: [],
         }),
       },
-      document: {
-        id: crypto.randomUUID(),
-        inputDigest: "a".repeat(64),
-        authorKind: "ai" as const,
-      },
+      document: { id: uid(), inputDigest: "a".repeat(64), authorKind: "ai" as const },
     };
     await expect(
-      database.client.begin(async (sql) => {
+      db.client.begin(async (sql) => {
         await insertInitialTicketIn(drizzleTransaction(sql), {
           ...input,
           createdBy: owned.userID,
@@ -46,16 +59,14 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
       }),
     ).rejects.toThrow("Caller rejected publication");
     for (const rows of [
-      await database.client`SELECT id FROM kabiro.ticket WHERE id=${input.id}`,
-      await database.client`SELECT id FROM kabiro.requirement_revision WHERE id=${authoring.requirement.id}`,
-      await database.client`SELECT id FROM kabiro.ticket_document_revision WHERE id=${authoring.document.id}`,
+      await db.client`SELECT id FROM kabiro.ticket WHERE id=${input.id}`,
+      await db.client`SELECT id FROM kabiro.requirement_revision WHERE id=${authoring.requirement.id}`,
+      await db.client`SELECT id FROM kabiro.ticket_document_revision WHERE id=${authoring.document.id}`,
     ])
       expect(rows).toHaveLength(0);
 
     const create = (value = input, userID = owned.userID) =>
-      database.client.begin((sql) =>
-        createPlanningTicketIn(drizzleTransaction(sql), userID, value),
-      );
+      db.client.begin((sql) => createPlanningTicketIn(drizzleTransaction(sql), userID, value));
     const [first, second] = await Promise.all([create(), create()]);
     expect(first).toEqual(second);
     expect(first).toEqual({
@@ -67,9 +78,9 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
     await expect(create({ ...input, title: "Conflicting intent" })).rejects.toThrow(
       "different content",
     );
-    await expect(create(input, crypto.randomUUID())).rejects.toThrow("Project not found");
+    await expect(create(input, uid())).rejects.toThrow("Project not found");
     await expect(
-      database.client.begin((sql) =>
+      db.client.begin((sql) =>
         insertInitialTicketIn(drizzleTransaction(sql), {
           ...input,
           createdBy: owned.userID,
@@ -78,31 +89,24 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
       ),
     ).rejects.toMatchObject({ cause: { code: "23505" } });
     expect(
-      await database.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${input.id}`,
+      await db.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${input.id}`,
     ).toHaveLength(0);
     expect(
-      await database.client`SELECT id FROM kabiro.ticket_document_revision WHERE ticket_id=${input.id}`,
+      await db.client`SELECT id FROM kabiro.ticket_document_revision WHERE ticket_id=${input.id}`,
     ).toHaveLength(0);
     expect(
-      await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${input.id}`,
+      await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${input.id}`,
     ).toHaveLength(0);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("complete manual requirements move an Idea without approval or inference", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const ticketID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
+  await withDocDb(async ({ db, owned, documents }) => {
+    const ticketID = uid();
+    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
       VALUES(${ticketID},${owned.projectID},'Inline requirements','Existing product intent.','inbox',${owned.userID})`;
-    const documents = createTicketDocumentController(database);
     const input = {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: null,
@@ -111,13 +115,14 @@ test("complete manual requirements move an Idea without approval or inference", 
       requirement: { summary: "Existing product intent.", acceptanceCriteria: [], nonGoals: [] },
     };
     const partial = await documents.save(ticketID, owned.userID, input);
-    const [idea] = await database.client<
-      { state: string }[]
-    >`SELECT state FROM kabiro.ticket WHERE id=${ticketID}`;
-    expect(idea?.state).toBe("inbox");
+    expect(
+      (
+        await db.client<{ state: string }[]>`SELECT state FROM kabiro.ticket WHERE id=${ticketID}`
+      )[0]?.state,
+    ).toBe("inbox");
     const complete = await documents.save(ticketID, owned.userID, {
       ...input,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: partial.ticketVersion,
       expectedDocumentId: partial.id,
       requirementRevisionId: partial.requirementRevisionId,
@@ -127,36 +132,30 @@ test("complete manual requirements move an Idea without approval or inference", 
       },
     });
     expect(complete.requirementRevisionId).toBe(complete.id);
-    const [ready] = await database.client<
-      { state: string }[]
-    >`SELECT state FROM kabiro.ticket WHERE id=${ticketID}`;
-    expect(ready?.state).toBe("ready");
     expect(
-      await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      (
+        await db.client<{ state: string }[]>`SELECT state FROM kabiro.ticket WHERE id=${ticketID}`
+      )[0]?.state,
+    ).toBe("ready");
+    expect(
+      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
     ).toHaveLength(0);
     expect(
-      await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
     ).toHaveLength(0);
-    expect(
-      await database.client`SELECT id FROM kabiro.change WHERE ticket_id=${ticketID}`,
-    ).toHaveLength(0);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+    expect(await db.client`SELECT id FROM kabiro.change WHERE ticket_id=${ticketID}`).toHaveLength(
+      0,
+    );
+  });
 }, 60_000);
 
 test("partial manual drafts acknowledge the next write base without making incomplete requirements implementable", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const ticketID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
+  await withDocDb(async ({ db, owned, documents }) => {
+    const ticketID = uid();
+    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
       VALUES(${ticketID},${owned.projectID},'Manual draft','A manual specification.','ready',${owned.userID})`;
-    const documents = createTicketDocumentController(database);
     const firstInput = {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: null,
@@ -171,7 +170,7 @@ test("partial manual drafts acknowledge the next write base without making incom
     const first = await documents.save(ticketID, owned.userID, firstInput);
     const partialInput = {
       ...firstInput,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: first.ticketVersion,
       expectedDocumentId: first.id,
       requirementRevisionId: first.requirementRevisionId,
@@ -183,12 +182,12 @@ test("partial manual drafts acknowledge the next write base without making incom
       ticketVersion: 3,
       requirementRevisionId: first.id,
     });
-    const [document] = await database.client<{ revisionID: string | null }[]>`
+    const [doc] = await db.client<{ revisionID: string | null }[]>`
       SELECT requirement_revision_id AS "revisionID" FROM kabiro.ticket_document_revision WHERE id=${partial.id}`;
-    expect(document?.revisionID).toBeNull();
+    expect(doc?.revisionID).toBeNull();
     const final = await documents.save(ticketID, owned.userID, {
       ...firstInput,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: partial.ticketVersion,
       expectedDocumentId: partial.id,
       requirementRevisionId: partial.requirementRevisionId,
@@ -201,22 +200,15 @@ test("partial manual drafts acknowledge the next write base without making incom
     expect(final.requirementRevisionId).toBe(final.id);
     expect(await documents.save(ticketID, owned.userID, partialInput)).toEqual(partial);
     expect(
-      await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`,
     ).toHaveLength(0);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("post-start human edits are immutable documents, never new Build scope or inference", async () => {
-  const process = await kabiroProcess();
-  const db = process.connect();
-  try {
-    const owned = await fixture(undefined, undefined, db);
-    const documents = createTicketDocumentController(db);
+  await withDocDb(async ({ db, owned, documents }) => {
     const input = {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: owned.revisionID,
@@ -243,8 +235,7 @@ test("post-start human edits are immutable documents, never new Build scope or i
         revisionID: string;
         title: string;
       }>
-    >`
-      SELECT (SELECT count(*)::integer FROM kabiro.ticket_document_revision WHERE ticket_id = ${owned.ticketID}) AS documents,
+    >`SELECT (SELECT count(*)::integer FROM kabiro.ticket_document_revision WHERE ticket_id = ${owned.ticketID}) AS documents,
         (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ${owned.ticketID}) AS requirements,
         (SELECT count(*)::integer FROM kabiro.agent_turn WHERE ticket_id = ${owned.ticketID}) AS turns,
         approval.requirement_revision_id AS "revisionID", ticket.title
@@ -257,12 +248,12 @@ test("post-start human edits are immutable documents, never new Build scope or i
       title: input.title,
     });
     await expect(
-      documents.save(owned.ticketID, owned.userID, { ...input, commandId: crypto.randomUUID() }),
+      documents.save(owned.ticketID, owned.userID, { ...input, commandId: uid() }),
     ).rejects.toThrow("changed elsewhere");
     await expect(
       documents.save(owned.ticketID, owned.userID, { ...input, title: "Command collision" }),
     ).rejects.toThrow("another document");
-    const strangerID = crypto.randomUUID();
+    const strangerID = uid();
     await db.client`INSERT INTO auth."user"(id, name, email) VALUES (${strangerID}, 'Not a member', ${`${strangerID}@kabiro.local`})`;
     await expect(documents.save(owned.ticketID, strangerID, input)).rejects.toThrow(
       "Project not found",
@@ -270,53 +261,42 @@ test("post-start human edits are immutable documents, never new Build scope or i
     await db.client`UPDATE kabiro.ticket SET state = 'done' WHERE id = ${owned.ticketID}`;
     await documents.save(owned.ticketID, owned.userID, {
       ...input,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 2,
       expectedDocumentId: input.commandId,
       title: "Delivered wording",
     });
-    // An uncertain acknowledgement must retain its own base even after another
-    // editor has saved. It must not authorize overwriting that later version.
     expect(await documents.save(owned.ticketID, owned.userID, input)).toEqual(saved);
     const admission = createChangeAdmission(db, buildModelID);
     const turn = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-prompt",
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       text: "Correct only within the original scope",
     });
-    const [recorded] = await db.client<
-      Array<{ revisionID: string }>
-    >`SELECT authority->>'requirementRevisionId' AS "revisionID" FROM kabiro.agent_turn WHERE id = ${turn.turn.id}`;
+    const [recorded] = await db.client<Array<{ revisionID: string }>>`
+      SELECT authority->>'requirementRevisionId' AS "revisionID" FROM kabiro.agent_turn WHERE id = ${turn.turn.id}`;
     expect(recorded?.revisionID).toBe(owned.revisionID);
-    // A real new Requirements scope must still invalidate the old approval.
     const canonical = canonicalRequirementContent({
       summary: "Unapproved scope",
       acceptanceCriteria: ["Additional work"],
       nonGoals: [],
     });
     await db.client`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${crypto.randomUUID()}, ${owned.ticketID}, 2, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${owned.userID})`;
+      VALUES (${uid()}, ${owned.ticketID}, 2, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${owned.userID})`;
     await expect(
       admission.admit(owned.changeID, owned.userID, {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         text: "Old scope",
       }),
     ).rejects.toThrow("latest approved");
-  } finally {
-    await db.client.end();
-    await process.dispose();
-  }
+  });
 }, 60_000);
 
 test.each([false, true])(
   "delivered follow-up is linked, retry-safe and unapproved with document=%s",
   async (withDocument) => {
-    const process = await kabiroProcess();
-    const db = process.connect();
-    try {
-      const owned = await fixture(undefined, undefined, db);
-      const documents = createTicketDocumentController(db);
+    await withDocDb(async ({ db, owned, documents }) => {
       const revised = {
         summary: "Saved follow-up intent",
         acceptanceCriteria: ["Retain the revised document, not the delivered scope."],
@@ -324,7 +304,7 @@ test.each([false, true])(
       };
       const document = withDocument
         ? await documents.save(owned.ticketID, owned.userID, {
-            commandId: crypto.randomUUID(),
+            commandId: uid(),
             expectedVersion: 1,
             expectedDocumentId: null,
             requirementRevisionId: owned.revisionID,
@@ -334,7 +314,7 @@ test.each([false, true])(
           })
         : null;
       const input = {
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         expectedDocumentId: document?.id ?? null,
         requirementRevisionId: owned.revisionID,
       };
@@ -344,41 +324,21 @@ test.each([false, true])(
       await db.client`UPDATE kabiro.change SET state = 'delivered' WHERE id = ${owned.changeID}`;
       const first = await documents.followUp(owned.ticketID, owned.userID, input);
       expect(await documents.followUp(owned.ticketID, owned.userID, input)).toEqual(first);
-      const [result] = await db.client<
-        Array<{
-          sourceID: string;
-          projectID: string;
-          approved: number;
-          changes: number;
-          revisions: number;
-          documents: number;
-          title: string;
-          description: string;
-          canonical: string;
-          digest: string;
-          ordinal: number;
-          createdBy: string;
-          sourceDocumentID: string | null;
-          sourceRevisionID: string;
-        }>
-      >`
-      SELECT (follow.payload->>'sourceTicketId')::uuid AS "sourceID", ticket.project_id AS "projectID",
-        (follow.payload->>'sourceDocumentId')::uuid AS "sourceDocumentID",
-        (follow.payload->>'sourceRevisionId')::uuid AS "sourceRevisionID",
-        ticket.title,ticket.description,revision.canonical_content AS canonical,revision.content_digest AS digest,
-        revision.ordinal,revision.created_by AS "createdBy",
-        (SELECT count(*)::integer FROM kabiro.requirement_approval WHERE ticket_id = ticket.id) AS approved,
-        (SELECT count(*)::integer FROM kabiro.change WHERE ticket_id = ticket.id) AS changes,
-        (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ticket.id) AS revisions,
-        (SELECT count(*)::integer FROM kabiro.ticket_document_revision WHERE ticket_id = ticket.id) AS documents
-      FROM kabiro.ticket ticket
-      JOIN kabiro.audit_event follow
-        ON follow.kind = 'tickets.follow_up'
-        AND follow.scope_type = 'ticket'
-        AND follow.scope_id = ticket.id::text
-      JOIN kabiro.requirement_revision revision ON revision.ticket_id=ticket.id WHERE ticket.id = ${first.ticketId}`;
+      const [result] = await db.client`
+        SELECT (follow.payload->>'sourceTicketId')::uuid AS "sourceID", ticket.project_id AS "projectID",
+          (follow.payload->>'sourceDocumentId')::uuid AS "sourceDocumentID",
+          (follow.payload->>'sourceRevisionId')::uuid AS "sourceRevisionID",
+          ticket.title,ticket.description,revision.canonical_content AS canonical,revision.content_digest AS digest,
+          revision.ordinal,revision.created_by AS "createdBy",
+          (SELECT count(*)::integer FROM kabiro.requirement_approval WHERE ticket_id = ticket.id) AS approved,
+          (SELECT count(*)::integer FROM kabiro.change WHERE ticket_id = ticket.id) AS changes,
+          (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ticket.id) AS revisions,
+          (SELECT count(*)::integer FROM kabiro.ticket_document_revision WHERE ticket_id = ticket.id) AS documents
+        FROM kabiro.ticket ticket
+        JOIN kabiro.audit_event follow ON follow.kind = 'tickets.follow_up' AND follow.scope_type = 'ticket' AND follow.scope_id = ticket.id::text
+        JOIN kabiro.requirement_revision revision ON revision.ticket_id=ticket.id WHERE ticket.id = ${first.ticketId}`;
       const [original] = await db.client<{ canonical: string }[]>`
-      SELECT canonical_content AS canonical FROM kabiro.requirement_revision WHERE id=${owned.revisionID}`;
+        SELECT canonical_content AS canonical FROM kabiro.requirement_revision WHERE id=${owned.revisionID}`;
       if (!original) throw new Error("Owned original Requirements are missing");
       const canonical = withDocument ? canonicalRequirementContent(revised) : original.canonical;
       expect(result).toEqual({
@@ -398,15 +358,9 @@ test.each([false, true])(
         documents: 0,
       });
       await expect(
-        documents.followUp(owned.ticketID, owned.userID, {
-          ...input,
-          expectedDocumentId: crypto.randomUUID(),
-        }),
+        documents.followUp(owned.ticketID, owned.userID, { ...input, expectedDocumentId: uid() }),
       ).rejects.toThrow("different work");
-    } finally {
-      await db.client.end();
-      await process.dispose();
-    }
+    });
   },
   60_000,
 );

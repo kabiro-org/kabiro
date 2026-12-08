@@ -1,4 +1,6 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { candidateReview } from "#db/schema";
 import {
   type CandidateReviewResult,
   candidateReviewResultInput,
@@ -6,18 +8,189 @@ import {
   type FindingCheckResult,
   reviewNeedsBrowser,
 } from "#domain/conversation/candidate-review";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { candidateReview } from "#db/schema";
 import { CommandError } from "../command-error";
-import { readReviewScenariosIn } from "./candidate-review-scenarios";
 import {
   actualAppObservation,
   type FindingCheckReviewPhase,
   hasCaseObservation,
   type Inventory,
   isCandidateSourceObservation,
+  type ReviewCall,
+  type ReviewScenarioRow,
   type ReviewScope,
 } from "./candidate-review-types";
+
+async function loadMutableReviewScenariosIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  reviewID: string,
+): Promise<Array<Record<string, unknown>>> {
+  const [review] = await db
+    .select({
+      state: candidateReview.state,
+      result: candidateReview.result,
+      scenarios: candidateReview.scenarios,
+    })
+    .from(candidateReview)
+    .where(eq(candidateReview.id, reviewID))
+    .for("update");
+  if (!review || review.result !== null || !["pending", "running"].includes(review.state)) {
+    throw new CommandError(
+      "conflict",
+      "Review scenario intent and completed outcome are immutable",
+    );
+  }
+  return Array.isArray(review.scenarios) ? review.scenarios : [];
+}
+
+async function loadScenariosArrayIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  reviewID: string,
+): Promise<Array<Record<string, unknown>>> {
+  const [review] = await db
+    .select({ scenarios: candidateReview.scenarios })
+    .from(candidateReview)
+    .where(eq(candidateReview.id, reviewID));
+  return Array.isArray(review?.scenarios) ? review.scenarios : [];
+}
+
+export async function readActiveReviewScenarioIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  reviewID: string,
+) {
+  const active = (await loadScenariosArrayIn(db, reviewID)).find((item) => item["endedAt"] == null);
+  return active ? { id: String(active["id"]) } : undefined;
+}
+
+async function readReviewScenariosIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  reviewID: string,
+): Promise<ReviewScenarioRow[]> {
+  return (await loadScenariosArrayIn(db, reviewID)).map((item) => ({
+    id: String(item["id"]),
+    criterion: Number(item["criterion"]),
+    category: item["category"] as ReviewScenarioRow["category"],
+    status: (item["status"] ?? null) as ReviewScenarioRow["status"],
+    observationKind: (item["observationKind"] ?? null) as ReviewScenarioRow["observationKind"],
+  }));
+}
+
+export async function startReviewScenarioIn(
+  sql: DatabaseTransaction,
+  current: ReviewScope,
+  args: Extract<ReviewCall, { name: "review_scenario" }>["arguments"],
+) {
+  const db = drizzleTransaction(sql);
+  const scenarios = await loadMutableReviewScenariosIn(db, current.id);
+  if (
+    scenarios.some((item) => item["endedAt"] == null) ||
+    scenarios.length >= 64 ||
+    args.criterion > current.criteria
+  ) {
+    throw new CommandError(
+      "conflict",
+      "Finish the current case; use an approved criterion and at most 64 cases",
+    );
+  }
+  if (scenarios.some((item) => item["id"] === args.id)) {
+    throw new CommandError("conflict", "Case ID is already used in this review");
+  }
+  const [ts] = await sql<{ started: string }[]>`SELECT clock_timestamp()::text AS started`;
+  const entry: Record<string, unknown> = {
+    reviewId: current.id,
+    ...args,
+    state: "active",
+    startedAt: ts?.started ?? new Date().toISOString(),
+    endedAt: null,
+    observed: null,
+    mediaStartedMs: null,
+    mediaSessionId: null,
+    status: null,
+  };
+  await db
+    .update(candidateReview)
+    .set({ scenarios: [...scenarios, entry] })
+    .where(eq(candidateReview.id, current.id));
+}
+
+function extractScenarioMediaWindow(
+  evidence: ReviewScope["evidence"],
+  scenarioID: string,
+  kind: "app" | "source",
+) {
+  const positions = evidence.flatMap((item) => {
+    const context = item["context"];
+    if (
+      kind !== "app" ||
+      item["scenarioId"] !== scenarioID ||
+      !actualAppObservation(item) ||
+      !context ||
+      typeof context !== "object"
+    ) {
+      return [];
+    }
+    const value = context as Record<string, unknown>;
+    return typeof value["recordingTimeMs"] === "number" &&
+      Number.isSafeInteger(value["recordingTimeMs"]) &&
+      value["recordingTimeMs"] >= 0 &&
+      typeof value["sessionId"] === "string"
+      ? [{ time: value["recordingTimeMs"], session: value["sessionId"] }]
+      : [];
+  });
+  const mediaSession = positions.at(-1)?.session;
+  const times = positions.filter((item) => item.session === mediaSession).map((item) => item.time);
+  return {
+    mediaStartedMs: times.length ? Math.min(...times) : null,
+    mediaSessionId: mediaSession ?? null,
+  };
+}
+
+export async function completeReviewScenarioIn(
+  sql: DatabaseTransaction,
+  current: ReviewScope,
+  args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
+) {
+  const db = drizzleTransaction(sql);
+  const scenarios = await loadMutableReviewScenariosIn(db, current.id);
+  const index = scenarios.findIndex((item) => item["id"] === args.id);
+  const scenario = index === -1 ? undefined : scenarios[index];
+  if (!scenario || scenario["endedAt"] != null || scenario["state"] !== "active") {
+    throw new CommandError("conflict", "Case is not currently active");
+  }
+  const kind = (scenario["observationKind"] as "app" | "source" | undefined) ?? "app";
+  if (args.status !== "unverified" && !hasCaseObservation(current.evidence, args.id, kind)) {
+    throw new CommandError(
+      "conflict",
+      kind === "app"
+        ? `App case ${args.id} needs its own actual App observation before its result. Keep this case active and inspect the App; do not replay an unconfirmed mutation.`
+        : `Source case ${args.id} needs its own immutable candidate source read or diff before its result.`,
+    );
+  }
+  const { mediaStartedMs, mediaSessionId } = extractScenarioMediaWindow(
+    current.evidence,
+    args.id,
+    kind,
+  );
+  const [ts] = await sql<{ ended: string }[]>`SELECT clock_timestamp()::text AS ended`;
+  const endedAt = ts?.ended ?? new Date().toISOString();
+  await db
+    .update(candidateReview)
+    .set({
+      scenarios: scenarios.map((item, position) =>
+        position === index
+          ? {
+              ...item,
+              state: "completed",
+              status: args.status,
+              endedAt,
+              observed: args.observed,
+              mediaStartedMs,
+              mediaSessionId,
+            }
+          : item,
+      ),
+    })
+    .where(eq(candidateReview.id, current.id));
+}
 
 function validateFindingCheckEvidence(current: ReviewScope, check: FindingCheckResult) {
   for (const item of [...check.checks, ...check.criteria]) {
@@ -52,6 +225,43 @@ function validateFindingCheckEvidence(current: ReviewScope, check: FindingCheckR
   }
 }
 
+async function assertImmutableJsonb(
+  db: ReturnType<typeof drizzleTransaction>,
+  id: string,
+  column: typeof candidateReview.result | typeof candidateReview.findingChecks,
+  value: unknown,
+  message: string,
+) {
+  const [same] = await db
+    .select({ id: candidateReview.id })
+    .from(candidateReview)
+    .where(and(eq(candidateReview.id, id), query`${column}=${JSON.stringify(value)}::jsonb`));
+  if (!same) throw new CommandError("conflict", message);
+}
+
+const isAdverseCategory = (category: string) => category === "error" || category === "boundary";
+
+function hasRequiredCoverage(
+  items: readonly {
+    criterion: number;
+    category: string;
+    observationKind?: string | null | undefined;
+  }[],
+  criteria: readonly { criterion: number }[],
+  uiRequired: boolean,
+) {
+  const coversAllCriteria = criteria.every((c) => items.some((i) => i.criterion === c.criterion));
+  const hasNormal = items.some((i) => i.category === "normal");
+  const hasAdverse = items.some((i) => isAdverseCategory(i.category));
+  const hasAppNormal =
+    !uiRequired ||
+    items.some((i) => (i.observationKind ?? "app") === "app" && i.category === "normal");
+  const hasAppAdverse =
+    !uiRequired ||
+    items.some((i) => (i.observationKind ?? "app") === "app" && isAdverseCategory(i.category));
+  return { coversAllCriteria, hasNormal, hasAdverse, hasAppNormal, hasAppAdverse };
+}
+
 export async function settleFindingCheckIn(
   sql: DatabaseTransaction,
   current: ReviewScope,
@@ -60,16 +270,13 @@ export async function settleFindingCheckIn(
 ): Promise<string> {
   const db = drizzleTransaction(sql);
   if (current.result) {
-    const [same] = await db
-      .select({ id: candidateReview.id })
-      .from(candidateReview)
-      .where(
-        and(
-          eq(candidateReview.id, current.id),
-          query`${candidateReview.findingChecks}=${JSON.stringify(check)}::jsonb`,
-        ),
-      );
-    if (!same) throw new CommandError("conflict", "The immutable finding check changed");
+    await assertImmutableJsonb(
+      db,
+      current.id,
+      candidateReview.findingChecks,
+      check,
+      "The immutable finding check changed",
+    );
     return "Finding check already recorded. Finish normally.";
   }
   const proposal = candidateReviewResultInput.parse(current.proposal);
@@ -106,22 +313,14 @@ export async function settleFindingCheckIn(
         (item.status === "passed" || rechecked(item.criterion, kind))
       );
     });
+    const cov = hasRequiredCoverage(accepted, result.criteria, Boolean(original?.uiRequired));
     if (
-      result.criteria.some(
-        (criterion) => !accepted.some((item) => item.criterion === criterion.criterion),
-      ) ||
-      cases.some((item) => !accepted.includes(item)) ||
-      !accepted.some((item) => item.category === "normal") ||
-      !accepted.some((item) => ["error", "boundary"].includes(item.category)) ||
-      (original?.uiRequired &&
-        (!accepted.some(
-          (item) => (item.observationKind ?? "app") === "app" && item.category === "normal",
-        ) ||
-          !accepted.some(
-            (item) =>
-              (item.observationKind ?? "app") === "app" &&
-              ["error", "boundary"].includes(item.category),
-          )))
+      accepted.length !== cases.length ||
+      !cov.coversAllCriteria ||
+      !cov.hasNormal ||
+      !cov.hasAdverse ||
+      !cov.hasAppNormal ||
+      !cov.hasAppAdverse
     ) {
       result = {
         ...result,
@@ -164,25 +363,6 @@ export function computeReviewUiRequired(
   );
 }
 
-async function verifyImmutablePrimaryResultIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  current: ReviewScope,
-  result: CandidateReviewResult,
-) {
-  if (JSON.stringify(current.result) === JSON.stringify(result)) return;
-  // PostgreSQL jsonb changes key order, so compare in SQL instead.
-  const [same] = await db
-    .select({ id: candidateReview.id })
-    .from(candidateReview)
-    .where(
-      and(
-        eq(candidateReview.id, current.id),
-        query`${candidateReview.result}=${JSON.stringify(result)}::jsonb`,
-      ),
-    );
-  if (!same) throw new CommandError("conflict", "The immutable review report changed");
-}
-
 async function validatePassedPrimaryReviewIn(
   db: ReturnType<typeof drizzleTransaction>,
   current: ReviewScope,
@@ -190,18 +370,12 @@ async function validatePassedPrimaryReviewIn(
   uiRequired: boolean,
 ) {
   const cases = await readReviewScenariosIn(db, current.id);
-  const missingCriterion = result.criteria.some(
-    (criterion) => !cases.some((item) => item.criterion === criterion.criterion),
-  );
-  const hasNormal = cases.some((item) => item.category === "normal");
-  const hasAdverse = cases.some(
-    (item) => item.category === "error" || item.category === "boundary",
-  );
+  const cov = hasRequiredCoverage(cases, result.criteria, false);
   if (
     cases.some((item) => item.status !== "passed") ||
-    missingCriterion ||
-    !hasNormal ||
-    !hasAdverse
+    !cov.coversAllCriteria ||
+    !cov.hasNormal ||
+    !cov.hasAdverse
   ) {
     throw new CommandError(
       "conflict",
@@ -223,19 +397,13 @@ async function validatePassedPrimaryReviewIn(
     );
   }
   if (!uiRequired) return;
-  const hasAppNormal = cases.some(
+  const appCases = cases.filter(
     (item) =>
       (item.observationKind ?? "app") === "app" &&
-      item.category === "normal" &&
       hasCaseObservation(current.evidence, item.id, "app"),
   );
-  const hasAppAdverse = cases.some(
-    (item) =>
-      (item.observationKind ?? "app") === "app" &&
-      ["error", "boundary"].includes(item.category) &&
-      hasCaseObservation(current.evidence, item.id, "app"),
-  );
-  if (!hasAppNormal || !hasAppAdverse) {
+  const appCov = hasRequiredCoverage(appCases, [], true);
+  if (!appCov.hasAppNormal || !appCov.hasAppAdverse) {
     throw new CommandError(
       "conflict",
       "User-facing changes need actual normal and adverse App cases; source checks cannot replace them",
@@ -251,7 +419,16 @@ export async function settlePrimaryReviewIn(
 ) {
   const db = drizzleTransaction(sql);
   if (current.result) {
-    await verifyImmutablePrimaryResultIn(db, current, result);
+    if (JSON.stringify(current.result) !== JSON.stringify(result)) {
+      // PostgreSQL jsonb changes key order, so compare in SQL instead.
+      await assertImmutableJsonb(
+        db,
+        current.id,
+        candidateReview.result,
+        result,
+        "The immutable review report changed",
+      );
+    }
     return;
   }
   if (result.verdict !== "incomplete") {

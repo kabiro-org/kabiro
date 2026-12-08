@@ -70,12 +70,9 @@ export function deriveReviewPhase(
 }
 
 export function isToolAllowedInPhase(phase: ReviewPhase, toolName: string): boolean {
-  switch (phase.kind) {
-    case "primary":
-      return !FINDING_CHECK_ONLY_TOOLS.has(toolName);
-    case "finding-check":
-      return !PRIMARY_ONLY_TOOLS.has(toolName);
-  }
+  return phase.kind === "primary"
+    ? !FINDING_CHECK_ONLY_TOOLS.has(toolName)
+    : !PRIMARY_ONLY_TOOLS.has(toolName);
 }
 
 export function toolsForReviewPhase(phase: ReviewPhase) {

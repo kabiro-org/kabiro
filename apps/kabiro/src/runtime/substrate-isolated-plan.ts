@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { runtimeAttempt } from "#db/schema";
+import { project, runtimeAttempt, substrateProvision } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
-import { runtimePublicationToken } from "#domain/runtime/identity";
+import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime/identity";
 import type { SystemContract } from "#domain/system-contract/system-contract";
 import {
   nativeActor,
@@ -11,30 +12,214 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
+import { projectAuthorityIn } from "../access/authority";
 import { runtimeAppOrigins } from "./app-origins";
-import { stagingConfiguration } from "./staging-configuration";
+import { resolveRepositoryRevision } from "./git-http";
 import {
   requireSubstrateActor,
   type SubstrateIsolatedConfiguration,
   substrateTemplateSHA256,
 } from "./substrate";
-import type { SubstrateWorkspaceConfiguration } from "./substrate-configuration";
+import type { BoundNativeProvisioningFacts } from "./substrate-bound-provisioning";
+import {
+  retainedSubstrateConfiguration,
+  type SubstrateWorkspaceConfiguration,
+} from "./substrate-configuration";
 import {
   type SubstrateIsolatedOwner,
   type substrateIsolatedAuthorityIn,
   substrateIsolatedGrantIn,
 } from "./substrate-isolated-grant";
-import type { IsolatedProvision, IsolatedProvisionPhase } from "./substrate-isolated-phase";
 import {
+  assertCurrentSubstrateDatabase,
+  buildAppChannels,
+  declaredAppName,
+  type FrozenProjectTemplate,
   nativeProjectConfiguration,
   type ProjectConfigurationReader,
-} from "./substrate-project-configuration";
-import {
   readProjectEnvironmentIn,
   renderBoundSubstrateTemplate,
   type SubstrateDatabase,
 } from "./substrate-provisioning-shared";
 import { actorRPCIn } from "./substrate-rpc-facts";
+
+const stagingConfiguration = z.strictObject({
+  actorTemplatePath: z.string().min(1),
+  channels: z
+    .array(
+      z.strictObject({
+        name: z.string(),
+        kind: z.literal("app"),
+        target: z.string(),
+        healthPath: z.string(),
+      }),
+    )
+    .min(1)
+    .max(4),
+  processes: z
+    .array(
+      z.strictObject({
+        name: z.string(),
+        label: z.string().optional(),
+        command: z.array(z.string()).min(1),
+      }),
+    )
+    .min(1)
+    .max(4),
+});
+
+export type IsolatedProvision = BoundNativeProvisioningFacts & {
+  ownerId: string;
+  kind: "staging" | "publication";
+  projectId: string;
+  generation: number;
+  runtimeAttemptId: string;
+  intent: {
+    configuration: SubstrateWorkspaceConfiguration;
+    createdBy: string;
+    promotionID: string | null;
+    revision: string;
+    repository: string;
+    actorTemplatePath: string;
+    projectTemplate: FrozenProjectTemplate;
+    runnerUUID: string | null;
+    jobHandle: string | null;
+    version: string | null;
+    environment: SubstrateIsolatedConfiguration["environment"];
+    declaration: z.infer<typeof stagingConfiguration> | null;
+    templateSHA256: string;
+  };
+};
+
+type IsolatedProvisionPhase =
+  | {
+      phase: "fresh-generation";
+      generation: number;
+      attemptID: string;
+      config: SubstrateWorkspaceConfiguration;
+    }
+  | {
+      phase: "continue-existing";
+      generation: number;
+      attemptID: string;
+      config: SubstrateWorkspaceConfiguration;
+      prior: { attemptID: string; generation: number; intent: IsolatedProvision["intent"] };
+    };
+
+export function classifyIsolatedRecoveryAction(state: string): "stop" | "start" | "recover" {
+  if (["stop-intended", "stopping", "cleanup-failed"].includes(state)) return "stop";
+  return state === "create-intended" ? "start" : "recover";
+}
+
+export async function classifyIsolatedProvisionPhase(
+  sql: SubstrateDatabase["client"],
+  config: SubstrateWorkspaceConfiguration,
+  purpose: SubstrateIsolatedOwner,
+): Promise<IsolatedProvisionPhase> {
+  await assertCurrentSubstrateDatabase(
+    sql,
+    config.database,
+    "Native isolated database differs from its installation",
+  );
+  const db = drizzleTransaction(sql);
+  const [previous] = await db
+    .select({
+      attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
+      generation: substrateProvision.generation,
+      intent: query<IsolatedProvision["intent"]>`${substrateProvision.intent}`,
+    })
+    .from(substrateProvision)
+    .where(
+      and(
+        eq(substrateProvision.ownerId, purpose.isolatedID),
+        eq(substrateProvision.kind, purpose.isolatedKind),
+        eq(substrateProvision.projectId, config.projectID),
+      ),
+    )
+    .orderBy(desc(substrateProvision.generation))
+    .limit(1);
+  const [retired] =
+    previous && purpose.isolatedKind === "staging" && !purpose.promotionID
+      ? await db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .where(
+            and(
+              eq(runtimeAttempt.id, previous.attemptID),
+              eq(runtimeAttempt.state, "stopped"),
+              isNotNull(runtimeAttempt.deletedAt),
+            ),
+          )
+      : [];
+  if (!previous || retired) {
+    const generation = retired ? (previous?.generation ?? 0) + 1 : 1;
+    return {
+      phase: "fresh-generation",
+      generation,
+      attemptID: runtimeIdentity(purpose.isolatedID, generation).attemptID,
+      config,
+    };
+  }
+  return {
+    phase: "continue-existing",
+    generation: previous.generation,
+    attemptID: runtimeIdentity(purpose.isolatedID, previous.generation).attemptID,
+    config: retainedSubstrateConfiguration(config, previous.intent.configuration),
+    prior: previous,
+  };
+}
+
+export async function ensureStagingPreviewDecision(options: {
+  sql: SubstrateDatabase["client"];
+  projectID: string;
+  userID: string;
+  promotionID: string | undefined;
+  readContract: (repository: string, revision: string) => Promise<SystemContract>;
+}): Promise<{ action: "reuse-active"; attemptID: string } | { action: "provision" }> {
+  const { sql, projectID, userID, promotionID, readContract } = options;
+  await sql.begin((tx) => projectAuthorityIn(tx, userID, projectID));
+  if (promotionID) return { action: "provision" };
+  const db = drizzleTransaction(sql);
+  const [selectedProject] = await db
+    .select({
+      repository: project.repositoryUrl,
+      branch: project.defaultBranch,
+      stagingPreview: project.stagingPreview,
+    })
+    .from(project)
+    .where(eq(project.id, projectID));
+  const preview = selectedProject?.stagingPreview ?? null;
+  if (preview?.runtimeAttemptId) {
+    const [current] = await db
+      .select({ state: runtimeAttempt.state })
+      .from(runtimeAttempt)
+      .where(
+        and(eq(runtimeAttempt.id, preview.runtimeAttemptId), isNotNull(runtimeAttempt.atespace)),
+      );
+    if (!current) throw new Error("Staging must use its original native execution identity");
+    if (!["stopped", "create-intended"].includes(current.state))
+      return { action: "reuse-active", attemptID: preview.runtimeAttemptId };
+  }
+  if (!preview) {
+    if (!selectedProject) throw new Error("Staging Project is unavailable");
+    const revision = await resolveRepositoryRevision(
+      selectedProject.repository,
+      selectedProject.branch,
+    );
+    await readContract(selectedProject.repository, revision);
+    await sql.begin(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID);
+      await drizzleTransaction(tx)
+        .update(project)
+        .set({
+          stagingPreview: { state: "pending", revision, runtimeAttemptId: null },
+          updatedAt: query`now()`,
+        })
+        .where(and(eq(project.id, projectID), isNull(project.stagingPreview)));
+    });
+  }
+  return { action: "provision" };
+}
 
 export function wrapStagingCapacityCall(options: {
   database: SubstrateDatabase;
@@ -56,9 +241,6 @@ export function wrapStagingCapacityCall(options: {
         cause.code === "ResourceExhausted"
       ) {
         try {
-          // The execution adapter still holds its native runtime lock. Project
-          // only a definite initial refusal, never an unknown transport outcome
-          // or a checkpoint continuation. Existing Stop/Retry owns cleanup.
           await database.client.begin(async (sql) => {
             const db = drizzleTransaction(sql);
             await substrateIsolatedGrantIn(
@@ -140,8 +322,7 @@ export function wrapStagingCapacityCall(options: {
               );
           });
         } catch {
-          // Missing authority or independent original-Actor proof cannot
-          // reclassify the outcome. Preserve the original RPC error.
+          // Preserve original RPC error if reclassification fails.
         }
       }
       throw cause;
@@ -179,18 +360,12 @@ export async function buildIsolatedProvisionPlan(options: {
     purpose.isolatedKind === "staging"
       ? await readContract(scope.repository, scope.revision)
       : undefined;
-  const appName = (id: string) => (id === contract?.primaryApp ? "app" : `app-${id}`);
   const declaration = contract
     ? stagingConfiguration.parse({
         actorTemplatePath: scope.actorTemplatePath,
-        channels: contract.apps.map((app) => ({
-          name: appName(app.id),
-          kind: "app",
-          target: `http://127.0.0.1:${app.port}`,
-          healthPath: app.healthPath,
-        })),
+        channels: buildAppChannels(contract),
         processes: contract.apps.map((app) => ({
-          name: appName(app.id),
+          name: declaredAppName(app.id, contract.primaryApp),
           label: app.label,
           command: app.command,
         })),

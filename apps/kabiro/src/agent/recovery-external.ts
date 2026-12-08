@@ -1,3 +1,6 @@
+import { and, eq, exists, sql as expression, gt, ne, not } from "drizzle-orm";
+import { drizzleTransaction } from "#db/client";
+import { agentTurn, changeAgentSession } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
@@ -17,20 +20,16 @@ import {
   readCurrentChange,
   recordNativeSkillLoads,
 } from "./controller-types";
+import { bounded, readableError } from "./native-errors";
 import {
   createOpenCodeClient,
+  ensureOpenCodeMessageBoundary,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
+  promptRecordedOpenCodeInput,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
-import {
-  admitOrWakeMissingInput,
-  claimTurnForRecovery,
-  restoreObservedSession,
-  restoreTerminalSession,
-  settleUncertainRecovery,
-} from "./recovery-external-steps";
 import {
   assertOpenCodeSessionMatches,
   connectTurnBrowserAndSources,
@@ -72,16 +71,92 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
   } = deps;
   const recovering = new Set<string>();
 
-  async function verifyRecoveryRuntime(
-    changeID: string,
+  type RecoveryContext = {
+    owned: AgentTurnRecord;
+    intent: Awaited<ReturnType<AgentAdmission["intent"]>>;
+    changeID: string;
+    turnID: string;
+    ownerToken: string;
+  };
+  type RecoveryAttemptContext = RecoveryContext & {
+    client: ReturnType<typeof createOpenCodeClient>;
+    attemptID: string;
+  };
+
+  const liveRunningTurnExists = (
+    db: Database["db"] | ReturnType<typeof drizzleTransaction>,
     turnID: string,
     ownerToken: string,
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>,
+  ) =>
+    exists(
+      db
+        .select({ id: agentTurn.id })
+        .from(agentTurn)
+        .where(
+          and(
+            eq(agentTurn.id, turnID),
+            eq(agentTurn.state, "running"),
+            eq(agentTurn.ownerToken, ownerToken),
+            gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
+          ),
+        ),
+    );
+
+  async function restoreWorkingSession(
+    db: Database["db"] | ReturnType<typeof drizzleTransaction>,
+    ctx: RecoveryAttemptContext,
+    terminal: boolean,
+  ): Promise<boolean> {
+    const rows = await db
+      .update(changeAgentSession)
+      .set({
+        state: "working",
+        ...(terminal ? {} : { activeInboxId: ctx.intent.promptID }),
+        lastError: null,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(changeAgentSession.changeId, ctx.changeID),
+          eq(changeAgentSession.activeTurnId, ctx.turnID),
+          ne(changeAgentSession.state, "stopped"),
+          eq(changeAgentSession.opencodeSessionId, ctx.intent.sessionID),
+          ...(terminal
+            ? [
+                eq(changeAgentSession.activeInboxId, ctx.intent.promptID),
+                not(changeAgentSession.stopPending),
+                expression`${changeAgentSession.runtimeAttemptId} = ${ctx.attemptID}::uuid`,
+              ]
+            : [eq(changeAgentSession.runtimeAttemptId, ctx.attemptID)]),
+          liveRunningTurnExists(db, ctx.turnID, ctx.ownerToken),
+        ),
+      )
+      .returning({ id: changeAgentSession.changeId });
+    return rows.length === 1;
+  }
+
+  async function claimTurnForRecovery(turnID: string): Promise<AgentTurnRecord | null> {
+    // A restarted Kabiro may arrive before the dead process's lease expires.
+    // Wait for that lease, never infer process death merely from startup.
+    for (let observation = 0; observation < 60 && !activity.isClosed(); observation += 1) {
+      const current = await turns.get(turnID);
+      if (!current || !["dispatching", "running", "uncertain"].includes(current.state)) return null;
+      const owned = await turns.claimExternalRecovery(turnID);
+      if (owned) return owned;
+      await Bun.sleep(1_000);
+    }
+    return null;
+  }
+
+  async function verifyRecoveryRuntime(
+    ctx: RecoveryContext,
     lastObservedAt: number,
   ): Promise<{ ready: false } | { ready: true; attemptID: string }> {
-    if (!(await turns.renew(turnID, ownerToken)))
-      throw new CommandError("conflict", "Build authority changed before external recovery");
-    if (!(await turns.validateExecution(turnID, ownerToken)))
+    const { changeID, turnID, ownerToken, intent } = ctx;
+    if (
+      !(await turns.renew(turnID, ownerToken)) ||
+      !(await turns.validateExecution(turnID, ownerToken))
+    )
       throw new CommandError("conflict", "Build authority changed before external recovery");
     const session = await readAgentRow(database, changeID);
     const current = await readCurrentChange(database, changeID);
@@ -107,15 +182,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     return { ready: true, attemptID: intent.attemptID };
   }
 
-  async function observeRecoveryState(params: {
-    client: ReturnType<typeof createOpenCodeClient>;
-    owned: AgentTurnRecord;
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>;
-    changeID: string;
-    turnID: string;
-    ownerToken: string;
-    attemptID: string;
-  }): Promise<
+  async function observeRecoveryState(ctx: RecoveryAttemptContext): Promise<
     | { status: "retry" }
     | { status: "done" }
     | {
@@ -124,7 +191,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>;
       }
   > {
-    const { client, owned, intent, changeID, turnID, ownerToken, attemptID } = params;
+    const { client, owned, intent, changeID, turnID, ownerToken } = ctx;
     if (owned.authority.mode !== "build") return { status: "done" };
     try {
       const { location } = await readOpenCodeWorkspace(client);
@@ -142,15 +209,14 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         "Recovered OpenCode session does not match its recorded configuration",
       );
       if ((await admission.terminalObservation(intent)).terminal) {
-        const restored = await restoreTerminalSession({
-          turns,
-          changeID,
-          turnID,
-          ownerToken,
-          attemptID,
-          intent,
+        // A durable terminal observation closes inference, including after
+        // process loss. Do not re-admit/wake its input or recreate grants.
+        let restored = false;
+        const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
+          restored = await restoreWorkingSession(drizzleTransaction(sql), ctx, true);
         });
-        if (restored) await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
+        if (allowed && restored)
+          await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
         return { status: "done" };
       }
       await syncOpenCodeTurnGuidance(client, intent, Boolean(owned.authority.review));
@@ -173,30 +239,46 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     }
   }
 
-  async function reconcileObservedRecovery(params: {
-    client: ReturnType<typeof createOpenCodeClient>;
-    owned: AgentTurnRecord;
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>;
-    changeID: string;
-    turnID: string;
-    ownerToken: string;
-    attemptID: string;
-    work: Awaited<ReturnType<typeof observeOpenCodeWork>>;
-    messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>;
-    state: { queueWakeRequested: boolean };
-  }): Promise<"continue" | "sleep" | "done"> {
-    const {
-      client,
-      owned,
-      intent,
-      changeID,
-      turnID,
-      ownerToken,
-      attemptID,
-      work,
-      messages,
-      state,
-    } = params;
+  async function admitOrWakeMissingInput(
+    ctx: RecoveryAttemptContext,
+    queueWakeRequested: boolean,
+  ): Promise<boolean> {
+    const { client, changeID, turnID, ownerToken, attemptID, intent } = ctx;
+    // The exact deterministic admission may still be queued, or dispatch
+    // may have stopped before admission. This endpoint can admit missing
+    // input, so revalidate execution rather than treating it as a read.
+    if (!(await turns.validateExecution(turnID, ownerToken)))
+      throw new CommandError("conflict", "Build authority changed before queue admission");
+    await ensureOpenCodeMessageBoundary(client, intent.sessionID);
+    await usageJournal.prepare(turnID, client, intent.sessionID);
+    const admitted = await promptRecordedOpenCodeInput(client, intent, false);
+    if (admitted.state !== "queued" || queueWakeRequested) return false;
+    const latest = await readCurrentChange(database, changeID);
+    const latestSession = await readAgentRow(database, changeID);
+    if (
+      latest.runtimeAttemptID !== attemptID ||
+      latest.runtimeState !== "ready" ||
+      latestSession?.activeTurnID !== turnID ||
+      latestSession.sessionID !== intent.sessionID ||
+      latestSession.state === "stopped" ||
+      !hub.connected(attemptID) ||
+      !(await turns.validateExecution(turnID, ownerToken))
+    )
+      throw new CommandError("conflict", "Build authority changed before queue wake");
+    // Pinned wake drains pending input only. It is not the explicit
+    // Session resume that can force another provider attempt. Reusing
+    // the exact ID also cannot add a second input if promotion races us.
+    await promptRecordedOpenCodeInput(client, intent, true);
+    return true;
+  }
+
+  async function reconcileObservedRecovery(
+    ctx: RecoveryAttemptContext,
+    work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
+    messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
+    state: { queueWakeRequested: boolean },
+  ): Promise<"continue" | "sleep" | "done"> {
+    const { client, owned, intent, changeID, turnID, ownerToken, attemptID } = ctx;
     await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
     await connectTurnBrowserAndSources({
       browser,
@@ -217,20 +299,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       (message) => message.type === "user" && message.id === intent.promptID,
     );
     if (!input) {
-      const { woke } = await admitOrWakeMissingInput({
-        database,
-        hub,
-        turns,
-        usageJournal,
-        client,
-        changeID,
-        turnID,
-        ownerToken,
-        attemptID,
-        intent,
-        queueWakeRequested: state.queueWakeRequested,
-      });
-      if (woke) {
+      if (await admitOrWakeMissingInput(ctx, state.queueWakeRequested)) {
         state.queueWakeRequested = true;
         return "continue";
       }
@@ -250,11 +319,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         type: message.type,
         created: message.time.created,
         ...(message.type === "assistant"
-          ? {
-              completed: message.time.completed,
-              finish: message.finish,
-              error: message.error,
-            }
+          ? { completed: message.time.completed, finish: message.finish, error: message.error }
           : {}),
       })),
       intent.promptID,
@@ -264,70 +329,40 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       throw new Error(
         "Recorded OpenCode input is retained, but no running or completed outcome can be established; no inference was repeated",
       );
-    const restored = await restoreObservedSession({
-      database,
-      changeID,
-      turnID,
-      ownerToken,
-      attemptID,
-      intent,
-    });
-    if (restored) await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
+    if (await restoreWorkingSession(database.db, ctx, false))
+      await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
     return "done";
   }
 
-  async function runRecoveryLoop(params: {
-    owned: AgentTurnRecord;
-    changeID: string;
-    turnID: string;
-    ownerToken: string;
-    intent: Awaited<ReturnType<AgentAdmission["intent"]>>;
-  }) {
-    const { owned, changeID, turnID, ownerToken, intent } = params;
+  async function runRecoveryLoop(ctx: RecoveryContext) {
     const state = { queueWakeRequested: false };
     let lastObservedAt = performance.now();
     while (!activity.isClosed()) {
-      const runtime = await verifyRecoveryRuntime(
-        changeID,
-        turnID,
-        ownerToken,
-        intent,
-        lastObservedAt,
-      );
+      const runtime = await verifyRecoveryRuntime(ctx, lastObservedAt);
       if (!runtime.ready) {
         await Bun.sleep(1_000);
         continue;
       }
-      const client = createOpenCodeClient(
-        createChangeAgentTransport(database, hub, runtime.attemptID, turnID, ownerToken),
-      );
-      const observed = await observeRecoveryState({
-        client,
-        owned,
-        intent,
-        changeID,
-        turnID,
-        ownerToken,
+      const attemptCtx: RecoveryAttemptContext = {
+        ...ctx,
         attemptID: runtime.attemptID,
-      });
+        client: createOpenCodeClient(
+          createChangeAgentTransport(database, hub, runtime.attemptID, ctx.turnID, ctx.ownerToken),
+        ),
+      };
+      const observed = await observeRecoveryState(attemptCtx);
       if (observed.status === "done") return;
       if (observed.status === "retry") {
         await Bun.sleep(1_000);
         continue;
       }
       lastObservedAt = performance.now();
-      const step = await reconcileObservedRecovery({
-        client,
-        owned,
-        intent,
-        changeID,
-        turnID,
-        ownerToken,
-        attemptID: runtime.attemptID,
-        work: observed.work,
-        messages: observed.messages,
+      const step = await reconcileObservedRecovery(
+        attemptCtx,
+        observed.work,
+        observed.messages,
         state,
-      });
+      );
       if (step === "done") return;
       if (step === "sleep") await Bun.sleep(1_000);
     }
@@ -340,7 +375,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     let owned: AgentTurnRecord | null = null;
     let stopRenewal: (() => Promise<void>) | undefined;
     try {
-      owned = await claimTurnForRecovery(turns, activity, turnID);
+      owned = await claimTurnForRecovery(turnID);
       if (!owned?.ownerToken || owned.authority.mode !== "build" || !("changeId" in owned.command))
         return;
       const ownerToken = owned.ownerToken;
@@ -356,7 +391,27 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         );
       await runRecoveryLoop({ owned, changeID, turnID, ownerToken, intent });
     } catch (cause) {
-      await settleUncertainRecovery({ database, turns, activity, turnID, owned, cause });
+      if (!activity.isClosed() && owned?.ownerToken && "changeId" in owned.command) {
+        const summary = bounded(readableError(cause), 2_000);
+        if (await turns.settle(turnID, owned.ownerToken, "uncertain", summary)) {
+          await database.db
+            .update(changeAgentSession)
+            .set({ state: "failed", lastError: summary, updatedAt: expression`now()` })
+            .where(
+              and(
+                eq(changeAgentSession.changeId, owned.command.changeId),
+                eq(changeAgentSession.activeTurnId, turnID),
+                ne(changeAgentSession.state, "stopped"),
+                exists(
+                  database.db
+                    .select({ id: agentTurn.id })
+                    .from(agentTurn)
+                    .where(and(eq(agentTurn.id, turnID), eq(agentTurn.state, "uncertain"))),
+                ),
+              ),
+            );
+        }
+      }
     } finally {
       await stopRenewal?.();
       await browser?.closeTurn(turnID);

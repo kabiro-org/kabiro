@@ -1,6 +1,9 @@
 import { posix } from "node:path";
 import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
+import { listOpenCodeSessionTree } from "../usage/api";
+
+export { listOpenCodeSessionTree };
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
 
@@ -16,12 +19,12 @@ const nativeDirectory = z
     "OpenCode workspace directory is invalid",
   );
 
+const timeout5s = () => ({ signal: AbortSignal.timeout(5_000) });
+
 // The trusted server starts in the actual CLI-selected container directory.
 // Read native context rather than inventing a second Kabiro workspace path.
 export async function readOpenCodeWorkspace(client: ReturnType<typeof createOpenCodeClient>) {
-  const context = await client.location.get(undefined, {
-    signal: AbortSignal.timeout(5_000),
-  });
+  const context = await client.location.get(undefined, timeout5s());
   const directory = nativeDirectory.parse(context.directory);
   const checkoutDirectory = nativeDirectory.parse(context.project.directory);
   if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`))
@@ -158,14 +161,14 @@ export async function syncOpenCodeInputGuidance(
   );
   const entries = await client.session.instructions.entry.list(
     { sessionID: input.sessionID },
-    { signal: AbortSignal.timeout(5_000) },
+    timeout5s(),
   );
   let changed = false;
   for (const entry of entries) {
     if (!entry.key.startsWith(prefix) || expected.has(entry.key)) continue;
     await client.session.instructions.entry.remove(
       { sessionID: input.sessionID, key: entry.key },
-      { signal: AbortSignal.timeout(5_000) },
+      timeout5s(),
     );
     changed = true;
   }
@@ -173,14 +176,14 @@ export async function syncOpenCodeInputGuidance(
     if (entries.some((entry) => entry.key === key && entry.value === value)) continue;
     await client.session.instructions.entry.put(
       { sessionID: input.sessionID, key, value },
-      { signal: AbortSignal.timeout(5_000) },
+      timeout5s(),
     );
     changed = true;
   }
   if (!changed) return;
   const confirmed = await client.session.instructions.entry.list(
     { sessionID: input.sessionID },
-    { signal: AbortSignal.timeout(5_000) },
+    timeout5s(),
   );
   const owned = confirmed.filter((entry) => entry.key.startsWith(prefix));
   if (
@@ -254,9 +257,7 @@ export async function ensureOpenCodeMessageBoundary(
       .optional(),
   });
   async function observed() {
-    const result = permissions.safeParse(
-      await client.session.get({ sessionID }, { signal: AbortSignal.timeout(5_000) }),
-    );
+    const result = permissions.safeParse(await client.session.get({ sessionID }, timeout5s()));
     if (!result.success) throw new Error("OpenCode interaction boundary could not be confirmed");
     return result.data.permissions ?? [];
   }
@@ -264,32 +265,24 @@ export async function ensureOpenCodeMessageBoundary(
   const last = current.at(-1);
   if (last?.action === "question" && last.resource === "*" && last.effect === "deny") return;
   const expected = [...current, { action: "question", resource: "*", effect: "deny" as const }];
-  await client.session.update(
-    { sessionID, permissions: expected },
-    { signal: AbortSignal.timeout(5_000) },
-  );
+  await client.session.update({ sessionID, permissions: expected }, timeout5s());
   const confirmed = await observed();
   if (JSON.stringify(confirmed) !== JSON.stringify(expected))
     throw new Error("OpenCode interaction boundary could not be confirmed");
 }
 
-const missingSession = z.object({
-  _tag: z.literal("SessionNotFoundError"),
-  sessionID: z.string(),
-});
-
-import { listOpenCodeSessionTree } from "../usage/api";
-
-export { listOpenCodeSessionTree };
+const isMissingSession = (cause: unknown, sessionID: string) => {
+  const absent = z
+    .object({ _tag: z.literal("SessionNotFoundError"), sessionID: z.string() })
+    .safeParse(cause);
+  return absent.success && absent.data.sessionID === sessionID;
+};
 
 export async function observeOpenCodeWork(
   client: ReturnType<typeof createOpenCodeClient>,
   root: string,
 ) {
-  const session = await client.session.get(
-    { sessionID: root },
-    { signal: AbortSignal.timeout(5_000) },
-  );
+  const session = await client.session.get({ sessionID: root }, timeout5s());
   if (session.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
   const location = { directory: nativeDirectory.parse(session.location.directory) };
   const sessionIDs = new Set(await listOpenCodeSessionTree(client, root, location.directory));
@@ -301,10 +294,10 @@ export async function observeOpenCodeWork(
         metadata: z.object({ sessionID: z.string().optional() }),
       }),
     )
-    .parse((await client.shell.list({ location }, { signal: AbortSignal.timeout(5_000) })).data);
+    .parse((await client.shell.list({ location }, timeout5s())).data);
   const active = z
     .record(z.string(), z.object({ type: z.literal("running") }))
-    .parse(await client.session.active({ signal: AbortSignal.timeout(5_000) }));
+    .parse(await client.session.active(timeout5s()));
   const ownedShells = shells.filter(
     (shell) => shell.metadata.sessionID && sessionIDs.has(shell.metadata.sessionID),
   );
@@ -320,6 +313,16 @@ export async function observeOpenCodeWork(
   };
 }
 
+async function isEmptyQuiescentSession(
+  client: ReturnType<typeof createOpenCodeClient>,
+  sessionID: string,
+) {
+  const inbox = await client.session.inbox.list({ sessionID }, timeout5s());
+  if (!Array.isArray(inbox) || inbox.length !== 0) return false;
+  const session = await client.session.get({ sessionID }, timeout5s());
+  return session.id === sessionID && !session.revert;
+}
+
 // Use only through the Connector's ordered history read and Stop dispatch fence.
 // No public durable event means no admitted input, including unpromoted queues.
 export async function confirmEmptyOpenCodeSession(
@@ -327,25 +330,18 @@ export async function confirmEmptyOpenCodeSession(
   sessionID: string,
 ) {
   try {
-    const session = await client.session.get({ sessionID }, { signal: AbortSignal.timeout(5_000) });
+    const session = await client.session.get({ sessionID }, timeout5s());
     if (session.id !== sessionID || session.revert) return false;
-    const inbox = await client.session.inbox.list(
-      { sessionID },
-      { signal: AbortSignal.timeout(5_000) },
-    );
-    const messages = await client.message.list(
-      { sessionID, limit: 1 },
-      { signal: AbortSignal.timeout(5_000) },
-    );
+    const inbox = await client.session.inbox.list({ sessionID }, timeout5s());
+    const messages = await client.message.list({ sessionID, limit: 1 }, timeout5s());
     return (
       inbox.length === 0 &&
       messages.data.length === 0 &&
       (await confirmQuiescentOpenCodeTree(client, sessionID))
     );
   } catch (cause) {
-    const absent = missingSession.safeParse(cause);
     // A failed or malformed read leaves the persisted barrier in place.
-    return absent.success && absent.data.sessionID === sessionID;
+    return isMissingSession(cause, sessionID);
   }
 }
 
@@ -359,16 +355,7 @@ async function confirmQuiescentOpenCodeTree(
   const before = await observeOpenCodeWork(client, sessionID);
   if (before.running) return false;
   for (const child of before.sessionIDs) {
-    const inbox = await client.session.inbox.list(
-      { sessionID: child },
-      { signal: AbortSignal.timeout(5_000) },
-    );
-    if (!Array.isArray(inbox) || inbox.length !== 0) return false;
-    const session = await client.session.get(
-      { sessionID: child },
-      { signal: AbortSignal.timeout(5_000) },
-    );
-    if (session.id !== child || session.revert) return false;
+    if (!(await isEmptyQuiescentSession(client, child))) return false;
   }
   const after = await observeOpenCodeWork(client, sessionID);
   return (
@@ -384,13 +371,7 @@ export async function confirmSettledOpenCodeInput(
   _promptID: string,
 ) {
   try {
-    const inbox = await client.session.inbox.list(
-      { sessionID },
-      { signal: AbortSignal.timeout(5_000) },
-    );
-    if (!Array.isArray(inbox) || inbox.length !== 0) return false;
-    const session = await client.session.get({ sessionID }, { signal: AbortSignal.timeout(5_000) });
-    if (session.id !== sessionID || session.revert) return false;
+    if (!(await isEmptyQuiescentSession(client, sessionID))) return false;
     return await confirmQuiescentOpenCodeTree(client, sessionID);
   } catch {
     return false;
@@ -404,41 +385,28 @@ export async function interruptOpenCodeSession(
   sessionID: string,
 ) {
   try {
-    const result = await client.session.interrupt(
-      { sessionID },
-      { signal: AbortSignal.timeout(5_000) },
-    );
+    const result = await client.session.interrupt({ sessionID }, timeout5s());
     const work = await observeOpenCodeWork(client, sessionID);
     for (const child of work.sessionIDs.toReversed()) {
       if (child === sessionID) continue;
-      await client.session.interrupt({ sessionID: child }, { signal: AbortSignal.timeout(5_000) });
-      const inbox = await client.session.inbox.list(
-        { sessionID: child },
-        { signal: AbortSignal.timeout(5_000) },
-      );
+      await client.session.interrupt({ sessionID: child }, timeout5s());
+      const inbox = await client.session.inbox.list({ sessionID: child }, timeout5s());
       // These IDs come only from the verified native ancestry tree, not a
       // caller-supplied Session. Root cancellation stays bound to its exact
       // admitted input; unrelated root Inbox entries are never discarded.
       for (const input of inbox)
-        await client.session.inbox.cancel(
-          { sessionID: child, inboxID: input.id },
-          { signal: AbortSignal.timeout(5_000) },
-        );
+        await client.session.inbox.cancel({ sessionID: child, inboxID: input.id }, timeout5s());
     }
     for (const shell of work.shells)
-      await client.shell.remove(
-        { id: shell.id, location: work.location },
-        { signal: AbortSignal.timeout(5_000) },
-      );
+      await client.shell.remove({ id: shell.id, location: work.location }, timeout5s());
     // Shell/child completion can notify and wake the parent. Fence that loop too.
     if (work.shells.length || work.sessionIDs.length > 1)
-      await client.session.interrupt({ sessionID }, { signal: AbortSignal.timeout(5_000) });
+      await client.session.interrupt({ sessionID }, timeout5s());
     if (work.unknownShell) return "unconfirmed";
     if (result.interrupted) return "interrupted";
     return (await observeOpenCodeWork(client, sessionID)).running ? "unconfirmed" : "interrupted";
   } catch (cause) {
-    const absent = missingSession.safeParse(cause);
-    if (absent.success && absent.data.sessionID === sessionID) return "absent";
+    if (isMissingSession(cause, sessionID)) return "absent";
     throw cause;
   }
 }

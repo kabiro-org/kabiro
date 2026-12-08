@@ -142,14 +142,13 @@ type PreparedTurnContext = {
   technicalPlanning: TechnicalPlanningBase | undefined;
 };
 
-async function prepareTurnExecutionContext(params: {
-  deps: ProjectTurnExecutionDeps;
-  owner: AgentTurnRecord;
-  token: string;
-  command: ProjectTurnCommand;
-  conversationID: string;
-}): Promise<PreparedTurnContext | null> {
-  const { deps, owner, token, command, conversationID } = params;
+async function prepareTurnExecutionContext(
+  deps: ProjectTurnExecutionDeps,
+  owner: AgentTurnRecord,
+  token: string,
+  command: ProjectTurnCommand,
+  conversationID: string,
+): Promise<PreparedTurnContext | null> {
   const { database, access, turns, modelConnections, skills } = deps;
   const { authority } = owner;
   try {
@@ -185,55 +184,39 @@ async function prepareTurnExecutionContext(params: {
   }
 }
 
-async function generateAndHandleTurnOutput(params: {
-  deps: ProjectTurnExecutionDeps;
-  owner: AgentTurnRecord;
-  token: string;
-  command: ProjectTurnCommand;
-  authority: Extract<AgentTurnRecord["authority"], { mode: "plan" }>;
-  input: ConversationEntry;
-  prepared: PreparedTurnContext;
-  state: ReturnType<typeof createTurnObservationState>;
-  abort: AbortController;
-  authorizeExecution: () => Promise<void>;
-  observer?: ProjectResponseObserver | undefined;
-}): Promise<ProjectAgentOutput | null> {
-  const {
-    deps,
-    owner,
-    token,
-    command,
-    authority,
-    input,
-    prepared,
-    state,
-    abort,
-    authorizeExecution,
-    observer,
-  } = params;
+async function generateAndHandleTurnOutput(
+  deps: ProjectTurnExecutionDeps,
+  owner: AgentTurnRecord,
+  token: string,
+  command: ProjectTurnCommand,
+  authority: Extract<AgentTurnRecord["authority"], { mode: "plan" }>,
+  input: ConversationEntry,
+  prepared: PreparedTurnContext,
+  state: ReturnType<typeof createTurnObservationState>,
+  abort: AbortController,
+  authorizeExecution: () => Promise<void>,
+  observer?: ProjectResponseObserver,
+): Promise<ProjectAgentOutput | null> {
   const { database, access, turns, usage, progress } = deps;
   const { history, connection, loadedSkills, technicalPlanning } = prepared;
   const streamableMessage =
     command.kind === "project-message" && command.intent !== "requirements-interview";
   let tools: Awaited<ReturnType<typeof assembleTurnTools>> | undefined;
   try {
-    tools = await assembleTurnTools(deps, {
+    tools = await assembleTurnTools(
+      deps,
       owner,
       token,
       command,
-      signal: abort.signal,
+      abort.signal,
       authorizeExecution,
-      ...(technicalPlanning ? { technicalPlanning } : {}),
       state,
-    });
+      technicalPlanning,
+    );
     const streamRuntime = streamableMessage ? await deps.getStreamRuntime() : undefined;
     return await generateProjectResponse({
       ...(streamableMessage && streamRuntime
-        ? {
-            runId: owner.id,
-            streamRuntime,
-            durableCheckpoints: Boolean(technicalPlanning),
-          }
+        ? { runId: owner.id, streamRuntime, durableCheckpoints: Boolean(technicalPlanning) }
         : {}),
       kabiroTools: tools.kabiroTools,
       attachmentContext: tools.attachmentContext,
@@ -256,9 +239,7 @@ async function generateAndHandleTurnOutput(params: {
       progress: (value) => {
         progress.set(owner.id, value);
         observer?.progress?.(owner.id, value);
-        if (streamRuntime) {
-          void streamRuntime.publishProgress(owner.id, value).catch(() => {});
-        }
+        if (streamRuntime) void streamRuntime.publishProgress(owner.id, value).catch(() => {});
       },
       ...(observer && streamableMessage
         ? {
@@ -296,7 +277,7 @@ export async function executeProjectTurn(
   observer?: ProjectResponseObserver,
   turnAbort?: AbortController,
 ) {
-  const { database, access, turns, progress, responses } = deps;
+  const { access, turns, progress, responses } = deps;
   const owner = await turns.claimPending(record.id);
   if (!owner?.ownerToken) return;
   if (deps.isClosed()) {
@@ -312,13 +293,13 @@ export async function executeProjectTurn(
   )
     throw new Error("Project turn required");
 
-  const prepared = await prepareTurnExecutionContext({
+  const prepared = await prepareTurnExecutionContext(
     deps,
     owner,
     token,
     command,
-    conversationID: command.conversationId,
-  });
+    command.conversationId,
+  );
   if (!prepared) return;
 
   const input = prepared.history.find((entry) => entry.payload["commandId"] === command.commandId);
@@ -357,7 +338,7 @@ export async function executeProjectTurn(
     deps.setDeveloperRestricted?.(owner.id, () =>
       Boolean(prepared.technicalPlanning || state.codeRead),
     );
-    const output = await generateAndHandleTurnOutput({
+    const output = await generateAndHandleTurnOutput(
       deps,
       owner,
       token,
@@ -369,29 +350,19 @@ export async function executeProjectTurn(
       abort,
       authorizeExecution,
       observer,
-    });
+    );
     if (!output) return;
 
     await publishProjectOutput(
-      {
-        database,
-        turns,
-        ...(deps.knowledge ? { knowledge: deps.knowledge } : {}),
-        ...(deps.broadcastPhraser ? { broadcastPhraser: deps.broadcastPhraser } : {}),
-      },
-      {
-        owner,
-        token,
-        output,
-        codeRead: state.codeRead,
-        ...(prepared.technicalPlanning ? { technicalPlanning: prepared.technicalPlanning } : {}),
-        ...(prepared.request?.payload["intent"] === "full-planning"
-          ? { fullPlanningSourceCommit: String(prepared.request.payload["sourceCommit"]) }
-          : {}),
-        readCodeSources: state.readCodeSources,
-        projectSources: state.projectSources,
-        learningArtifacts: state.learningArtifacts,
-      },
+      deps,
+      owner,
+      token,
+      output,
+      state,
+      prepared.technicalPlanning,
+      prepared.request?.payload["intent"] === "full-planning"
+        ? String(prepared.request.payload["sourceCommit"])
+        : undefined,
     );
   } finally {
     progress.delete(owner.id);

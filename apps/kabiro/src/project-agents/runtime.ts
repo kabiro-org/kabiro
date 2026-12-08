@@ -80,23 +80,63 @@ function composeAgentSystemInstructions(input: {
   return sections.join("\n\n");
 }
 
+function timeoutSignal(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 function previewText(value: unknown, max = 500): string {
   const text = typeof value === "string" ? value : JSON.stringify(value ?? "");
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+async function runStructuredMastraAgent<S extends z.ZodType>(params: {
+  id: string;
+  name: string;
+  instructions: string;
+  payload: unknown;
+  schema: S;
+  maxOutputTokens: number;
+  modelId: string;
+  connection: ResolvedModelConnection;
+  signal: AbortSignal;
+}): Promise<z.output<S>> {
+  const agent = new Agent({
+    id: params.id,
+    name: params.name,
+    model: await nativeModel(params.connection, params.modelId),
+    durable: false,
+    ...nativeAgentPolicy,
+    instructions: params.instructions,
+  });
+  const mastra = getKabiroMastraRuntime().createHost({ agents: { target: agent } });
+  const providerOptions = modelProviderOptions(params.connection, params.modelId);
+  const response = await mastra.getAgent("target").generate(JSON.stringify(params.payload), {
+    abortSignal: params.signal,
+    maxSteps: 1,
+    modelSettings: { maxRetries: 0, maxOutputTokens: params.maxOutputTokens },
+    ...(providerOptions ? { providerOptions } : {}),
+    structuredOutput: { schema: params.schema, jsonPromptInjection: "auto" },
+  });
+  if (response.error) throw response.error;
+  return params.schema.parse(response.object);
 }
 
 export async function executeProjectAgentChat(
   input: ProjectAgentChatExecutionInput,
 ): Promise<ProjectAgentChatExecutionResult> {
   const startedAt = Date.now();
-  const signal = input.signal
-    ? AbortSignal.any([input.signal, AbortSignal.timeout(90_000)])
-    : AbortSignal.timeout(90_000);
+  const signal = timeoutSignal(input.signal, 90_000);
   const steps: ProjectAgentRunStep[] = [];
+  const pushStep = (step: ProjectAgentRunStep) => {
+    steps.push(step);
+    input.onStep?.(step);
+  };
 
   const mastraTools: Record<string, ReturnType<typeof createTool>> = {};
   for (const binding of input.tools ?? []) {
     const safeKey = binding.id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60);
+    const kind = binding.id.startsWith("subagent_") ? "sub-agent" : "tool";
     mastraTools[safeKey] = createTool({
       id: safeKey,
       description: binding.description.slice(0, 500),
@@ -108,72 +148,61 @@ export async function executeProjectAgentChat(
           const payload =
             toolArgs && typeof toolArgs === "object" ? (toolArgs as Record<string, unknown>) : {};
           const output = await binding.execute(payload);
-          const step: ProjectAgentRunStep = {
+          pushStep({
             id: crypto.randomUUID(),
-            kind: binding.id.startsWith("subagent_") ? "sub-agent" : "tool",
+            kind,
             name: binding.id,
             status: "ok",
             durationMs: Math.max(1, Date.now() - stepStart),
             inputPreview: previewText(payload, 300),
             outputPreview: previewText(output, 500),
-          };
-          steps.push(step);
-          input.onStep?.(step);
+          });
           return { result: output };
         } catch (cause) {
           const errorMessage = cause instanceof Error ? cause.message : String(cause);
-          const step: ProjectAgentRunStep = {
+          pushStep({
             id: crypto.randomUUID(),
-            kind: binding.id.startsWith("subagent_") ? "sub-agent" : "tool",
+            kind,
             name: binding.id,
             status: "error",
             durationMs: Math.max(1, Date.now() - stepStart),
             error: errorMessage.slice(0, 400),
-          };
-          steps.push(step);
-          input.onStep?.(step);
+          });
           return { result: `Error: ${errorMessage}` };
         }
       },
     });
   }
 
-  const instructions = composeAgentSystemInstructions(input);
+  const hasTools = Object.keys(mastraTools).length > 0;
   const agent = new Agent({
     id: `kabiro-project-agent-${input.agentId}`,
     name: input.name,
     model: await nativeModel(input.connection, input.modelId),
     durable: false,
     ...nativeAgentPolicy,
-    instructions,
-    ...(Object.keys(mastraTools).length > 0 ? { tools: mastraTools } : {}),
+    instructions: composeAgentSystemInstructions(input),
+    ...(hasTools ? { tools: mastraTools } : {}),
   });
 
-  const mastra = getKabiroMastraRuntime().createHost({
-    agents: { target: agent },
-  });
-
+  const mastra = getKabiroMastraRuntime().createHost({ agents: { target: agent } });
   const messages: Array<
     { role: "user"; content: string } | { role: "assistant"; content: string }
   > = [
     ...(input.memoryEnabled
-      ? input.history
-          .slice(-20)
-          .map((m) =>
-            m.role === "user"
-              ? ({ role: "user", content: m.content } as const)
-              : ({ role: "assistant", content: m.content } as const),
-          )
+      ? input.history.slice(-20).map((m) => ({
+          role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+          content: m.content,
+        }))
       : []),
     { role: "user", content: input.message },
   ];
 
   const providerOptions = modelProviderOptions(input.connection, input.modelId);
   const modelStepStart = Date.now();
-  const maxSteps = Object.keys(mastraTools).length > 0 ? 6 : 1;
   const runOptions = {
     abortSignal: signal,
-    maxSteps,
+    maxSteps: hasTools ? 6 : 1,
     modelSettings: {
       maxRetries: 0,
       maxOutputTokens: 4_000,
@@ -209,19 +238,8 @@ export async function executeProjectAgentChat(
     usage = response.usage as typeof usage;
   }
 
-  const durationMs = Math.max(1, Date.now() - startedAt);
-  const inputTokens =
-    typeof usage?.inputTokens === "number"
-      ? usage.inputTokens
-      : typeof usage?.promptTokens === "number"
-        ? usage.promptTokens
-        : null;
-  const outputTokens =
-    typeof usage?.outputTokens === "number"
-      ? usage.outputTokens
-      : typeof usage?.completionTokens === "number"
-        ? usage.completionTokens
-        : null;
+  const pickToken = (a?: number, b?: number) =>
+    typeof a === "number" ? a : typeof b === "number" ? b : null;
 
   steps.push({
     id: crypto.randomUUID(),
@@ -236,9 +254,9 @@ export async function executeProjectAgentChat(
   return {
     outputText,
     modelId: input.modelId,
-    durationMs,
-    inputTokens,
-    outputTokens,
+    durationMs: Math.max(1, Date.now() - startedAt),
+    inputTokens: pickToken(usage?.inputTokens, usage?.promptTokens),
+    outputTokens: pickToken(usage?.outputTokens, usage?.completionTokens),
     steps,
   };
 }
@@ -257,44 +275,30 @@ export async function gradeAgentEvalResponse(input: {
   connection: ResolvedModelConnection;
   signal?: AbortSignal | undefined;
 }): Promise<{ pass: boolean; score: number; reason: string }> {
-  const signal = input.signal
-    ? AbortSignal.any([input.signal, AbortSignal.timeout(45_000)])
-    : AbortSignal.timeout(45_000);
-
+  const signal = timeoutSignal(input.signal, 45_000);
   const scorer = createScorer<{ prompt: string; expected: string }, { actualOutput: string }>({
     id: "kabiro-agent-eval-judge",
     name: "Kabiro Agent Eval Judge",
     description: "Evaluates whether an agent output fulfills expected criteria.",
   })
-    .analyze(async ({ run }) => {
-      const judge = new Agent({
+    .analyze(({ run }) =>
+      runStructuredMastraAgent({
         id: "kabiro-agent-eval-judge-model",
         name: "Eval Judge",
-        model: await nativeModel(input.connection, input.modelId),
-        durable: false,
-        ...nativeAgentPolicy,
         instructions:
           "You are a strict, fair QA evaluator. Compare the actual agent answer against the expected criteria. Return pass=true only if the actual answer clearly satisfies the expected requirement, score between 0.0 and 1.0, and a short 1-sentence reason in the same language as the prompt/expected criteria.",
-      });
-      const mastra = getKabiroMastraRuntime().createHost({ agents: { judge } });
-      const providerOptions = modelProviderOptions(input.connection, input.modelId);
-      const response = await mastra.getAgent("judge").generate(
-        JSON.stringify({
+        payload: {
           prompt: run.input?.prompt ?? input.prompt,
           expected: run.input?.expected ?? input.expected,
           actualOutput: run.output?.actualOutput ?? input.actualOutput,
-        }),
-        {
-          abortSignal: signal,
-          maxSteps: 1,
-          modelSettings: { maxRetries: 0, maxOutputTokens: 600 },
-          ...(providerOptions ? { providerOptions } : {}),
-          structuredOutput: { schema: evalVerdictSchema, jsonPromptInjection: "auto" },
         },
-      );
-      if (response.error) throw response.error;
-      return evalVerdictSchema.parse(response.object);
-    })
+        schema: evalVerdictSchema,
+        maxOutputTokens: 600,
+        modelId: input.modelId,
+        connection: input.connection,
+        signal,
+      }),
+    )
     .generateScore(({ results }) => results.analyzeStepResult.score);
 
   getKabiroMastraRuntime().createHost({ scorers: { evalJudge: scorer } });
@@ -332,24 +336,12 @@ export async function generateAgentEvalsWithModel(input: {
   connection: ResolvedModelConnection;
   signal?: AbortSignal | undefined;
 }): Promise<Array<{ name: string; prompt: string; expected: string }>> {
-  const signal = input.signal
-    ? AbortSignal.any([input.signal, AbortSignal.timeout(45_000)])
-    : AbortSignal.timeout(45_000);
-
-  const generator = new Agent({
+  const result = await runStructuredMastraAgent({
     id: "kabiro-agent-eval-generator",
     name: "Eval Suite Generator",
-    model: await nativeModel(input.connection, input.modelId),
-    durable: false,
-    ...nativeAgentPolicy,
     instructions:
       "You create concise, realistic QA evaluation test cases for an AI agent. Write 4 distinct test cases covering: (1) core happy path, (2) concrete detail from attached knowledge/skills, (3) boundary or escalation case, and (4) refusal/guardrail against inventing facts. Match the exact language (e.g., German or English) used in the agent's instructions. Do not duplicate existing test names.",
-  });
-
-  const mastra = getKabiroMastraRuntime().createHost({ agents: { generator } });
-  const providerOptions = modelProviderOptions(input.connection, input.modelId);
-  const response = await mastra.getAgent("generator").generate(
-    JSON.stringify({
+    payload: {
       agentName: input.name,
       description: input.description,
       instructions: input.instructions.slice(0, 8_000),
@@ -359,15 +351,12 @@ export async function generateAgentEvalsWithModel(input: {
         excerpt: d.content.slice(0, 3_000),
       })),
       existingEvalNames: input.existingEvalNames,
-    }),
-    {
-      abortSignal: signal,
-      maxSteps: 1,
-      modelSettings: { maxRetries: 0, maxOutputTokens: 2_000 },
-      ...(providerOptions ? { providerOptions } : {}),
-      structuredOutput: { schema: generatedEvalSuiteSchema, jsonPromptInjection: "auto" },
     },
-  );
-  if (response.error) throw response.error;
-  return generatedEvalSuiteSchema.parse(response.object).cases;
+    schema: generatedEvalSuiteSchema,
+    maxOutputTokens: 2_000,
+    modelId: input.modelId,
+    connection: input.connection,
+    signal: timeoutSignal(input.signal, 45_000),
+  });
+  return result.cases;
 }

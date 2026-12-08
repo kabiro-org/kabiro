@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, sql as expression, gt, inArray, like, lte, ne, or } from "drizzle-orm";
+import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, authUser, authVerification } from "#db/schema";
 import { CommandError } from "../command-error";
@@ -15,41 +16,37 @@ export interface DeveloperIDEGrant {
   readonly expires: number;
   readonly embedded: boolean;
 }
-export function developerIDEPath(userID: string, epoch: number) {
-  return `/editor/${userID}/${epoch}/`;
-}
+export const developerIDEPath = (userID: string, epoch: number) => `/editor/${userID}/${epoch}/`;
+
 const DEFAULT_VALIDATION_CACHE_TTL_MS = 10_000;
 const STATIC_ASSET_PATH =
   /\.(?:m?js|cjs|css|map|wasm|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|ico|webp|avif)$/i;
+const storedGrantSchema = z.object({
+  userID: z.string(),
+  sessionID: z.string(),
+  epoch: z.number().int().positive(),
+  expires: z.number().int(),
+  embedded: z.boolean(),
+  kind: z.enum(["exchange", "access"]),
+});
+type StoredGrant = z.infer<typeof storedGrantSchema>;
 
-function isCacheableAssetRequest(request: Request, url: URL) {
-  return (
-    (request.method === "GET" || request.method === "HEAD") &&
-    !request.headers.has("upgrade") &&
-    request.headers.get("sec-fetch-mode") !== "navigate" &&
-    !url.pathname.includes("/__kabiro/") &&
-    STATIC_ASSET_PATH.test(url.pathname)
-  );
-}
-
-export interface DeveloperIDEAccessOptions {
-  now?: () => number;
-  validationCacheTTLMS?: number;
-}
+const isCacheableAssetRequest = (request: Request, url: URL) =>
+  (request.method === "GET" || request.method === "HEAD") &&
+  !request.headers.has("upgrade") &&
+  request.headers.get("sec-fetch-mode") !== "navigate" &&
+  !url.pathname.includes("/__kabiro/") &&
+  STATIC_ASSET_PATH.test(url.pathname);
 
 export function createDeveloperIDEAccess(
   database: ReturnType<typeof createDatabase>,
   editors: ReturnType<typeof createDeveloperIDEController>,
   kabiroOrigin: string,
   onRevoke: (token: string) => void,
-  options?: DeveloperIDEAccessOptions,
+  options?: { now?: () => number; validationCacheTTLMS?: number },
 ) {
   const now = options?.now ?? Date.now;
   const validationCacheTTLMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
-  type StoredGrant = DeveloperIDEGrant & { kind: "exchange" | "access" };
-  // These are temporary authentication nonces, not product/runtime identities.
-  // Store only their hashes in auth's TTL store. A Kabiro replacement must
-  // neither forget established cookies nor make an exchange redeemable twice.
   const prefix = (userID: string) => `kabiro-editor:${userID}:`;
   const identifier = (token: string, userID: string) =>
     prefix(userID) + createHash("sha256").update(token).digest("hex");
@@ -70,35 +67,13 @@ export function createDeveloperIDEAccess(
     onRevoke(token);
   }
   function decode(value: string): StoredGrant | undefined {
-    let grant: unknown;
     try {
-      grant = JSON.parse(value);
+      const parsed = storedGrantSchema.safeParse(JSON.parse(value));
+      return parsed.success ? parsed.data : undefined;
     } catch (cause) {
-      // Corrupted verification rows under the editor prefix must fail closed and stay visible.
       logFailure("Stored developer IDE grant could not be decoded", cause);
       return undefined;
     }
-    if (
-      grant &&
-      typeof grant === "object" &&
-      "userID" in grant &&
-      typeof grant.userID === "string" &&
-      "sessionID" in grant &&
-      typeof grant.sessionID === "string" &&
-      "epoch" in grant &&
-      typeof grant.epoch === "number" &&
-      Number.isSafeInteger(grant.epoch) &&
-      grant.epoch > 0 &&
-      "expires" in grant &&
-      typeof grant.expires === "number" &&
-      Number.isSafeInteger(grant.expires) &&
-      "embedded" in grant &&
-      typeof grant.embedded === "boolean" &&
-      "kind" in grant &&
-      (grant.kind === "exchange" || grant.kind === "access")
-    )
-      return grant as StoredGrant;
-    return undefined;
   }
   async function load(token: string, userID: string, kind: StoredGrant["kind"]) {
     const [row] = await database.db
@@ -122,7 +97,6 @@ export function createDeveloperIDEAccess(
   async function save(token: string, grant: StoredGrant) {
     const evicted = await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      // Serialize the per-person bound across all Kabiro processes.
       await db
         .select({ id: authUser.id })
         .from(authUser)
@@ -178,8 +152,6 @@ export function createDeveloperIDEAccess(
     if (!sessions.length) return false;
     try {
       const current = await editors.get(grant.userID);
-      // Readiness is transport state, not a new identity or loss of Developer
-      // authority. Preserve the grant while this same editor reconnects.
       return (
         current.epoch === grant.epoch &&
         (current.state === "ready" || current.state === "preparing")
@@ -189,9 +161,11 @@ export function createDeveloperIDEAccess(
       throw cause;
     }
   }
-  function originMatches(url: URL, grant: DeveloperIDEGrant) {
-    return url.origin === developerIDEOrigin(kabiroOrigin, grant.userID, grant.epoch);
-  }
+  const grantMatches = (grant: DeveloperIDEGrant, url: URL, userID: string, epoch: number) =>
+    grant.userID === userID &&
+    grant.epoch === epoch &&
+    url.origin === developerIDEOrigin(kabiroOrigin, grant.userID, grant.epoch);
+
   return {
     async issue(grant: DeveloperIDEGrant) {
       if (!(await valid(grant))) throw new CommandError("forbidden", "Editor access required");
@@ -202,14 +176,7 @@ export function createDeveloperIDEAccess(
     async redeem(url: URL, userID: string, epoch: number) {
       const token = url.searchParams.get("kabiro-grant");
       const grant = token ? await load(token, userID, "exchange") : undefined;
-      if (
-        !token ||
-        !grant ||
-        grant.userID !== userID ||
-        grant.epoch !== epoch ||
-        !originMatches(url, grant)
-      )
-        return undefined;
+      if (!token || !grant || !grantMatches(grant, url, userID, epoch)) return undefined;
       if (!(await valid(grant))) {
         await revoke(token, userID);
         return undefined;
@@ -256,7 +223,7 @@ export function createDeveloperIDEAccess(
           validUntil > currentTime &&
           cached.expires > currentTime
         ) {
-          if (cached.userID !== userID || cached.epoch !== epoch || !originMatches(url, cached)) {
+          if (!grantMatches(cached, url, userID, epoch)) {
             forget(token);
             return undefined;
           }
@@ -265,13 +232,7 @@ export function createDeveloperIDEAccess(
       }
       const epochBefore = validationEpoch;
       const grant = token ? await load(token, userID, "access") : undefined;
-      if (
-        !token ||
-        !grant ||
-        grant.userID !== userID ||
-        grant.epoch !== epoch ||
-        !originMatches(url, grant)
-      ) {
+      if (!token || !grant || !grantMatches(grant, url, userID, epoch)) {
         if (token) forget(token);
         return undefined;
       }
@@ -312,9 +273,6 @@ export function createDeveloperIDEAccess(
             lte(authVerification.expiresAt, expression`now()`),
           ),
         );
-      // Account/membership revocation targets all retained nonces for that
-      // person. Ordinary transport sweeps need only their local live grants,
-      // not a per-credential authority round trip for every inactive person.
       if (!userID) return;
       const rows = await database.db
         .select({ id: authVerification.id, value: authVerification.value })

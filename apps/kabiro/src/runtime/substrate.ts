@@ -9,10 +9,11 @@ import {
   type SubstrateConfiguration,
   type SubstrateIsolatedConfiguration,
   type SubstrateVerificationConfiguration,
-} from "./substrate-exec-helpers";
-import { authorizeConnectorRequest, recoverExecution } from "./substrate-exec-recovery";
+} from "./substrate-exec-actor";
 import {
+  authorizeConnectorRequest,
   getExecution,
+  recoverExecution,
   resumeExecution,
   startExecution,
   stopExecution,
@@ -29,7 +30,7 @@ export {
   type SubstrateVerificationConfiguration,
   substrateActorSelector,
   substrateTemplateSHA256,
-} from "./substrate-exec-helpers";
+} from "./substrate-exec-actor";
 
 // One concrete facade. Substrate owns transitions; Kabiro retains only its
 // existing Attempt intent, an immutable native binding, and observed outcomes.
@@ -56,32 +57,15 @@ export function createSubstrateExecution(
     sources,
   );
   return {
-    async stoppedWorkRetainedIn(sql: DatabaseTransaction, stopID: string) {
-      return stoppedWorkRetainedIn(ctx, sql, stopID);
-    },
-    async supportsInitialSourceRole(sql: DatabaseTransaction) {
-      return supportsInitialSourceRole(ctx, sql);
-    },
-    async recover() {
-      return recoverExecution(ctx);
-    },
-    async start(userID: string) {
-      return startExecution(ctx, userID);
-    },
-    async get() {
-      return getExecution(ctx);
-    },
-    async resume(userID: string, sourceOnly = false) {
-      return resumeExecution(ctx, userID, sourceOnly);
-    },
-    async suspend() {
-      return suspendExecution(ctx);
-    },
-    async stop(handoff?: PendingWriterHandoff) {
-      return stopExecution(ctx, handoff);
-    },
-    async authorizeConnector(request: Request) {
-      return authorizeConnectorRequest(ctx, request);
-    },
+    stoppedWorkRetainedIn: (sql: DatabaseTransaction, stopID: string) =>
+      stoppedWorkRetainedIn(ctx, sql, stopID),
+    supportsInitialSourceRole: (sql: DatabaseTransaction) => supportsInitialSourceRole(ctx, sql),
+    recover: () => recoverExecution(ctx),
+    start: (userID: string) => startExecution(ctx, userID),
+    get: () => getExecution(ctx),
+    resume: (userID: string, sourceOnly = false) => resumeExecution(ctx, userID, sourceOnly),
+    suspend: () => suspendExecution(ctx),
+    stop: (handoff?: PendingWriterHandoff) => stopExecution(ctx, handoff),
+    authorizeConnector: (request: Request) => authorizeConnectorRequest(ctx, request),
   };
 }

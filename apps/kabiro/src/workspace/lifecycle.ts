@@ -53,6 +53,9 @@ export function createWorkspaceLifecycle(
       ? workspaceAuthorityIn(sql, workspaceID, userID, true)
       : workspaceWriteAuthorityIn(sql, workspaceID, userID);
   }
+  const lifecycleWhere = (id: string, ...extra: Parameters<typeof and>) =>
+    and(eq(operation.id, id), eq(operation.kind, LIFECYCLE_KIND), ...extra);
+
   async function claim(
     sql: DatabaseTransaction,
     userID: string,
@@ -72,10 +75,7 @@ export function createWorkspaceLifecycle(
         idempotencyKey: `${LIFECYCLE_KIND}:${input.requestID}`,
         state: "intended",
         createdBy: userID,
-        payload: {
-          runtimeAttemptId: targetID ?? null,
-          action,
-        },
+        payload: { runtimeAttemptId: targetID ?? null, action },
       })
       .onConflictDoNothing();
     const [record] = await db
@@ -89,7 +89,7 @@ export function createWorkspaceLifecycle(
         result: operation.result,
       })
       .from(operation)
-      .where(and(eq(operation.id, input.requestID), eq(operation.kind, LIFECYCLE_KIND)))
+      .where(lifecycleWhere(input.requestID))
       .for("update");
     if (
       !record ||
@@ -109,7 +109,7 @@ export function createWorkspaceLifecycle(
         payload: expression`${operation.payload} || jsonb_build_object('dispatchAttemptedAt', now())`,
         updatedAt: expression`now()`,
       })
-      .where(and(eq(operation.id, input.requestID), eq(operation.kind, LIFECYCLE_KIND)));
+      .where(lifecycleWhere(input.requestID));
     return { claimed: true, result: null };
   }
   async function complete(userID: string, input: LifecycleInput, result: unknown) {
@@ -121,13 +121,11 @@ export function createWorkspaceLifecycle(
         completedAt: expression`now()`,
         updatedAt: expression`now()`,
       })
-      .where(and(eq(operation.id, input.requestID), eq(operation.kind, LIFECYCLE_KIND)));
+      .where(lifecycleWhere(input.requestID));
     await database.client.begin((sql) => workspaceAuthorityIn(sql, input.workspaceID, userID));
     return result;
   }
   async function reject(userID: string, input: LifecycleInput, cause: unknown): Promise<never> {
-    // A validated rejection is a known response, not an uncertain native reply.
-    // Never use this path for transport errors or unavailable external outcomes.
     if (cause instanceof CommandError && cause.code === "invalid") {
       const rows = await drizzleTransaction(database.client)
         .update(operation)
@@ -139,9 +137,8 @@ export function createWorkspaceLifecycle(
           updatedAt: expression`now()`,
         })
         .where(
-          and(
-            eq(operation.id, input.requestID),
-            eq(operation.kind, LIFECYCLE_KIND),
+          lifecycleWhere(
+            input.requestID,
             eq(operation.scopeId, input.workspaceID),
             eq(operation.createdBy, userID),
             expression`${operation.payload}->>'dispatchAttemptedAt' IS NOT NULL`,

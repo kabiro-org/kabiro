@@ -11,75 +11,60 @@ import {
   type PositionedNode,
 } from "./workflow-layout";
 
-export function nodeVisual(kind: RepoWorkflowNode["kind"]): {
+type NodeVisualMeta = {
   label: string;
   icon: IconName;
   tile: string;
   footerFallback: string;
   dotColor?: string | undefined;
-} {
-  switch (kind) {
-    case "start":
-      return {
-        label: "Trigger",
-        icon: "play",
-        tile: "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-[var(--color-success)]",
-        footerFallback: "Starts on manual run",
-      };
-    case "agent":
-      return {
-        label: "Agent",
-        icon: "agent",
-        tile: "bg-accent-strong text-river-deep",
-        footerFallback: "Invoke project agent",
-        dotColor: "bg-[var(--color-success)]",
-      };
-    case "tool":
-      return {
-        label: "Function",
-        icon: "ide",
-        tile: "bg-code text-ink",
-        footerFallback: "Execute typed step",
-      };
-    case "branch":
-      return {
-        label: "Condition",
-        icon: "epic",
-        tile: "bg-[color-mix(in_srgb,var(--color-warning)_18%,transparent)] text-ink",
-        footerFallback: "Route by condition",
-        dotColor: "bg-[var(--color-warning)]",
-      };
-    case "parallel":
-      return {
-        label: "Parallel",
-        icon: "epic",
-        tile: "bg-accent text-river-deep",
-        footerFallback: "Run concurrently",
-      };
-    case "suspend":
-      return {
-        label: "Approval",
-        icon: "check",
-        tile: "bg-[color-mix(in_srgb,var(--color-warning)_20%,transparent)] text-ink",
-        footerFallback: "Wait for human sign-off",
-        dotColor: "bg-[var(--color-warning)]",
-      };
-    case "end":
-      return {
-        label: "Output",
-        icon: "check",
-        tile: "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-[var(--color-success)]",
-        footerFallback: "Return verified result",
-        dotColor: "bg-[var(--color-success)]",
-      };
-    default:
-      return {
-        label: "Step",
-        icon: "ide",
-        tile: "bg-code text-ink-soft",
-        footerFallback: "Transform payload",
-      };
-  }
+};
+
+const SUCCESS_TILE =
+  "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-[var(--color-success)]";
+const NODE_VISUAL_SPECS: Record<
+  RepoWorkflowNode["kind"],
+  [string, IconName, string, string, string?]
+> = {
+  start: ["Trigger", "play", SUCCESS_TILE, "Starts on manual run"],
+  agent: [
+    "Agent",
+    "agent",
+    "bg-accent-strong text-river-deep",
+    "Invoke project agent",
+    "bg-[var(--color-success)]",
+  ],
+  tool: ["Function", "ide", "bg-code text-ink", "Execute typed step"],
+  branch: [
+    "Condition",
+    "epic",
+    "bg-[color-mix(in_srgb,var(--color-warning)_18%,transparent)] text-ink",
+    "Route by condition",
+    "bg-[var(--color-warning)]",
+  ],
+  parallel: ["Parallel", "epic", "bg-accent text-river-deep", "Run concurrently"],
+  suspend: [
+    "Approval",
+    "check",
+    "bg-[color-mix(in_srgb,var(--color-warning)_20%,transparent)] text-ink",
+    "Wait for human sign-off",
+    "bg-[var(--color-warning)]",
+  ],
+  end: ["Output", "check", SUCCESS_TILE, "Return verified result", "bg-[var(--color-success)]"],
+  step: ["Step", "ide", "bg-code text-ink-soft", "Transform payload"],
+};
+
+export function nodeVisual(kind: RepoWorkflowNode["kind"]): NodeVisualMeta {
+  const [label, icon, tile, footerFallback, dotColor] =
+    NODE_VISUAL_SPECS[kind] ?? NODE_VISUAL_SPECS.step;
+  return { label, icon, tile, footerFallback, dotColor };
+}
+
+function edgeGeometry(edge: GraphEdge) {
+  const x1 = edge.from.x + NODE_WIDTH;
+  const y1 = edge.from.y + NODE_HEIGHT / 2;
+  const x2 = edge.to.x;
+  const y2 = edge.to.y + NODE_HEIGHT / 2;
+  return { x1, y1, x2, y2, dx: Math.max(46, Math.abs(x2 - x1) * 0.48) };
 }
 
 export function WorkflowGraphEdges(props: {
@@ -101,13 +86,11 @@ export function WorkflowGraphEdges(props: {
       >
         <For each={props.edges}>
           {(edge) => {
-            const x1 = edge.from.x + NODE_WIDTH;
-            const y1 = edge.from.y + NODE_HEIGHT / 2;
-            const x2 = edge.to.x;
-            const y2 = edge.to.y + NODE_HEIGHT / 2;
-            const dx = Math.max(46, Math.abs(x2 - x1) * 0.48);
+            const { x1, y1, x2, y2, dx } = edgeGeometry(edge);
             const isConnected = () =>
               props.activeNodeId === edge.from.node.id || props.activeNodeId === edge.to.node.id;
+            const endpointStroke = () =>
+              isConnected() ? "var(--color-river-deep)" : "var(--border-strong)";
             return (
               <g>
                 <path
@@ -120,22 +103,25 @@ export function WorkflowGraphEdges(props: {
                   }
                   stroke-width={isConnected() ? "2" : "1.5"}
                 />
-                <circle
-                  cx={x1}
-                  cy={y1}
-                  r="3.5"
-                  fill="rgb(var(--surface-rgb))"
-                  stroke={isConnected() ? "var(--color-river-deep)" : "var(--border-strong)"}
-                  stroke-width="1.5"
-                />
-                <circle
-                  cx={x2}
-                  cy={y2}
-                  r="3.5"
-                  fill="rgb(var(--surface-rgb))"
-                  stroke={isConnected() ? "var(--color-river-deep)" : "var(--border-strong)"}
-                  stroke-width="1.5"
-                />
+                <For
+                  each={
+                    [
+                      [x1, y1],
+                      [x2, y2],
+                    ] as const
+                  }
+                >
+                  {([cx, cy]) => (
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r="3.5"
+                      fill="rgb(var(--surface-rgb))"
+                      stroke={endpointStroke()}
+                      stroke-width="1.5"
+                    />
+                  )}
+                </For>
               </g>
             );
           }}
@@ -144,17 +130,12 @@ export function WorkflowGraphEdges(props: {
 
       <For each={props.edges}>
         {(edge) => {
-          const x1 = edge.from.x + NODE_WIDTH;
-          const y1 = edge.from.y + NODE_HEIGHT / 2;
-          const x2 = edge.to.x;
-          const y2 = edge.to.y + NODE_HEIGHT / 2;
-          const dx = Math.max(46, Math.abs(x2 - x1) * 0.48);
+          const { x1, y1, x2, y2, dx } = edgeGeometry(edge);
           const plusT = edge.label ? 0.16 : 0.5;
           const plusX = cubicPoint(plusT, x1, x1 + dx, x2 - dx, x2);
           const plusY = cubicPoint(plusT, y1, y1, y2, y2);
           const badgeX = cubicPoint(0.56, x1, x1 + dx, x2 - dx, x2);
           const badgeY = cubicPoint(0.56, y1, y1, y2, y2);
-          const isMenuOpen = () => props.openMenuEdgeId === edge.id;
           return (
             <>
               <Show when={edge.label}>
@@ -169,7 +150,7 @@ export function WorkflowGraphEdges(props: {
               </Show>
               <button
                 type="button"
-                data-open={isMenuOpen() ? "true" : "false"}
+                data-open={props.openMenuEdgeId === edge.id ? "true" : "false"}
                 class="absolute inline-grid size-5.5 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-subtle bg-card text-ink-faint opacity-80 shadow-control transition-all hover:scale-110 hover:border-line-accent hover:text-river-deep hover:opacity-100 data-[open=true]:scale-110 data-[open=true]:border-river-deep data-[open=true]:bg-accent data-[open=true]:text-river-deep data-[open=true]:opacity-100 [&_svg]:size-3"
                 style={{ left: `${plusX}px`, top: `${plusY}px` }}
                 title={`${edge.from.node.label} → + → ${edge.to.node.label}`}
@@ -189,18 +170,11 @@ export function WorkflowGraphEdges(props: {
   );
 }
 
-function runStatusPillClass(status: string): string {
-  if (status === "ok") {
-    return "bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] text-[var(--color-success)]";
-  }
-  if (status === "suspended") {
-    return "bg-[color-mix(in_srgb,var(--color-warning)_22%,transparent)] text-ink";
-  }
-  if (status === "error") {
-    return "bg-[color-mix(in_srgb,var(--color-danger)_18%,transparent)] text-danger";
-  }
-  return "bg-code text-ink-faint";
-}
+const RUN_STATUS_PILL: Record<string, string> = {
+  ok: "bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] text-[var(--color-success)]",
+  suspended: "bg-[color-mix(in_srgb,var(--color-warning)_22%,transparent)] text-ink",
+  error: "bg-[color-mix(in_srgb,var(--color-danger)_18%,transparent)] text-danger",
+};
 
 function runStatusLabel(status: string, durationMs: number | undefined): string {
   if (status === "ok") return `✓ ${durationMs ?? 0}ms`;
@@ -276,7 +250,7 @@ export function WorkflowGraphNodes(props: {
                 }
               >
                 <span
-                  class={`flex-none rounded-pill px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${runStatusPillClass(runStatus())}`}
+                  class={`flex-none rounded-pill px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${RUN_STATUS_PILL[runStatus()] ?? "bg-code text-ink-faint"}`}
                 >
                   {runStatusLabel(runStatus(), runStep()?.durationMs)}
                 </span>
@@ -347,19 +321,24 @@ export function bindWorkflowCanvasEvents(params: {
     }
   };
 
-  scroller.addEventListener("mousedown", onDown);
-  scroller.addEventListener("wheel", onWheel, { passive: false });
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
-  window.addEventListener("keydown", onKeyDown);
+  const listeners: Array<[EventTarget, string, EventListener, AddEventListenerOptions?]> = [
+    [scroller, "mousedown", onDown as EventListener],
+    [scroller, "wheel", onWheel as EventListener, { passive: false }],
+    [window, "mousemove", onMove as EventListener],
+    [window, "mouseup", onUp as EventListener],
+    [window, "keydown", onKeyDown as EventListener],
+  ];
+  for (const [target, event, handler, opts] of listeners)
+    target.addEventListener(event, handler, opts);
   return () => {
-    scroller.removeEventListener("mousedown", onDown);
-    scroller.removeEventListener("wheel", onWheel);
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
-    window.removeEventListener("keydown", onKeyDown);
+    for (const [target, event, handler] of listeners) target.removeEventListener(event, handler);
   };
 }
+
+const DOCK_TAB_BTN =
+  "inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3";
+const DOCK_ZOOM_BTN =
+  "inline-grid size-6.5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent font-mono text-xs text-ink-muted hover:bg-code hover:text-ink";
 
 export function WorkflowZoomDock(props: {
   zoom: number;
@@ -374,12 +353,7 @@ export function WorkflowZoomDock(props: {
 }) {
   return (
     <div class="pointer-events-auto absolute bottom-4 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_88%,transparent)] px-2 py-1 shadow-float backdrop-blur-md">
-      <button
-        type="button"
-        class="inline-grid size-6.5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
-        aria-label="Zoom out"
-        onClick={props.onZoomOut}
-      >
+      <button type="button" class={DOCK_ZOOM_BTN} aria-label="Zoom out" onClick={props.onZoomOut}>
         −
       </button>
       <button
@@ -389,12 +363,7 @@ export function WorkflowZoomDock(props: {
       >
         {Math.round(props.zoom * 100)}%
       </button>
-      <button
-        type="button"
-        class="inline-grid size-6.5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
-        aria-label="Zoom in"
-        onClick={props.onZoomIn}
-      >
+      <button type="button" class={DOCK_ZOOM_BTN} aria-label="Zoom in" onClick={props.onZoomIn}>
         +
       </button>
       <span class="mx-0.5 h-3.5 w-px bg-line-subtle" aria-hidden="true" />
@@ -409,7 +378,7 @@ export function WorkflowZoomDock(props: {
         <button
           type="button"
           data-active={props.inspectorOpen && props.inspectorTab === "run" ? "true" : "false"}
-          class="inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
+          class={DOCK_TAB_BTN}
           onClick={() => props.onToggleTab("run")}
         >
           <Icon name="play" />
@@ -419,7 +388,7 @@ export function WorkflowZoomDock(props: {
       <button
         type="button"
         data-active={props.inspectorOpen && props.inspectorTab === "code" ? "true" : "false"}
-        class="inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
+        class={DOCK_TAB_BTN}
         onClick={() => props.onToggleTab("code")}
       >
         <Icon name="ide" />

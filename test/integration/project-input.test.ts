@@ -4,17 +4,34 @@ import { clarifyProjectInput } from "../../apps/kabiro/src/project-agent/input";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
-for (const { consult, explicit } of [
+const uid = () => crypto.randomUUID();
+
+test.each([
   { consult: true, explicit: true },
   { consult: false, explicit: true },
   { consult: false, explicit: false },
-])
-  test(`Input clarification requires selected and inherited-required source evidence: consulted=${consult}, explicit=${explicit}`, async () => {
+])(
+  "Input clarification requires selected and inherited-required source evidence: consulted=$consult, explicit=$explicit",
+  async ({ consult, explicit }) => {
     const f = await monitoringFixture();
     const incidentId = await f.receive();
     const authority = await f.controller.authorize(incidentId);
     const alias = mcpSourceAlias(f.source.id, "read_issue");
     let requests = 0;
+    const requirementOutput = {
+      kind: "requirement",
+      message: "Prepared requirements.",
+      citations: [],
+      ticket: {
+        title: "Handle missing invoices",
+        description: "Avoid dereferencing an absent invoice.",
+      },
+      requirement: {
+        summary: "Return null for missing invoices.",
+        acceptanceCriteria: ["Missing invoices return null."],
+        nonGoals: [],
+      },
+    };
     const provider = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -43,25 +60,7 @@ for (const { consult, explicit } of [
                       },
                     ],
                   }
-                : {
-                    role: "assistant",
-                    content: JSON.stringify({
-                      output: {
-                        kind: "requirement",
-                        message: "Prepared requirements.",
-                        citations: [],
-                        ticket: {
-                          title: "Handle missing invoices",
-                          description: "Avoid dereferencing an absent invoice.",
-                        },
-                        requirement: {
-                          summary: "Return null for missing invoices.",
-                          acceptanceCriteria: ["Missing invoices return null."],
-                          nonGoals: [],
-                        },
-                      },
-                    }),
-                  },
+                : { role: "assistant", content: JSON.stringify({ output: requirementOutput }) },
               finish_reason: call ? "tool_calls" : "stop",
             },
           ],
@@ -69,6 +68,9 @@ for (const { consult, explicit } of [
         });
       },
     });
+    const noCode = async () => {
+      throw new Error("No code access");
+    };
     try {
       const result = await clarifyProjectInput({
         ...authority,
@@ -87,14 +89,7 @@ for (const { consult, explicit } of [
           projectContext: {},
           codeAccess: false,
         },
-        code: {
-          codePaths: async () => {
-            throw new Error("No code access");
-          },
-          code: async () => {
-            throw new Error("No code access");
-          },
-        },
+        code: { codePaths: noCode, code: noCode },
         signal: AbortSignal.timeout(5000),
         authorize: async () => {},
         observe: async () => {},
@@ -109,25 +104,26 @@ for (const { consult, explicit } of [
       await provider.stop(true);
       await f.dispose();
     }
-  });
+  },
+);
 
 test("Input intake retains plain-text requests and does not coalesce different feedback", async () => {
   const f = await monitoringFixture();
   try {
-    const hookId = crypto.randomUUID();
+    const hookId = uid();
     const saved = await f.controller.save(f.projectId, f.userId, {
       id: hookId,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 0,
       name: "Product feedback",
       enabled: true,
       delegation: "prepare-ticket",
       connectionIds: [],
     });
-    if (!saved.url) throw new Error("Owned Input URL missing");
+    const url = fixtureValue(saved.url, "saved.url");
     const send = (request: string, timestamp: string) =>
       f.routes.intake(
-        new Request(fixtureValue(saved.url, "saved.url"), {
+        new Request(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -155,14 +151,12 @@ test("Input intake retains plain-text requests and does not coalesce different f
       accepted: 0,
       duplicates: 1,
     });
-    const rows = await f.database.client<
-      { context: string; occurrences: number; state: string }[]
-    >`SELECT context,occurrences::integer,state FROM kabiro.monitoring_incident
-      WHERE hook_id=${hookId} ORDER BY received_at,id`;
+    const rows = await f.database.client<{ context: string; occurrences: number; state: string }[]>`
+      SELECT context,occurrences::integer,state FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at,id`;
     expect(rows).toHaveLength(2);
-    expect(rows.map((row) => JSON.parse(row.context).context.request)).toEqual([first, second]);
-    expect(rows.map((row) => row.occurrences)).toEqual([2, 1]);
-    expect(rows.every((row) => row.state === "queued")).toBe(true);
+    expect(rows.map((r) => JSON.parse(r.context).context.request)).toEqual([first, second]);
+    expect(rows.map((r) => r.occurrences)).toEqual([2, 1]);
+    expect(rows.every((r) => r.state === "queued")).toBe(true);
     expect(JSON.stringify(rows)).not.toContain("private-");
     expect(await f.database.client`SELECT id FROM kabiro.ticket`).toHaveLength(0);
     expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);

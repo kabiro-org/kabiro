@@ -18,33 +18,27 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
+const uid = () => crypto.randomUUID();
+
 test("shared editing requires a decision, fences the old writer, and never transfers unsaved buffers", async () => {
   const owned = await fixture();
-  const ben = crypto.randomUUID();
+  const sql = owned.database.client;
+  const ben = uid();
   let now = 0;
-  const activity = new WriterActivity(() => now);
   let stopped = true;
   const effects: string[] = [];
   const writers = createChangeWriterController({
     database: owned.database,
     agentUsername: "owned-agent",
-    activity,
+    activity: new WriterActivity(() => now),
     stopDeadlineMs: 1,
     runtime: {
-      stop: async () => {
-        effects.push("stop");
-      },
+      stop: async () => void effects.push("stop"),
       get: async () => ({ state: stopped ? "stopped" : "stopping" }),
     },
-    stopAgent: async () => {
-      effects.push("stop-agent");
-    },
-    fenceSource: async (_id, _epoch, writable) => {
-      effects.push(`source:${writable}`);
-    },
-    protect: async (_id, users) => {
-      effects.push(`git:${users.join(",")}`);
-    },
+    stopAgent: async () => void effects.push("stop-agent"),
+    fenceSource: async (_id, _epoch, writable) => void effects.push(`source:${writable}`),
+    protect: async (_id, users) => void effects.push(`git:${users.join(",")}`),
   });
   const origin = "https://owned-editing.test";
   const endpoint = await compiledKabiroEndpoint({
@@ -60,147 +54,95 @@ test("shared editing requires a decision, fences the old writer, and never trans
     requireFresh: async () => {},
   });
   async function native(userID: string, name: string, args: unknown[]) {
-    const response = await endpoint(
-      await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": userID }),
+    const result = await decodeResponse<ServerResult<unknown>>(
+      await endpoint(await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": userID })),
     );
-    const result = await decodeResponse<ServerResult<unknown>>(response);
     if (!result) throw new Error("Owned native editing command returned no result");
     return serverCall(Promise.resolve(result as ServerResult<unknown>));
   }
   const status = async (userID: string) =>
     writerViewSchema.parse(await native(userID, "getChangeWriterStatus", [owned.changeID]));
+  const recordActivity = (userID: string, epoch: number, kind: "edit" | "heartbeat") =>
+    native(userID, "recordChangeEditingActivity", [owned.changeID, { epoch, kind }]);
+  const idleTakeover = (userID: string, epoch: number) =>
+    native(userID, "takeOverIdleEditing", [owned.changeID, { commandID: uid(), epoch }]);
+  const release = (userID: string, commandID: string, epoch: number) =>
+    native(userID, "releaseChangeEditing", [owned.changeID, { commandID, epoch }]);
   try {
-    await owned.database.client.begin(async (sql) => {
-      await sql`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${ben},'Ben',${`editing-${ben}@kabiro.local`},true)`;
-      await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${owned.projectID},${ben},'developer',${owned.userID})`;
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID},turn_id=NULL
-        WHERE change_id=${owned.changeID}`;
+    await sql.begin(async (tx) => {
+      await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${ben},'Ben',${`editing-${ben}@kabiro.local`},true)`;
+      await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${ben},'developer',${owned.userID})`;
+      await tx`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID},turn_id=NULL WHERE change_id=${owned.changeID}`;
     });
     const first = await status(owned.userID);
-    await native(owned.userID, "recordChangeEditingActivity", [
-      owned.changeID,
-      { epoch: first.epoch, kind: "edit" },
-    ]);
+    await recordActivity(owned.userID, first.epoch, "edit");
     await expect(
       createChangeAdmission(owned.database, buildModelID).admit(owned.changeID, ben, {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         text: "Do not take another person's editing through the Agent",
       }),
     ).rejects.toThrow("holds editing");
     expect((await status(owned.userID)).epoch).toBe(first.epoch);
-    await expect(writers.takeOver(owned.changeID, ben, crypto.randomUUID())).rejects.toThrow(
-      "Another developer",
-    );
-    await expect(
-      native(ben, "takeOverIdleEditing", [
-        owned.changeID,
-        { commandID: crypto.randomUUID(), epoch: first.epoch },
-      ]),
-    ).rejects.toThrow("active or changed");
+    await expect(writers.takeOver(owned.changeID, ben, uid())).rejects.toThrow("Another developer");
+    await expect(idleTakeover(ben, first.epoch)).rejects.toThrow("active or changed");
     expect(effects).toEqual([]);
     now += writerIdleMilliseconds;
-    await native(owned.userID, "recordChangeEditingActivity", [
-      owned.changeID,
-      { epoch: first.epoch, kind: "heartbeat" },
-    ]);
+    await recordActivity(owned.userID, first.epoch, "heartbeat");
     expect((await status(ben)).presence?.idle).toBe(true);
     expect((await status(owned.userID)).canWrite).toBe(true);
-    const takenByBen = writerViewSchema.parse(
-      await native(ben, "takeOverIdleEditing", [
-        owned.changeID,
-        { commandID: crypto.randomUUID(), epoch: first.epoch },
-      ]),
-    );
-    expect(takenByBen.canWrite).toBe(true);
+    expect(writerViewSchema.parse(await idleTakeover(ben, first.epoch)).canWrite).toBe(true);
     expect((await status(owned.userID)).canWrite).toBe(false);
     expect(effects).toEqual(["source:false", "git:", "stop", expect.stringContaining("git:")]);
-    const [workspace] = await owned.database.client<{ id: string }[]>`
+    const [workspace] = await sql<{ id: string }[]>`
       SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`;
     if (!workspace) throw new Error("Owned Workspace missing");
     await expect(
-      owned.database.client.begin((sql) =>
-        workspaceWriteAuthorityIn(sql, workspace.id, owned.userID),
-      ),
+      sql.begin((tx) => workspaceWriteAuthorityIn(tx, workspace.id, owned.userID)),
     ).rejects.toThrow("observation-only");
-    await expect(
-      native(owned.userID, "recordChangeEditingActivity", [
-        owned.changeID,
-        { epoch: first.epoch, kind: "edit" },
-      ]),
-    ).rejects.toThrow("changed");
+    await expect(recordActivity(owned.userID, first.epoch, "edit")).rejects.toThrow("changed");
     const current = await status(ben);
-    await native(ben, "recordChangeEditingActivity", [
-      owned.changeID,
-      { epoch: current.epoch, kind: "edit" },
-    ]);
+    await recordActivity(ben, current.epoch, "edit");
     now += writerIdleMilliseconds;
-    await native(ben, "recordChangeEditingActivity", [
-      owned.changeID,
-      { epoch: current.epoch, kind: "heartbeat" },
-    ]);
+    await recordActivity(ben, current.epoch, "heartbeat");
     expect((await status(owned.userID)).presence?.idle).toBe(true);
     expect((await status(ben)).canWrite).toBe(true);
-    const taken = writerViewSchema.parse(
-      await native(owned.userID, "takeOverIdleEditing", [
-        owned.changeID,
-        { commandID: crypto.randomUUID(), epoch: current.epoch },
-      ]),
-    );
+    const taken = writerViewSchema.parse(await idleTakeover(owned.userID, current.epoch));
     expect(taken.canWrite).toBe(true);
-    await expect(
-      native(ben, "takeOverIdleEditing", [
-        owned.changeID,
-        { commandID: crypto.randomUUID(), epoch: current.epoch },
-      ]),
-    ).rejects.toThrow();
-    const releaseID = crypto.randomUUID();
+    await expect(idleTakeover(ben, current.epoch)).rejects.toThrow();
+    const releaseID = uid();
     stopped = false;
-    await expect(
-      native(owned.userID, "releaseChangeEditing", [
-        owned.changeID,
-        { commandID: releaseID, epoch: taken.epoch },
-      ]),
-    ).rejects.toThrow("Release saved");
-    const releasing = await status(ben);
-    expect(releasing).toMatchObject({ state: "handoff", handoffKind: "release", canWrite: false });
-    await expect(writers.takeOver(owned.changeID, ben, crypto.randomUUID())).rejects.toThrow(
+    await expect(release(owned.userID, releaseID, taken.epoch)).rejects.toThrow("Release saved");
+    expect(await status(ben)).toMatchObject({
+      state: "handoff",
+      handoffKind: "release",
+      canWrite: false,
+    });
+    await expect(writers.takeOver(owned.changeID, ben, uid())).rejects.toThrow(
       "already in progress",
     );
     stopped = true;
-    expect(
-      writerViewSchema.parse(
-        await native(owned.userID, "releaseChangeEditing", [
-          owned.changeID,
-          { commandID: releaseID, epoch: taken.epoch },
-        ]),
-      ).state,
-    ).toBe("unassigned");
-    expect(
-      writerViewSchema.parse(
-        await native(owned.userID, "releaseChangeEditing", [
-          owned.changeID,
-          { commandID: releaseID, epoch: taken.epoch },
-        ]),
-      ).state,
-    ).toBe("unassigned");
+    expect(writerViewSchema.parse(await release(owned.userID, releaseID, taken.epoch)).state).toBe(
+      "unassigned",
+    );
+    expect(writerViewSchema.parse(await release(owned.userID, releaseID, taken.epoch)).state).toBe(
+      "unassigned",
+    );
     const available = await status(ben);
     expect(
       writerViewSchema.parse(
         await native(ben, "takeOverChangeEditing", [
           owned.changeID,
-          { commandID: crypto.randomUUID(), epoch: available.epoch },
+          { commandID: uid(), epoch: available.epoch },
         ]),
       ).canWrite,
     ).toBe(true);
     expect(owned.requests()).toBe(0);
-    const decisions = await owned.database.client<{ kind: string }[]>`
+    const decisions = await sql<{ kind: string }[]>`
       SELECT payload->>'kind' AS kind FROM kabiro.audit_event
       WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${owned.changeID}
       ORDER BY created_at`;
-    expect(decisions.map((row) => row.kind)).toEqual([
+    expect(decisions.map((r) => r.kind)).toEqual([
       "idle-takeover",
       "idle-takeover",
       "release",
@@ -209,22 +151,17 @@ test("shared editing requires a decision, fences the old writer, and never trans
     const beforeAgent = await status(ben);
     await createChangeAdmission(owned.database, buildModelID).admit(owned.changeID, ben, {
       kind: "change-start",
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
     });
     const effectsBeforeStale = effects.length;
     now += 24 * 60 * 60_000;
     expect((await status(owned.userID)).presence).toBeNull();
-    await expect(
-      native(owned.userID, "takeOverIdleEditing", [
-        owned.changeID,
-        { commandID: crypto.randomUUID(), epoch: beforeAgent.epoch },
-      ]),
-    ).rejects.toThrow("only");
+    await expect(idleTakeover(owned.userID, beforeAgent.epoch)).rejects.toThrow("only");
     await expect(
       writers.takeOver(
         owned.changeID,
         owned.userID,
-        crypto.randomUUID(),
+        uid(),
         undefined,
         undefined,
         beforeAgent.epoch,

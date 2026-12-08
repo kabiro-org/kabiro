@@ -33,26 +33,61 @@ import { ownedMCPAuthorization } from "../fixtures/mcp-authorization";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { substrateFixture } from "../fixtures/substrate";
 
-function mcpValue(result: Awaited<ReturnType<Client["callTool"]>>) {
+type McpFixture = Awaited<ReturnType<typeof mcpFirstStartFixture>>;
+type ToolResult = Awaited<ReturnType<Client["callTool"]>>;
+
+const uid = () => crypto.randomUUID();
+const sha = (ch: string) => ch.repeat(40);
+
+function mcpValue(result: ToolResult) {
   if (!("content" in result)) throw new Error("Missing MCP content");
   const text = result.content.find((part) => part.type === "text");
   if (text?.type !== "text") throw new Error("Missing MCP text");
   return JSON.parse(text.text);
 }
 
+const callTool = (client: Client, name: string, args: Record<string, unknown> = {}) =>
+  client.callTool({ name, arguments: args });
+
+async function callOk(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const res = await callTool(client, name, args);
+  expect(res.isError, JSON.stringify(res)).not.toBe(true);
+  return mcpValue(res);
+}
+
+async function callErr(client: Client, name: string, args: Record<string, unknown>, code?: string) {
+  const res = await callTool(client, name, args);
+  expect(res.isError, JSON.stringify(res)).toBe(true);
+  const val = mcpValue(res);
+  if (code) expect(val.error.code).toBe(code);
+  return val;
+}
+
+const unexpectedRuntimeController = {
+  start: async () => {
+    throw new Error("Unexpected start");
+  },
+  startPersisted: async () => {
+    throw new Error("Unexpected startPersisted");
+  },
+  resumeForSource: async () => {
+    throw new Error("Unexpected resumeForSource");
+  },
+  get: async () => null,
+};
+
 async function mcpFirstStartFixture(
   kind: "personal" | "ticket" = "personal",
   templateContent = nativeProjectTemplate.content,
 ) {
-  const f = await substrateFixture("a".repeat(40), kind);
+  const f = await substrateFixture(sha("a"), kind);
+  const sql = f.database.client;
   const directory = await mkdtemp(join(tmpdir(), "kabiro-mcp-first-start-"));
   const clients: Client[] = [];
   let server: ReturnType<typeof Bun.serve> | undefined;
   const sources = createSubstrateSources(f.database, f.hub);
   const workspaceSources = createWorkspaceSourceController(f.database, f.hub, {
     ...sources,
-    // This fixture owns lifecycle intent, not Source process/native acceptance.
-    // Source-only admission is real SQL; materialization stays unconfirmed.
     available: async () => false,
   });
   async function dispose() {
@@ -64,7 +99,7 @@ async function mcpFirstStartFixture(
     await rm(directory, { recursive: true, force: true });
   }
   try {
-    await f.database.client`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
+    await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
     const repository = join(directory, "repository");
     const ca = join(directory, "ca.pem");
     await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
@@ -89,8 +124,7 @@ async function mcpFirstStartFixture(
     await writeFile(join(repository, nativeProjectTemplate.path), templateContent);
     await Bun.$`git -C ${repository} add .`.quiet();
     await Bun.$`git -C ${repository} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
-    await f.database
-      .client`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
+    await sql`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
     const configuration: SubstrateInstallationConfiguration = {
       deployment: "fresh-workspaces",
       database: f.config.database,
@@ -117,9 +151,10 @@ async function mcpFirstStartFixture(
       previewGrants: [] as Array<{ attemptID: string; appChannel: string }>,
       released: [] as Array<{ changeID: string; userID: string; requestID: string; epoch: number }>,
     };
-    async function retainedIntent() {
-      const commands = await f.database
-        .client`SELECT scope_id AS workspace_id,created_by AS actor_id,
+    const call: SubstrateCall = async (method, input) => {
+      probe.calls.push(method);
+      const commands = await sql`
+        SELECT scope_id AS workspace_id,created_by AS actor_id,
           payload->>'action' AS action,payload->>'dispatchAttemptedAt' AS dispatch_attempted_at
         FROM kabiro.operation
         WHERE kind='workspace.lifecycle' AND scope_type='workspace' AND scope_id=${f.workspaceID}`;
@@ -133,14 +168,8 @@ async function mcpFirstStartFixture(
         expect(command["dispatch_attempted_at"]).not.toBeNull();
       }
       expect(
-        await f.database
-          .client`SELECT owner_id FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`,
+        await sql`SELECT owner_id FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`,
       ).toHaveLength(1);
-    }
-    const call: SubstrateCall = async (method, input) => {
-      // Check from another connection before *every* native dispatch, including reads.
-      probe.calls.push(method);
-      await retainedIntent();
       const request = input as Record<string, Record<string, unknown>>;
       const kind = method.replace(/^(Get|Create)/, "");
       if (method.startsWith("Get")) {
@@ -163,7 +192,7 @@ async function mcpFirstStartFixture(
           ...spec,
           metadata: {
             ...(spec["metadata"] as object),
-            uid: crypto.randomUUID(),
+            uid: uid(),
             version: "1",
             createTime: new Date().toISOString(),
           },
@@ -195,8 +224,6 @@ async function mcpFirstStartFixture(
       forge: envForgejoClient(),
     });
     const principals = new Map<string, { userID: string; scopes: string[] }>();
-    // Controlled authenticated principal only. SQL Project/Workspace authority, the MCP
-    // transport, lifecycle request retention and normal runtime Start are real.
     const services = {
       database: f.database,
       kabiroOrigin: "http://127.0.0.1",
@@ -238,14 +265,10 @@ async function mcpFirstStartFixture(
       },
     } as unknown as Parameters<typeof createExternalKabiroMCP>[0];
     let handler = createExternalKabiroMCP(services);
-    server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (request) => handler(request),
-    });
+    server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => handler(req) });
     const origin = `http://127.0.0.1:${server.port}`;
     async function connect(userID = f.userID, work = true) {
-      const principal = crypto.randomUUID();
+      const principal = uid();
       principals.set(principal, {
         userID,
         scopes: work ? ["kabiro:read", "kabiro:work"] : ["kabiro:read"],
@@ -261,6 +284,7 @@ async function mcpFirstStartFixture(
     }
     return {
       ...f,
+      sql,
       repository,
       probe,
       connect,
@@ -276,143 +300,169 @@ async function mcpFirstStartFixture(
   }
 }
 
+async function withMcp<T>(
+  fn: (f: McpFixture) => Promise<T>,
+  kind: "personal" | "ticket" = "personal",
+  templateContent?: string,
+) {
+  const f = await mcpFirstStartFixture(kind, templateContent);
+  try {
+    return await fn(f);
+  } finally {
+    await f.dispose();
+  }
+}
+
+async function seedUser(
+  f: McpFixture,
+  name: string,
+  role?: "developer" | "product-contributor",
+  projectID = f.projectID,
+) {
+  const id = uid();
+  await f.sql`INSERT INTO auth."user"(id, name, email) VALUES(${id}, ${name}, ${`${id}@kabiro.invalid`})`;
+  if (role) {
+    await f.sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
+      VALUES(${projectID}, ${id}, ${role}, ${f.userID})`;
+  }
+  return id;
+}
+
+async function cloneProject(f: McpFixture) {
+  const id = uid();
+  await f.sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+    SELECT ${id},${`other-mcp-${id}`},'Other MCP Project',repository_url,default_branch,actor_template_path,created_by
+    FROM kabiro.project WHERE id=${f.projectID}`;
+  return id;
+}
+
+async function seedTicketWorkspace(f: McpFixture) {
+  await f.sql`INSERT INTO kabiro.development_workspace(
+    id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
+  ) SELECT ${f.workspaceID}, project_id, 'ticket', ticket_id, id, branch_name, base_sha, created_by
+    FROM kabiro.change WHERE id=${f.changeID}`;
+}
+
+async function seedWikiPage(f: McpFixture, slug: string, title: string, body: string) {
+  const pageID = uid();
+  await f.sql`INSERT INTO kabiro.knowledge_page(
+    id, project_id, slug, title, state, version, current_body, generated_body,
+    source_commit_sha, citations, created_by
+  ) VALUES (
+    ${pageID}, ${f.projectID}, ${slug}, ${title}, 'active', 1, ${body}, ${body},
+    ${sha("a")}, '[]'::jsonb, ${f.userID}
+  )`;
+  return pageID;
+}
+
 test.each(["project", "workspace", "unopened project"])(
   "MCP %s Start retains an actionable native-template rejection without dispatch or replay",
-  async (selector) => {
+  (selector) => {
     const invalid = JSON.parse(nativeProjectTemplate.content);
-    invalid.containers.find((container: { name: string }) => container.name === "work").image =
-      "node:24";
-    const f = await mcpFirstStartFixture("personal", JSON.stringify(invalid));
-    const requestID = crypto.randomUUID();
-    try {
-      if (selector !== "unopened project") {
-        const opened = await f.client.callTool({
-          name: "openWorkspace",
-          arguments: { projectID: f.projectID },
+    invalid.containers.find((c: { name: string }) => c.name === "work").image = "node:24";
+    return withMcp(
+      async (f) => {
+        const requestID = uid();
+        if (selector !== "unopened project")
+          await callOk(f.client, "openWorkspace", { projectID: f.projectID });
+        const args =
+          selector === "workspace"
+            ? { workspaceID: f.workspaceID, requestID }
+            : { projectID: f.projectID, requestID };
+        const result = await callErr(f.client, "startWorkspace", args);
+        expect(result.error).toEqual({
+          code: "invalid",
+          message: expect.stringContaining("immutable OCI image digest"),
         });
-        expect(opened.isError).not.toBe(true);
-      }
-      const arguments_ =
-        selector === "workspace"
-          ? { workspaceID: f.workspaceID, requestID }
-          : { projectID: f.projectID, requestID };
-      const rejected = await f.client.callTool({ name: "startWorkspace", arguments: arguments_ });
-      expect(rejected.isError).toBe(true);
-      const result = mcpValue(rejected);
-      expect(result.error).toEqual({
-        code: "invalid",
-        message: expect.stringContaining("immutable OCI image digest"),
-      });
-      expect(f.probe.calls).toEqual([]);
-      for (const table of ["runtime_attempt", "substrate_provision"])
-        expect(await f.database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
-      const [command] = await f.database.client`
-        SELECT completed_at,result FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
-      expect(command).toBeDefined();
-      expect(command?.["completed_at"]).not.toBeNull();
-      expect(command?.["result"]).toEqual(result);
-      // Observation must return the retained rejection, not re-read now-unavailable
-      // configuration or try a different native operation under the same request.
-      await rm(f.repository, { recursive: true, force: true });
-      f.recreateHandler();
-      const beforeReplay = [...f.probe.calls];
-      const replay = await f.client.callTool({ name: "startWorkspace", arguments: arguments_ });
-      expect(replay.isError).toBe(true);
-      expect(mcpValue(replay)).toEqual(result);
-      expect(f.probe.calls).toEqual(beforeReplay);
-    } finally {
-      await f.dispose();
-    }
+        expect(f.probe.calls).toEqual([]);
+        for (const table of ["runtime_attempt", "substrate_provision"])
+          expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
+        const [command] = await f.sql`
+          SELECT completed_at,result FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
+        expect(command).toBeDefined();
+        expect(command?.["completed_at"]).not.toBeNull();
+        expect(command?.["result"]).toEqual(result);
+        await rm(f.repository, { recursive: true, force: true });
+        f.recreateHandler();
+        const beforeReplay = [...f.probe.calls];
+        expect(await callErr(f.client, "startWorkspace", args)).toEqual(result);
+        expect(f.probe.calls).toEqual(beforeReplay);
+      },
+      "personal",
+      JSON.stringify(invalid),
+    );
   },
   60_000,
 );
 
-test("MCP explicit Project Start initializes a fresh personal native Workspace with retained request intent", async () => {
-  const f = await mcpFirstStartFixture();
-  const { client, probe } = f;
-  const requestID = crypto.randomUUID();
-  try {
-    expect(
-      mcpValue(
-        await client.callTool({ name: "listWorkspaces", arguments: { projectID: f.projectID } }),
-      ),
-    ).toEqual({ workspaces: [] });
-    const unopened = await client.callTool({
-      name: "openWorkspace",
-      arguments: { projectID: f.projectID },
-    });
-    expect(unopened.isError, JSON.stringify(unopened)).not.toBe(true);
-    expect(mcpValue(unopened)).toMatchObject({
-      workspaceID: f.workspaceID,
-      state: "preparing",
-      failure: null,
-    });
-    expect(await f.database.client`SELECT id FROM kabiro.development_workspace`).toHaveLength(1);
-    expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
-    expect(
-      await f.database.client`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`,
-    ).toHaveLength(0);
-    expect(probe.calls).toHaveLength(0);
-    const started = await client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID },
-    });
-    expect(started.isError, JSON.stringify(started)).not.toBe(true);
-    expect(mcpValue(started)).toMatchObject({
-      id: f.attemptID,
-      workspaceId: f.workspaceID,
-      ownerUserId: f.userID,
-      native: { state: "ACTOR_STATE_RUNNING" },
-    });
-    expect(probe.creates.get("Actor")).toBe(1);
-    const beforePreview = probe.calls.length;
-    const missingApp = await client.callTool({
-      name: "getPreview",
-      arguments: { workspaceID: f.workspaceID, app: "app-undeclared" },
-    });
-    expect(missingApp.isError).toBe(true);
-    expect(mcpValue(missingApp).error.code).toBe("not-found");
-    expect(probe.previewGrants).toHaveLength(0);
-    const preview = await client.callTool({
-      name: "getPreview",
-      arguments: { workspaceID: f.workspaceID, app: "app" },
-    });
-    expect(preview.isError).not.toBe(true);
-    expect(mcpValue(preview)).toMatchObject({ attemptID: f.attemptID, app: "app" });
-    expect(probe.previewGrants).toEqual([
-      expect.objectContaining({ attemptID: f.attemptID, appChannel: "app" }),
-    ]);
-    expect(probe.calls).toHaveLength(beforePreview);
-    const beforeReplay = probe.calls.length;
-    f.recreateHandler();
-    for (const target of [{ projectID: f.projectID }, { workspaceID: f.workspaceID }])
+test(
+  "MCP explicit Project Start initializes a fresh personal native Workspace with retained request intent",
+  () =>
+    withMcp(async (f) => {
+      const { client, probe, sql } = f;
+      const requestID = uid();
+      expect(await callOk(client, "listWorkspaces", { projectID: f.projectID })).toEqual({
+        workspaces: [],
+      });
+      expect(await callOk(client, "openWorkspace", { projectID: f.projectID })).toMatchObject({
+        workspaceID: f.workspaceID,
+        state: "preparing",
+        failure: null,
+      });
+      expect(await sql`SELECT id FROM kabiro.development_workspace`).toHaveLength(1);
+      expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
       expect(
-        mcpValue(
-          await client.callTool({ name: "startWorkspace", arguments: { ...target, requestID } }),
-        ),
-      ).toEqual(mcpValue(started));
-    expect(probe.calls).toHaveLength(beforeReplay);
-    expect([...(await f.database.client`SELECT id FROM kabiro.development_workspace`)]).toEqual([
-      { id: f.workspaceID },
-    ]);
-    expect([
-      ...(await f.database
-        .client`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle' AND completed_at IS NOT NULL`),
-    ]).toEqual([{ id: requestID }]);
-    // The existing Workspace selector still admits a distinct, deliberate Start.
-    const existing = await client.callTool({
-      name: "startWorkspace",
-      arguments: { workspaceID: f.workspaceID, requestID: crypto.randomUUID() },
-    });
-    expect(existing.isError, JSON.stringify(existing)).not.toBe(true);
-    expect(mcpValue(existing).id).toBe(f.attemptID);
-    expect(probe.creates.get("Actor")).toBe(1);
-    // Observing a dispatched request is not a new Start and needs no fresh setup.
-    await f.database.client`UPDATE kabiro.project
+        await sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`,
+      ).toHaveLength(0);
+      expect(probe.calls).toHaveLength(0);
+      const started = await callOk(client, "startWorkspace", { projectID: f.projectID, requestID });
+      expect(started).toMatchObject({
+        id: f.attemptID,
+        workspaceId: f.workspaceID,
+        ownerUserId: f.userID,
+        native: { state: "ACTOR_STATE_RUNNING" },
+      });
+      expect(probe.creates.get("Actor")).toBe(1);
+      const beforePreview = probe.calls.length;
+      await callErr(
+        client,
+        "getPreview",
+        { workspaceID: f.workspaceID, app: "app-undeclared" },
+        "not-found",
+      );
+      expect(probe.previewGrants).toHaveLength(0);
+      expect(
+        await callOk(client, "getPreview", { workspaceID: f.workspaceID, app: "app" }),
+      ).toMatchObject({
+        attemptID: f.attemptID,
+        app: "app",
+      });
+      expect(probe.previewGrants).toEqual([
+        expect.objectContaining({ attemptID: f.attemptID, appChannel: "app" }),
+      ]);
+      expect(probe.calls).toHaveLength(beforePreview);
+      const beforeReplay = probe.calls.length;
+      f.recreateHandler();
+      for (const target of [{ projectID: f.projectID }, { workspaceID: f.workspaceID }]) {
+        expect(await callOk(client, "startWorkspace", { ...target, requestID })).toEqual(started);
+      }
+      expect(probe.calls).toHaveLength(beforeReplay);
+      expect([...(await sql`SELECT id FROM kabiro.development_workspace`)]).toEqual([
+        { id: f.workspaceID },
+      ]);
+      expect([
+        ...(await sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle' AND completed_at IS NOT NULL`),
+      ]).toEqual([{ id: requestID }]);
+      expect(
+        (await callOk(client, "startWorkspace", { workspaceID: f.workspaceID, requestID: uid() }))
+          .id,
+      ).toBe(f.attemptID);
+      expect(probe.creates.get("Actor")).toBe(1);
+      await sql`UPDATE kabiro.project
       SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
-        id: crypto.randomUUID(),
+        id: uid(),
         state: "pending",
-        payload: { task: "configuration", commandId: crypto.randomUUID() },
+        payload: { task: "configuration", commandId: uid() },
         result: null,
         error: null,
         createdBy: f.userID,
@@ -421,389 +471,280 @@ test("MCP explicit Project Start initializes a fresh personal native Workspace w
         completedAt: null,
       })}::jsonb)
       WHERE id=${f.projectID}`;
-    const beforeBlockedReplay = probe.calls.length;
-    expect(
-      mcpValue(
-        await client.callTool({
-          name: "startWorkspace",
-          arguments: { projectID: f.projectID, requestID },
-        }),
-      ),
-    ).toEqual(mcpValue(started));
-    expect(probe.calls).toHaveLength(beforeBlockedReplay);
-    // Pending Project setup does not block ordinary development compute.
-    // A distinct explicit Start observes the same running native Actor.
-    const continued = await client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID: crypto.randomUUID() },
-    });
-    expect(continued.isError, JSON.stringify(continued)).not.toBe(true);
-    expect(mcpValue(continued).id).toBe(f.attemptID);
-    expect(probe.creates.get("Actor")).toBe(1);
-    expect(probe.calls.slice(beforeBlockedReplay)).not.toContain("ResumeActor");
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
-
-test("MCP explicit Project Start requires exactly one target and current Developer and work authority", async () => {
-  const f = await mcpFirstStartFixture();
-  try {
-    const contributor = crypto.randomUUID(),
-      stranger = crypto.randomUUID();
-    for (const userID of [contributor, stranger])
-      await f.database.client`INSERT INTO auth."user"(id,name,email)
-        VALUES(${userID},'Owned MCP user',${`${userID}@kabiro.invalid`})`;
-    await f.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${f.projectID},${contributor},'product-contributor',${f.userID})`;
-    const otherProject = crypto.randomUUID();
-    await f.database
-      .client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      SELECT ${otherProject},${`other-mcp-${otherProject}`},'Other MCP Project',repository_url,default_branch,actor_template_path,created_by
-      FROM kabiro.project WHERE id=${f.projectID}`;
-    await f.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${otherProject},${stranger},'developer',${f.userID})`;
-    for (const arguments_ of [
-      { requestID: crypto.randomUUID() },
-      { projectID: f.projectID, workspaceID: f.workspaceID, requestID: crypto.randomUUID() },
-      { projectID: f.projectID, requestID: "not-a-request-id" },
-    ])
+      const beforeBlockedReplay = probe.calls.length;
+      expect(await callOk(client, "startWorkspace", { projectID: f.projectID, requestID })).toEqual(
+        started,
+      );
+      expect(probe.calls).toHaveLength(beforeBlockedReplay);
       expect(
-        (await f.client.callTool({ name: "startWorkspace", arguments: arguments_ })).isError,
+        (await callOk(client, "startWorkspace", { projectID: f.projectID, requestID: uid() })).id,
+      ).toBe(f.attemptID);
+      expect(probe.creates.get("Actor")).toBe(1);
+      expect(probe.calls.slice(beforeBlockedReplay)).not.toContain("ResumeActor");
+    }),
+  60_000,
+);
+
+test(
+  "MCP explicit Project Start requires exactly one target and current Developer and work authority",
+  () =>
+    withMcp(async (f) => {
+      const contributor = await seedUser(f, "Owned MCP user", "product-contributor");
+      const otherProject = await cloneProject(f);
+      const stranger = await seedUser(f, "Owned MCP user", "developer", otherProject);
+      for (const args of [
+        { requestID: uid() },
+        { projectID: f.projectID, workspaceID: f.workspaceID, requestID: uid() },
+        { projectID: f.projectID, requestID: "not-a-request-id" },
+      ]) {
+        expect((await callTool(f.client, "startWorkspace", args)).isError).toBe(true);
+      }
+      expect((await f.client.listTools()).tools.map((t) => t.name)).not.toContain("stopWorkspace");
+      expect(
+        (await callTool(f.client, "pauseWorkspace", { projectID: f.projectID, requestID: uid() }))
+          .isError,
       ).toBe(true);
-    expect((await f.client.listTools()).tools.map((tool) => tool.name)).not.toContain(
-      "stopWorkspace",
-    );
-    expect(
-      (
-        await f.client.callTool({
-          name: "pauseWorkspace",
-          arguments: { projectID: f.projectID, requestID: crypto.randomUUID() },
-        })
-      ).isError,
-    ).toBe(true);
-    for (const [userID, code] of [
-      [contributor, "forbidden"],
-      [stranger, "not-found"],
-    ] as const) {
-      const denied = await (await f.connect(userID)).callTool({
-        name: "startWorkspace",
-        arguments: { projectID: f.projectID, requestID: crypto.randomUUID() },
-      });
-      expect(denied.isError).toBe(true);
-      expect(mcpValue(denied).error.code).toBe(code);
-    }
-    const reader = await f.connect(f.userID, false);
-    expect((await reader.listTools()).tools.map((tool) => tool.name)).not.toContain(
-      "startWorkspace",
-    );
-    await expect(
-      reader.callTool({
-        name: "startWorkspace",
-        arguments: { projectID: f.projectID, requestID: crypto.randomUUID() },
-      }),
-    ).rejects.toThrow("Tool startWorkspace not found");
-    expect(f.probe.calls).toHaveLength(0);
-    for (const table of ["development_workspace", "substrate_provision"])
-      expect(await f.database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
-    expect(
-      await f.database.client`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`,
-    ).toHaveLength(0);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+      for (const [userID, code] of [
+        [contributor, "forbidden"],
+        [stranger, "not-found"],
+      ] as const) {
+        await callErr(
+          await f.connect(userID),
+          "startWorkspace",
+          { projectID: f.projectID, requestID: uid() },
+          code,
+        );
+      }
+      const reader = await f.connect(f.userID, false);
+      expect((await reader.listTools()).tools.map((t) => t.name)).not.toContain("startWorkspace");
+      await expect(
+        callTool(reader, "startWorkspace", { projectID: f.projectID, requestID: uid() }),
+      ).rejects.toThrow("Tool startWorkspace not found");
+      expect(f.probe.calls).toHaveLength(0);
+      for (const table of ["development_workspace", "substrate_provision"])
+        expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
+      expect(
+        await f.sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`,
+      ).toHaveLength(0);
+    }),
+  60_000,
+);
 
-test("MCP explicit Project Start rejects request reuse across Projects, actors and actions without initializing another Workspace", async () => {
-  const f = await mcpFirstStartFixture();
-  const requestID = crypto.randomUUID();
-  try {
-    const started = await f.client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID },
-    });
-    expect(started.isError).not.toBe(true);
-    const otherProject = crypto.randomUUID(),
-      developer = crypto.randomUUID();
-    await f.database
-      .client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      SELECT ${otherProject},${`other-mcp-${otherProject}`},'Other MCP Project',repository_url,default_branch,actor_template_path,created_by
-      FROM kabiro.project WHERE id=${f.projectID}`;
-    await f.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+test(
+  "MCP explicit Project Start rejects request reuse across Projects, actors and actions without initializing another Workspace",
+  () =>
+    withMcp(async (f) => {
+      const requestID = uid();
+      await callOk(f.client, "startWorkspace", { projectID: f.projectID, requestID });
+      const otherProject = await cloneProject(f);
+      await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${otherProject},${f.userID},'developer',${f.userID})`;
-    await f.database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${developer},'Other MCP Developer',${`${developer}@kabiro.invalid`})`;
-    await f.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${f.projectID},${developer},'developer',${f.userID})`;
-    const before = f.probe.calls.length;
-    const retained = [
-      ...(await f.database.client`SELECT * FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
-    ];
-    const other = await f.connect(developer);
-    for (const [client, name, target] of [
-      [f.client, "startWorkspace", { projectID: otherProject }],
-      [other, "startWorkspace", { projectID: f.projectID }],
-      [f.client, "pauseWorkspace", { workspaceID: f.workspaceID }],
-    ] as const) {
-      const denied = await client.callTool({ name, arguments: { ...target, requestID } });
-      expect(denied.isError, JSON.stringify(denied)).toBe(true);
-      expect(mcpValue(denied).error.code).toBe("conflict");
-    }
-    expect(f.probe.calls).toHaveLength(before);
-    expect([...(await f.database.client`SELECT id FROM kabiro.development_workspace`)]).toEqual([
-      { id: f.workspaceID },
-    ]);
-    expect([
-      ...(await f.database
-        .client`SELECT owner_id AS workspace_id FROM kabiro.substrate_provision WHERE kind='workspace'`),
-    ]).toEqual([{ workspace_id: f.workspaceID }]);
-    expect([
-      ...(await f.database
-        .client`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
-    ]).toEqual([{ id: requestID }]);
-    expect([
-      ...(await f.database.client`SELECT * FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
-    ]).toEqual(retained);
-    await f.database.client`UPDATE kabiro.project_membership SET role='product-contributor'
+      const developer = await seedUser(f, "Other MCP Developer", "developer");
+      const before = f.probe.calls.length;
+      const retained = [
+        ...(await f.sql`SELECT * FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
+      ];
+      const other = await f.connect(developer);
+      for (const [client, name, target] of [
+        [f.client, "startWorkspace", { projectID: otherProject }],
+        [other, "startWorkspace", { projectID: f.projectID }],
+        [f.client, "pauseWorkspace", { workspaceID: f.workspaceID }],
+      ] as const) {
+        await callErr(client, name, { ...target, requestID }, "conflict");
+      }
+      expect(f.probe.calls).toHaveLength(before);
+      expect([...(await f.sql`SELECT id FROM kabiro.development_workspace`)]).toEqual([
+        { id: f.workspaceID },
+      ]);
+      expect([
+        ...(await f.sql`SELECT owner_id AS workspace_id FROM kabiro.substrate_provision WHERE kind='workspace'`),
+      ]).toEqual([{ workspace_id: f.workspaceID }]);
+      expect([
+        ...(await f.sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
+      ]).toEqual([{ id: requestID }]);
+      expect([
+        ...(await f.sql`SELECT * FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
+      ]).toEqual(retained);
+      await f.sql`UPDATE kabiro.project_membership SET role='product-contributor'
       WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    const revoked = await f.client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID },
-    });
-    expect(revoked.isError).toBe(true);
-    expect(mcpValue(revoked).error.code).toBe("forbidden");
-    expect(f.probe.calls).toHaveLength(before);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+      await callErr(f.client, "startWorkspace", { projectID: f.projectID, requestID }, "forbidden");
+      expect(f.probe.calls).toHaveLength(before);
+    }),
+  60_000,
+);
 
-test("MCP explicit Project Start retains a lost native reply and never redispatches that request", async () => {
-  const f = await mcpFirstStartFixture();
-  const requestID = crypto.randomUUID();
-  try {
-    f.probe.lose = "CreateAtespace";
-    const lost = await f.client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID },
-    });
-    expect(lost.isError).toBe(true);
-    expect(mcpValue(lost).error.code).toBe("unavailable");
-    const before = f.probe.calls.length;
-    f.recreateHandler();
-    expect(
-      mcpValue(
-        await f.client.callTool({
-          name: "startWorkspace",
-          arguments: { projectID: f.projectID, requestID },
-        }),
-      ),
-    ).toEqual({ requestID, state: "uncertain" });
-    expect(
-      mcpValue(
-        await f.client.callTool({
-          name: "getWorkspace",
-          arguments: { workspaceID: f.workspaceID },
-        }),
-      ).runtime,
-    ).toBeNull();
-    expect(
-      (
-        await f.client.callTool({
-          name: "openWorkspace",
-          arguments: { projectID: f.projectID },
-        })
-      ).isError,
-    ).not.toBe(true);
-    expect(f.probe.calls).toHaveLength(before);
-    expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
-    const [intent] = await f.database
-      .client`SELECT completed_at,result FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
-    expect(intent).toEqual({ completed_at: null, result: null });
-    // A distinct explicit Start can reconcile the same normal native intent.
-    const recovered = await f.client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID: crypto.randomUUID() },
-    });
-    expect(recovered.isError, JSON.stringify(recovered)).not.toBe(true);
-    expect(mcpValue(recovered).id).toBe(f.attemptID);
-    expect(f.probe.creates.get("Atespace")).toBe(1);
-    expect(f.probe.creates.get("Actor")).toBe(1);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+test(
+  "MCP explicit Project Start retains a lost native reply and never redispatches that request",
+  () =>
+    withMcp(async (f) => {
+      const requestID = uid();
+      f.probe.lose = "CreateAtespace";
+      await callErr(
+        f.client,
+        "startWorkspace",
+        { projectID: f.projectID, requestID },
+        "unavailable",
+      );
+      const before = f.probe.calls.length;
+      f.recreateHandler();
+      expect(
+        await callOk(f.client, "startWorkspace", { projectID: f.projectID, requestID }),
+      ).toEqual({
+        requestID,
+        state: "uncertain",
+      });
+      expect(
+        (await callOk(f.client, "getWorkspace", { workspaceID: f.workspaceID })).runtime,
+      ).toBeNull();
+      await callOk(f.client, "openWorkspace", { projectID: f.projectID });
+      expect(f.probe.calls).toHaveLength(before);
+      expect(await f.sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
+      const [intent] = await f.sql`
+      SELECT completed_at,result FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
+      expect(intent).toEqual({ completed_at: null, result: null });
+      expect(
+        (await callOk(f.client, "startWorkspace", { projectID: f.projectID, requestID: uid() })).id,
+      ).toBe(f.attemptID);
+      expect(f.probe.creates.get("Atespace")).toBe(1);
+      expect(f.probe.creates.get("Actor")).toBe(1);
+    }),
+  60_000,
+);
 
-test("MCP explicit Project Start observes a concurrent duplicate while the first result is unconfirmed", async () => {
-  const f = await mcpFirstStartFixture();
-  const requestID = crypto.randomUUID();
-  const started = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  let first: Promise<Awaited<ReturnType<Client["callTool"]>>> | undefined;
-  try {
-    const secondClient = await f.connect();
-    f.probe.afterStart = async () => {
-      started.resolve();
-      await release.promise;
-    };
-    first = f.client.callTool({
-      name: "startWorkspace",
-      arguments: { projectID: f.projectID, requestID },
-    });
-    await Promise.race([
-      started.promise,
-      first.then((result) => {
-        throw new Error(`Start ended before the retained-result gate: ${JSON.stringify(result)}`);
-      }),
-    ]);
-    const before = f.probe.calls.length;
-    expect(
-      mcpValue(
-        await secondClient.callTool({
-          name: "startWorkspace",
-          arguments: { projectID: f.projectID, requestID },
-        }),
-      ),
-    ).toEqual({ requestID, state: "uncertain" });
-    expect(f.probe.calls).toHaveLength(before);
-    release.resolve();
-    const result = await first;
-    expect(result.isError).not.toBe(true);
-    expect(
-      mcpValue(
-        await secondClient.callTool({
-          name: "startWorkspace",
-          arguments: { projectID: f.projectID, requestID },
-        }),
-      ),
-    ).toEqual(mcpValue(result));
-    expect(f.probe.calls).toHaveLength(before);
-    expect(f.probe.creates.get("Actor")).toBe(1);
-    expect([
-      ...(await f.database
-        .client`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
-    ]).toEqual([{ id: requestID }]);
-  } finally {
-    release.resolve();
-    await first?.catch(() => undefined);
-    await f.dispose();
-  }
-}, 60_000);
+test(
+  "MCP explicit Project Start observes a concurrent duplicate while the first result is unconfirmed",
+  () =>
+    withMcp(async (f) => {
+      const requestID = uid();
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let first: Promise<ToolResult> | undefined;
+      try {
+        const secondClient = await f.connect();
+        f.probe.afterStart = async () => {
+          started.resolve();
+          await release.promise;
+        };
+        first = callTool(f.client, "startWorkspace", { projectID: f.projectID, requestID });
+        await Promise.race([
+          started.promise,
+          first.then((result) => {
+            throw new Error(
+              `Start ended before the retained-result gate: ${JSON.stringify(result)}`,
+            );
+          }),
+        ]);
+        const before = f.probe.calls.length;
+        expect(
+          await callOk(secondClient, "startWorkspace", { projectID: f.projectID, requestID }),
+        ).toEqual({ requestID, state: "uncertain" });
+        expect(f.probe.calls).toHaveLength(before);
+        release.resolve();
+        const result = await first;
+        expect(result.isError).not.toBe(true);
+        expect(
+          await callOk(secondClient, "startWorkspace", { projectID: f.projectID, requestID }),
+        ).toEqual(mcpValue(result));
+        expect(f.probe.calls).toHaveLength(before);
+        expect(f.probe.creates.get("Actor")).toBe(1);
+        expect([
+          ...(await f.sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
+        ]).toEqual([{ id: requestID }]);
+      } finally {
+        release.resolve();
+        await first?.catch(() => undefined);
+      }
+    }),
+  60_000,
+);
 
-test("MCP retained lists keep personal privacy and current Project grants separate from Ticket selection", async () => {
-  const f = await mcpFirstStartFixture("ticket");
-  try {
-    const guest = crypto.randomUUID();
-    const personalID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
-    await f.database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${guest},'Owned list guest',${`${guest}@kabiro.invalid`})`;
-    await f.database
-      .client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${guest}`;
-    await f.database
-      .client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-      VALUES(${personalID},${f.projectID},'personal',${f.userID},'main',${"a".repeat(40)},${f.userID})`;
-    const client = await f.connect(guest);
-    const list = async () =>
-      mcpValue(await client.callTool({ name: "listWorkspaces", arguments: {} })).workspaces;
-    expect(await list()).toEqual([]);
-    const ticketArguments = { projectID: f.projectID, limit: 1 };
-    const ticketRow = {
-      changeID: f.changeID,
-      ticketID: f.ticketID,
-      title: "Owned native Ticket fence",
-      state: "active",
-      workspaceID: null,
-    };
-    expect(
-      mcpValue(await client.callTool({ name: "listTicketWorkspaces", arguments: ticketArguments })),
-    ).toEqual({ workspaces: [ticketRow], nextOffset: null });
-    expect(
-      mcpValue(
-        await client.callTool({
-          name: "listTicketWorkspaces",
-          arguments: { ...ticketArguments, offset: 1 },
-        }),
-      ),
-    ).toEqual({ workspaces: [], nextOffset: null });
-    await f.database
-      .client`INSERT INTO kabiro.development_workspace(id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by)
-      SELECT ${f.workspaceID},project_id,'ticket',ticket_id,id,branch_name,base_sha,created_by
-      FROM kabiro.change WHERE id=${f.changeID}`;
-    expect(await list()).toEqual([
-      {
-        workspaceID: f.workspaceID,
-        projectID: f.projectID,
-        kind: "ticket",
-        ownerID: null,
-        changeID: f.changeID,
-        collaborative: false,
-      },
-    ]);
-    const share = async (permission: "observe" | null, expectedVersion: number) =>
-      f.client.callTool({
-        name: "shareWorkspace",
-        arguments: {
-          commandID: crypto.randomUUID(),
+test(
+  "MCP retained lists keep personal privacy and current Project grants separate from Ticket selection",
+  () =>
+    withMcp(async (f) => {
+      const guest = await seedUser(f, "Owned list guest");
+      const personalID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
+      await f.sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${guest}`;
+      await f.sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
+      VALUES(${personalID},${f.projectID},'personal',${f.userID},'main',${sha("a")},${f.userID})`;
+      const client = await f.connect(guest);
+      const list = async () => (await callOk(client, "listWorkspaces")).workspaces;
+      expect(await list()).toEqual([]);
+      const ticketArgs = { projectID: f.projectID, limit: 1 };
+      expect(await callOk(client, "listTicketWorkspaces", ticketArgs)).toEqual({
+        workspaces: [
+          {
+            changeID: f.changeID,
+            ticketID: f.ticketID,
+            title: "Owned native Ticket fence",
+            state: "active",
+            workspaceID: null,
+          },
+        ],
+        nextOffset: null,
+      });
+      expect(await callOk(client, "listTicketWorkspaces", { ...ticketArgs, offset: 1 })).toEqual({
+        workspaces: [],
+        nextOffset: null,
+      });
+      await seedTicketWorkspace(f);
+      expect(await list()).toEqual([
+        {
+          workspaceID: f.workspaceID,
+          projectID: f.projectID,
+          kind: "ticket",
+          ownerID: null,
+          changeID: f.changeID,
+          collaborative: false,
+        },
+      ]);
+      const share = (permission: "observe" | null, expectedVersion: number) =>
+        callOk(f.client, "shareWorkspace", {
+          commandID: uid(),
           workspaceID: personalID,
           userID: guest,
           permission,
           expectedVersion,
-        },
-      });
-    expect((await share("observe", 0)).isError).not.toBe(true);
-    expect((await list()).map((row: { workspaceID: string }) => row.workspaceID).sort()).toEqual(
-      [personalID, f.workspaceID].sort(),
-    );
-    await f.database
-      .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${guest}`;
-    await f.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+        });
+      await share("observe", 0);
+      expect((await list()).map((r: { workspaceID: string }) => r.workspaceID).sort()).toEqual(
+        [personalID, f.workspaceID].sort(),
+      );
+      await f.sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${guest}`;
+      await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${guest},'product-contributor',${f.userID})`;
-    expect(await list()).toEqual([]);
-    const denied = await client.callTool({
-      name: "listWorkspaces",
-      arguments: { projectID: f.projectID },
-    });
-    expect(mcpValue(denied).error.code).toBe("forbidden");
-    await f.database.client`UPDATE kabiro.project_membership SET role='developer'
+      expect(await list()).toEqual([]);
+      await callErr(client, "listWorkspaces", { projectID: f.projectID }, "forbidden");
+      await f.sql`UPDATE kabiro.project_membership SET role='developer'
       WHERE project_id=${f.projectID} AND user_id=${guest}`;
-    expect((await list()).length).toBe(2);
-    expect((await share(null, 1)).isError).not.toBe(true);
-    expect((await list()).map((row: { workspaceID: string }) => row.workspaceID)).toEqual([
-      f.workspaceID,
-    ]);
-    for (const unavailable of ["cancelled", "trashed"]) {
-      if (unavailable === "cancelled")
-        await f.database
-          .client`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
-      else {
-        await f.database
-          .client`UPDATE kabiro.change SET cancel_requested_at=NULL WHERE id=${f.changeID}`;
-        await f.database.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${f.ticketID}`;
-      }
-      expect(
-        mcpValue(
-          await client.callTool({ name: "listTicketWorkspaces", arguments: ticketArguments }),
-        ),
-      ).toEqual({ workspaces: [], nextOffset: null });
-    }
-    expect(f.probe.calls).toHaveLength(0);
-    expect([
-      ...(await f.database
-        .client`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
-    ]).toEqual([]);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+      expect(await list()).toHaveLength(2);
+      await share(null, 1);
+      expect((await list()).map((r: { workspaceID: string }) => r.workspaceID)).toEqual([
+        f.workspaceID,
+      ]);
+      await f.sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
+      expect(await callOk(client, "listTicketWorkspaces", ticketArgs)).toEqual({
+        workspaces: [],
+        nextOffset: null,
+      });
+      await f.sql`UPDATE kabiro.change SET cancel_requested_at=NULL WHERE id=${f.changeID}`;
+      await f.sql`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${f.ticketID}`;
+      expect(await callOk(client, "listTicketWorkspaces", ticketArgs)).toEqual({
+        workspaces: [],
+        nextOffset: null,
+      });
+      expect(f.probe.calls).toHaveLength(0);
+      expect([
+        ...(await f.sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
+      ]).toEqual([]);
+    }, "ticket"),
+  60_000,
+);
 
 test("public Kabiro MCP uses explicit OAuth and current Workspace grants through the real SDK", async () => {
   const fixture = await kabiroProcess();
   const database = fixture.connect();
+  const sql = database.client;
   const clients: Client[] = [];
   const connect = async (accessToken: string) => {
     const client = new Client({ name: "owned-external-mcp", version: "1.0.0" });
@@ -815,28 +756,21 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
     );
     return client;
   };
-  const value = (result: Awaited<ReturnType<Client["callTool"]>>) => {
-    if (!("content" in result)) throw new Error("MCP proof received no tool content");
-    const text = result.content.find((part) => part.type === "text");
-    if (text?.type !== "text") throw new Error("MCP proof received no text");
-    return JSON.parse(text.text);
-  };
   try {
     await fixture.start();
     const cookie = await fixture.signIn();
     const owner = emergencyAdministratorID;
-    const guest = crypto.randomUUID(),
-      project = crypto.randomUUID();
+    const [guest, project] = [uid(), uid()];
     const password = "owned-mcp-guest-password";
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'MCP collaborator',${`${guest}@kabiro.invalid`})`;
-    await database.client`INSERT INTO auth.account(id,user_id,account_id,provider_id,password)
-      VALUES(${crypto.randomUUID()},${guest},${guest},'credential',${await hashPassword(password)})`;
-    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+    await sql`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'MCP collaborator',${`${guest}@kabiro.invalid`})`;
+    await sql`INSERT INTO auth.account(id,user_id,account_id,provider_id,password)
+      VALUES(${uid()},${guest},${guest},'credential',${await hashPassword(password)})`;
+    await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${project},${`external-mcp-${project}`},'Owned external MCP','https://github.com/example/project','main','.kabiro/actor-template.json',${owner})`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${project},${guest},'developer',${owner})`;
+    await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${project},${guest},'developer',${owner})`;
     const workspaceID = personalWorkspaceIdentity(project, owner).workspaceID;
-    await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-      VALUES(${workspaceID},${project},'personal',${owner},'main',${"a".repeat(40)},${owner})`;
+    await sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
+      VALUES(${workspaceID},${project},'personal',${owner},'main',${sha("a")},${owner})`;
     const login = await fetch(`${fixture.base}/api/auth/sign-in/email`, {
       method: "POST",
       headers: { origin: fixture.base, "content-type": "application/json" },
@@ -847,46 +781,52 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
       .getSetCookie()
       .map((item) => item.split(";")[0])
       .join("; ");
-    const ownerGrant = await ownedMCPAuthorization(fixture.base, cookie);
-    const guestGrant = await ownedMCPAuthorization(fixture.base, guestCookie);
-    const readGrant = await ownedMCPAuthorization(fixture.base, guestCookie, false);
-    const ownerClient = await connect(ownerGrant.accessToken);
-    const guestClient = await connect(guestGrant.accessToken);
-    const readClient = await connect(readGrant.accessToken);
-    const tools = await ownerClient.listTools();
-    expect(tools.tools.map((tool) => tool.name)).toContain("runCommand");
-    expect(tools.tools.map((tool) => tool.name)).toContain("shareWorkspace");
-    expect(tools.tools.map((tool) => tool.name)).toContain("beginFileTransfer");
-    expect(tools.tools.map((tool) => tool.name)).toContain("downloadFileChunk");
-    expect(tools.tools.map((tool) => tool.name)).toContain("listTicketWorkspaces");
-    expect(tools.tools.map((tool) => tool.name)).toContain("takeOverTicketEditing");
-    expect(tools.tools.map((tool) => tool.name)).toContain("releaseTicketEditing");
-    expect(tools.tools.map((tool) => tool.name)).toContain("listTickets");
-    expect(tools.tools.map((tool) => tool.name)).toContain("getTicket");
-    expect(tools.tools.map((tool) => tool.name)).toContain("listWikiPages");
-    expect(tools.tools.map((tool) => tool.name)).toContain("readWikiPage");
-    expect(tools.tools.map((tool) => tool.name)).toContain("searchWiki");
-    expect(tools.tools.map((tool) => tool.name)).toContain("getChangeDelivery");
-    expect(tools.tools.map((tool) => tool.name)).toContain("getWorkspaceSsh");
-    expect(
-      value(
-        await ownerClient.callTool({ name: "getWorkspaceEditing", arguments: { workspaceID } }),
-      ),
-    ).toMatchObject({ kind: "personal", canWrite: true });
-    const readToolNames = (await readClient.listTools()).tools.map((tool) => tool.name);
-    expect(readToolNames).toContain("listTickets");
-    expect(readToolNames).toContain("searchWiki");
-    expect(readToolNames).toContain("getChangeDelivery");
-    expect(readToolNames).not.toContain("runCommand");
-    expect(readToolNames).not.toContain("beginFileTransfer");
-    expect(readToolNames).not.toContain("releaseTicketEditing");
-    const containerDenied = await readClient.callTool({
-      name: "readFile",
-      arguments: { workspaceID, location: "container", path: "/etc/hostname" },
+    const [ownerGrant, guestGrant, readGrant] = await Promise.all([
+      ownedMCPAuthorization(fixture.base, cookie),
+      ownedMCPAuthorization(fixture.base, guestCookie),
+      ownedMCPAuthorization(fixture.base, guestCookie, false),
+    ]);
+    const [ownerClient, guestClient, readClient] = await Promise.all([
+      connect(ownerGrant.accessToken),
+      connect(guestGrant.accessToken),
+      connect(readGrant.accessToken),
+    ]);
+    const ownerToolNames = (await ownerClient.listTools()).tools.map((t) => t.name);
+    expect(ownerToolNames).toEqual(
+      expect.arrayContaining([
+        "runCommand",
+        "shareWorkspace",
+        "beginFileTransfer",
+        "downloadFileChunk",
+        "listTicketWorkspaces",
+        "takeOverTicketEditing",
+        "releaseTicketEditing",
+        "listTickets",
+        "getTicket",
+        "listWikiPages",
+        "readWikiPage",
+        "searchWiki",
+        "getChangeDelivery",
+        "getWorkspaceSsh",
+      ]),
+    );
+    expect(await callOk(ownerClient, "getWorkspaceEditing", { workspaceID })).toMatchObject({
+      kind: "personal",
+      canWrite: true,
     });
-    expect(containerDenied.isError).toBe(true);
-    expect(value(containerDenied).error.code).toBe("forbidden");
-    const transferURL = `${fixture.base}/api/workspace-transfers/${crypto.randomUUID()}`;
+    const readToolNames = (await readClient.listTools()).tools.map((t) => t.name);
+    expect(readToolNames).toEqual(
+      expect.arrayContaining(["listTickets", "searchWiki", "getChangeDelivery"]),
+    );
+    for (const forbidden of ["runCommand", "beginFileTransfer", "releaseTicketEditing"])
+      expect(readToolNames).not.toContain(forbidden);
+    await callErr(
+      readClient,
+      "readFile",
+      { workspaceID, location: "container", path: "/etc/hostname" },
+      "forbidden",
+    );
+    const transferURL = `${fixture.base}/api/workspace-transfers/${uid()}`;
     expect((await fetch(transferURL)).status).toBe(401);
     expect(
       (await fetch(transferURL, { headers: { authorization: `Bearer ${readGrant.accessToken}` } }))
@@ -897,51 +837,36 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
         .status,
     ).toBe(404);
     expect(
-      value(
-        await guestClient.callTool({ name: "listWorkspaces", arguments: { projectID: project } }),
-      ).workspaces,
+      (await callOk(guestClient, "listWorkspaces", { projectID: project })).workspaces,
     ).toHaveLength(0);
-    const commandID = crypto.randomUUID();
-    const shared = await ownerClient.callTool({
-      name: "shareWorkspace",
-      arguments: {
-        commandID,
-        workspaceID,
-        userID: guest,
-        permission: "observe",
-        expectedVersion: 0,
-      },
+    await callOk(ownerClient, "shareWorkspace", {
+      commandID: uid(),
+      workspaceID,
+      userID: guest,
+      permission: "observe",
+      expectedVersion: 0,
     });
-    expect(shared.isError).not.toBe(true);
     expect(
-      value(
-        await guestClient.callTool({ name: "listWorkspaces", arguments: { projectID: project } }),
-      ).workspaces,
+      (await callOk(guestClient, "listWorkspaces", { projectID: project })).workspaces,
     ).toHaveLength(1);
-    const denied = await guestClient.callTool({
-      name: "runCommand",
-      arguments: { requestID: crypto.randomUUID(), workspaceID, command: "must-not-run" },
+    await callErr(
+      guestClient,
+      "runCommand",
+      { requestID: uid(), workspaceID, command: "must-not-run" },
+      "forbidden",
+    );
+    expect(await callOk(guestClient, "getWorkspaceEditing", { workspaceID })).toMatchObject({
+      kind: "personal",
+      canWrite: false,
     });
-    expect(denied.isError).toBe(true);
-    expect(value(denied).error.code).toBe("forbidden");
-    expect(
-      value(
-        await guestClient.callTool({ name: "getWorkspaceEditing", arguments: { workspaceID } }),
-      ),
-    ).toMatchObject({ kind: "personal", canWrite: false });
-    await ownerClient.callTool({
-      name: "shareWorkspace",
-      arguments: {
-        commandID: crypto.randomUUID(),
-        workspaceID,
-        userID: guest,
-        permission: null,
-        expectedVersion: 1,
-      },
+    await callTool(ownerClient, "shareWorkspace", {
+      commandID: uid(),
+      workspaceID,
+      userID: guest,
+      permission: null,
+      expectedVersion: 1,
     });
-    const kicked = await guestClient.callTool({ name: "getWorkspace", arguments: { workspaceID } });
-    expect(kicked.isError).toBe(true);
-    expect(value(kicked).error.code).toBe("not-found");
+    await callErr(guestClient, "getWorkspace", { workspaceID }, "not-found");
     const anonymous = await fetch(`${fixture.base}/api/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -953,390 +878,252 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
     expect(metadata.ok).toBe(true);
     expect((await metadata.json()).resource).toBe(`${fixture.base}/api/mcp`);
     expect(
-      await database.client`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${project}`,
+      await sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${project}`,
     ).toHaveLength(0);
   } finally {
     for (const client of clients) await client.close();
-    await database.client.end({ timeout: 2 });
+    await sql.end({ timeout: 2 });
     await fixture.dispose();
-  }
-}, 60000);
-
-test("Factory MCP tools expose Tickets, Wiki, Delivery, SSH metadata, and writer release under strict authority", async () => {
-  const f = await mcpFirstStartFixture("ticket");
-  try {
-    const commitSHA = "b".repeat(40);
-    const designContent = "# Architecture\nUse pure Go SSH inside runtime-connector.";
-    const designDigest = createHash("sha256").update(designContent).digest("hex");
-    const [reqRow] = await f.database.client<{ id: string }[]>`
-      SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${f.ticketID} ORDER BY ordinal DESC LIMIT 1`;
-    if (!reqRow) throw new Error("Missing seeded requirement revision");
-    const designID = crypto.randomUUID();
-    await f.database.client`
-      INSERT INTO kabiro.technical_design_revision(
-        id, ticket_id, requirement_revision_id, ordinal, source_commit,
-        canonical_content, content_digest, citations, diagram_renders,
-        renderer_version, created_by, author_kind
-      ) VALUES (
-        ${designID}, ${f.ticketID}, ${reqRow.id}, 1, ${"a".repeat(40)},
-        ${designContent}, ${designDigest}, '[]'::jsonb, '[]'::jsonb,
-        'v1', ${f.userID}, 'human'
-      )`;
-
-    const pageID = crypto.randomUUID();
-    const wikiBody = "Kabiro uses native Substrate Actors and exact-commit verification.";
-    await f.database.client`
-      INSERT INTO kabiro.knowledge_page(
-        id, project_id, slug, title, state, version, current_body, generated_body,
-        source_commit_sha, citations, created_by
-      ) VALUES (
-        ${pageID}, ${f.projectID}, 'architecture-overview', 'Architecture Overview', 'active', 1,
-        ${wikiBody}, ${wikiBody}, ${"a".repeat(40)}, '[]'::jsonb, ${f.userID}
-      )`;
-
-    await f.database.client`
-      INSERT INTO kabiro.development_workspace(
-        id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
-      )
-      SELECT ${f.workspaceID}, project_id, 'ticket', ticket_id, id, branch_name, base_sha, created_by
-      FROM kabiro.change WHERE id=${f.changeID}`;
-
-    await f.database.client`
-      INSERT INTO kabiro.runtime_attempt(
-        id, project_id, change_id, workspace_id, generation, revision, state,
-        parent_connector_token_hash, create_intended_at, created_by
-      ) VALUES (
-        ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${"a".repeat(40)},
-        'stopped', ${"c".repeat(64)}, now(), ${f.userID}
-      )`;
-    await f.database.client`
-      UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-
-    const commitOpID = crypto.randomUUID();
-    await f.database.client`
-      INSERT INTO kabiro.change_commit_operation(
-        id, change_id, runtime_attempt_id, sequence, branch_name, expected_parent_sha,
-        commit_sha, observed_remote_sha, commit_message, idempotency_key, state, created_by, completed_at, source
-      ) VALUES (
-        ${commitOpID}, ${f.changeID}, ${f.attemptID}, 1,
-        (SELECT branch_name FROM kabiro.change WHERE id=${f.changeID}),
-        ${"a".repeat(40)}, ${commitSHA}, ${commitSHA}, 'Implement native SSH tunnel',
-        ${`commit:${commitOpID}`}, 'succeeded', ${f.userID}, now(), 'workspace'
-      )`;
-
-    const verificationID = crypto.randomUUID();
-    await f.database.client`
-      INSERT INTO kabiro.verification(
-        id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
-        state, summary, created_by, completed_at
-      ) VALUES (
-        ${verificationID}, ${f.changeID}, ${commitSHA}, 17, 101,
-        'https://forge.test/org/repo/actions/runs/101', 'succeeded',
-        'All 14 checks passed', ${f.userID}, now()
-      )`;
-
-    const reviewID = crypto.randomUUID();
-    await f.database.client`
-      INSERT INTO kabiro.candidate_review(
-        id, verification_id, ordinal, change_id, commit_sha, base_sha, created_by,
-        state, ui_required, result, evidence, completed_at
-      ) VALUES (
-        ${reviewID}, ${verificationID}, 1, ${f.changeID}, ${commitSHA}, ${"a".repeat(40)}, ${f.userID},
-        'passed', false,
-        ${JSON.stringify({ summary: "Verified cleanly", ui: "not-applicable", criteria: [], findings: [] })}::jsonb,
-        '[]'::jsonb, now()
-      )`;
-
-    await f.database.client`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, state, payload, result, created_by
-      ) VALUES (
-        ${crypto.randomUUID()}, 'delivery.pull_request', 'change', ${f.changeID},
-        ${`pr:${f.changeID}`}, 'committed', '{}'::jsonb,
-        ${JSON.stringify({ number: 17, url: "https://forge.test/org/repo/pulls/17" })}::jsonb,
-        ${f.userID}
-      )`;
-
-    const feedbackID = crypto.randomUUID();
-    await f.database.client`
-      INSERT INTO kabiro.review_feedback(
-        id, change_id, author_id, kind, state, commit_sha, annotation
-      ) VALUES (
-        ${feedbackID}, ${f.changeID}, ${f.userID}, 'thread', 'open', ${commitSHA},
-        ${JSON.stringify({ text: "Verify loopback restriction" })}::jsonb
-      )`;
-
-    // 1. Contributor with read-only OAuth scope can read Tickets, Wiki, and Delivery without waking compute.
-    const contributor = crypto.randomUUID();
-    const outsider = crypto.randomUUID();
-    for (const [id, name] of [
-      [contributor, "Contributor"],
-      [outsider, "Outsider"],
-    ] as const) {
-      await f.database.client`INSERT INTO auth."user"(id, name, email)
-        VALUES(${id}, ${name}, ${`${id}@kabiro.invalid`})`;
-    }
-    await f.database
-      .client`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
-      VALUES(${f.projectID}, ${contributor}, 'product-contributor', ${f.userID})`;
-
-    const contributorClient = await f.connect(contributor, false);
-    const outsiderClient = await f.connect(outsider, true);
-
-    const listedTickets = mcpValue(
-      await contributorClient.callTool({
-        name: "listTickets",
-        arguments: { projectID: f.projectID },
-      }),
-    );
-    expect(listedTickets.tickets).toHaveLength(1);
-    expect(listedTickets.tickets[0]).toMatchObject({
-      ticketID: f.ticketID,
-      activeChangeID: f.changeID,
-      workspaceID: f.workspaceID,
-    });
-
-    const ticketDetail = mcpValue(
-      await contributorClient.callTool({ name: "getTicket", arguments: { ticketID: f.ticketID } }),
-    );
-    expect(ticketDetail.ticket.ticketID).toBe(f.ticketID);
-    expect(ticketDetail.approvedRequirement?.revisionID).toBe(reqRow.id);
-    expect(ticketDetail.latestTechnicalDesign?.canonicalContent).toBe(designContent);
-    expect(ticketDetail.activeChange).toMatchObject({
-      changeID: f.changeID,
-      workspaceID: f.workspaceID,
-    });
-
-    const wikiList = mcpValue(
-      await contributorClient.callTool({
-        name: "listWikiPages",
-        arguments: { projectID: f.projectID },
-      }),
-    );
-    expect(wikiList.pages).toHaveLength(1);
-    expect(wikiList.pages[0].pageID).toBe(pageID);
-
-    const wikiPage = mcpValue(
-      await contributorClient.callTool({
-        name: "readWikiPage",
-        arguments: { pageID, offset: 0, limit: 20 },
-      }),
-    );
-    expect(wikiPage.content).toBe(wikiBody.slice(0, 20));
-    expect(wikiPage.nextOffset).toBe(20);
-
-    const wikiSearch = mcpValue(
-      await contributorClient.callTool({
-        name: "searchWiki",
-        arguments: { projectID: f.projectID, query: "Substrate" },
-      }),
-    );
-    expect(wikiSearch.results).toHaveLength(1);
-    expect(wikiSearch.results[0].pageID).toBe(pageID);
-    expect(wikiSearch.results[0].snippet).toContain("Substrate");
-
-    const delivery = mcpValue(
-      await contributorClient.callTool({
-        name: "getChangeDelivery",
-        arguments: { changeID: f.changeID },
-      }),
-    );
-    expect(delivery.latestCommit).toMatchObject({ commitSha: commitSHA, state: "succeeded" });
-    expect(delivery.pullRequest).toMatchObject({
-      number: 17,
-      url: "https://forge.test/org/repo/pulls/17",
-    });
-    expect(delivery.verification).toMatchObject({
-      verificationID,
-      state: "succeeded",
-      summary: "All 14 checks passed",
-    });
-    expect(delivery.review).toMatchObject({ reviewID, state: "passed" });
-    expect(delivery.openReviewThreads).toHaveLength(1);
-    expect(delivery.openReviewThreads[0].id).toBe(feedbackID);
-
-    // 2. Outsider cannot read project Tickets or Wiki.
-    const outsiderDenied = await outsiderClient.callTool({
-      name: "listTickets",
-      arguments: { projectID: f.projectID },
-    });
-    expect(outsiderDenied.isError).toBe(true);
-    expect(mcpValue(outsiderDenied).error.code).toBe("not-found");
-
-    // 3. Developer gets native zero-CLI SSH metadata and can explicitly release Ticket editing epoch.
-    const sshInfo = mcpValue(
-      await f.client.callTool({
-        name: "getWorkspaceSsh",
-        arguments: { workspaceID: f.workspaceID },
-      }),
-    );
-    expect(sshInfo).toMatchObject({
-      workspaceID: f.workspaceID,
-      kind: "ticket",
-      canConnect: true,
-      sshUser: workspaceSSHUsername(f.workspaceID),
-      workspaceFolder: "/var/lib/kabiro/source/project",
-    });
-    expect(sshInfo.sshCommand).toContain(`ws-${f.workspaceID}@`);
-    expect(sshInfo.sshConfigSnippet).not.toContain("ProxyCommand");
-    expect(sshInfo.ideUrls.cursor).toContain(`ws-${f.workspaceID}@`);
-
-    const releaseID = crypto.randomUUID();
-    const released = mcpValue(
-      await f.client.callTool({
-        name: "releaseTicketEditing",
-        arguments: { workspaceID: f.workspaceID, requestID: releaseID, epoch: 3 },
-      }),
-    );
-    expect(released).toMatchObject({ state: "agent", epoch: 4 });
-    expect(f.probe.released).toEqual([
-      { changeID: f.changeID, userID: f.userID, requestID: releaseID, epoch: 3 },
-    ]);
-
-    // None of the read or metadata operations woke compute.
-    expect(f.probe.calls).toHaveLength(0);
-
-    // 4. Native SSH key management & SSH gateway authorization enforce gateway secret, key ownership, and Workspace compute state.
-    const keyDir = await mkdtemp(join(tmpdir(), "kabiro-ssh-key-auth-"));
-    try {
-      const keyFile = join(keyDir, "id_ed25519");
-      await Bun.$`ssh-keygen -q -t ed25519 -N "" -C "dev@kabiro.test" -f ${keyFile}`.quiet();
-      const pubKey = await readFile(`${keyFile}.pub`, "utf8");
-
-      const sshKeys = createUserSSHKeys(f.database);
-      const savedKey = await sshKeys.add(f.userID, { title: "Work Laptop", publicKey: pubKey });
-      expect(savedKey.title).toBe("Work Laptop");
-      expect(savedKey.fingerprint).toMatch(/^SHA256:/);
-      expect(await sshKeys.list(f.userID)).toHaveLength(1);
-      await expect(sshKeys.add(f.userID, { publicKey: pubKey })).rejects.toThrow(/already added/i);
-
-      const issuedTokens: string[] = [];
-      const sshGateway = createWorkspaceSSHGateway({
-        database: f.database,
-        sshKeys,
-        runtimeHub: {
-          ready: () => true,
-          sourceConnected: () => true,
-        },
-        runtimeController: {
-          start: async () => {
-            throw new Error("Unexpected start");
-          },
-          startPersisted: async () => {
-            throw new Error("Unexpected startPersisted");
-          },
-          resumeForSource: async () => {
-            throw new Error("Unexpected resumeForSource");
-          },
-          get: async () => null,
-        },
-        runtimeAccess: {
-          async issue() {
-            const token = crypto.randomUUID();
-            issuedTokens.push(token);
-            return token;
-          },
-          revoke() {},
-        },
-        kabiroOrigin: "https://kabiro.test",
-      });
-
-      const badSecret = await sshGateway.authorize(
-        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
-          method: "POST",
-          body: JSON.stringify({
-            username: workspaceSSHUsername(f.workspaceID),
-            fingerprint: savedKey.fingerprint,
-          }),
-        }),
-      );
-      expect(badSecret.status).toBe(403);
-
-      const unknownKey = await sshGateway.authorize(
-        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
-          method: "POST",
-          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
-          body: JSON.stringify({
-            username: workspaceSSHUsername(f.workspaceID),
-            fingerprint: "SHA256:unknownfingerprint",
-          }),
-        }),
-      );
-      expect(unknownKey.status).toBe(401);
-
-      // Stopped runtime requires explicit Start (409) and never auto-starts from SSH.
-      await f.database.client`
-        INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
-        VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
-        ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
-      const stopped = await sshGateway.authorize(
-        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
-          method: "POST",
-          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
-          body: JSON.stringify({
-            username: workspaceSSHUsername(f.workspaceID),
-            fingerprint: savedKey.fingerprint,
-          }),
-        }),
-      );
-      expect(stopped.status).toBe(409);
-
-      // Ready runtime succeeds and issues a single-use stream token.
-      await f.database
-        .client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-      const okAuth = await sshGateway.authorize(
-        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
-          method: "POST",
-          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
-          body: JSON.stringify({
-            username: workspaceSSHUsername(f.workspaceID),
-            fingerprint: savedKey.fingerprint,
-          }),
-        }),
-      );
-      expect(okAuth.status).toBe(200);
-      const { streamToken } = (await okAuth.json()) as { streamToken: string };
-      expect(streamToken.length).toBeGreaterThan(20);
-
-      const upgraded = sshGateway.authorizeStream(
-        new Request("http://127.0.0.1/internal/ssh-gateway/stream", {
-          headers: {
-            "x-kabiro-ssh-gateway-secret": sshGateway.secret,
-            "x-kabiro-ssh-stream-token": streamToken,
-          },
-        }),
-      );
-      expect(upgraded instanceof Response).toBe(false);
-      expect(upgraded).toMatchObject({
-        kind: "browser",
-        attemptID: f.attemptID,
-        channel: "ssh",
-        path: "/ssh",
-        accessToken: issuedTokens[0],
-      });
-
-      // Stream token is single-use.
-      const replay = sshGateway.authorizeStream(
-        new Request("http://127.0.0.1/internal/ssh-gateway/stream", {
-          headers: {
-            "x-kabiro-ssh-gateway-secret": sshGateway.secret,
-            "x-kabiro-ssh-stream-token": streamToken,
-          },
-        }),
-      );
-      expect(replay instanceof Response && replay.status).toBe(401);
-
-      await sshKeys.remove(f.userID, savedKey.id);
-      expect(await sshKeys.list(f.userID)).toHaveLength(0);
-    } finally {
-      await rm(keyDir, { recursive: true, force: true });
-    }
-  } finally {
-    await f.dispose();
   }
 }, 60_000);
 
-async function freeTCPPort(): Promise<number> {
+test(
+  "Factory MCP tools expose Tickets, Wiki, Delivery, SSH metadata, and writer release under strict authority",
+  () =>
+    withMcp(async (f) => {
+      const { sql } = f;
+      const commitSHA = sha("b");
+      const designContent = "# Architecture\nUse pure Go SSH inside runtime-connector.";
+      const [reqRow] = await sql<{ id: string }[]>`
+      SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${f.ticketID} ORDER BY ordinal DESC LIMIT 1`;
+      if (!reqRow) throw new Error("Missing seeded requirement revision");
+      await sql`INSERT INTO kabiro.technical_design_revision(
+      id, ticket_id, requirement_revision_id, ordinal, source_commit, canonical_content,
+      content_digest, citations, diagram_renders, renderer_version, created_by, author_kind
+    ) VALUES (
+      ${uid()}, ${f.ticketID}, ${reqRow.id}, 1, ${sha("a")}, ${designContent},
+      ${createHash("sha256").update(designContent).digest("hex")}, '[]'::jsonb, '[]'::jsonb,
+      'v1', ${f.userID}, 'human'
+    )`;
+      const wikiBody = "Kabiro uses native Substrate Actors and exact-commit verification.";
+      const pageID = await seedWikiPage(
+        f,
+        "architecture-overview",
+        "Architecture Overview",
+        wikiBody,
+      );
+      await seedTicketWorkspace(f);
+      await sql`INSERT INTO kabiro.runtime_attempt(
+      id, project_id, change_id, workspace_id, generation, revision, state,
+      parent_connector_token_hash, create_intended_at, created_by
+    ) VALUES (
+      ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${sha("a")},
+      'stopped', ${"c".repeat(64)}, now(), ${f.userID}
+    )`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
+      const [commitOpID, verificationID, reviewID, feedbackID] = [uid(), uid(), uid(), uid()];
+      await sql`INSERT INTO kabiro.change_commit_operation(
+      id, change_id, runtime_attempt_id, sequence, branch_name, expected_parent_sha,
+      commit_sha, observed_remote_sha, commit_message, idempotency_key, state, created_by, completed_at, source
+    ) VALUES (
+      ${commitOpID}, ${f.changeID}, ${f.attemptID}, 1,
+      (SELECT branch_name FROM kabiro.change WHERE id=${f.changeID}),
+      ${sha("a")}, ${commitSHA}, ${commitSHA}, 'Implement native SSH tunnel',
+      ${`commit:${commitOpID}`}, 'succeeded', ${f.userID}, now(), 'workspace'
+    )`;
+      await sql`INSERT INTO kabiro.verification(
+      id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
+      state, summary, created_by, completed_at
+    ) VALUES (
+      ${verificationID}, ${f.changeID}, ${commitSHA}, 17, 101,
+      'https://forge.test/org/repo/actions/runs/101', 'succeeded',
+      'All 14 checks passed', ${f.userID}, now()
+    )`;
+      await sql`INSERT INTO kabiro.candidate_review(
+      id, verification_id, ordinal, change_id, commit_sha, base_sha, created_by,
+      state, ui_required, result, evidence, completed_at
+    ) VALUES (
+      ${reviewID}, ${verificationID}, 1, ${f.changeID}, ${commitSHA}, ${sha("a")}, ${f.userID},
+      'passed', false,
+      ${JSON.stringify({ summary: "Verified cleanly", ui: "not-applicable", criteria: [], findings: [] })}::jsonb,
+      '[]'::jsonb, now()
+    )`;
+      await sql`INSERT INTO kabiro.operation(
+      id, kind, scope_type, scope_id, idempotency_key, state, payload, result, created_by
+    ) VALUES (
+      ${uid()}, 'delivery.pull_request', 'change', ${f.changeID}, ${`pr:${f.changeID}`}, 'committed',
+      '{}'::jsonb, ${JSON.stringify({ number: 17, url: "https://forge.test/org/repo/pulls/17" })}::jsonb, ${f.userID}
+    )`;
+      await sql`INSERT INTO kabiro.review_feedback(
+      id, change_id, author_id, kind, state, commit_sha, annotation
+    ) VALUES (
+      ${feedbackID}, ${f.changeID}, ${f.userID}, 'thread', 'open', ${commitSHA},
+      ${JSON.stringify({ text: "Verify loopback restriction" })}::jsonb
+    )`;
+
+      const contributor = await seedUser(f, "Contributor", "product-contributor");
+      const outsider = await seedUser(f, "Outsider");
+      const contributorClient = await f.connect(contributor, false);
+      const outsiderClient = await f.connect(outsider, true);
+
+      const listedTickets = await callOk(contributorClient, "listTickets", {
+        projectID: f.projectID,
+      });
+      expect(listedTickets.tickets).toHaveLength(1);
+      expect(listedTickets.tickets[0]).toMatchObject({
+        ticketID: f.ticketID,
+        activeChangeID: f.changeID,
+        workspaceID: f.workspaceID,
+      });
+      const ticketDetail = await callOk(contributorClient, "getTicket", { ticketID: f.ticketID });
+      expect(ticketDetail.ticket.ticketID).toBe(f.ticketID);
+      expect(ticketDetail.approvedRequirement?.revisionID).toBe(reqRow.id);
+      expect(ticketDetail.latestTechnicalDesign?.canonicalContent).toBe(designContent);
+      expect(ticketDetail.activeChange).toMatchObject({
+        changeID: f.changeID,
+        workspaceID: f.workspaceID,
+      });
+      const wikiList = await callOk(contributorClient, "listWikiPages", { projectID: f.projectID });
+      expect(wikiList.pages).toHaveLength(1);
+      expect(wikiList.pages[0].pageID).toBe(pageID);
+      const wikiPage = await callOk(contributorClient, "readWikiPage", {
+        pageID,
+        offset: 0,
+        limit: 20,
+      });
+      expect(wikiPage.content).toBe(wikiBody.slice(0, 20));
+      expect(wikiPage.nextOffset).toBe(20);
+      const wikiSearch = await callOk(contributorClient, "searchWiki", {
+        projectID: f.projectID,
+        query: "Substrate",
+      });
+      expect(wikiSearch.results).toHaveLength(1);
+      expect(wikiSearch.results[0].pageID).toBe(pageID);
+      expect(wikiSearch.results[0].snippet).toContain("Substrate");
+      const delivery = await callOk(contributorClient, "getChangeDelivery", {
+        changeID: f.changeID,
+      });
+      expect(delivery.latestCommit).toMatchObject({ commitSha: commitSHA, state: "succeeded" });
+      expect(delivery.pullRequest).toMatchObject({
+        number: 17,
+        url: "https://forge.test/org/repo/pulls/17",
+      });
+      expect(delivery.verification).toMatchObject({
+        verificationID,
+        state: "succeeded",
+        summary: "All 14 checks passed",
+      });
+      expect(delivery.review).toMatchObject({ reviewID, state: "passed" });
+      expect(delivery.openReviewThreads).toHaveLength(1);
+      expect(delivery.openReviewThreads[0].id).toBe(feedbackID);
+
+      await callErr(outsiderClient, "listTickets", { projectID: f.projectID }, "not-found");
+
+      const sshInfo = await callOk(f.client, "getWorkspaceSsh", { workspaceID: f.workspaceID });
+      expect(sshInfo).toMatchObject({
+        workspaceID: f.workspaceID,
+        kind: "ticket",
+        canConnect: true,
+        sshUser: workspaceSSHUsername(f.workspaceID),
+        workspaceFolder: "/var/lib/kabiro/source/project",
+      });
+      expect(sshInfo.sshCommand).toContain(`ws-${f.workspaceID}@`);
+      expect(sshInfo.sshConfigSnippet).not.toContain("ProxyCommand");
+      expect(sshInfo.ideUrls.cursor).toContain(`ws-${f.workspaceID}@`);
+
+      const releaseID = uid();
+      expect(
+        await callOk(f.client, "releaseTicketEditing", {
+          workspaceID: f.workspaceID,
+          requestID: releaseID,
+          epoch: 3,
+        }),
+      ).toMatchObject({ state: "agent", epoch: 4 });
+      expect(f.probe.released).toEqual([
+        { changeID: f.changeID, userID: f.userID, requestID: releaseID, epoch: 3 },
+      ]);
+      expect(f.probe.calls).toHaveLength(0);
+
+      const keyDir = await mkdtemp(join(tmpdir(), "kabiro-ssh-key-auth-"));
+      try {
+        const keyFile = join(keyDir, "id_ed25519");
+        await Bun.$`ssh-keygen -q -t ed25519 -N "" -C "dev@kabiro.test" -f ${keyFile}`.quiet();
+        const pubKey = await readFile(`${keyFile}.pub`, "utf8");
+        const sshKeys = createUserSSHKeys(f.database);
+        const savedKey = await sshKeys.add(f.userID, { title: "Work Laptop", publicKey: pubKey });
+        expect(savedKey.title).toBe("Work Laptop");
+        expect(savedKey.fingerprint).toMatch(/^SHA256:/);
+        expect(await sshKeys.list(f.userID)).toHaveLength(1);
+        await expect(sshKeys.add(f.userID, { publicKey: pubKey })).rejects.toThrow(
+          /already added/i,
+        );
+
+        const issuedTokens: string[] = [];
+        const sshGateway = createWorkspaceSSHGateway({
+          database: f.database,
+          sshKeys,
+          runtimeHub: { ready: () => true, sourceConnected: () => true },
+          runtimeController: unexpectedRuntimeController,
+          runtimeAccess: {
+            async issue() {
+              const token = uid();
+              issuedTokens.push(token);
+              return token;
+            },
+            revoke() {},
+          },
+          kabiroOrigin: "https://kabiro.test",
+        });
+        const authReq = (fingerprint: string, secret?: string) =>
+          sshGateway.authorize(
+            new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+              method: "POST",
+              ...(secret ? { headers: { "x-kabiro-ssh-gateway-secret": secret } } : {}),
+              body: JSON.stringify({ username: workspaceSSHUsername(f.workspaceID), fingerprint }),
+            }),
+          );
+        const streamReq = (streamToken: string) =>
+          sshGateway.authorizeStream(
+            new Request("http://127.0.0.1/internal/ssh-gateway/stream", {
+              headers: {
+                "x-kabiro-ssh-gateway-secret": sshGateway.secret,
+                "x-kabiro-ssh-stream-token": streamToken,
+              },
+            }),
+          );
+
+        expect((await authReq(savedKey.fingerprint)).status).toBe(403);
+        expect((await authReq("SHA256:unknownfingerprint", sshGateway.secret)).status).toBe(401);
+        await sql`INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
+        VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
+        ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
+        expect((await authReq(savedKey.fingerprint, sshGateway.secret)).status).toBe(409);
+        await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
+        const okAuth = await authReq(savedKey.fingerprint, sshGateway.secret);
+        expect(okAuth.status).toBe(200);
+        const { streamToken } = (await okAuth.json()) as { streamToken: string };
+        expect(streamToken.length).toBeGreaterThan(20);
+        const upgraded = streamReq(streamToken);
+        expect(upgraded instanceof Response).toBe(false);
+        expect(upgraded).toMatchObject({
+          kind: "browser",
+          attemptID: f.attemptID,
+          channel: "ssh",
+          path: "/ssh",
+          accessToken: issuedTokens[0],
+        });
+        const replay = streamReq(streamToken);
+        expect(replay instanceof Response && replay.status).toBe(401);
+        await sshKeys.remove(f.userID, savedKey.id);
+        expect(await sshKeys.list(f.userID)).toHaveLength(0);
+      } finally {
+        await rm(keyDir, { recursive: true, force: true });
+      }
+    }, "ticket"),
+  60_000,
+);
+
+function freeTCPPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = createNetServer();
     srv.listen(0, "127.0.0.1", () => {
@@ -1346,7 +1133,7 @@ async function freeTCPPort(): Promise<number> {
         reject(new Error("Could not allocate free port"));
         return;
       }
-      const port = addr.port;
+      const { port } = addr;
       srv.close(() => resolve(port));
     });
     srv.on("error", reject);
@@ -1354,13 +1141,13 @@ async function freeTCPPort(): Promise<number> {
 }
 
 test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback app forwarding, Yjs conflict safety, and instant revocation", async () => {
-  const f = await substrateFixture("a".repeat(40), "ticket");
+  const f = await substrateFixture(sha("a"), "ticket");
+  const sql = f.database.client;
   const dir = await mkdtemp(join(tmpdir(), "kabiro-ssh-live-e2e-"));
   const workspaceDir = join(dir, "workspace");
   const binPath = join(dir, "kabiro-runtime-connector");
   const assignPath = join(dir, "assignment.json");
-  const devKeyPath = join(dir, "dev_ed25519");
-  const rogueKeyPath = join(dir, "rogue_ed25519");
+  const [devKeyPath, rogueKeyPath] = [join(dir, "dev_ed25519"), join(dir, "rogue_ed25519")];
   const childToken = "e2e-live-child-token";
   let connector: ReturnType<typeof Bun.spawn> | undefined;
   let server: ReturnType<typeof Bun.serve> | undefined;
@@ -1368,13 +1155,10 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
   let gatewayProc:
     | { listenAddr: string; hostKeyFingerprint: string; stop: () => Promise<void> }
     | undefined;
-
   try {
     await Bun.$`mkdir -p ${workspaceDir}`.quiet();
     await writeFile(join(workspaceDir, "app.ts"), "export const version = 1;\n");
     await writeFile(join(workspaceDir, "notes.md"), "initial note\n");
-
-    // 1. Build the real Go runtime-connector binary & generate real OpenSSH keypairs.
     await Promise.all([
       Bun.$`go build -o ${binPath} ./cmd/kabiro-runtime-connector`
         .cwd("services/runtime-connector")
@@ -1387,40 +1171,28 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
       title: "Developer Laptop",
       publicKey: await readFile(`${devKeyPath}.pub`, "utf8"),
     });
-
-    // 2. Prepare ready runtime attempt & human writer authority in Postgres.
-    await f.database.client`
-      INSERT INTO kabiro.runtime_attempt(
-        id, project_id, change_id, workspace_id, generation, revision, state,
-        parent_connector_token_hash, create_intended_at, created_by
-      ) VALUES (
-        ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${"a".repeat(40)},
-        'ready', ${"c".repeat(64)}, now(), ${f.userID}
-      )
-      ON CONFLICT (id) DO UPDATE SET state='ready', workspace_id=${f.workspaceID}`;
-    await f.database
-      .client`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-    await f.database.client`
-      INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
+    await sql`INSERT INTO kabiro.runtime_attempt(
+      id, project_id, change_id, workspace_id, generation, revision, state,
+      parent_connector_token_hash, create_intended_at, created_by
+    ) VALUES (
+      ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${sha("a")},
+      'ready', ${"c".repeat(64)}, now(), ${f.userID}
+    ) ON CONFLICT (id) DO UPDATE SET state='ready', workspace_id=${f.workspaceID}`;
+    await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
+    await sql`INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
       VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
       ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
-
-    // 3. Start a real loopback HTTP dev server simulating Live Preview reading from workspaceDir.
     previewApp = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      async fetch() {
-        return new Response(await readFile(join(workspaceDir, "app.ts"), "utf8"));
-      },
+      fetch: async () => new Response(await readFile(join(workspaceDir, "app.ts"), "utf8")),
     });
-
-    // 4. Wire real RuntimeHub + createWorkspaceSSHGateway + createRuntimeWriterBoundary.
     const hub = new RuntimeHub(async () => {});
     hub.allow(f.attemptID, 1, hashConnectorToken("unused-parent"), hashConnectorToken(childToken));
     const activeGrants = new Map<string, string>();
     const runtimeAccess = {
       async issue(grant: { userID: string }) {
-        const token = crypto.randomUUID();
+        const token = uid();
         activeGrants.set(token, grant.userID);
         return token;
       },
@@ -1428,25 +1200,21 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
         activeGrants.delete(token);
         hub.revokeAccess(token);
       },
-      has(token: string) {
-        return activeGrants.has(token);
-      },
+      has: (token: string) => activeGrants.has(token),
     };
     const writerBoundary = createRuntimeWriterBoundary(hub, async (data, send) => {
-      if (data.kind !== "browser" || !data.accessToken || !runtimeAccess.has(data.accessToken)) {
+      if (data.kind !== "browser" || !data.accessToken || !runtimeAccess.has(data.accessToken))
         throw new Error("SSH grant revoked");
-      }
       send();
     });
-
     let childConnected = false;
     let sshGateway!: ReturnType<typeof createWorkspaceSSHGateway>;
     server = Bun.serve<RuntimeSocketData>({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request, srv) {
-        const url = new URL(request.url);
-        if (url.pathname === "/internal/runtime-connect") {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/internal/runtime-connect") {
           const data = hub.authorize(request, hashConnectorToken);
           if (!data) return new Response("Unauthorized", { status: 401 });
           srv.upgrade(request, {
@@ -1455,10 +1223,9 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
           });
           return undefined;
         }
-        if (url.pathname === "/internal/ssh-gateway/authorize" && request.method === "POST") {
+        if (pathname === "/internal/ssh-gateway/authorize" && request.method === "POST")
           return sshGateway.authorize(request);
-        }
-        if (url.pathname === "/internal/ssh-gateway/stream") {
+        if (pathname === "/internal/ssh-gateway/stream") {
           const authorized = sshGateway.authorizeStream(request);
           if (authorized instanceof Response) return authorized;
           srv.upgrade(request, { data: authorized });
@@ -1467,47 +1234,27 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
         return new Response("Not found", { status: 404 });
       },
       websocket: {
-        open(ws) {
-          writerBoundary.open(ws);
-        },
+        open: (ws) => writerBoundary.open(ws),
         message(ws, msg) {
           if (typeof msg === "string" && msg.includes('"hello"')) childConnected = true;
           writerBoundary.message(ws, msg);
         },
         close(ws) {
           writerBoundary.close(ws);
-          if (ws.data.kind === "browser" && ws.data.channel === "ssh" && ws.data.accessToken) {
+          if (ws.data.kind === "browser" && ws.data.channel === "ssh" && ws.data.accessToken)
             runtimeAccess.revoke(ws.data.accessToken);
-          }
         },
       },
     });
-    const origin = `http://127.0.0.1:${server.port}`;
     sshGateway = createWorkspaceSSHGateway({
       database: f.database,
       sshKeys,
-      runtimeHub: {
-        ready: () => childConnected,
-        sourceConnected: () => childConnected,
-      },
-      runtimeController: {
-        start: async () => {
-          throw new Error("Unexpected start");
-        },
-        startPersisted: async () => {
-          throw new Error("Unexpected startPersisted");
-        },
-        resumeForSource: async () => {
-          throw new Error("Unexpected resume");
-        },
-        get: async () => null,
-      },
+      runtimeHub: { ready: () => childConnected, sourceConnected: () => childConnected },
+      runtimeController: unexpectedRuntimeController,
       runtimeAccess,
-      kabiroOrigin: origin,
+      kabiroOrigin: `http://127.0.0.1:${server.port}`,
       hostKeySecret: "test-stable-host-key-secret",
     });
-
-    // 5. Launch real Go runtime-connector child AND real Go ssh-gateway!
     await writeFile(
       assignPath,
       JSON.stringify({
@@ -1518,7 +1265,7 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
         remoteWorkspaceFolder: workspaceDir,
         repositoryUrl: "https://forge.test/org/repo.git",
         repositoryIdentity: "org-repo",
-        revision: "a".repeat(40),
+        revision: sha("a"),
         actorTemplatePath: ".kabiro/actor-template.json",
         controlUrl: `ws://127.0.0.1:${server.port}/internal/runtime-connect`,
         channels: [{ name: "ide", kind: "ide" }],
@@ -1543,7 +1290,6 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
     const deadline = Date.now() + 10_000;
     while (!childConnected && Date.now() < deadline) await Bun.sleep(40);
     expect(childConnected).toBe(true);
-
     const baseSSHArgs = (keyPath: string) => [
       "-i",
       keyPath,
@@ -1561,35 +1307,24 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
       "LogLevel=ERROR",
       `${sshUser}@127.0.0.1`,
     ];
-
-    // Unregistered key is rejected cleanly by the native SSH gateway.
-    const rejected = await Bun.$`ssh ${baseSSHArgs(rogueKeyPath)} "echo nope"`.nothrow();
-    expect(rejected.exitCode).not.toBe(0);
-
-    // 6. Wire real WorkspaceCollaboration directly over workspaceDir (canonical Actor filesystem).
+    expect((await Bun.$`ssh ${baseSSHArgs(rogueKeyPath)} "echo nope"`.nothrow()).exitCode).not.toBe(
+      0,
+    );
     const collaboration = createWorkspaceCollaboration(f.database, {
       async forward(_workspaceID, _userID, operation, request) {
-        const body = (await request.json()) as {
-          path: string;
-          content?: string;
-          expectedVersion?: string;
-        };
+        const body = (await request.json()) as { path: string; content?: string };
         const filePath = join(workspaceDir, body.path);
         if (operation === "read") {
           try {
             const [bytes, info] = await Promise.all([readFile(filePath), stat(filePath)]);
-            const version = createHash("sha256").update(bytes).digest("hex");
-            return new Response(
-              JSON.stringify({
-                kind: "file",
-                size: bytes.length,
-                mtime: Math.trunc(info.mtimeMs),
-                ctime: Math.trunc(info.ctimeMs),
-                content: bytes.toString("base64"),
-                version,
-              }),
-              { headers: { "content-type": "application/json" } },
-            );
+            return Response.json({
+              kind: "file",
+              size: bytes.length,
+              mtime: Math.trunc(info.mtimeMs),
+              ctime: Math.trunc(info.ctimeMs),
+              content: bytes.toString("base64"),
+              version: createHash("sha256").update(bytes).digest("hex"),
+            });
           } catch {
             return new Response(null, { status: 404 });
           }
@@ -1598,40 +1333,31 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
           const bytes = Buffer.from(body.content ?? "", "base64");
           await writeFile(filePath, bytes);
           const info = await stat(filePath);
-          const version = createHash("sha256").update(bytes).digest("hex");
-          return new Response(
-            JSON.stringify({
-              kind: "file",
-              size: bytes.length,
-              mtime: Math.trunc(info.mtimeMs),
-              ctime: Math.trunc(info.ctimeMs),
-              version,
-            }),
-            { headers: { "content-type": "application/json" } },
-          );
+          return Response.json({
+            kind: "file",
+            size: bytes.length,
+            mtime: Math.trunc(info.mtimeMs),
+            ctime: Math.trunc(info.ctimeMs),
+            version: createHash("sha256").update(bytes).digest("hex"),
+          });
         }
         return new Response(null, { status: 400 });
       },
     });
-
-    await collaboration.enable(f.userID, f.workspaceID, crypto.randomUUID());
+    await collaboration.enable(f.userID, f.workspaceID, uid());
     const cleanBefore = await collaboration.read(f.userID, f.workspaceID, "notes.md");
     expect(cleanBefore.content).toBe("initial note\n");
     expect(cleanBefore.conflict).toBe(false);
-
-    // 7. Edit files over 100% VANILLA OpenSSH (ZERO CLI, ZERO ProxyCommand)!
-    const editRes =
-      await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'export const version = 2;\n' > app.ts && printf 'clean ssh update\n' > notes.md"`.nothrow();
-    expect(editRes.exitCode).toBe(0);
-
-    // 8. Clean Yjs buffer sees the SSH disk edit live immediately with no conflict!
+    expect(
+      (
+        await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'export const version = 2;\n' > app.ts && printf 'clean ssh update\n' > notes.md"`.nothrow()
+      ).exitCode,
+    ).toBe(0);
     const afterCleanEdit = await collaboration.read(f.userID, f.workspaceID, "notes.md");
     expect(afterCleanEdit.content).toBe("clean ssh update\n");
     expect(afterCleanEdit.conflict).toBe(false);
-
-    // 9. Unsaved browser/Yjs edit + concurrent vanilla SSH edit -> conflict detected & browser draft preserved!
     await collaboration.edit(
-      { userID: f.userID, sessionID: crypto.randomUUID(), kind: "person" },
+      { userID: f.userID, sessionID: uid(), kind: "person" },
       f.workspaceID,
       {
         path: "notes.md",
@@ -1645,33 +1371,34 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
         ],
       },
     );
-    const sshOverwrite =
-      await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'ssh concurrent edit\n' > notes.md"`.nothrow();
-    expect(sshOverwrite.exitCode).toBe(0);
-
+    expect(
+      (
+        await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'ssh concurrent edit\n' > notes.md"`.nothrow()
+      ).exitCode,
+    ).toBe(0);
     const conflicted = await collaboration.read(f.userID, f.workspaceID, "notes.md");
-    expect(conflicted.conflict).toBe(true);
-    expect(conflicted.content).toBe("unsaved browser draft\n");
-    expect(conflicted.savedContent).toBe("ssh concurrent edit\n");
+    expect(conflicted).toMatchObject({
+      conflict: true,
+      content: "unsaved browser draft\n",
+      savedContent: "ssh concurrent edit\n",
+    });
     await expect(
       collaboration.save(f.userID, f.workspaceID, {
         path: "notes.md",
         revision: conflicted.revision,
       }),
     ).rejects.toThrow(/conflict|outside shared editing/i);
-
     await collaboration.resolve(f.userID, f.workspaceID, {
-      requestID: crypto.randomUUID(),
+      requestID: uid(),
       path: "notes.md",
       revision: conflicted.revision,
       diskVersion: conflicted.diskVersion,
       choice: "use-saved",
     });
-    const afterResolve = await collaboration.read(f.userID, f.workspaceID, "notes.md");
-    expect(afterResolve.conflict).toBe(false);
-    expect(afterResolve.content).toBe("ssh concurrent edit\n");
-
-    // 10. Vanilla OpenSSH loopback port forwarding (-L) reaches the Workspace's live dev server!
+    expect(await collaboration.read(f.userID, f.workspaceID, "notes.md")).toMatchObject({
+      conflict: false,
+      content: "ssh concurrent edit\n",
+    });
     const localForwardPort = await freeTCPPort();
     const tunnelProc = Bun.spawn(
       [
@@ -1698,12 +1425,8 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
         }
       }
       expect(forwardedBody).toBe("export const version = 2;\n");
-
-      // 11. Revoking the runtimeAccess grant immediately terminates the active vanilla SSH tunnel!
       expect(activeGrants.size).toBeGreaterThan(0);
-      for (const token of [...activeGrants.keys()]) {
-        runtimeAccess.revoke(token);
-      }
+      for (const token of [...activeGrants.keys()]) runtimeAccess.revoke(token);
       const exitCode = await Promise.race([
         tunnelProc.exited,
         Bun.sleep(5_000).then(() => "timeout" as const),
@@ -1714,12 +1437,10 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
       tunnelProc.kill();
       await tunnelProc.exited.catch(() => {});
     }
-
-    // 12. Removing the user's SSH key immediately blocks subsequent SSH logins!
     await sshKeys.remove(f.userID, savedKey.id);
-    const afterKeyRemoved = await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "echo blocked"`.nothrow();
-    expect(afterKeyRemoved.exitCode).not.toBe(0);
-
+    expect(
+      (await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "echo blocked"`.nothrow()).exitCode,
+    ).not.toBe(0);
     await collaboration.close();
   } finally {
     await gatewayProc?.stop();
@@ -1736,7 +1457,7 @@ function syntheticOpenSSHKey(
   outerType: string,
   innerType = outerType,
   comment = "dev@kabiro.test",
-): string {
+) {
   const typeBytes = new TextEncoder().encode(innerType);
   const keyBytes = crypto.getRandomValues(new Uint8Array(32));
   const wire = new Uint8Array(4 + typeBytes.length + 4 + keyBytes.length);
@@ -1749,40 +1470,28 @@ function syntheticOpenSSHKey(
 }
 
 test.each([
-  {
-    label: "multiline key input",
-    publicKey: `${syntheticOpenSSHKey("ssh-ed25519")}\n${syntheticOpenSSHKey("ssh-ed25519")}`,
-    expectedError: /single-line OpenSSH public key/i,
-  },
-  {
-    label: "missing base64 payload",
-    publicKey: "ssh-ed25519",
-    expectedError: /key type and base64 key payload/i,
-  },
-  {
-    label: "unsupported ssh-dss key type",
-    publicKey: syntheticOpenSSHKey("ssh-dss"),
-    expectedError: /Unsupported SSH key type/i,
-  },
-  {
-    label: "invalid base64 characters",
-    publicKey: "ssh-ed25519 not!valid@base64== dev@kabiro.test",
-    expectedError: /invalid base64/i,
-  },
-  {
-    label: "truncated wire payload",
-    publicKey: "ssh-ed25519 AAAA dev@kabiro.test",
-    expectedError: /truncated/i,
-  },
-  {
-    label: "wire payload type mismatch",
-    publicKey: syntheticOpenSSHKey("ssh-ed25519", "ssh-rsa"),
-    expectedError: /does not match its wire payload/i,
-  },
-])(
-  "SSH key store rejects malformed OpenSSH public key ($label)",
-  async ({ publicKey, expectedError }) => {
-    const f = await substrateFixture("a".repeat(40), "personal");
+  [
+    "multiline key input",
+    `${syntheticOpenSSHKey("ssh-ed25519")}\n${syntheticOpenSSHKey("ssh-ed25519")}`,
+    /single-line OpenSSH public key/i,
+  ],
+  ["missing base64 payload", "ssh-ed25519", /key type and base64 key payload/i],
+  ["unsupported ssh-dss key type", syntheticOpenSSHKey("ssh-dss"), /Unsupported SSH key type/i],
+  [
+    "invalid base64 characters",
+    "ssh-ed25519 not!valid@base64== dev@kabiro.test",
+    /invalid base64/i,
+  ],
+  ["truncated wire payload", "ssh-ed25519 AAAA dev@kabiro.test", /truncated/i],
+  [
+    "wire payload type mismatch",
+    syntheticOpenSSHKey("ssh-ed25519", "ssh-rsa"),
+    /does not match its wire payload/i,
+  ],
+] as const)(
+  "SSH key store rejects malformed OpenSSH public key (%s)",
+  async (_label, publicKey, expectedError) => {
+    const f = await substrateFixture(sha("a"), "personal");
     try {
       const sshKeys = createUserSSHKeys(f.database);
       await expect(sshKeys.add(f.userID, { title: "Invalid", publicKey })).rejects.toThrow(
@@ -1797,29 +1506,23 @@ test.each([
 );
 
 test("SSH key store enforces cross-account fingerprint deduplication and owner-scoped removal", async () => {
-  const f = await substrateFixture("a".repeat(40), "personal");
+  const f = await substrateFixture(sha("a"), "personal");
   try {
-    const otherUser = crypto.randomUUID();
+    const otherUser = uid();
     await f.database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${otherUser},'Second Developer',${`${otherUser}@kabiro.invalid`})`;
     const sshKeys = createUserSSHKeys(f.database);
     const keyLine = syntheticOpenSSHKey("ssh-ed25519", "ssh-ed25519", "laptop@kabiro.test");
     const saved = await sshKeys.add(f.userID, { title: "Primary Laptop", publicKey: keyLine });
-
-    // Re-adding the same key under another account (even with a different comment/title) is rejected.
     const reCommented = `${keyLine.split(" ").slice(0, 2).join(" ")} alias@other.test`;
     await expect(
       sshKeys.add(otherUser, { title: "Hijack attempt", publicKey: reCommented }),
     ).rejects.toThrow(/already registered on another account/i);
-
-    // Another account cannot remove the owner's key, and fingerprint resolution stays bound to the owner.
     await expect(sshKeys.remove(otherUser, saved.id)).rejects.toThrow(/not found/i);
     expect(await sshKeys.resolveUserByFingerprint(saved.fingerprint)).toEqual({
       userID: f.userID,
       keyID: saved.id,
     });
-
-    // Once the owner removes the key, another account may legitimately register it.
     await sshKeys.remove(f.userID, saved.id);
     expect(await sshKeys.resolveUserByFingerprint(saved.fingerprint)).toBeNull();
     const reAdded = await sshKeys.add(otherUser, {
@@ -1836,77 +1539,35 @@ test("SSH key store enforces cross-account fingerprint deduplication and owner-s
   }
 }, 30_000);
 
+type AuthorityCtx = {
+  projectID: string;
+  ticketID: string;
+  pageID: string;
+  changeID: string;
+  workspaceID: string;
+};
+
 test.each([
-  {
-    tool: "listTickets",
-    contributorAllowed: true,
-    buildArgs: (ctx: { projectID: string }) => ({ projectID: ctx.projectID }),
-  },
-  {
-    tool: "getTicket",
-    contributorAllowed: true,
-    buildArgs: (ctx: { ticketID: string }) => ({ ticketID: ctx.ticketID }),
-  },
-  {
-    tool: "listWikiPages",
-    contributorAllowed: true,
-    buildArgs: (ctx: { projectID: string }) => ({ projectID: ctx.projectID }),
-  },
-  {
-    tool: "readWikiPage",
-    contributorAllowed: true,
-    buildArgs: (ctx: { pageID: string }) => ({ pageID: ctx.pageID }),
-  },
-  {
-    tool: "searchWiki",
-    contributorAllowed: true,
-    buildArgs: (ctx: { projectID: string }) => ({ projectID: ctx.projectID, query: "Substrate" }),
-  },
-  {
-    tool: "getChangeDelivery",
-    contributorAllowed: true,
-    buildArgs: (ctx: { changeID: string }) => ({ changeID: ctx.changeID }),
-  },
-  {
-    tool: "getWorkspaceSsh",
-    contributorAllowed: false,
-    buildArgs: (ctx: { workspaceID: string }) => ({ workspaceID: ctx.workspaceID }),
-  },
-])(
-  "Read-only Factory MCP tool $tool enforces outsider and contributor authority without waking compute",
-  async ({ tool, contributorAllowed, buildArgs }) => {
-    const f = await mcpFirstStartFixture("ticket");
-    try {
-      const pageID = crypto.randomUUID();
-      await f.database.client`
-        INSERT INTO kabiro.knowledge_page(
-          id, project_id, slug, title, state, version, current_body, generated_body,
-          source_commit_sha, citations, created_by
-        ) VALUES (
-          ${pageID}, ${f.projectID}, 'authority-doc', 'Authority Doc', 'active', 1,
-          'Substrate actor isolation guarantees.', 'Substrate actor isolation guarantees.',
-          ${"a".repeat(40)}, '[]'::jsonb, ${f.userID}
-        )`;
-      await f.database.client`
-        INSERT INTO kabiro.development_workspace(
-          id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
-        )
-        SELECT ${f.workspaceID}, project_id, 'ticket', ticket_id, id, branch_name, base_sha, created_by
-        FROM kabiro.change WHERE id=${f.changeID}`;
-
-      const contributor = crypto.randomUUID();
-      const outsider = crypto.randomUUID();
-      for (const [id, name] of [
-        [contributor, "Authority Contributor"],
-        [outsider, "Authority Outsider"],
-      ] as const) {
-        await f.database.client`INSERT INTO auth."user"(id,name,email)
-          VALUES(${id}, ${name}, ${`${id}@kabiro.invalid`})`;
-      }
-      await f.database
-        .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${f.projectID}, ${contributor}, 'product-contributor', ${f.userID})`;
-
+  ["listTickets", true, (c: AuthorityCtx) => ({ projectID: c.projectID })],
+  ["getTicket", true, (c: AuthorityCtx) => ({ ticketID: c.ticketID })],
+  ["listWikiPages", true, (c: AuthorityCtx) => ({ projectID: c.projectID })],
+  ["readWikiPage", true, (c: AuthorityCtx) => ({ pageID: c.pageID })],
+  ["searchWiki", true, (c: AuthorityCtx) => ({ projectID: c.projectID, query: "Substrate" })],
+  ["getChangeDelivery", true, (c: AuthorityCtx) => ({ changeID: c.changeID })],
+  ["getWorkspaceSsh", false, (c: AuthorityCtx) => ({ workspaceID: c.workspaceID })],
+] as const)(
+  "Read-only Factory MCP tool %s enforces outsider and contributor authority without waking compute",
+  (tool, contributorAllowed, buildArgs) =>
+    withMcp(async (f) => {
+      const pageID = await seedWikiPage(
+        f,
+        "authority-doc",
+        "Authority Doc",
+        "Substrate actor isolation guarantees.",
+      );
+      await seedTicketWorkspace(f);
+      const contributor = await seedUser(f, "Authority Contributor", "product-contributor");
+      const outsider = await seedUser(f, "Authority Outsider");
       const args = buildArgs({
         projectID: f.projectID,
         ticketID: f.ticketID,
@@ -1914,25 +1575,11 @@ test.each([
         changeID: f.changeID,
         workspaceID: f.workspaceID,
       });
-
-      const outsiderClient = await f.connect(outsider, true);
-      const outsiderRes = await outsiderClient.callTool({ name: tool, arguments: args });
-      expect(outsiderRes.isError).toBe(true);
-      expect(mcpValue(outsiderRes).error.code).toBe("not-found");
-
+      await callErr(await f.connect(outsider, true), tool, args, "not-found");
       const contributorClient = await f.connect(contributor, false);
-      const contributorRes = await contributorClient.callTool({ name: tool, arguments: args });
-      if (contributorAllowed) {
-        expect(contributorRes.isError).not.toBe(true);
-      } else {
-        expect(contributorRes.isError).toBe(true);
-        expect(mcpValue(contributorRes).error.code).toBe("forbidden");
-      }
-
+      if (contributorAllowed) await callOk(contributorClient, tool, args);
+      else await callErr(contributorClient, tool, args, "forbidden");
       expect(f.probe.calls).toHaveLength(0);
-    } finally {
-      await f.dispose();
-    }
-  },
+    }, "ticket"),
   60_000,
 );

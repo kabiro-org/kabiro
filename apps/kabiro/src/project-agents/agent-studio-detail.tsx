@@ -1,9 +1,8 @@
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import {
   isAgentSyncedWithRepo,
   normalizeProjectAgentCapabilities,
   type ProjectAgentEvalView,
-  type ProjectAgentKnowledgeDoc,
   type ProjectAgentRunView,
   type ProjectAgentView,
   type ProjectMcpOption,
@@ -14,22 +13,29 @@ import {
   type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project/agents";
+import { t } from "../i18n/client";
+import { Icon } from "../icon";
+import { Button } from "../ui/button";
+import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "../ui/dialog";
+import { ChoiceSelect } from "../ui/select";
+import { SettingsScopeTabs } from "../ui/settings-controls";
 import {
+  AgentIdentityPromptSection,
   AgentKnowledgeSection,
   AgentModelSettingsSection,
   AgentToolsAndSkillsSection,
 } from "./agent-detail-capabilities";
-import { AgentDetailHeader } from "./agent-detail-header";
-import { buildIntegratePrompt } from "./agent-detail-helpers";
-import { AgentIdentityPromptSection } from "./agent-detail-revisions";
+import { buildIntegratePrompt, newChatThreadId } from "./agent-detail-helpers";
 import {
   type AgentDraftState,
   useAgentDraftState,
   useAgentRepoActions,
 } from "./agent-detail-state";
-import { AgentDetailWorkbench, AgentIntegrateDialog } from "./agent-detail-workbench";
 import { useAgentWorkbenchState } from "./agent-detail-workbench-state";
 import { AgentExtensionsStrip } from "./agent-extensions-strip";
+import { AgentOrb } from "./agent-orb";
+import { AgentStudioChatPane } from "./agent-studio-chat-pane";
+import { AgentStudioEvalsPane } from "./agent-studio-evals-pane";
 
 export interface UnifiedAgentOption {
   key: string;
@@ -97,156 +103,384 @@ function mapRepoPreviewEvals(
   }));
 }
 
-function AgentDocumentColumn(props: {
-  detailProps: AgentStudioDetailProps;
+function AgentDetailHeader(props: {
+  detail: AgentStudioDetailProps;
   draft: AgentDraftState;
   repoActions: ReturnType<typeof useAgentRepoActions>;
-  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
-  otherAgents: readonly ProjectAgentView[];
+  isPublished: boolean;
+  hasRepoDrift: boolean;
+  onOpenIntegrate: () => void;
+}) {
+  const dp = () => props.detail;
+  const draft = () => props.draft;
+  const hasMastraInRepo = () => dp().mastraRoots.length > 0;
+  return (
+    <>
+      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle bg-transparent px-5 py-2.5">
+        <div class="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            class="inline-grid size-7 cursor-pointer place-items-center rounded-sm border border-line-subtle bg-window text-ink-muted hover:border-line-accent hover:text-ink"
+            title={t("desktop.agentsToggleSidebar")}
+            aria-label={t("desktop.agentsToggleSidebar")}
+            onClick={() => dp().onToggleSidebar()}
+          >
+            <Icon name="agent-panel" />
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-sm border-0 bg-transparent px-1.5 py-1 text-xs font-medium text-ink-muted hover:bg-window hover:text-ink"
+            onClick={() => dp().onBack()}
+          >
+            ← {t("desktop.agentsStudioHome")}
+          </button>
+          <span class="text-xs text-ink-faint">/</span>
+
+          <AgentOrb seed={slugifyAgentName(draft().name())} size={18} />
+          <Show
+            when={dp().switcherOptions.length > 1}
+            fallback={
+              <h1 class="m-0 truncate font-sans text-sm font-semibold text-ink">
+                {draft().name()}
+              </h1>
+            }
+          >
+            <h1 class="sr-only">{draft().name()}</h1>
+            <ChoiceSelect
+              aria-label={t("desktop.agentsNavAgents")}
+              class="min-h-7 max-w-[220px] py-0.5 text-xs font-semibold"
+              value={dp().activeOptionKey}
+              options={dp().switcherOptions.map((opt) => ({ value: opt.key, label: opt.name }))}
+              onChange={(next) => dp().onSelectOption(next)}
+            />
+          </Show>
+
+          <span
+            class={`rounded-pill px-2 py-0.5 text-[11px] font-medium ${
+              props.isPublished
+                ? "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-ink"
+                : "bg-card-subtle text-ink-muted"
+            }`}
+          >
+            {props.isPublished
+              ? t("desktop.agentsStatusPublished")
+              : t("desktop.agentsStatusDraft")}
+          </span>
+
+          <Show when={draft().saveState() !== "idle"}>
+            <span class="text-[11px] text-ink-faint">
+              {draft().saveState() === "saving"
+                ? t("desktop.agentsSaving")
+                : t("desktop.agentsSaved")}
+            </span>
+          </Show>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <Show when={dp().onOpenSystem}>
+            <button
+              type="button"
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-line-subtle bg-window px-2.5 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink [&_svg]:size-3.5"
+              onClick={() => dp().onOpenSystem?.()}
+            >
+              <Icon name="system" />
+              <span>{t("desktop.agentsOpenInSystem")}</span>
+            </button>
+          </Show>
+          <Show when={draft().lastPrUrl()}>
+            {(url) => (
+              <a
+                href={url()}
+                target="_blank"
+                rel="noreferrer"
+                class="inline-flex h-7.5 items-center gap-1 rounded-sm border border-line-subtle bg-window px-2.5 text-xs font-medium text-river-deep no-underline hover:border-line-accent"
+              >
+                <span>{t("desktop.agentsOpenPr")}</span>
+                <Icon name="external" />
+              </a>
+            )}
+          </Show>
+
+          <Show when={hasMastraInRepo() && dp().mastraRoots.length > 1}>
+            <ChoiceSelect
+              aria-label={t("desktop.agentsPublishTargetRoot")}
+              class="min-h-7.5 py-0.5 font-mono text-[11px]"
+              value={draft().selectedMastraRoot()}
+              options={dp().mastraRoots.map((root) => ({ value: root, label: root }))}
+              onChange={(next) => draft().setSelectedMastraRoot(next)}
+            />
+          </Show>
+
+          <Show
+            when={hasMastraInRepo()}
+            fallback={
+              <Button
+                type="button"
+                class="primary-button h-7.5 px-3 text-xs"
+                onClick={props.onOpenIntegrate}
+              >
+                <Icon name="agent" />
+                <span>{t("desktop.agentsIntegrateButton")}</span>
+              </Button>
+            }
+          >
+            <Show when={dp().canPublishToRepo}>
+              <Button
+                type="button"
+                class="primary-button h-7.5 px-3 text-xs"
+                disabled={props.repoActions.publishing()}
+                onClick={() => void props.repoActions.publishFastPath()}
+              >
+                <Icon name="external" />
+                <span>
+                  {props.repoActions.publishing()
+                    ? t("desktop.agentsPublishing")
+                    : t("desktop.agentsPublishToRepo")}
+                </span>
+              </Button>
+            </Show>
+          </Show>
+        </div>
+      </header>
+
+      <Show when={draft().error()}>
+        {(msg) => (
+          <div
+            class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
+            role="alert"
+          >
+            {msg()}
+          </div>
+        )}
+      </Show>
+
+      <Show when={props.hasRepoDrift}>
+        <div class="flex items-center justify-between gap-3 border-b border-line-subtle bg-accent/50 px-5 py-2 text-xs text-ink">
+          <span>
+            {t("desktop.agentsRepoDriftNotice")} ({dp().repoAgent?.path})
+          </span>
+          <Button
+            type="button"
+            class="quiet-button h-6.5 px-2.5 text-[11px]"
+            disabled={props.repoActions.syncingRepo()}
+            onClick={() => void props.repoActions.syncFromRepo()}
+          >
+            {t("desktop.agentsRepoDriftSync")}
+          </Button>
+        </div>
+      </Show>
+
+      <Show when={draft().lastBranch() && !draft().error()}>
+        <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] px-5 py-1.5 text-xs text-ink">
+          <span>{t("desktop.agentsPublishedSuccess", { branch: draft().lastBranch() ?? "" })}</span>
+          <Show when={draft().lastPrUrl()}>
+            {(url) => (
+              <a
+                href={url()}
+                target="_blank"
+                rel="noreferrer"
+                class="font-medium text-river-deep underline"
+              >
+                {t("desktop.agentsOpenPr")} →
+              </a>
+            )}
+          </Show>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+const WORKBENCH_PILL_BTN =
+  "inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3";
+
+function AgentDetailWorkbench(props: {
+  detail: AgentStudioDetailProps;
+  draft: AgentDraftState;
+  wb: ReturnType<typeof useAgentWorkbenchState>;
+  evals: readonly ProjectAgentEvalView[];
   isPublished: boolean;
 }) {
-  const dp = () => props.detailProps;
-  const draft = () => props.draft;
-
+  const dp = () => props.detail;
+  const wb = () => props.wb;
   return (
-    <div class="min-h-0 overflow-y-auto border-b border-line-subtle bg-transparent px-7 py-6 lg:border-r lg:border-b-0">
-      <div class="mx-auto grid max-w-2xl gap-6">
-        <AgentIdentityPromptSection
-          name={draft().name()}
-          description={draft().description()}
-          instructions={draft().instructions()}
-          isPublished={props.isPublished}
-          revisions={dp().agent?.revisions ?? []}
-          historyOpen={draft().historyOpen()}
-          diffVersion={draft().diffVersion()}
-          onNameChange={(value) => {
-            draft().setName(value);
-            draft().scheduleAutosave();
-          }}
-          onDescriptionChange={(value) => {
-            draft().setDescription(value);
-            draft().scheduleAutosave();
-          }}
-          onInstructionsChange={(value) => {
-            draft().setInstructions(value);
-            draft().scheduleAutosave();
-          }}
-          onSaveMilestone={() => void draft().persistNow(true)}
-          onToggleHistory={() => draft().setHistoryOpen((v) => !v)}
-          onCloseHistory={() => draft().setHistoryOpen(false)}
-          onDiffVersionChange={draft().setDiffVersion}
-          onRestoreRevision={(rev) => {
-            draft().setInstructions(rev.instructions);
-            if (rev.modelId !== undefined) draft().setModelId(rev.modelId ?? "");
-            void draft().persistNow(false, {
-              instructions: rev.instructions,
-              ...(rev.modelId !== undefined ? { modelId: rev.modelId ?? null } : {}),
-            });
-          }}
-        />
+    <div class="flex min-h-0 flex-col bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-5 py-2">
+        <div class="flex items-center gap-2.5">
+          <SettingsScopeTabs
+            label={t("desktop.agentsTabChat")}
+            value={wb().workbenchTab()}
+            options={[
+              { id: "chat", label: t("desktop.agentsTabChat") },
+              { id: "evals", label: `${t("desktop.agentsTabEvals")} (${props.evals.length})` },
+            ]}
+            onChange={wb().setWorkbenchTab}
+          />
+          <Show when={dp().repoAgent}>
+            <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-subtle bg-window px-2 py-0.5 text-[10.5px] font-medium text-ink-muted">
+              <span
+                class={`size-1.5 rounded-full ${dp().workspaceAwake ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
+              />
+              <span>
+                {dp().workspaceAwake
+                  ? t("desktop.agentsRuntimeWorkspace")
+                  : t("desktop.agentsRuntimePreview")}
+              </span>
+            </span>
+          </Show>
+        </div>
 
-        <AgentKnowledgeSection
-          docs={props.knowledgeDocs}
-          canRemove={Boolean(dp().agent)}
-          uploading={props.repoActions.uploading()}
-          onUploadFile={(file) => void props.repoActions.handleFileUpload(file)}
-          onRemoveDoc={(id) => void props.repoActions.removeKnowledge(id)}
-        />
+        <Show when={wb().workbenchTab() === "chat"}>
+          <div class="flex items-center gap-1.5">
+            <Show when={wb().voiceActive()}>
+              <button
+                type="button"
+                data-active={wb().speakReplies() ? "true" : "false"}
+                class={WORKBENCH_PILL_BTN}
+                onClick={() => {
+                  const next = !wb().speakReplies();
+                  wb().setSpeakReplies(next);
+                  if (!next && typeof window !== "undefined") window.speechSynthesis?.cancel();
+                }}
+              >
+                <Icon name="mic" />
+                <span>
+                  {wb().speakReplies()
+                    ? t("desktop.agentsVoiceSpeakStop")
+                    : t("desktop.agentsVoiceSpeakReplies")}
+                </span>
+              </button>
+            </Show>
+            <Show when={dp().repoAgent && !props.isPublished}>
+              <button
+                type="button"
+                data-active={wb().compareMode() ? "true" : "false"}
+                class={WORKBENCH_PILL_BTN}
+                onClick={() => wb().setCompareMode((v) => !v)}
+              >
+                {t("desktop.agentsChatCompareMain")}
+              </button>
+            </Show>
+            <Show when={wb().chatThreads().length > 1}>
+              <ChoiceSelect
+                aria-label={t("desktop.agentsChatThreadLabel")}
+                class="min-h-7 max-w-[180px] py-0.5 text-xs"
+                value={wb().threadId()}
+                options={wb()
+                  .chatThreads()
+                  .map((item) => ({ value: item.id, label: `${item.label} (${item.count})` }))}
+                onChange={wb().loadThreadTurns}
+              />
+            </Show>
+            <Show when={wb().turns().length > 0}>
+              <button
+                type="button"
+                class="cursor-pointer rounded-sm border border-line-subtle bg-window px-2 py-1 text-xs text-ink-muted hover:text-ink"
+                onClick={() => {
+                  wb().setThreadId(newChatThreadId());
+                  wb().setTurns([]);
+                }}
+              >
+                {t("desktop.agentsChatReset")}
+              </button>
+            </Show>
+          </div>
+        </Show>
+      </div>
 
-        <AgentToolsAndSkillsSection
-          mcps={dp().mcps}
-          otherAgents={props.otherAgents}
-          repoTools={dp().repoTools}
-          repoWorkflows={dp().repoWorkflows}
-          skills={draft().skills()}
-          mcpIds={draft().mcpIds()}
-          subAgentIds={draft().subAgentIds()}
-          activeToolIds={draft().capabilities().tools}
-          onToggleMcp={(id) => {
-            const next = draft().mcpIds().includes(id)
-              ? draft()
-                  .mcpIds()
-                  .filter((x) => x !== id)
-              : [...draft().mcpIds(), id];
-            draft().setMcpIds(next);
-            void draft().persistNow(false, { mcpConnectionIds: next });
-          }}
-          onToggleSubAgent={(id) => {
-            const next = draft().subAgentIds().includes(id)
-              ? draft()
-                  .subAgentIds()
-                  .filter((x) => x !== id)
-              : [...draft().subAgentIds(), id];
-            draft().setSubAgentIds(next);
-            void draft().persistNow(false, { subAgentIds: next });
-          }}
-          onToggleRepoTool={(toolId) => {
-            const cur = draft().capabilities();
-            const nextTools = cur.tools.includes(toolId)
-              ? cur.tools.filter((id) => id !== toolId)
-              : [...cur.tools, toolId];
-            const nextCaps = normalizeProjectAgentCapabilities({ ...cur, tools: nextTools });
-            draft().setCapabilities(nextCaps);
-            void draft().persistNow(false, { capabilities: nextCaps });
-          }}
-          onAddSkill={(title, content) => {
-            const next = [...draft().skills(), { id: crypto.randomUUID(), name: title, content }];
-            draft().setSkills(next);
-            void draft().persistNow(false, { skills: next });
-          }}
-          onRemoveSkill={(id) => {
-            const next = draft()
-              .skills()
-              .filter((s) => s.id !== id);
-            draft().setSkills(next);
-            void draft().persistNow(false, { skills: next });
-          }}
-          onBuildCodeTool={dp().onBuildCodeTool}
-          onOpenSection={dp().onOpenSection}
-        />
-
-        <AgentModelSettingsSection
-          modelId={draft().modelId()}
-          defaultModelId={dp().defaultModelId}
-          availableModels={dp().availableModels}
-          temperature={draft().temperature()}
-          memoryEnabled={draft().memoryEnabled()}
-          canDelete={Boolean(dp().agent)}
-          deleting={props.repoActions.deleting()}
-          onModelChange={(next) => {
-            draft().setModelId(next);
-            void draft().persistNow(false, { modelId: next.trim() || null });
-          }}
-          onTemperatureChange={(value) => {
-            draft().setTemperature(value);
-            draft().scheduleAutosave();
-          }}
-          onMemoryChange={(next) => {
-            draft().setMemoryEnabled(next);
-            void draft().persistNow(false, { memoryEnabled: next });
-          }}
-          onDelete={() => void props.repoActions.handleDelete()}
-        />
-
-        <AgentExtensionsStrip
-          agentName={draft().name()}
-          agentSlug={dp().agent?.slug ?? slugifyAgentName(draft().name())}
-          mastraRoot={dp().repoAgent?.mastraRoot || dp().mastraRoots[0] || "src/mastra"}
-          capabilities={draft().capabilities()}
-          installedPackages={dp().installedMastraPackages}
-          configuredEnvKeys={dp().configuredEnvKeys}
-          repoProcessors={dp().repoProcessors}
-          repoScorers={dp().repoScorers}
-          onChangeCapabilities={(next) => {
-            const normalized = normalizeProjectAgentCapabilities(next);
-            draft().setCapabilities(normalized);
-            void draft().persistNow(false, { capabilities: normalized });
-          }}
-          onWireExtension={dp().onIntegrateWithAI}
+      <Show
+        when={wb().workbenchTab() === "chat"}
+        fallback={
+          <AgentStudioEvalsPane evals={props.evals} canManage={Boolean(dp().agent)} wb={wb()} />
+        }
+      >
+        <AgentStudioChatPane
+          agentName={props.draft.name()}
+          hasModel={Boolean(dp().defaultModelId || props.draft.modelId())}
+          starterEvals={props.evals}
+          wb={wb()}
           onOpenSettings={dp().onOpenSettings}
         />
-      </div>
+      </Show>
     </div>
+  );
+}
+
+function AgentIntegrateDialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  integrateMode: "auto" | "folder";
+  onModeChange: (mode: "auto" | "folder") => void;
+  integrateFolder: string;
+  onFolderChange: (folder: string) => void;
+  repoTargetFolders: readonly string[];
+  onSubmit: () => void;
+}) {
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogBackdrop />
+      <DialogContent class="max-w-md">
+        <div class="flex items-center justify-between gap-3">
+          <DialogTitle>{t("desktop.agentsIntegrateTitle")}</DialogTitle>
+          <DialogClose class="quiet-button size-7 p-0">
+            <Icon name="close" />
+          </DialogClose>
+        </div>
+        <p class="m-0 mt-2 text-xs leading-relaxed text-ink-muted">
+          {t("desktop.agentsIntegrateBody")}
+        </p>
+        <div class="mt-4 grid gap-2.5">
+          <button
+            type="button"
+            class={`grid cursor-pointer gap-0.5 rounded-lg border p-3 text-left transition-colors ${
+              props.integrateMode === "auto"
+                ? "border-line-accent bg-accent/50"
+                : "border-line-subtle bg-card hover:border-line-accent"
+            }`}
+            onClick={() => props.onModeChange("auto")}
+          >
+            <span class="text-xs font-semibold text-ink">
+              {t("desktop.agentsIntegrateAutoLabel")}
+            </span>
+            <span class="text-xs text-ink-muted">{t("desktop.agentsIntegrateAutoDesc")}</span>
+          </button>
+          <div
+            class={`grid gap-2 rounded-lg border p-3 transition-colors ${
+              props.integrateMode === "folder"
+                ? "border-line-accent bg-accent/50"
+                : "border-line-subtle bg-card"
+            }`}
+          >
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-semibold text-ink"
+              onClick={() => props.onModeChange("folder")}
+            >
+              {t("desktop.agentsIntegrateFolderLabel")}
+            </button>
+            <Show when={props.integrateMode === "folder"}>
+              <ChoiceSelect
+                aria-label={t("desktop.agentsIntegrateFolderLabel")}
+                class="w-full font-mono text-xs"
+                value={props.integrateFolder}
+                options={[
+                  { value: "", label: t("desktop.agentsIntegrateFolderRoot") },
+                  ...props.repoTargetFolders.map((folder) => ({ value: folder, label: folder })),
+                ]}
+                onChange={props.onFolderChange}
+              />
+            </Show>
+          </div>
+        </div>
+        <div class="mt-5 flex justify-end gap-2">
+          <DialogClose class="quiet-button h-8 px-3 text-xs">{t("common.cancel")}</DialogClose>
+          <Button type="button" class="primary-button h-8 px-3.5 text-xs" onClick={props.onSubmit}>
+            <Icon name="agent" />
+            <span>{t("desktop.agentsIntegrateSubmit")}</span>
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -286,96 +520,55 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   return (
     <div class="flex h-full min-h-0 flex-col bg-transparent">
       <AgentDetailHeader
-        name={draft.name()}
-        switcherOptions={props.switcherOptions}
-        activeOptionKey={props.activeOptionKey}
+        detail={props}
+        draft={draft}
+        repoActions={repoActions}
         isPublished={isPublished()}
-        saveState={draft.saveState()}
-        hasMastraInRepo={props.mastraRoots.length > 0}
-        mastraRoots={props.mastraRoots}
-        selectedMastraRoot={draft.selectedMastraRoot()}
-        canPublishToRepo={props.canPublishToRepo}
-        publishing={repoActions.publishing()}
-        lastPrUrl={draft.lastPrUrl()}
-        lastBranch={draft.lastBranch()}
-        error={draft.error()}
         hasRepoDrift={hasRepoDrift()}
-        repoAgentPath={props.repoAgent?.path}
-        syncingRepo={repoActions.syncingRepo()}
-        onToggleSidebar={props.onToggleSidebar}
-        onBack={props.onBack}
-        onSelectOption={props.onSelectOption}
-        onSelectMastraRoot={draft.setSelectedMastraRoot}
         onOpenIntegrate={() => setIntegrateOpen(true)}
-        onPublish={() => void repoActions.publishFastPath()}
-        onSyncFromRepo={() => void repoActions.syncFromRepo()}
-        onOpenSystem={props.onOpenSystem}
       />
 
       <div class="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
-        <AgentDocumentColumn
-          detailProps={props}
-          draft={draft}
-          repoActions={repoActions}
-          knowledgeDocs={knowledgeDocs()}
-          otherAgents={otherAgents()}
-          isPublished={isPublished()}
-        />
+        <div class="min-h-0 overflow-y-auto border-b border-line-subtle bg-transparent px-7 py-6 lg:border-r lg:border-b-0">
+          <div class="mx-auto grid max-w-2xl gap-6">
+            <AgentIdentityPromptSection
+              draft={draft}
+              isPublished={isPublished()}
+              revisions={props.agent?.revisions ?? []}
+            />
+            <AgentKnowledgeSection
+              docs={knowledgeDocs()}
+              canRemove={Boolean(props.agent)}
+              repoActions={repoActions}
+            />
+            <AgentToolsAndSkillsSection detail={props} draft={draft} otherAgents={otherAgents()} />
+            <AgentModelSettingsSection detail={props} draft={draft} repoActions={repoActions} />
+            <AgentExtensionsStrip
+              agentName={draft.name()}
+              agentSlug={props.agent?.slug ?? slugifyAgentName(draft.name())}
+              mastraRoot={props.repoAgent?.mastraRoot || props.mastraRoots[0] || "src/mastra"}
+              capabilities={draft.capabilities()}
+              installedPackages={props.installedMastraPackages}
+              configuredEnvKeys={props.configuredEnvKeys}
+              repoProcessors={props.repoProcessors}
+              repoScorers={props.repoScorers}
+              onChangeCapabilities={(next) => {
+                const normalized = normalizeProjectAgentCapabilities(next);
+                draft.setCapabilities(normalized);
+                void draft.persistNow(false, { capabilities: normalized });
+              }}
+              onWireExtension={props.onIntegrateWithAI}
+              onOpenSettings={props.onOpenSettings}
+            />
+          </div>
+        </div>
 
         <AgentDetailWorkbench
-          workbenchTab={wb.workbenchTab()}
-          onWorkbenchTabChange={wb.setWorkbenchTab}
-          agentName={draft.name()}
-          hasModel={Boolean(props.defaultModelId || draft.modelId())}
-          hasRepoAgent={Boolean(props.repoAgent)}
-          isPublished={isPublished()}
-          workspaceAwake={props.workspaceAwake}
-          voiceActive={wb.voiceActive()}
-          speakReplies={wb.speakReplies()}
-          onToggleSpeakReplies={() => {
-            const next = !wb.speakReplies();
-            wb.setSpeakReplies(next);
-            if (!next && typeof window !== "undefined") window.speechSynthesis?.cancel();
-          }}
-          compareMode={wb.compareMode()}
-          onToggleCompareMode={() => wb.setCompareMode((v) => !v)}
-          chatThreads={wb.chatThreads()}
-          threadId={wb.threadId()}
-          onSelectThread={wb.loadThreadTurns}
-          onResetChat={() => {
-            wb.setThreadId(`thread-${crypto.randomUUID().slice(0, 8)}`);
-            wb.setTurns([]);
-          }}
-          replayHintVisible={wb.replayHintVisible()}
-          onDismissReplayHint={() => wb.setReplayHintVisible(false)}
-          turns={wb.turns()}
-          chatInput={wb.chatInput()}
-          onChatInputChange={wb.setChatInput}
-          sending={wb.sending()}
-          onSendChat={(event) => void wb.sendChat(event)}
-          onTryStarter={(prompt) => {
-            wb.setChatInput(prompt);
-            void wb.sendChat();
-          }}
-          scrollRef={wb.setChatScrollRef}
+          detail={props}
+          draft={draft}
+          wb={wb}
           evals={agentEvals()}
-          canManageEvals={Boolean(props.agent)}
-          runningEvals={wb.runningEvals()}
-          generatingEvals={wb.generatingEvals()}
-          evalFormOpen={wb.evalFormOpen()}
-          onEvalFormOpenChange={wb.setEvalFormOpen}
-          evalName={wb.evalName()}
-          onEvalNameChange={wb.setEvalName}
-          evalPrompt={wb.evalPrompt()}
-          onEvalPromptChange={wb.setEvalPrompt}
-          evalExpected={wb.evalExpected()}
-          onEvalExpectedChange={wb.setEvalExpected}
-          onGenerateEvals={() => void wb.generateEvals()}
-          onRunEvals={(evalID) => void wb.runEvals(evalID)}
-          onDeleteEval={(evalID) => void wb.removeEval(evalID)}
-          onSubmitAddEval={(event) => void wb.addEval(event)}
-          onImportEvalBatch={wb.importEvalBatch}
-          onOpenSettings={props.onOpenSettings}
+          isPublished={isPublished()}
         />
       </div>
 

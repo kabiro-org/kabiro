@@ -20,223 +20,227 @@ import {
 } from "../fixtures/learning-comparison";
 import { fixtureValue } from "../fixtures/value";
 
-type Database = ReturnType<typeof createDatabase>;
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const connection = {
+type Db = ReturnType<typeof createDatabase>;
+type Worker = ReturnType<typeof createLearningAutomation>;
+const uid = () => crypto.randomUUID();
+const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
+const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+const conn = {
   provider: "openai" as const,
   apiKey: "owned-not-used",
   baseURL: "https://example.invalid",
 };
+
+function artifactRetries(ev: readonly { kind: string; id: string; body: string }[]) {
+  const artifact = must(ev.find((s) => s.kind === "artifact"));
+  const expected = must(must(artifact.body.match(/MAX_RETRIES = (\d+)/))[1]);
+  return { artifact, expected };
+}
+
+async function withDb<T>(
+  run: (ctx: {
+    db: Db;
+    makeWorker: (deps: Parameters<typeof createLearningAutomation>[1]) => Worker;
+  }) => Promise<T>,
+) {
+  const host = await kabiroProcess(),
+    db = host.connect();
+  const workers: Worker[] = [];
+  try {
+    return await run({
+      db,
+      makeWorker: (deps) => {
+        const w = createLearningAutomation(db, deps);
+        workers.push(w);
+        return w;
+      },
+    });
+  } finally {
+    for (const w of workers) w.close();
+    await db.client.end({ timeout: 2 });
+    await host.dispose();
+  }
+}
+
 async function setup(
-  database: Database,
-  options: {
+  db: Db,
+  opts: {
     private?: boolean;
     sharedTarget?: boolean;
     roles?: ("planning" | "build")[];
     incomplete?: boolean;
     deduplicated?: boolean;
     renewGrant?: boolean;
-    laterEvidence?(example: ReturnType<typeof comparisonExample>): void;
+    laterEvidence?(ex: ReturnType<typeof comparisonExample>): void;
     controlVerified?: boolean;
     uncalibrated?: boolean;
   } = {},
 ) {
-  const owned = await fixture(undefined, undefined, database);
-  await database.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-  const service = createLearningService(database);
-  await service.set(owned.userID, {
-    commandId: crypto.randomUUID(),
-    projectId: owned.projectID,
-    scope: options.private ? "personal" : "project",
-    expectedVersion: 0,
-    enabled: true,
-    automaticSkills: true,
-  });
-  const skills = createSkillController(database);
-  const libraryId = crypto.randomUUID(),
-    revisionId = crypto.randomUUID();
-  const scope =
-    options.private && !options.sharedTarget ? ("personal" as const) : ("project" as const);
+  const o = await fixture(undefined, undefined, db);
+  await db.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+  const svc = createLearningService(db);
+  const policyScope = opts.private ? "personal" : "project";
+  const setPolicy = (expectedVersion: number, enabled = true, automaticSkills = true) =>
+    svc.set(o.userID, {
+      commandId: uid(),
+      projectId: o.projectID,
+      scope: policyScope,
+      expectedVersion,
+      enabled,
+      automaticSkills,
+    });
+  await setPolicy(0);
+  const skills = createSkillController(db);
+  const libId = uid(),
+    revId = uid();
+  const scope = opts.private && !opts.sharedTarget ? ("personal" as const) : ("project" as const);
   const content = {
     key: "owned-compared-method",
     name: "Compared method",
     description: "Use for source-backed research.",
-    roles: options.roles ?? ["planning" as const],
+    roles: opts.roles ?? ["planning" as const],
     instructions: comparisonBefore,
     references: [],
   };
   await skills.library.save(
     {
-      libraryId,
-      revisionId,
+      libraryId: libId,
+      revisionId: revId,
       scope,
-      ...(scope === "project" ? { projectId: owned.projectID } : {}),
+      ...(scope === "project" ? { projectId: o.projectID } : {}),
       expectedRevision: 0,
       content,
     },
-    owned.userID,
+    o.userID,
   );
   await skills.chooseLibrary(
     {
-      libraryId,
+      libraryId: libId,
       scope,
-      projectId: owned.projectID,
+      projectId: o.projectID,
       role: "planning",
       state: "enable",
-      revisionId,
+      revisionId: revId,
       expectedVersion: 0,
     },
-    owned.userID,
-    owned.projectID,
+    o.userID,
+    o.projectID,
   );
   const edit: LearningEdit = {
-    target: { kind: "skill", id: libraryId, revisionId, version: 1, field: "instructions" },
+    target: { kind: "skill", id: libId, revisionId: revId, version: 1, field: "instructions" },
     before: comparisonBefore,
     after: comparisonAfter,
   };
-  const example = comparisonExample(owned.projectID, edit, options.private ? owned.userID : null);
-  if (options.incomplete) {
-    example.cases = example.cases.map((source) => ({
-      ...source,
-      evidence: source.evidence.filter((item) => item.kind !== "artifact"),
+  const ex = comparisonExample(o.projectID, edit, opts.private ? o.userID : null);
+  if (opts.incomplete) {
+    ex.cases = ex.cases.map((s) => ({
+      ...s,
+      evidence: s.evidence.filter((i) => i.kind !== "artifact"),
     }));
-    example.result.cases = example.result.cases.map((item) => ({
-      ...item,
+    ex.result.cases = ex.result.cases.map((i) => ({
+      ...i,
       fulfillment: "unknown",
       rework: "unknown",
       verification: "unknown",
       evidenceIds: [],
     }));
-    example.result.findings = [];
+    ex.result.findings = [];
   }
-  const proposalId = crypto.randomUUID();
-  async function saveReview(next = example, proposal = false) {
-    const id = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,
-      state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
-      VALUES(${id},${owned.projectID},${options.private ? owned.userID : null},false,${owned.userID},'work','work-review/v1','owned','owned-judge',
-        'completed',${JSON.stringify(next.cases)}::jsonb,${hash(next.cases)},${JSON.stringify(next.result)}::jsonb,${crypto.randomUUID()},now(),now())`;
-    for (const source of next.cases)
-      await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected,batch_id)
-        VALUES(${source.id},${owned.projectID},${source.ownerId},${owned.userID},false,'research','completed',now(),${JSON.stringify(source)}::jsonb,true,${id})`;
+  const proposalId = uid();
+  const saveReview = async (next = ex, proposal = false) => {
+    const id = uid();
+    await db.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
+      VALUES(${id},${o.projectID},${opts.private ? o.userID : null},false,${o.userID},'work','work-review/v1','owned','owned-judge','completed',${JSON.stringify(next.cases)}::jsonb,${hash(next.cases)},${JSON.stringify(next.result)}::jsonb,${uid()},now(),now())`;
+    for (const s of next.cases)
+      await db.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected,batch_id)
+        VALUES(${s.id},${o.projectID},${s.ownerId},${o.userID},false,'research','completed',now(),${JSON.stringify(s)}::jsonb,true,${id})`;
     if (proposal)
-      await database.client`INSERT INTO kabiro.learning_proposal(id,review_id,ordinal,content)
-        VALUES(${proposalId},${id},0,${JSON.stringify(next.content)}::jsonb)`;
+      await db.client`INSERT INTO kabiro.learning_proposal(id,review_id,ordinal,content) VALUES(${proposalId},${id},0,${JSON.stringify(next.content)}::jsonb)`;
     return id;
-  }
-  let originalReviewId: string;
-  let originalContent = example.content;
-  if (options.deduplicated) {
+  };
+  let origRevId: string;
+  let origContent = ex.content;
+  if (opts.deduplicated) {
     const first = comparisonExample(
-      owned.projectID,
+      o.projectID,
       edit,
-      options.private ? owned.userID : null,
+      opts.private ? o.userID : null,
       [17, 23, 29],
     );
-    originalContent = {
+    origContent = {
       ...first.content,
-      caseIds: [fixtureValue(first.cases[0], "original case").id],
+      caseIds: [must(first.cases[0]).id],
       evidenceIds: ["config:0", "artifact:0", "outcome:0"],
     };
-    originalReviewId = await saveReview(
+    origRevId = await saveReview(
       {
         cases: first.cases.slice(0, 1),
-        content: originalContent,
+        content: origContent,
         result: {
           cases: first.result.cases.slice(0, 1),
           findings: first.result.findings.slice(0, 1),
-          proposals: [originalContent],
+          proposals: [origContent],
         },
       },
       true,
     );
-    if (options.renewGrant)
-      await service.set(owned.userID, {
-        commandId: crypto.randomUUID(),
-        projectId: owned.projectID,
-        scope: options.private ? "personal" : "project",
-        expectedVersion: 1,
-        enabled: true,
-        automaticSkills: true,
-      });
-    fixtureValue(example.cases[0], "later case").evidence.push(
+    if (opts.renewGrant) await setPolicy(1);
+    must(ex.cases[0]).evidence.push(
       priorProposalEvidence(
-        [
-          {
-            id: proposalId,
-            state: "proposed",
-            applicationState: null,
-            content: originalContent,
-          },
-        ],
+        [{ id: proposalId, state: "proposed", applicationState: null, content: origContent }],
         "owned-judge",
       ),
     );
     const later = {
-      ...example,
-      cases: example.cases.slice(0, 2),
+      ...ex,
+      cases: ex.cases.slice(0, 2),
       result: {
-        cases: example.result.cases.slice(0, 2),
-        findings: example.result.findings.map((finding) => ({
-          ...finding,
-          relatedProposalId: proposalId,
-        })),
+        cases: ex.result.cases.slice(0, 2),
+        findings: ex.result.findings.map((f) => ({ ...f, relatedProposalId: proposalId })),
         proposals: [],
       },
     };
-    options.laterEvidence?.(later);
+    opts.laterEvidence?.(later);
     await saveReview(later);
   } else {
-    originalReviewId = await saveReview(
+    origRevId = await saveReview(
       {
-        ...example,
-        cases: example.cases.slice(0, 2),
-        result: { ...example.result, cases: example.result.cases.slice(0, 2) },
+        ...ex,
+        cases: ex.cases.slice(0, 2),
+        result: { ...ex.result, cases: ex.result.cases.slice(0, 2) },
       },
       true,
     );
   }
   await saveReview({
-    ...example,
-    cases: example.cases.slice(2),
+    ...ex,
+    cases: ex.cases.slice(2),
     result: {
-      cases: example.result.cases.slice(2).map((verdict) => ({
-        ...verdict,
-        verification:
-          options.controlVerified === false ? ("unknown" as const) : verdict.verification,
+      cases: ex.result.cases.slice(2).map((v) => ({
+        ...v,
+        verification: opts.controlVerified === false ? ("unknown" as const) : v.verification,
       })),
       findings: [],
       proposals: [],
     },
   });
-  if (!options.uncalibrated)
-    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,
-    state,input,input_digest,result,calibrated,owner_token,owner_expires_at,completed_at)
-    VALUES(${crypto.randomUUID()},${owned.projectID},NULL,false,${owned.userID},'calibration','work-review/v1','owned','owned-judge','completed',
-      ${JSON.stringify(calibrationCases)}::jsonb,${hash(calibrationCases)},${JSON.stringify(calibratedResult())}::jsonb,true,${crypto.randomUUID()},now(),now())`;
+  if (!opts.uncalibrated)
+    await db.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,state,input,input_digest,result,calibrated,owner_token,owner_expires_at,completed_at)
+      VALUES(${uid()},${o.projectID},NULL,false,${o.userID},'calibration','work-review/v1','owned','owned-judge','completed',${JSON.stringify(calibrationCases)}::jsonb,${hash(calibrationCases)},${JSON.stringify(calibratedResult())}::jsonb,true,${uid()},now(),now())`;
   let recovery = false,
     calls = 0;
   const replay = async (input: ReplayInput) => {
     calls++;
     await input.authorize();
     return {
-      answers: input.cases.map((item, index) => {
-        const expected = fixtureValue(
-          fixtureValue(
-            fixtureValue(
-              item.evidence.find((source) => source.kind === "artifact"),
-              'item.evidence .find((source) => source.kind === "artifact")',
-            ).body.match(/MAX_RETRIES = (\d+)/),
-            'item.evidence .find((source) => source.kind === "artifact")! .body.match(/MAX_RETRIES = (\\d+)/)',
-          )[1],
-          'item.evidence .find((source) => source.kind === "artifact")! .body.match(/MAX_RETRIES = (\\d+)/)![1]',
-        );
-        const correct = recovery
+      answers: input.cases.map((item, i) => {
+        const { expected } = artifactRetries(item.evidence);
+        const ok = recovery
           ? input.instructions === comparisonBefore
           : input.instructions === comparisonAfter;
         return {
           caseId: item.id,
-          body: `${correct || index === 2 ? expected : Number(expected) + 2} [artifact:${index}]`,
+          body: `${ok || i === 2 ? expected : Number(expected) + 2} [artifact:${i}]`,
         };
       }),
     };
@@ -246,72 +250,60 @@ async function setup(
     await input.authorize();
     return {
       cases: input.cases.map((item) => {
-        const artifact = fixtureValue(
-          item.evidence.find((source) => source.kind === "artifact"),
-          'item.evidence.find((source) => source.kind === "artifact")',
-        );
-        const response = fixtureValue(item.evidence.at(-1), "item.evidence.at(-1)");
-        const expected = fixtureValue(
-          fixtureValue(
-            artifact.body.match(/MAX_RETRIES = (\d+)/),
-            "artifact.body.match(/MAX_RETRIES = (\\d+)/)",
-          )[1],
-          "artifact.body.match(/MAX_RETRIES = (\\d+)/)![1]",
-        );
+        const { artifact, expected } = artifactRetries(item.evidence);
+        const res = must(item.evidence.at(-1));
         return {
           caseId: item.id,
-          fulfillment: response.body.startsWith(`${expected} `)
+          fulfillment: res.body.startsWith(`${expected} `)
             ? ("supported" as const)
             : ("problem" as const),
           verification: "supported" as const,
           rework: "unknown" as const,
           explanation: "The actual response is compared to the exact source value.",
-          evidenceIds: [artifact.id, response.id],
+          evidenceIds: [artifact.id, res.id],
         };
       }),
       findings: [],
       proposals: [],
     };
   };
-  const dependencies = {
+  const deps = {
     modelIn: async () => ({
       modelId: "owned",
       judgeKey: "owned-judge",
       reference: null,
-      fallback: connection,
+      fallback: conn,
     }),
-    connect: async () => connection,
+    connect: async () => conn,
     replay,
     review,
   };
   return {
-    ...owned,
-    service,
+    ...o,
+    svc,
+    setPolicy,
     skills,
-    libraryId,
-    revisionId,
+    libId,
+    revId,
     content,
     edit,
-    example,
+    ex,
     proposalId,
-    originalContent,
-    originalReviewId,
+    origContent,
+    origRevId,
     saveReview,
-    dependencies,
+    deps,
     calls: () => calls,
-    async laterUse(appliedRevisionId: string) {
+    async laterUse(appliedRevId: string) {
       recovery = true;
       const next = comparisonExample(
-        owned.projectID,
-        {
-          ...edit,
-          target: { ...edit.target, revisionId: appliedRevisionId, version: 2 },
-        },
-        options.private ? owned.userID : null,
+        o.projectID,
+        { ...edit, target: { ...edit.target, revisionId: appliedRevId, version: 2 } },
+        opts.private ? o.userID : null,
       );
-      next.cases = next.cases.map((source) => ({
-        ...source,
-        targets: source.targets.map((target) => ({ ...target, text: comparisonAfter })),
+      next.cases = next.cases.map((s) => ({
+        ...s,
+        targets: s.targets.map((t) => ({ ...t, text: comparisonAfter })),
       }));
       next.result.proposals = [];
       await saveReview(next);
@@ -322,53 +314,41 @@ async function setup(
 test.each([false, true])(
   "deduplicated later method evidence qualifies the immutable one-case proposal, renewed grant %s",
   async (renewGrant) => {
-    const host = await kabiroProcess(),
-      database = host.connect();
-    let worker: ReturnType<typeof createLearningAutomation> | undefined;
-    try {
-      const value = await setup(database, { private: true, deduplicated: true, renewGrant });
-      worker = createLearningAutomation(database, value.dependencies);
+    await withDb(async ({ db, makeWorker }) => {
+      const v = await setup(db, { private: true, deduplicated: true, renewGrant });
+      const worker = makeWorker(v.deps);
       expect(await worker.sweep()).toBe(true);
-      expect(value.calls()).toBe(3);
-      const [trial] = await database.client<
+      expect(v.calls()).toBe(3);
+      const [trial] = await db.client<
         {
           proposal_id: string;
-          input: {
-            problemIds: string[];
-            controlId: string;
-            cases: { id: string }[];
-          };
+          input: { problemIds: string[]; controlId: string; cases: { id: string }[] };
         }[]
-      >`SELECT payload->>'proposalId' AS proposal_id,payload->'input' AS input FROM kabiro.operation WHERE kind='learning.trial'`;
-      expect(trial?.proposal_id).toBe(value.proposalId);
-      expect(trial?.input.problemIds).toEqual(value.example.cases.slice(0, 2).map((c) => c.id));
-      expect(trial?.input.controlId).toBe(value.example.cases[2]?.id);
-      const [proposal] = await database.client<{ review_id: string; content: unknown }[]>`
-      SELECT review_id,content FROM kabiro.learning_proposal WHERE id=${value.proposalId}`;
-      expect(proposal?.review_id).toBe(value.originalReviewId);
-      expect(proposal?.content).toEqual(value.originalContent);
-      expect(value.originalContent.caseIds).toHaveLength(1);
-      expect(await database.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(1);
+      >`
+        SELECT payload->>'proposalId' AS proposal_id,payload->'input' AS input FROM kabiro.operation WHERE kind='learning.trial'`;
+      expect(trial?.proposal_id).toBe(v.proposalId);
+      expect(trial?.input.problemIds).toEqual(v.ex.cases.slice(0, 2).map((c) => c.id));
+      expect(trial?.input.controlId).toBe(v.ex.cases[2]?.id);
       expect(
-        await database.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
+        (
+          await db.client`SELECT review_id,content FROM kabiro.learning_proposal WHERE id=${v.proposalId}`
+        )[0],
+      ).toEqual({ review_id: v.origRevId, content: v.origContent });
+      expect(v.origContent.caseIds).toHaveLength(1);
+      expect(await db.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(1);
+      expect(
+        await db.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
       ).toHaveLength(1);
-      const [linked] = await database.client<{ result: unknown }[]>`
-      SELECT result FROM kabiro.learning_review WHERE id=(
-        SELECT batch_id FROM kabiro.learning_case WHERE id=${value.example.cases[0]?.id ?? ""})`;
+      const [linked] = await db.client<
+        { result: unknown }[]
+      >`SELECT result FROM kabiro.learning_review WHERE id=(SELECT batch_id FROM kabiro.learning_case WHERE id=${v.ex.cases[0]?.id ?? ""})`;
       expect(linked?.result).toMatchObject({
         proposals: [],
-        findings: [
-          { relatedProposalId: value.proposalId },
-          { relatedProposalId: value.proposalId },
-        ],
+        findings: [{ relatedProposalId: v.proposalId }, { relatedProposalId: v.proposalId }],
       });
       expect(await worker.sweep()).toBe(false);
-      expect(value.calls()).toBe(3);
-    } finally {
-      worker?.close();
-      await database.client.end({ timeout: 2 });
-      await host.dispose();
-    }
+      expect(v.calls()).toBe(3);
+    });
   },
   60_000,
 );
@@ -390,11 +370,8 @@ test.each([
 ] as const)(
   "deduplicated evidence fences %s before any comparison call",
   async (fence) => {
-    const host = await kabiroProcess(),
-      database = host.connect();
-    let worker: ReturnType<typeof createLearningAutomation> | undefined;
-    try {
-      const value = await setup(database, {
+    await withDb(async ({ db, makeWorker }) => {
+      const v = await setup(db, {
         private: true,
         deduplicated: true,
         renewGrant: true,
@@ -402,148 +379,121 @@ test.each([
         uncalibrated: fence === "uncalibrated",
         laterEvidence(next) {
           if (fence === "historical-unlinked")
-            for (const finding of next.result.findings) delete finding.relatedProposalId;
+            for (const f of next.result.findings) delete f.relatedProposalId;
           if (fence === "one-problem") {
-            const second = fixtureValue(next.result.cases[1], "second verdict");
-            second.fulfillment = "supported";
-            // Neither a third case nor duplicated references can stand in for two problems.
-            const first = fixtureValue(next.result.findings[0], "first finding");
-            delete first.relatedProposalId;
+            must(next.result.cases[1]).fulfillment = "supported";
+            delete must(next.result.findings[0]).relatedProposalId;
           }
           if (fence === "different-edit" || fence === "wrong-passage") {
-            const history = fixtureValue(next.cases[0]?.evidence.at(-1), "prior context");
+            const history = must(next.cases[0]?.evidence.at(-1));
             const entries = JSON.parse(history.body);
             if (fence === "different-edit")
               entries[0].edit.after = "A different proposed replacement.";
             else entries[0].edit.before = "An unseen wrong passage.";
             history.body = JSON.stringify(entries);
           }
-          if (fence === "truncated-history")
-            fixtureValue(next.cases[0]?.evidence.at(-1), "prior context").truncated = true;
-          if (fence === "cross-scope") fixtureValue(next.cases[0], "first case").ownerId = null;
+          if (fence === "truncated-history") must(next.cases[0]?.evidence.at(-1)).truncated = true;
+          if (fence === "cross-scope") must(next.cases[0]).ownerId = null;
         },
       });
-      if (fence === "old-links-before-grant")
-        await value.service.set(value.userID, {
-          commandId: crypto.randomUUID(),
-          projectId: value.projectID,
-          scope: "personal",
-          expectedVersion: 2,
-          enabled: true,
-          automaticSkills: true,
-        });
+      if (fence === "old-links-before-grant") await v.setPolicy(2);
       if (fence === "dismissed" || fence === "commissioned")
-        await value.service.decide(value.userID, {
-          commandId: crypto.randomUUID(),
-          proposalId: value.proposalId,
+        await v.svc.decide(v.userID, {
+          commandId: uid(),
+          proposalId: v.proposalId,
           decision: fence === "dismissed" ? "dismiss" : "create-ticket",
           releasePrivate: fence === "commissioned",
-          editDigest: learningEditDigest(value.edit),
+          editDigest: learningEditDigest(v.edit),
         });
       if (fence === "applied" || fence === "reverted") {
-        const application = {
-          id: crypto.randomUUID(),
-          proposalId: value.proposalId,
-          target: value.edit.target,
-          editDigest: learningEditDigest(value.edit),
+        const rev = fence === "reverted";
+        const app = {
+          id: uid(),
+          proposalId: v.proposalId,
+          target: v.edit.target,
+          editDigest: learningEditDigest(v.edit),
           activation: [],
-          appliedRevisionId: value.revisionId,
+          appliedRevisionId: v.revId,
           appliedVersion: 1,
-          appliedBy: value.userID,
+          appliedBy: v.userID,
           comparisonId: null,
           createdAt: new Date().toISOString(),
           state: fence,
-          revertedRevisionId: fence === "reverted" ? value.revisionId : null,
-          revertedVersion: fence === "reverted" ? 2 : null,
-          revertedBy: fence === "reverted" ? value.userID : null,
+          revertedRevisionId: rev ? v.revId : null,
+          revertedVersion: rev ? 2 : null,
+          revertedBy: rev ? v.userID : null,
           revertedComparisonId: null,
-          revertedAt: fence === "reverted" ? new Date().toISOString() : null,
+          revertedAt: rev ? new Date().toISOString() : null,
         };
-        await database.client`UPDATE kabiro.learning_proposal
-          SET state='applied',decision_id=${crypto.randomUUID()},decided_by=${value.userID},decided_at=now(),
-            application=${JSON.stringify(application)}::jsonb
-          WHERE id=${value.proposalId}`;
+        await db.client`UPDATE kabiro.learning_proposal SET state='applied',decision_id=${uid()},decided_by=${v.userID},decided_at=now(),application=${JSON.stringify(app)}::jsonb WHERE id=${v.proposalId}`;
       }
-      worker = createLearningAutomation(database, value.dependencies);
-      expect(await worker.sweep()).toBe(false);
-      expect(value.calls()).toBe(0);
+      expect(await makeWorker(v.deps).sweep()).toBe(false);
+      expect(v.calls()).toBe(0);
       expect(
-        await database.client`SELECT id FROM kabiro.operation WHERE kind='learning.trial'`,
+        await db.client`SELECT id FROM kabiro.operation WHERE kind='learning.trial'`,
       ).toHaveLength(0);
-    } finally {
-      worker?.close();
-      await database.client.end({ timeout: 2 });
-      await host.dispose();
-    }
+    });
   },
   60_000,
 );
 
 test("saved scoped permission adopts a demonstrated text fix, records real subsequent use and performs compared protected recovery", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  const automation: ReturnType<typeof createLearningAutomation>[] = [];
-  try {
-    const value = await setup(database);
-    const first = createLearningAutomation(database, value.dependencies);
-    automation.push(first);
+  await withDb(async ({ db, makeWorker }) => {
+    const v = await setup(db);
+    const first = makeWorker(v.deps);
     expect(await first.sweep()).toBe(true);
-    expect(value.calls()).toBe(3);
-    const [application] = await database.client<{ id: string; revisionId: string }[]>`
-      SELECT application->>'id' AS id,application->>'appliedRevisionId' AS "revisionId"
-      FROM kabiro.learning_proposal WHERE id=${value.proposalId} AND application IS NOT NULL`;
-    expect(application).toBeDefined();
-    const [saved] = await database.client<
-      { content: { instructions: string } }[]
-    >`SELECT content FROM kabiro.skill_revision WHERE id=${fixtureValue(application, "application").revisionId}`;
-    expect(fixtureValue(saved, "saved").content.instructions).toBe(comparisonAfter);
+    expect(v.calls()).toBe(3);
+    const [app] = await db.client<
+      { id: string; revisionId: string }[]
+    >`SELECT application->>'id' AS id,application->>'appliedRevisionId' AS "revisionId" FROM kabiro.learning_proposal WHERE id=${v.proposalId} AND application IS NOT NULL`;
+    const appliedRev = must(app).revisionId;
+    expect(
+      must(
+        (
+          await db.client<
+            { content: { instructions: string } }[]
+          >`SELECT content FROM kabiro.skill_revision WHERE id=${appliedRev}`
+        )[0],
+      ).content.instructions,
+    ).toBe(comparisonAfter);
     expect(await first.sweep()).toBe(false);
-    expect(value.calls()).toBe(3);
-    const before = await value.service.get(value.userID, value.projectID);
+    expect(v.calls()).toBe(3);
+    const before = await v.svc.get(v.userID, v.projectID);
     expect(before.applications[0]).toMatchObject({
       automatic: true,
       subsequent: { sampled: 0, reviewed: 0, problems: 0 },
     });
     expect(before.comparisons[0]?.result?.decision).toBe("applied");
     expect(before.comparisons[0]?.responses).toHaveLength(2);
-    await value.laterUse(fixtureValue(application, "application").revisionId);
-    const observed = await value.service.get(value.userID, value.projectID);
-    expect(observed.applications[0]?.subsequent).toMatchObject({
-      sampled: 3,
-      reviewed: 3,
-      problems: 2,
-    });
-    expect(observed.applications[0]?.subsequent.cases).toHaveLength(3);
+    await v.laterUse(appliedRev);
+    const obs = await v.svc.get(v.userID, v.projectID);
+    expect(obs.applications[0]?.subsequent).toMatchObject({ sampled: 3, reviewed: 3, problems: 2 });
+    expect(obs.applications[0]?.subsequent.cases).toHaveLength(3);
     expect(
-      observed.applications[0]?.subsequent.cases.every((use) =>
-        use.source.targets.some(
-          (target) =>
-            target.target.revisionId === fixtureValue(application, "application").revisionId,
-        ),
+      obs.applications[0]?.subsequent.cases.every((u) =>
+        u.source.targets.some((t) => t.target.revisionId === appliedRev),
       ),
     ).toBe(true);
-    const second = createLearningAutomation(database, value.dependencies);
-    automation.push(second);
+    const second = makeWorker(v.deps);
     expect(await second.sweep()).toBe(true);
-    expect(value.calls()).toBe(6);
-    const reverted = await value.service.get(value.userID, value.projectID);
-    expect(reverted.applications[0]).toMatchObject({ state: "reverted", automaticRecovery: true });
-    expect(reverted.comparisons.find((item) => item.phase === "recover")?.result?.decision).toBe(
-      "reverted",
-    );
-    const [latest] = await database.client<{ content: { instructions: string } }[]>`
-      SELECT content FROM kabiro.skill_revision
-      WHERE library_id=${value.libraryId} ORDER BY revision DESC LIMIT 1`;
-    expect(fixtureValue(latest, "latest").content.instructions).toBe(comparisonBefore);
-    expect(await database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
-  } finally {
-    for (const worker of automation) worker.close();
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+    expect(v.calls()).toBe(6);
+    const rev = await v.svc.get(v.userID, v.projectID);
+    expect(rev.applications[0]).toMatchObject({ state: "reverted", automaticRecovery: true });
+    expect(rev.comparisons.find((i) => i.phase === "recover")?.result?.decision).toBe("reverted");
+    expect(
+      must(
+        (
+          await db.client<
+            { content: { instructions: string } }[]
+          >`SELECT content FROM kabiro.skill_revision WHERE library_id=${v.libId} ORDER BY revision DESC LIMIT 1`
+        )[0],
+      ).content.instructions,
+    ).toBe(comparisonBefore);
+    expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
+  });
 }, 60_000);
 
-for (const fence of [
+test.each([
   "pause",
   "newer-revision",
   "newer-choice",
@@ -552,69 +502,52 @@ for (const fence of [
   "unknown",
   "policy-version",
   "cancel",
-] as const) {
-  test(`automatic comparison fences ${fence} without a write or paid replay`, async () => {
-    const host = await kabiroProcess(),
-      database = host.connect();
-    let worker: ReturnType<typeof createLearningAutomation> | undefined;
-    try {
-      const value = await setup(database);
+] as const)(
+  "automatic comparison fences %s without a write or paid replay",
+  async (fence) => {
+    await withDb(async ({ db, makeWorker }) => {
+      const v = await setup(db);
       let calls = 0;
-      worker = createLearningAutomation(database, {
-        ...value.dependencies,
+      let worker: Worker | undefined;
+      worker = makeWorker({
+        ...v.deps,
         replay: async (input) => {
           calls++;
           if (fence === "newer-choice")
-            await value.skills.chooseLibrary(
+            await v.skills.chooseLibrary(
               {
-                libraryId: value.libraryId,
+                libraryId: v.libId,
                 scope: "project",
-                projectId: value.projectID,
+                projectId: v.projectID,
                 role: "planning",
                 state: "enable",
-                revisionId: value.revisionId,
+                revisionId: v.revId,
                 expectedVersion: 1,
               },
-              value.userID,
-              value.projectID,
+              v.userID,
+              v.projectID,
             );
           if (fence === "lease-loss")
-            await database.client`UPDATE kabiro.operation SET lease_expires_at=now()-interval '1 second' WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${value.proposalId}`;
-          if (fence === "policy-version")
-            await value.service.set(value.userID, {
-              commandId: crypto.randomUUID(),
-              projectId: value.projectID,
-              scope: "project",
-              expectedVersion: 1,
-              enabled: true,
-              automaticSkills: true,
-            });
+            await db.client`UPDATE kabiro.operation SET lease_expires_at=now()-interval '1 second' WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${v.proposalId}`;
+          if (fence === "policy-version") await v.setPolicy(1, true, true);
           if (fence === "cancel") worker?.close();
-          if (fence === "pause")
-            await value.service.set(value.userID, {
-              commandId: crypto.randomUUID(),
-              projectId: value.projectID,
-              scope: "project",
-              expectedVersion: 1,
-              enabled: false,
-              automaticSkills: true,
-            });
+          if (fence === "pause") await v.setPolicy(1, false, true);
           if (fence === "authority-loss")
-            await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
+            await db.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
           if (fence === "newer-revision")
-            await value.skills.library.save(
+            await v.skills.library.save(
               {
-                libraryId: value.libraryId,
-                revisionId: crypto.randomUUID(),
+                libraryId: v.libId,
+                revisionId: uid(),
                 scope: "project",
-                projectId: value.projectID,
+                projectId: v.projectID,
                 expectedRevision: 1,
-                content: { ...value.content, instructions: "Newer human guidance must win." },
+                content: { ...v.content, instructions: "Newer human guidance must win." },
               },
-              value.userID,
+              v.userID,
             );
           if (fence === "unknown") throw new Error("Lost provider response");
-          return value.dependencies.replay(input);
+          return v.deps.replay(input);
         },
       });
       expect(await worker.sweep()).toBe(true);
@@ -622,147 +555,112 @@ for (const fence of [
       expect(await worker.sweep()).toBe(false);
       expect(calls).toBe(1);
       expect(
-        await database.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
+        await db.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
       ).toHaveLength(0);
-      const [trial] = await database.client<{ state: string; policyVersion: number }[]>`
-        SELECT state,(payload->>'policyVersion')::int AS "policyVersion" FROM kabiro.operation WHERE kind='learning.trial'`;
-      expect(trial?.state).toBe(fence === "unknown" || fence === "cancel" ? "uncertain" : "failed");
-      expect(trial?.policyVersion).toBe(1);
-      if (fence === "policy-version") {
-        const [policy] = await database.client<
-          { version: number; enabled: boolean; automatic: boolean }[]
-        >`
-          SELECT (learning_policy->'project'->>'version')::int AS version,
-            (learning_policy->'project'->>'enabled')::boolean AS enabled,
-            (learning_policy->'project'->>'automaticSkills')::boolean AS automatic
-          FROM kabiro.project WHERE id=${value.projectID}`;
-        expect(policy).toEqual({ version: 2, enabled: true, automatic: true });
-      }
+      const [trial] = await db.client<
+        { state: string; policyVersion: number }[]
+      >`SELECT state,(payload->>'policyVersion')::int AS "policyVersion" FROM kabiro.operation WHERE kind='learning.trial'`;
+      expect(trial).toEqual({
+        state: fence === "unknown" || fence === "cancel" ? "uncertain" : "failed",
+        policyVersion: 1,
+      });
+      if (fence === "policy-version")
+        expect(
+          (
+            await db.client`SELECT (learning_policy->'project'->>'version')::int AS version,(learning_policy->'project'->>'enabled')::boolean AS enabled,(learning_policy->'project'->>'automaticSkills')::boolean AS automatic FROM kabiro.project WHERE id=${v.projectID}`
+          )[0],
+        ).toEqual({ version: 2, enabled: true, automatic: true });
       if (fence === "cancel") {
-        const [stepRow] = await database.client<
+        const [stepRow] = await db.client<
           { steps: Array<{ state: string; result: unknown }> }[]
-        >`
-          SELECT payload->'steps' AS steps FROM kabiro.operation WHERE kind='learning.trial'`;
+        >`SELECT payload->'steps' AS steps FROM kabiro.operation WHERE kind='learning.trial'`;
         expect(stepRow?.steps).toHaveLength(1);
         expect(stepRow?.steps[0]).toMatchObject({ state: "uncertain", result: null });
       }
-    } finally {
-      worker?.close();
-      await database.client.end({ timeout: 2 });
-      await host.dispose();
-    }
-  }, 60_000);
-}
+    });
+  },
+  60_000,
+);
+
 test("concurrent workers cannot duplicate a comparison, and a healthy baseline never earns adoption", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  const workers: ReturnType<typeof createLearningAutomation>[] = [];
-  try {
-    const value = await setup(database);
+  await withDb(async ({ db, makeWorker }) => {
+    const v = await setup(db);
     let replayCalls = 0;
-    const dependencies = {
-      ...value.dependencies,
+    const deps = {
+      ...v.deps,
       replay: async (input: ReplayInput) => {
         replayCalls++;
-        return value.dependencies.replay({ ...input, instructions: comparisonAfter });
+        return v.deps.replay({ ...input, instructions: comparisonAfter });
       },
     };
-    workers.push(
-      createLearningAutomation(database, dependencies),
-      createLearningAutomation(database, dependencies),
-    );
-    expect(
-      (await Promise.all(workers.map((worker) => worker.sweep()))).filter(Boolean),
-    ).toHaveLength(1);
+    const workers = [makeWorker(deps), makeWorker(deps)];
+    expect((await Promise.all(workers.map((w) => w.sweep()))).filter(Boolean)).toHaveLength(1);
     expect(replayCalls).toBe(2);
-    const view = await value.service.get(value.userID, value.projectID);
+    const view = await v.svc.get(v.userID, v.projectID);
     expect(view.comparisons[0]?.result).toMatchObject({ passed: false, decision: "kept" });
     expect(view.proposals[0]?.state).toBe("proposed");
     expect(view.applications).toHaveLength(0);
-    await Promise.all(workers.map((worker) => worker.sweep()));
+    await Promise.all(workers.map((w) => w.sweep()));
     expect(replayCalls).toBe(2);
-  } finally {
-    for (const worker of workers) worker.close();
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  });
 }, 60_000);
+
 test("private-to-shared edits, Build guidance and incomplete tasks stay manual without inference", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  const workers: ReturnType<typeof createLearningAutomation>[] = [];
-  try {
-    for (const options of [
+  await withDb(async ({ db, makeWorker }) => {
+    for (const opts of [
       { private: true, sharedTarget: true },
       { roles: ["planning", "build"] as ("planning" | "build")[] },
       { incomplete: true },
     ]) {
-      const value = await setup(database, options);
-      const worker = createLearningAutomation(database, value.dependencies);
-      workers.push(worker);
-      expect(await worker.sweep()).toBe(false);
-      expect(value.calls()).toBe(0);
+      const v = await setup(db, opts);
+      expect(await makeWorker(v.deps).sweep()).toBe(false);
+      expect(v.calls()).toBe(0);
     }
     expect(
-      await database.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
+      await db.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
     ).toHaveLength(0);
-  } finally {
-    for (const worker of workers) worker.close();
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("a rejected application insert rolls back the exact Skill revision and choices while retaining completed comparison evidence", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  let worker: ReturnType<typeof createLearningAutomation> | undefined;
-  try {
-    const value = await setup(database);
-    const targets = createLearningTargets(database);
-    const current = () =>
-      database.client.begin((sql) =>
-        targets.current(sql, value.edit.target, value.userID, value.projectID),
-      );
-    const before = await current();
-    await database.client`CREATE FUNCTION kabiro.reject_owned_learning_application() RETURNS trigger
-      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned application persistence failed'; END $$`;
-    await database.client`CREATE TRIGGER reject_owned_learning_application BEFORE UPDATE
-      ON kabiro.learning_proposal FOR EACH ROW WHEN (NEW.application IS NOT NULL)
-      EXECUTE FUNCTION kabiro.reject_owned_learning_application()`;
-    worker = createLearningAutomation(database, value.dependencies);
+  await withDb(async ({ db, makeWorker }) => {
+    const v = await setup(db);
+    const targets = createLearningTargets(db);
+    const cur = () =>
+      db.client.begin((sql) => targets.current(sql, v.edit.target, v.userID, v.projectID));
+    const before = await cur();
+    await db.client`CREATE FUNCTION kabiro.reject_owned_learning_application() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned application persistence failed'; END $$`;
+    await db.client`CREATE TRIGGER reject_owned_learning_application BEFORE UPDATE ON kabiro.learning_proposal FOR EACH ROW WHEN (NEW.application IS NOT NULL) EXECUTE FUNCTION kabiro.reject_owned_learning_application()`;
+    const worker = makeWorker(v.deps);
     expect(await worker.sweep()).toBe(true);
-    expect(value.calls()).toBe(3);
-    expect(await current()).toEqual(before);
+    expect(v.calls()).toBe(3);
+    expect(await cur()).toEqual(before);
     expect(
-      await database.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
+      await db.client`SELECT id FROM kabiro.learning_proposal WHERE application IS NOT NULL`,
     ).toHaveLength(0);
-    const [proposal] = await database.client<
-      { state: string; decision: string | null; content: unknown }[]
-    >`
-      SELECT state,decision_id AS decision,content FROM kabiro.learning_proposal WHERE id=${value.proposalId}`;
-    expect(proposal).toEqual({ state: "proposed", decision: null, content: value.originalContent });
-    const [trial] = await database.client<{ id: string; state: string; result: unknown }[]>`
-      SELECT id,state,coalesce(NULLIF(payload->'result','null'::jsonb),result) AS result FROM kabiro.operation WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${value.proposalId}`;
+    expect(
+      (
+        await db.client`SELECT state,decision_id AS decision,content FROM kabiro.learning_proposal WHERE id=${v.proposalId}`
+      )[0],
+    ).toEqual({ state: "proposed", decision: null, content: v.origContent });
+    const [trial] = await db.client<{ id: string; state: string; result: unknown }[]>`
+      SELECT id,state,coalesce(NULLIF(payload->'result','null'::jsonb),result) AS result FROM kabiro.operation WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${v.proposalId}`;
     expect(trial).toMatchObject({ state: "uncertain", result: null });
-    const [retainedTrial] = await database.client<{ steps: Array<Record<string, unknown>> }[]>`
-      SELECT payload->'steps' AS steps FROM kabiro.operation WHERE id=${fixtureValue(trial, "retained trial").id} AND kind='learning.trial'`;
-    const evidence = retainedTrial?.steps ?? [];
-    expect(evidence).toHaveLength(3);
-    expect(evidence.every((step) => step["state"] === "completed" && step["result"] !== null)).toBe(
-      true,
-    );
-    await database.client`DROP TRIGGER reject_owned_learning_application ON kabiro.learning_proposal`;
-    await database.client`DROP FUNCTION kabiro.reject_owned_learning_application()`;
+    const trialId = must(trial).id;
+    const readSteps = async () =>
+      (
+        await db.client<
+          { steps: Array<Record<string, unknown>> }[]
+        >`SELECT payload->'steps' AS steps FROM kabiro.operation WHERE id=${trialId} AND kind='learning.trial'`
+      )[0]?.steps ?? [];
+    const ev = await readSteps();
+    expect(ev).toHaveLength(3);
+    expect(ev.every((s) => s["state"] === "completed" && s["result"] !== null)).toBe(true);
+    await db.client`DROP TRIGGER reject_owned_learning_application ON kabiro.learning_proposal`;
+    await db.client`DROP FUNCTION kabiro.reject_owned_learning_application()`;
     expect(await worker.sweep()).toBe(false);
-    expect(value.calls()).toBe(3);
-    expect(await current()).toEqual(before);
-    const [afterTrial] = await database.client<{ steps: Array<Record<string, unknown>> }[]>`
-      SELECT payload->'steps' AS steps FROM kabiro.operation WHERE id=${fixtureValue(trial, "retained trial").id} AND kind='learning.trial'`;
-    expect(afterTrial?.steps).toEqual(evidence);
-  } finally {
-    worker?.close();
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+    expect(v.calls()).toBe(3);
+    expect(await cur()).toEqual(before);
+    expect(await readSteps()).toEqual(ev);
+  });
 }, 60_000);

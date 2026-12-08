@@ -78,39 +78,12 @@ type TurnIntentRow = {
   at: number;
 };
 
-function resolveNoSessionState(turn: TurnObservation) {
-  if (turn?.state === "stopped") return "stopped" as const;
-  if (turn?.state === "failed" || turn?.state === "uncertain") return "failed" as const;
-  return turn ? ("starting" as const) : ("idle" as const);
-}
-
-function resolveSessionViewState(
-  session: SessionRow,
-  turn: TurnObservation,
-  preparingNewTurn: boolean,
-  failed: boolean,
-) {
-  if (preparingNewTurn) return "starting" as const;
-  if (session.state === "stopped") return "stopped" as const;
-  if (failed) return "failed" as const;
-  if (turn?.state === "pending" || turn?.state === "dispatching") return "starting" as const;
-  return session.state;
-}
-
-function resolveSessionLastError(
-  session: SessionRow,
-  turn: TurnObservation,
-  preparingNewTurn: boolean,
-  failed: boolean,
-) {
-  if (turn?.state === "uncertain")
-    return sanitizeFailureMessage(
-      `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${turn.summary ?? ""}`,
-    );
-  if (failed) return sanitizeFailureMessage(turn?.summary ?? session.lastError);
-  if (preparingNewTurn) return sanitizeFailureMessage(null);
-  return sanitizeFailureMessage(session.lastError);
-}
+type ComputeWaitReason =
+  | "compute-capacity"
+  | "accounting-incomplete"
+  | "coding-budget-used"
+  | "finish-reserve-used"
+  | null;
 
 function projectAdmittedMessages(intents: TurnIntentRow[]) {
   return intents.toReversed().flatMap((intent) =>
@@ -128,88 +101,67 @@ function projectAdmittedMessages(intents: TurnIntentRow[]) {
   );
 }
 
-function buildMissingSessionView(params: {
-  turn: TurnObservation;
-  admittedMessages: ReturnType<typeof projectAdmittedMessages>;
-  computeWait:
-    | "compute-capacity"
-    | "accounting-incomplete"
-    | "coding-budget-used"
-    | "finish-reserve-used"
-    | null;
-  transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>;
-}) {
-  const { turn, admittedMessages, computeWait, transcriptArchive } = params;
-  return {
-    state: resolveNoSessionState(turn),
-    turn,
-    lastError: sanitizeFailureMessage(turn?.summary),
-    commitOperation: undefined,
-    messages: [],
-    ...(admittedMessages.length ? { admittedMessages } : {}),
-    messagesAvailable: true,
-    sessionAvailable: false,
-    runtimeConnected: false,
-    stopPending: false,
-    stopId: null,
-    computeWait,
-    transcriptArchive,
-  };
+const NO_SESSION_STATE: Record<string, "stopped" | "failed"> = {
+  stopped: "stopped",
+  failed: "failed",
+  uncertain: "failed",
+};
+
+function resolveSessionViewState(
+  session: SessionRow,
+  turn: TurnObservation,
+  preparingNewTurn: boolean,
+  failed: boolean,
+) {
+  if (preparingNewTurn) return "starting" as const;
+  if (session.state === "stopped") return "stopped" as const;
+  if (failed) return "failed" as const;
+  return turn?.state === "pending" || turn?.state === "dispatching"
+    ? ("starting" as const)
+    : session.state;
 }
 
-function buildSessionView(params: {
-  session: SessionRow;
-  turn: TurnObservation;
-  displayRuntimeState: string;
-  activityAttemptID: string;
-  runtimeConnected: boolean;
-  computeWait:
-    | "compute-capacity"
-    | "accounting-incomplete"
-    | "coding-budget-used"
-    | "finish-reserve-used"
-    | null;
-  transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>;
-  commitSHA: string | null;
+function buildSessionView(
+  session: SessionRow,
+  turn: TurnObservation,
+  displayRuntimeState: string,
+  runtimeConnected: boolean,
+  computeWait: ComputeWaitReason,
+  transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>,
+  commitSHA: string | null,
   pendingCommit:
     | {
         id: string;
         state: "commit-intended" | "committed" | "push-intended";
         lastError: string | null;
       }
-    | undefined;
-  messages: ReturnType<typeof projectMessages>;
-  admittedMessages: ReturnType<typeof projectAdmittedMessages>;
-  messagesAvailable: boolean;
-  includeNavigation: boolean;
-}) {
-  const {
-    session,
-    turn,
-    displayRuntimeState,
-    runtimeConnected,
-    computeWait,
-    transcriptArchive,
-    commitSHA,
-    pendingCommit,
-    messages,
-    admittedMessages,
-    messagesAvailable,
-    includeNavigation,
-  } = params;
+    | undefined,
+  messages: ReturnType<typeof projectMessages>,
+  admittedMessages: ReturnType<typeof projectAdmittedMessages>,
+  messagesAvailable: boolean,
+  includeNavigation: boolean,
+) {
   const failed = turn?.state === "uncertain" || turn?.state === "failed";
   const preparingNewTurn = Boolean(
     turn &&
       turn.id !== session.activeTurnID &&
       (turn.state === "pending" || turn.state === "dispatching"),
   );
+  const rawError =
+    turn?.state === "uncertain"
+      ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${turn.summary ?? ""}`
+      : failed
+        ? (turn?.summary ?? session.lastError)
+        : preparingNewTurn
+          ? null
+          : session.lastError;
   return {
     computeWait,
     transcriptArchive,
     state: resolveSessionViewState(session, turn, preparingNewTurn, failed),
     turn,
     runtimeState: displayRuntimeState,
-    lastError: resolveSessionLastError(session, turn, preparingNewTurn, failed),
+    lastError: sanitizeFailureMessage(rawError),
     commitSHA,
     ...(pendingCommit ? { commitOperation: pendingCommit } : {}),
     messages: navigationMessages(messages, includeNavigation),
@@ -457,6 +409,20 @@ export function createAgentViews(deps: AgentViewsDeps) {
     turn: TurnObservation,
     includeNavigation: boolean,
   ): Promise<{ messages: ReturnType<typeof projectMessages>; messagesAvailable: boolean }> {
+    const projectSessionPage = (
+      page: unknown,
+      sessionID: string,
+      checkoutDirectory: string | undefined,
+    ) =>
+      projectMessages(
+        page,
+        new Map(
+          intents
+            .filter((intent) => intent.sessionID === sessionID)
+            .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
+        ),
+        checkoutDirectory,
+      );
     try {
       const client = opencode(hub, activityAttemptID);
       const page = await client.message.list(
@@ -468,14 +434,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
             .then((workspace) => workspace.checkoutDirectory)
             .catch(() => undefined)
         : undefined;
-      const sessionIntents = intents.filter((intent) => intent.sessionID === session.sessionID);
-      let messages = projectMessages(
-        page,
-        new Map(
-          sessionIntents.map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
-        ),
-        checkoutDirectory,
-      );
+      let messages = projectSessionPage(page, session.sessionID, checkoutDirectory);
       if (
         session.implementationSessionConfirmed &&
         session.implementationSessionID &&
@@ -489,20 +448,18 @@ export function createAgentViews(deps: AgentViewsDeps) {
           .catch(() => null);
         if (implementationPage)
           messages = [
-            ...projectMessages(
+            ...projectSessionPage(
               implementationPage,
-              new Map(
-                intents
-                  .filter((intent) => intent.sessionID === session.implementationSessionID)
-                  .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
-              ),
+              session.implementationSessionID,
               checkoutDirectory,
             ),
             ...messages,
           ].sort((a, b) => a.at - b.at);
       }
       if (turn) {
-        const intent = sessionIntents.find((intent) => intent.turnID === turn.id);
+        const intent = intents.find(
+          (item) => item.sessionID === session.sessionID && item.turnID === turn.id,
+        );
         if (intent) turn.usage = observeOpenCodeUsage(page.data, intent.promptID);
       }
       return { messages, messagesAvailable: true };
@@ -512,26 +469,16 @@ export function createAgentViews(deps: AgentViewsDeps) {
     }
   }
 
-  async function resolveSessionMessages(params: {
-    changeID: string;
-    history: boolean;
-    includeNavigation: boolean;
-    activityAttemptID: string;
-    activityRuntimeState: string;
-    session: SessionRow;
-    intents: TurnIntentRow[];
-    turn: TurnObservation;
-  }) {
-    const {
-      changeID,
-      history,
-      includeNavigation,
-      activityAttemptID,
-      activityRuntimeState,
-      session,
-      intents,
-      turn,
-    } = params;
+  async function resolveSessionMessages(
+    changeID: string,
+    history: boolean,
+    includeNavigation: boolean,
+    activityAttemptID: string,
+    activityRuntimeState: string,
+    session: SessionRow,
+    intents: TurnIntentRow[],
+    turn: TurnObservation,
+  ) {
     if (!history || !session.sessionConfirmed || !session.sessionID) {
       return { messages: [] as ReturnType<typeof projectMessages>, messagesAvailable: false };
     }
@@ -578,19 +525,31 @@ export function createAgentViews(deps: AgentViewsDeps) {
     if (turn && emptyCommit) turn.summary = emptyCommit.summary;
     if (!session) {
       activity.bindActivity(changeID);
-      return buildMissingSessionView({
+      return {
+        state: turn ? (NO_SESSION_STATE[turn.state] ?? ("starting" as const)) : ("idle" as const),
         turn,
-        admittedMessages,
+        lastError: sanitizeFailureMessage(turn?.summary),
+        commitOperation: undefined,
+        messages: [],
+        ...(admittedMessages.length ? { admittedMessages } : {}),
+        messagesAvailable: true,
+        sessionAvailable: false,
+        runtimeConnected: false,
+        stopPending: false,
+        stopId: null,
         computeWait,
         transcriptArchive,
-      });
+      };
     }
     const { activityAttemptID, activityRuntimeState, displayRuntimeState } =
       await resolveActivityRuntime(changeID, session);
-    if (session.sessionConfirmed && session.sessionID && activityRuntimeState === "ready")
-      activity.bindActivity(changeID, activityAttemptID);
-    else activity.bindActivity(changeID);
-    const { messages, messagesAvailable } = await resolveSessionMessages({
+    activity.bindActivity(
+      changeID,
+      session.sessionConfirmed && session.sessionID && activityRuntimeState === "ready"
+        ? activityAttemptID
+        : undefined,
+    );
+    const { messages, messagesAvailable } = await resolveSessionMessages(
       changeID,
       history,
       includeNavigation,
@@ -599,22 +558,21 @@ export function createAgentViews(deps: AgentViewsDeps) {
       session,
       intents,
       turn,
-    });
-    return buildSessionView({
+    );
+    return buildSessionView(
       session,
       turn,
       displayRuntimeState,
-      activityAttemptID,
-      runtimeConnected: hub.connected(activityAttemptID),
+      hub.connected(activityAttemptID),
       computeWait,
       transcriptArchive,
-      commitSHA: operations[0]?.commitSHA ?? null,
-      pendingCommit: pendingCommits[0],
+      operations[0]?.commitSHA ?? null,
+      pendingCommits[0],
       messages,
       admittedMessages,
       messagesAvailable,
       includeNavigation,
-    });
+    );
   }
 
   async function newConversation(

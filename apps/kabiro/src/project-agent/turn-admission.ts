@@ -41,32 +41,36 @@ export async function hasCurrentTechnicalDesign(
   database: ProjectAgentDatabase,
   ticketID: string,
 ): Promise<boolean> {
-  const [latestRequirement] = await database.db
-    .select({ id: requirementRevision.id })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, ticketID))
-    .orderBy(desc(requirementRevision.ordinal))
-    .limit(1);
-  if (!latestRequirement) return false;
-  const [approval] = await database.db
-    .select({ id: requirementApproval.id })
-    .from(requirementApproval)
-    .where(eq(requirementApproval.ticketId, ticketID))
-    .limit(1);
-  if (approval) return false;
-  const [conversation] = await database.db
-    .select({ mode: ticketConversation.mode })
-    .from(ticketConversation)
-    .where(eq(ticketConversation.ticketId, ticketID))
-    .limit(1);
-  if (conversation && conversation.mode !== "plan") return false;
-  const [latestDesign] = await database.db
-    .select({ requirementRevisionId: technicalDesignRevision.requirementRevisionId })
-    .from(technicalDesignRevision)
-    .where(eq(technicalDesignRevision.ticketId, ticketID))
-    .orderBy(desc(technicalDesignRevision.ordinal))
-    .limit(1);
-  return latestDesign?.requirementRevisionId === latestRequirement.id;
+  const [[latestRequirement], [approval], [conversation], [latestDesign]] = await Promise.all([
+    database.db
+      .select({ id: requirementRevision.id })
+      .from(requirementRevision)
+      .where(eq(requirementRevision.ticketId, ticketID))
+      .orderBy(desc(requirementRevision.ordinal))
+      .limit(1),
+    database.db
+      .select({ id: requirementApproval.id })
+      .from(requirementApproval)
+      .where(eq(requirementApproval.ticketId, ticketID))
+      .limit(1),
+    database.db
+      .select({ mode: ticketConversation.mode })
+      .from(ticketConversation)
+      .where(eq(ticketConversation.ticketId, ticketID))
+      .limit(1),
+    database.db
+      .select({ requirementRevisionId: technicalDesignRevision.requirementRevisionId })
+      .from(technicalDesignRevision)
+      .where(eq(technicalDesignRevision.ticketId, ticketID))
+      .orderBy(desc(technicalDesignRevision.ordinal))
+      .limit(1),
+  ]);
+  return (
+    Boolean(latestRequirement) &&
+    !approval &&
+    (!conversation || conversation.mode === "plan") &&
+    latestDesign?.requirementRevisionId === latestRequirement?.id
+  );
 }
 
 export async function resolveTechnicalDesignModel(
@@ -189,25 +193,18 @@ async function admitMessageEntry(
   projectContext: AdmittedProjectContext,
   ticketContext: AdmittedTicketContext,
 ) {
+  const isTechnical = command.intent === "technical-planning";
   const technicalBase =
-    command.intent === "technical-planning"
+    isTechnical || (command.intent === undefined && command.sourceCommit && command.ticketId)
       ? await resolveTechnicalPlanningBase(
           transaction,
           command.ticketId,
           record.id,
           command.sourceCommit,
           ticketContext,
+          !isTechnical,
         )
-      : command.intent === undefined && command.sourceCommit && command.ticketId
-        ? await resolveTechnicalPlanningBase(
-            transaction,
-            command.ticketId,
-            record.id,
-            command.sourceCommit,
-            ticketContext,
-            true,
-          )
-        : undefined;
+      : undefined;
 
   await appendConversationEntry(transaction, current.id, {
     kind: "user-message",

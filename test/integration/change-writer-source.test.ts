@@ -3,13 +3,24 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { eventually } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
+
+async function docker(...args: string[]) {
+  const child = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
+  const [output, error, status] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (status) throw new Error(`Owned source ${args[0]} failed: ${error.slice(-1200)}`);
+  return output.trim();
+}
 
 test("native source rejects timed-out human saves after Agent takeover and retains files through service restart", async () => {
   const owner = crypto.randomUUID();
@@ -17,21 +28,11 @@ test("native source rejects timed-out human saves after Agent takeover and retai
   const imageTag = `kabiro-owned-writer-source:${owner}`;
   const temporary = await mkdtemp(join(tmpdir(), "kabiro-writer-source-"));
   const owned = await substrateFixture("a".repeat(40), "ticket");
+  const sql = owned.database.client;
   let sources: ReturnType<typeof createWorkspaceSourceController> | undefined;
-  async function docker(...args: string[]) {
-    const child = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
-    const [output, error, status] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    if (status) throw new Error(`Owned source ${args[0]} failed: ${error.slice(-1200)}`);
-    return output.trim();
-  }
   try {
-    const [workspace] = await owned.database.client<
-      { id: string }[]
-    >`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`;
+    const [workspace] = await sql<{ id: string }[]>`
+      SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`;
     if (!workspace) throw new Error("Owned source Workspace missing");
     await mkdir(join(temporary, "project"));
     const access = {
@@ -76,9 +77,8 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       "127.0.0.1::4600",
       image,
     );
-    const port = (await docker("port", container, "4600/tcp")).split(":").at(-1);
-    let origin = `http://127.0.0.1:${port}`;
-    const native = async (operation: string, body: unknown, epoch?: string) =>
+    let origin = `http://127.0.0.1:${(await docker("port", container, "4600/tcp")).split(":").at(-1)}`;
+    const native = (operation: string, body: unknown, epoch?: string) =>
       fetch(`${origin}/v1/workspaces/${workspace.id}/${operation}`, {
         method: "POST",
         headers: {
@@ -91,11 +91,13 @@ test("native source rejects timed-out human saves after Agent takeover and retai
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(3_000),
       });
-    await eventually(
-      () => native("stat", { path: "" }).catch(() => null),
-      (value) => value?.ok === true,
-      "Native source did not start",
-    );
+    const waitReady = (message: string) =>
+      eventually(
+        () => native("stat", { path: "" }).catch(() => null),
+        (v) => v?.ok === true,
+        message,
+      );
+    await waitReady("Native source did not start");
     const hub = new RuntimeHub(async () => {});
     hub.sourceConnected = () => true;
     hub.request = async (_attempt, channel, request, path) => {
@@ -107,34 +109,26 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       );
     };
     const actorUID = crypto.randomUUID();
-    // Controlled original-Actor observation for this Source-service proof.
-    // No Kubernetes Source client, native Actor or model is created here.
-    await owned.database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${owned.workspaceID},'workspace','{}')`;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
+    await sql.begin(async (tx) => {
+      await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${owned.workspaceID},'workspace','{}')`;
+      await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
         VALUES(${owned.attemptID},${owned.projectID},${owned.workspaceID},${owned.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${owned.userID},${owned.atespace},${`runtime-${owned.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${owned.attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${owned.attemptID} WHERE id=${owned.changeID}`;
+      await tx`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${owned.attemptID}`;
+      await tx`UPDATE kabiro.change SET runtime_attempt_id=${owned.attemptID} WHERE id=${owned.changeID}`;
     });
     const source = createSubstrateSources(owned.database, hub);
-    await owned.database.client`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid)
-      VALUES(${workspace.id},${actorUID})`;
+    await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${workspace.id},${actorUID})`;
     sources = createWorkspaceSourceController(owned.database, hub, source);
     await sources.ensure(workspace.id, owned.userID);
     await eventually(
       () => fixtureValue(sources, "sources").get(workspace.id, owned.userID),
-      (value) => value.state === "ready",
+      (v) => v.state === "ready",
       "Source SQL not ready",
     );
     const writers = createChangeWriterController({
       database: owned.database,
       agentUsername: "owned-agent",
-      runtime: {
-        async stop() {},
-        async get() {
-          return { state: "stopped" };
-        },
-      },
+      runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
       stopAgent: async () => {},
       protect: async () => {},
       fenceSource: sources.fenceChange,
@@ -153,26 +147,20 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       (await sources.forward(workspace.id, owned.userID, "write", save("retained human work"))).ok,
     ).toBe(true);
     const turnID = crypto.randomUUID();
-    await owned.database.client.begin((sql) =>
-      claimAgentWriterIn(sql, owned.changeID, turnID, owned.userID),
-    );
+    await sql.begin((tx) => claimAgentWriterIn(tx, owned.changeID, turnID, owned.userID));
     await writers.prepareAgent(owned.changeID, turnID);
-    expect(
-      (
-        await native(
-          "write",
-          { path: "late.txt", content: Buffer.from("late").toString("base64") },
-          String(human.epoch),
-        )
-      ).status,
-    ).toBe(409);
+    const lateWrite = () =>
+      native(
+        "write",
+        { path: "late.txt", content: Buffer.from("late").toString("base64") },
+        String(human.epoch),
+      );
+    expect((await lateWrite()).status).toBe(409);
     expect((await native("read", { path: "human.txt" })).ok).toBe(true);
     await expect(
       sources.forward(workspace.id, owned.userID, "write", save("late")),
     ).rejects.toThrow("observation-only");
-    // The restarted host receives the current recorded Change fence, not its
-    // original human's access epoch. No Source epoch or filesystem is replaced.
-    const [writer] = await owned.database.client<{ epoch: number; writable: boolean }[]>`
+    const [writer] = await sql<{ epoch: number; writable: boolean }[]>`
       SELECT epoch::float8 AS epoch,state='human' AS writable FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
     if (!writer) throw Error("Owned native Source writer disappeared");
     access.writerEpoch = writer.epoch;
@@ -188,8 +176,6 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       new Response(restart.stderr).text(),
     ]);
     try {
-      // The local Docker restart acknowledgement can outlive the actual restart.
-      // Confirm a different process start identity instead of resending the command.
       await eventually(
         () => docker("inspect", "--format", "{{.State.StartedAt}}", container),
         (started) => started !== previousStart,
@@ -202,20 +188,8 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       await restartOutput;
     }
     origin = `http://127.0.0.1:${(await docker("port", container, "4600/tcp")).split(":").at(-1)}`;
-    await eventually(
-      () => native("stat", { path: "" }).catch(() => null),
-      (value) => value?.ok === true,
-      "Restarted source unavailable",
-    );
-    expect(
-      (
-        await native(
-          "write",
-          { path: "late.txt", content: Buffer.from("late").toString("base64") },
-          String(human.epoch),
-        )
-      ).status,
-    ).toBe(409);
+    await waitReady("Restarted source unavailable");
+    expect((await lateWrite()).status).toBe(409);
     const retained = await (await native("read", { path: "human.txt" })).json();
     expect(Buffer.from(retained.content, "base64").toString()).toBe("retained human work");
   } finally {

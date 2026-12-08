@@ -3,34 +3,33 @@ import { createProjectService } from "../../apps/kabiro/src/projects/service";
 import { requireSetupReady } from "../../apps/kabiro/src/setup/execution-gate";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
+const uid = () => crypto.randomUUID();
+
 test("local repository registration persists configuration intent before preparing a Project", async () => {
   const kabiro = await kabiroProcess();
   const database = kabiro.connect();
-  const manager = crypto.randomUUID();
+  const manager = uid();
   const calls: string[] = [];
   const recoveringCalls: boolean[] = [];
   try {
-    await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${manager},'Local repository owner',${`${manager}@kabiro.test`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${manager},'Local repository owner',${`${manager}@kabiro.test`})`;
     await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
-    const dependencies = {
+    const service = createProjectService({
       database,
       localRepositoryOrigin: "https://forge.test",
       forgeOwner: "kabiro",
       readDefaultBranch: async () => "main",
-      onRegistered: async (projectID: string, userID: string, recovering: boolean) => {
+      onRegistered: async (projectID, userID, recovering) => {
         expect(userID).toBe(manager);
-        const [configuration] = await database.client<{ state: string }[]>`
-          SELECT setup_readiness->'configuration'->>'state' AS state FROM kabiro.project
-          WHERE id=${projectID}`;
-        expect(configuration?.state).toBe("pending");
+        const [cfg] = await database.client<{ state: string }[]>`
+          SELECT setup_readiness->'configuration'->>'state' AS state FROM kabiro.project WHERE id=${projectID}`;
+        expect(cfg?.state).toBe("pending");
         await expect(requireSetupReady(database.client, projectID)).rejects.toThrow("Confirm");
         calls.push("inspect-configuration");
         recoveringCalls.push(recovering);
       },
-    };
-    const service = createProjectService(dependencies);
-    const slug = `local-acme-${crypto.randomUUID()}`;
+    });
+    const slug = `local-acme-${uid()}`;
     const project = await service.register(manager, {
       name: "Local ACME",
       slug,
@@ -40,7 +39,7 @@ test("local repository registration persists configuration intent before prepari
     });
     await eventually(
       async () => calls.length,
-      (count) => count === 1,
+      (n) => n === 1,
       "Registration did not prepare setup",
     );
     expect(calls).toEqual(["inspect-configuration"]);
@@ -52,7 +51,7 @@ test("local repository registration persists configuration intent before prepari
     await service.recover();
     expect(recoveringCalls).toEqual([false, true]);
     await database.client`UPDATE kabiro.project
-      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', (setup_readiness->'configuration') || jsonb_build_object('state', 'ready', 'completedAt', now()::text))
+      SET setup_readiness=jsonb_set(setup_readiness,'{configuration}',(setup_readiness->'configuration') || jsonb_build_object('state','ready','completedAt',now()::text))
       WHERE id=${project.id}`;
     await requireSetupReady(database.client, project.id);
     await service.recover();

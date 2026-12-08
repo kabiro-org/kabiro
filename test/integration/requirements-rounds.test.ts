@@ -6,6 +6,8 @@ import { createProjectAgentController } from "../../apps/kabiro/src/project-agen
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
+const uid = () => crypto.randomUUID();
+
 test("Requirements entry is planning only; explicit Interview and round advancement do not replay inference", async () => {
   const process = await kabiroProcess();
   const db = process.connect();
@@ -19,43 +21,39 @@ test("Requirements entry is planning only; explicit Interview and round advancem
     allowCustom: true,
   });
   let requests = 0;
+  const output = {
+    kind: "round",
+    message: "Two open decisions",
+    questions: [
+      question("Who uses this?", [
+        {
+          id: "contributors",
+          label: "Product contributors",
+          description: "People defining requirements.",
+        },
+        { id: "developers", label: "Developers", description: "People implementing requirements." },
+      ]),
+      question("What outcome matters?", [
+        {
+          id: "clarity",
+          label: "Clear requirements",
+          description: "Make the intended result explicit.",
+        },
+        {
+          id: "speed",
+          label: "Faster implementation",
+          description: "Reduce time spent on the next task.",
+        },
+      ]),
+    ],
+    citations: [],
+  };
   const model = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
       const input = (await request.json()) as { stream?: boolean };
       requests++;
-      const output = {
-        kind: "round",
-        message: "Two open decisions",
-        questions: [
-          question("Who uses this?", [
-            {
-              id: "contributors",
-              label: "Product contributors",
-              description: "People defining requirements.",
-            },
-            {
-              id: "developers",
-              label: "Developers",
-              description: "People implementing requirements.",
-            },
-          ]),
-          question("What outcome matters?", [
-            {
-              id: "clarity",
-              label: "Clear requirements",
-              description: "Make the intended result explicit.",
-            },
-            {
-              id: "speed",
-              label: "Faster implementation",
-              description: "Reduce time spent on the next task.",
-            },
-          ]),
-        ],
-        citations: [],
-      };
       const content = JSON.stringify({ output });
       const common = { id: "owned-round", created: 1, model: "owned-round-model" };
       if (!input.stream)
@@ -64,9 +62,13 @@ test("Requirements entry is planning only; explicit Interview and round advancem
           object: "chat.completion",
           choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
         });
+      const sse = (delta: object, finish_reason: string | null) =>
+        `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
       return new Response(
-        `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
+        `${sse({ role: "assistant", content }, null)}${sse({}, "stop")}data: [DONE]\n\n`,
+        {
+          headers: { "content-type": "text/event-stream" },
+        },
       );
     },
   });
@@ -75,11 +77,11 @@ test("Requirements entry is planning only; explicit Interview and round advancem
     KABIRO_PLANNING_MODEL_API_KEY: "owned-test-token",
     KABIRO_PROJECT_AGENT_MODEL: "owned-round-model",
   };
-  const previous = Object.keys(overrides).map((key) => [key, Bun.env[key]] as const);
-  for (const [key, value] of Object.entries(overrides)) Bun.env[key] = value;
+  const previous = Object.keys(overrides).map((k) => [k, Bun.env[k]] as const);
+  Object.assign(Bun.env, overrides);
   try {
     const owned = await fixture(undefined, undefined, db);
-    const ticketID = crypto.randomUUID();
+    const ticketID = uid();
     const zero = zeroDrizzle(zeroSchema, db.db);
     const ctx = { userId: owned.userID, systemManager: false };
     const args = {
@@ -89,47 +91,41 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       description: "",
       state: "ready" as const,
     };
-    const create = () =>
-      zero.transaction((tx) => zeroServerMutators.tickets.create.fn({ tx, ctx, args }));
-    await Promise.all([create(), create()]);
-    expect((await db.client`SELECT id FROM kabiro.ticket WHERE id=${ticketID}`).length).toBe(1);
-    await expect(
-      zero.transaction((tx) =>
-        zeroServerMutators.tickets.create.fn({
-          tx,
-          ctx,
-          args: { ...args, title: "Different text" },
-        }),
-      ),
-    ).rejects.toThrow("different content");
+    const createTicket = (a = args) =>
+      zero.transaction((tx) => zeroServerMutators.tickets.create.fn({ tx, ctx, args: a }));
+    await Promise.all([createTicket(), createTicket()]);
+    expect(await db.client`SELECT id FROM kabiro.ticket WHERE id=${ticketID}`).toHaveLength(1);
+    await expect(createTicket({ ...args, title: "Different text" })).rejects.toThrow(
+      "different content",
+    );
+
     const controller = createProjectAgentController(db);
     await controller.recover();
     expect(requests).toBe(0);
     expect(await controller.get(owned.projectID, ticketID, owned.userID)).toBeNull();
-    const interviewCommandID = crypto.randomUUID();
+    const interviewID = uid();
     const interview = () =>
       controller.message(
         owned.projectID,
         ticketID,
         "Start an AI interview for this Ticket.",
         owned.userID,
-        interviewCommandID,
+        interviewID,
         "requirements-interview",
       );
     await interview();
     await interview();
     const first = await eventually(
       () => controller.get(owned.projectID, ticketID, owned.userID),
-      (value) =>
-        value?.turn?.state === "completed" &&
-        value.entries.some((entry) => entry.kind === "question"),
+      (v) => v?.turn?.state === "completed" && v.entries.some((e) => e.kind === "question"),
       "Round did not complete",
     );
-    const firstQuestion = first?.entries.find((entry) => entry.kind === "question");
+    const firstQuestion = first?.entries.find((e) => e.kind === "question");
     if (!firstQuestion) throw new Error("No first question");
-    expect(first?.entries.filter((entry) => entry.kind === "question")).toHaveLength(1);
+    expect(first?.entries.filter((e) => e.kind === "question")).toHaveLength(1);
     expect(requests).toBe(1);
-    const answerID = crypto.randomUUID();
+
+    const answerID = uid();
     const answer = { selectedOptionIds: ["contributors"], customText: "" };
     const second = await controller.answer(
       owned.projectID,
@@ -139,7 +135,7 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       owned.userID,
       answerID,
     );
-    expect(second?.entries.filter((entry) => entry.kind === "question")).toHaveLength(2);
+    expect(second?.entries.filter((e) => e.kind === "question")).toHaveLength(2);
     expect(requests).toBe(1);
     await controller.answer(
       owned.projectID,
@@ -152,11 +148,12 @@ test("Requirements entry is planning only; explicit Interview and round advancem
     expect(requests).toBe(1);
     expect(
       (await controller.get(owned.projectID, ticketID, owned.userID))?.entries.filter(
-        (entry) => entry.kind === "answer",
+        (e) => e.kind === "answer",
       ),
     ).toHaveLength(1);
     await controller.recover();
     expect(requests).toBe(1);
+
     for (const [state, expectedVersion] of [
       ["inbox", 1],
       ["ready", 2],
@@ -170,14 +167,14 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       );
     await controller.recover();
     expect(requests).toBe(1);
-    const currentQuestion = second?.entries.filter((entry) => entry.kind === "question").at(-1);
+    const currentQuestion = second?.entries.filter((e) => e.kind === "question").at(-1);
     if (!currentQuestion) throw new Error("Missing next question");
     await controller.message(
       owned.projectID,
       ticketID,
       "Change direction: this is internal-only",
       owned.userID,
-      crypto.randomUUID(),
+      uid(),
     );
     await expect(
       controller.answer(
@@ -186,25 +183,19 @@ test("Requirements entry is planning only; explicit Interview and round advancem
         currentQuestion.id,
         { selectedOptionIds: [], customText: "Product contributors" },
         owned.userID,
-        crypto.randomUUID(),
+        uid(),
       ),
     ).rejects.toThrow("direction changed");
     expect(requests).toBe(2);
-    const restarted = createProjectAgentController(db);
-    await restarted.recover();
+    await createProjectAgentController(db).recover();
     expect(requests).toBe(2);
-    const retainedID = crypto.randomUUID();
-    await zero.transaction((tx) =>
-      zeroServerMutators.tickets.create.fn({
-        tx,
-        ctx,
-        args: { ...args, id: retainedID, title: "Retained after unavailable model" },
-      }),
-    );
+
+    const retainedID = uid();
+    await createTicket({ ...args, id: retainedID, title: "Retained after unavailable model" });
     const connectionKeys = ["KABIRO_PLANNING_MODEL_API_KEY", "KABIRO_MODEL_API_KEY"] as const;
-    const connections = connectionKeys.map((key) => [key, Bun.env[key]] as const);
+    const savedKeys = connectionKeys.map((k) => [k, Bun.env[k]] as const);
     try {
-      for (const key of connectionKeys) Bun.env[key] = "";
+      for (const k of connectionKeys) Bun.env[k] = "";
       await controller.recover();
       expect(await controller.get(owned.projectID, retainedID, owned.userID)).toBeNull();
       await expect(
@@ -213,22 +204,22 @@ test("Requirements entry is planning only; explicit Interview and round advancem
           retainedID,
           "Start an AI interview for this retained Ticket.",
           owned.userID,
-          crypto.randomUUID(),
+          uid(),
           "requirements-interview",
         ),
       ).rejects.toThrow();
       const failed = await eventually(
         () => controller.get(owned.projectID, retainedID, owned.userID),
-        (value) => value?.turn?.state === "failed",
+        (v) => v?.turn?.state === "failed",
         "Missing retained model failure",
       );
       expect(failed?.turn?.state).toBe("failed");
-      expect((await db.client`SELECT id FROM kabiro.ticket WHERE id=${retainedID}`).length).toBe(1);
+      expect(await db.client`SELECT id FROM kabiro.ticket WHERE id=${retainedID}`).toHaveLength(1);
       expect(requests).toBe(2);
     } finally {
-      for (const [key, value] of connections) {
-        if (value === undefined) delete Bun.env[key];
-        else Bun.env[key] = value;
+      for (const [k, v] of savedKeys) {
+        if (v === undefined) delete Bun.env[k];
+        else Bun.env[k] = v;
       }
     }
     await controller.message(
@@ -236,19 +227,19 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       retainedID,
       "Continue elaborating my retained Ticket",
       owned.userID,
-      crypto.randomUUID(),
+      uid(),
       "requirements-interview",
     );
     expect(requests).toBe(3);
     expect(
       (await controller.get(owned.projectID, retainedID, owned.userID))?.entries.some(
-        (entry) => entry.kind === "question",
+        (e) => e.kind === "question",
       ),
     ).toBe(true);
   } finally {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete Bun.env[key];
-      else Bun.env[key] = value;
+    for (const [k, v] of previous) {
+      if (v === undefined) delete Bun.env[k];
+      else Bun.env[k] = v;
     }
     await model.stop(true);
     await db.client.end();

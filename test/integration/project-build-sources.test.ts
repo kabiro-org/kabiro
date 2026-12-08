@@ -4,9 +4,11 @@ import { readResearch, searchResearch } from "../../apps/kabiro/src/project-agen
 import { fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 
+const uid = () => crypto.randomUUID();
+
 test("Coding reads the same Project sources, pages exact versions and rejects changed scope or access", async () => {
   const owned = await fixture();
-  const pageID = crypto.randomUUID();
+  const pageID = uid();
   let allowed = true;
   const tools = projectResearchTools(owned.database, {
     projectID: owned.projectID,
@@ -17,19 +19,18 @@ test("Coding reads the same Project sources, pages exact versions and rejects ch
     },
   });
   const search = fixtureValue(
-    tools.find((tool) => tool.name === "search_project"),
-    'tools.find((tool) => tool.name === "search_project")',
+    tools.find((t) => t.name === "search_project"),
+    "search_project",
   );
   const read = fixtureValue(
-    tools.find((tool) => tool.name === "read_project"),
-    'tools.find((tool) => tool.name === "read_project")',
+    tools.find((t) => t.name === "read_project"),
+    "read_project",
   );
   try {
     const body = `An exact research marker. ${"Authorized retained reference. ".repeat(1000)}`;
-    await owned.database.client`INSERT INTO kabiro.knowledge_page(
-      id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${pageID},${owned.projectID},'research-marker','Exact research marker',
-        ${body},${body},${"b".repeat(40)},${owned.userID})`;
+    await owned.database
+      .client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
+      VALUES(${pageID},${owned.projectID},'research-marker','Exact research marker',${body},${body},${"b".repeat(40)},${owned.userID})`;
     const results = JSON.parse((await search.run({ query: "Exact research marker" })).content);
     expect(results).toEqual(
       await searchResearch(owned.database, owned.projectID, owned.userID, "Exact research marker"),
@@ -43,12 +44,8 @@ test("Coding reads the same Project sources, pages exact versions and rejects ch
     await expect(read.run({ source: "knowledge", id: pageID, offset: 16000 })).rejects.toThrow(
       "expectedVersion",
     );
-    await expect(
-      read.run({ source: "knowledge", id: pageID, projectID: crypto.randomUUID() }),
-    ).rejects.toThrow();
-    await expect(read.run({ source: "knowledge", id: crypto.randomUUID() })).rejects.toThrow(
-      "unavailable",
-    );
+    await expect(read.run({ source: "knowledge", id: pageID, projectID: uid() })).rejects.toThrow();
+    await expect(read.run({ source: "knowledge", id: uid() })).rejects.toThrow("unavailable");
     await owned.database
       .client`UPDATE kabiro.knowledge_page SET version=version+1 WHERE id=${pageID}`;
     await expect(
@@ -57,8 +54,8 @@ test("Coding reads the same Project sources, pages exact versions and rejects ch
     allowed = false;
     await expect(search.run({ query: "Exact research marker" })).rejects.toThrow("revoked");
     allowed = true;
-    await owned.database.client`DELETE FROM kabiro.project_membership
-      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+    await owned.database
+      .client`DELETE FROM kabiro.project_membership WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
     await expect(read.run({ source: "knowledge", id: pageID })).rejects.toThrow();
   } finally {
     await owned.database

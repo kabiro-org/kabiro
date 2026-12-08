@@ -8,884 +8,602 @@ import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
-// Retained Coding records only. These fixtures never dispatch a model or native runtime.
+type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+type Svc = ReturnType<typeof createInboxService>;
+type Owned = Awaited<ReturnType<typeof fixture>>;
+const uid = () => crypto.randomUUID();
+const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
+
+function makeHelpers(db: Db, svc: Svc, pid: string, owner: string, tid: string) {
+  const find = async (u: string, id: string) => (await svc.list(u)).items.find((i) => i.id === id);
+  const has = async (u: string, id: string) => Boolean(await find(u, id));
+  const rcpt = (
+    u: string,
+    itemId: string,
+    eventId: string,
+    action: "read" | "unread" | "archive",
+  ) => svc.receipt(u, { itemId, eventId, action });
+  const assign = (
+    actor: string,
+    expectedVersion: number,
+    responsibleId: string | null,
+    commandId = uid(),
+  ) => svc.responsibility(actor, tid, { commandId, expectedVersion, responsibleId });
+  const addUser = async (
+    role: "product-contributor" | "developer" | null,
+    name: string,
+    manage = false,
+  ) => {
+    const id = uid();
+    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@inbox.test`},true)`;
+    if (role)
+      await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${owner})`;
+    return id;
+  };
+  const addEntry = (
+    convID: string,
+    kind: "user-message" | "question" | "answer",
+    actorID: string | null,
+    body: string,
+    payload: Record<string, unknown> = {},
+    reply: string | null = null,
+  ) =>
+    db.client.begin((sql) =>
+      appendConversationEntry(sql, convID, {
+        kind,
+        actor: kind === "question" ? "project-agent" : "user",
+        mode: "plan",
+        body,
+        payload,
+        citations: [],
+        inReplyToEntryId: reply,
+        requirementRevisionId: null,
+        ...(actorID ? { createdBy: actorID } : {}),
+      }),
+    );
+  return { find, has, rcpt, assign, addUser, addEntry };
+}
+
+async function withInbox<T>(
+  run: (ctx: { db: Db; o: Owned; svc: Svc; h: ReturnType<typeof makeHelpers> }) => Promise<T>,
+) {
+  const host = await kabiroProcess(),
+    db = host.connect();
+  try {
+    const o = await fixture(undefined, undefined, db);
+    const svc = createInboxService(db);
+    return await run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
+  } finally {
+    await db.client.end();
+    await host.dispose();
+  }
+}
+
+async function withCandidateInbox<T>(
+  run: (ctx: {
+    db: Db;
+    o: Awaited<ReturnType<typeof candidateReviewFixture>>;
+    svc: Svc;
+    h: ReturnType<typeof makeHelpers>;
+  }) => Promise<T>,
+) {
+  const host = await kabiroProcess(),
+    db = host.connect();
+  try {
+    const o = await candidateReviewFixture(undefined, db);
+    const svc = createInboxService(db);
+    return await run({ db, o, svc, h: makeHelpers(db, svc, o.projectID, o.userID, o.ticketID) });
+  } finally {
+    await db.client.end();
+    await host.dispose();
+  }
+}
+
 async function retainedCodingTurn(
-  owned: Awaited<ReturnType<typeof fixture>>,
+  o: Owned,
   state: "completed" | "failed",
   contextId: string,
   text: string,
   at: Date,
 ) {
-  const id = crypto.randomUUID();
-  const promptID = `msg_inbox_${id.replaceAll("-", "")}`;
+  const id = uid(),
+    promptID = `msg_inbox_${id.replaceAll("-", "")}`;
   const input = JSON.stringify({ kind: "change-prompt", contextId, text });
-  const authority = JSON.stringify({ mode: "build", requirementRevisionId: owned.revisionID });
-  await owned.database.client.begin(async (sql) => {
-    await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,
-      input,input_digest,authority,state,outcome_summary,created_at)
-      VALUES(${id},${crypto.randomUUID()},${owned.projectID},${owned.ticketID},${owned.changeID},
-        ${owned.userID},${input}::jsonb,${createHash("sha256").update(input).digest("hex")},
-        ${authority}::jsonb,${state},'Owned retained outcome',${at.toISOString()})`;
-    await sql`INSERT INTO kabiro.change_agent_turn_intent(turn_id,change_id,session_id,prompt_id,
-      prompt_text,bootstrap,session_title)
-      VALUES(${id},${owned.changeID},${owned.sessionID},${promptID},${text},false,'Owned Inbox context')`;
+  const auth = JSON.stringify({ mode: "build", requirementRevisionId: o.revisionID });
+  await o.database.client.begin(async (sql) => {
+    await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,outcome_summary,created_at)
+      VALUES(${id},${uid()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${createHash("sha256").update(input).digest("hex")},${auth}::jsonb,${state},'Owned retained outcome',${at.toISOString()})`;
+    await sql`INSERT INTO kabiro.change_agent_turn_intent(turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title)
+      VALUES(${id},${o.changeID},${o.sessionID},${promptID},${text},false,'Owned Inbox context')`;
   });
   return { id, promptID };
 }
 
 test("Inbox retains responsibility and personal receipts while deriving current authorized requests and grouped activity", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const service = createInboxService(database);
-    const contributor = crypto.randomUUID(),
-      peer = crypto.randomUUID(),
-      outsider = crypto.randomUUID();
-    for (const [id, name, role] of [
-      [contributor, "Product colleague", "product-contributor"],
-      [peer, "Developer colleague", "developer"],
-      [outsider, "Unrelated person", null],
-    ] as const) {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${id},${name},${`${id}@inbox.test`},true)`;
-      if (role)
-        await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${owned.projectID},${id},${role},${owned.userID})`;
-    }
-    expect((await service.ticket(owned.userID, owned.ticketID)).following).toBe(true);
-    expect((await service.ticket(contributor, owned.ticketID)).following).toBe(false);
-    expect(
-      (await service.people(contributor, owned.projectID)).map((person) => person.id).sort(),
-    ).toEqual([owned.userID, contributor, peer].sort());
-    await expect(service.people(outsider, owned.projectID)).rejects.toThrow("Project not found");
+  await withInbox(async ({ db, o, svc, h }) => {
+    const contrib = await h.addUser("product-contributor", "Product colleague");
+    const peer = await h.addUser("developer", "Developer colleague");
+    const outsider = await h.addUser(null, "Unrelated person");
 
-    const assignment = {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 0,
-      responsibleId: contributor,
-    };
-    const assigned = await service.responsibility(owned.userID, owned.ticketID, assignment);
-    expect(assigned).toMatchObject({ responsibleId: contributor, version: 1 });
-    expect((await service.ticket(contributor, owned.ticketID)).following).toBe(true);
-    await service.responsibility(owned.userID, owned.ticketID, assignment);
-    await expect(
-      service.responsibility(owned.userID, owned.ticketID, { ...assignment, responsibleId: peer }),
-    ).rejects.toThrow("identity changed");
+    expect((await svc.ticket(o.userID, o.ticketID)).following).toBe(true);
+    expect((await svc.ticket(contrib, o.ticketID)).following).toBe(false);
+    expect((await svc.people(contrib, o.projectID)).map((p) => p.id).sort()).toEqual(
+      [o.userID, contrib, peer].sort(),
+    );
+    await expect(svc.people(outsider, o.projectID)).rejects.toThrow("Project not found");
+
+    const cmdId = uid();
+    expect(await h.assign(o.userID, 0, contrib, cmdId)).toMatchObject({
+      responsibleId: contrib,
+      version: 1,
+    });
+    expect((await svc.ticket(contrib, o.ticketID)).following).toBe(true);
+    await h.assign(o.userID, 0, contrib, cmdId);
+    await expect(h.assign(o.userID, 0, peer, cmdId)).rejects.toThrow("identity changed");
     expect(
-      await database.client`SELECT id FROM kabiro.audit_event WHERE kind='tickets.responsibility_event'`,
+      await db.client`SELECT id FROM kabiro.audit_event WHERE kind='tickets.responsibility_event'`,
     ).toHaveLength(1);
-    expect(await database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
-    expect(
-      (await service.list(contributor)).items.some((item) => item.id.startsWith("responsibility:")),
-    ).toBe(true);
-
-    const conversationID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
-      VALUES(${conversationID},${owned.projectID},${owned.ticketID},${owned.userID})`;
-    async function entry(
-      kind: "user-message" | "question" | "answer",
-      actorID: string | null,
-      body: string,
-      payload: Record<string, unknown> = {},
-      reply: string | null = null,
-      id = conversationID,
-    ) {
-      return database.client.begin((sql) =>
-        appendConversationEntry(sql, id, {
-          kind,
-          actor: kind === "question" ? "project-agent" : "user",
-          mode: "plan",
-          body,
-          payload,
-          citations: [],
-          inReplyToEntryId: reply,
-          requirementRevisionId: null,
-          ...(actorID ? { createdBy: actorID } : {}),
-        }),
-      );
-    }
-    const question = await entry("question", null, "Which customer flow should we support?");
-    const requestID = `question:${question.id}`;
-    expect((await service.list(contributor)).items.some((item) => item.id === requestID)).toBe(
+    expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
+    expect((await svc.list(contrib)).items.some((i) => i.id.startsWith("responsibility:"))).toBe(
       true,
     );
-    expect((await service.list(peer)).items.some((item) => item.id === requestID)).toBe(false);
-    let request = fixtureValue(
-      (await service.list(contributor)).items.find((item) => item.id === requestID),
-      "(await service.list(contributor)).items.find((item) => item.id === requestID)",
-    );
-    await service.receipt(contributor, {
-      itemId: request.id,
-      eventId: request.eventId,
-      action: "read",
-    });
-    request = fixtureValue(
-      (await service.list(contributor)).items.find((item) => item.id === requestID),
-      "(await service.list(contributor)).items.find((item) => item.id === requestID)",
-    );
-    expect(request).toMatchObject({ needsAction: true, unread: false });
-    await expect(
-      service.receipt(contributor, {
-        itemId: request.id,
-        eventId: request.eventId,
-        action: "archive",
-      }),
-    ).rejects.toThrow("Resolve this request");
-    await entry("answer", contributor, "The existing customer flow.", {}, question.id);
-    expect((await service.list(contributor)).items.some((item) => item.id === requestID)).toBe(
-      false,
-    );
-    expect((await service.list(peer)).items.some((item) => item.id === requestID)).toBe(false);
 
-    const technical = await entry("question", null, "Which exact source interface?", {
+    const convID = uid();
+    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${o.ticketID},${o.userID})`;
+    const q = await h.addEntry(convID, "question", null, "Which customer flow should we support?");
+    const reqID = `question:${q.id}`;
+    expect(await h.has(contrib, reqID)).toBe(true);
+    expect(await h.has(peer, reqID)).toBe(false);
+    let req = must(await h.find(contrib, reqID));
+    await h.rcpt(contrib, req.id, req.eventId, "read");
+    req = must(await h.find(contrib, reqID));
+    expect(req).toMatchObject({ needsAction: true, unread: false });
+    await expect(h.rcpt(contrib, req.id, req.eventId, "archive")).rejects.toThrow(
+      "Resolve this request",
+    );
+    await h.addEntry(convID, "answer", contrib, "The existing customer flow.", {}, q.id);
+    expect(await h.has(contrib, reqID)).toBe(false);
+    expect(await h.has(peer, reqID)).toBe(false);
+
+    const tech = await h.addEntry(convID, "question", null, "Which exact source interface?", {
       visibility: "developer",
     });
-    expect(
-      (await service.list(contributor)).items.some(
-        (item) => item.id === `question:${technical.id}`,
-      ),
-    ).toBe(false);
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `question:${technical.id}`),
-    ).toBe(true);
-    const active = await service.ticket(owned.userID, owned.ticketID);
-    await service.responsibility(owned.userID, owned.ticketID, {
-      commandId: crypto.randomUUID(),
-      expectedVersion: active.version,
-      responsibleId: peer,
-    });
-    expect(
-      (await service.list(owned.userID)).items.some(
-        (item) => item.id === `question:${technical.id}`,
-      ),
-    ).toBe(false);
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `question:${technical.id}`),
-    ).toBe(true);
-    await entry(
+    const techID = `question:${tech.id}`;
+    expect(await h.has(contrib, techID)).toBe(false);
+    expect(await h.has(peer, techID)).toBe(true);
+    await h.assign(o.userID, (await svc.ticket(o.userID, o.ticketID)).version, peer);
+    expect(await h.has(o.userID, techID)).toBe(false);
+    expect(await h.has(peer, techID)).toBe(true);
+    await h.addEntry(
+      convID,
       "answer",
       peer,
       "Use the existing interface.",
       { visibility: "developer" },
-      technical.id,
+      tech.id,
     );
 
-    await service.follow(contributor, owned.ticketID, false);
-    await entry("user-message", owned.userID, "An ordinary update.");
+    await svc.follow(contrib, o.ticketID, false);
+    await h.addEntry(convID, "user-message", o.userID, "An ordinary update.");
     expect(
-      (await service.list(contributor)).items.filter((item) => item.id.startsWith("conversation:")),
+      (await svc.list(contrib)).items.filter((i) => i.id.startsWith("conversation:")),
     ).toHaveLength(0);
-    const token = mentionText({ id: contributor, name: "Product colleague" });
-    await entry("user-message", owned.userID, `Please inspect this ${token}`);
-    await entry("user-message", owned.userID, `One more detail for ${token}`);
-    let discussion = fixtureValue(
-      (await service.list(contributor)).items.find((item) => item.id.startsWith("conversation:")),
-      '(await service.list(contributor)).items.find((item) => item.id.startsWith("conversation:"), )',
-    );
-    expect(discussion).toMatchObject({ needsAction: false, unread: true, updates: 2 });
-    await service.receipt(contributor, {
-      itemId: discussion.id,
-      eventId: discussion.eventId,
-      action: "archive",
-    });
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === discussion.id)?.archived,
-    ).toBe(true);
-    await entry("user-message", owned.userID, `A new reply ${token}`);
-    await expect(
-      service.receipt(contributor, {
-        itemId: discussion.id,
-        eventId: discussion.eventId,
-        action: "read",
-      }),
-    ).rejects.toThrow("changed");
-    discussion = fixtureValue(
-      (await service.list(contributor)).items.find((item) => item.id === discussion.id),
-      "(await service.list(contributor)).items.find((item) => item.id === discussion.id)",
-    );
-    expect(discussion).toMatchObject({ unread: true, archived: false, updates: 3 });
-    await service.receipt(contributor, {
-      itemId: discussion.id,
-      eventId: discussion.eventId,
-      action: "read",
-    });
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === discussion.id)?.unread,
-    ).toBe(false);
-    expect((await service.list(outsider)).items).toEqual([]);
+    const token = mentionText({ id: contrib, name: "Product colleague" });
+    await h.addEntry(convID, "user-message", o.userID, `Please inspect this ${token}`);
+    await h.addEntry(convID, "user-message", o.userID, `One more detail for ${token}`);
+    let disc = must((await svc.list(contrib)).items.find((i) => i.id.startsWith("conversation:")));
+    expect(disc).toMatchObject({ needsAction: false, unread: true, updates: 2 });
+    await h.rcpt(contrib, disc.id, disc.eventId, "archive");
+    expect((await h.find(contrib, disc.id))?.archived).toBe(true);
+    await h.addEntry(convID, "user-message", o.userID, `A new reply ${token}`);
+    await expect(h.rcpt(contrib, disc.id, disc.eventId, "read")).rejects.toThrow("changed");
+    disc = must(await h.find(contrib, disc.id));
+    expect(disc).toMatchObject({ unread: true, archived: false, updates: 3 });
+    await h.rcpt(contrib, disc.id, disc.eventId, "read");
+    expect((await h.find(contrib, disc.id))?.unread).toBe(false);
+    expect((await svc.list(outsider)).items).toEqual([]);
 
-    const feedbackID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha)
-      VALUES(${feedbackID},${owned.changeID},${contributor},'thread','implemented',${"a".repeat(40)})`;
-    // The responsible Developer is the preferred eligible recipient. A different
-    // Contributor cannot resolve another person's Thread.
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `recheck:${feedbackID}`),
-    ).toBe(true);
-    await database.client`UPDATE kabiro.review_feedback SET state='resolved',version=version+1 WHERE id=${feedbackID}`;
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `recheck:${feedbackID}`),
-    ).toBe(false);
+    const fbID = uid();
+    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)})`;
+    expect(await h.has(peer, `recheck:${fbID}`)).toBe(true);
+    await db.client`UPDATE kabiro.review_feedback SET state='resolved',version=version+1 WHERE id=${fbID}`;
+    expect(await h.has(peer, `recheck:${fbID}`)).toBe(false);
 
-    const privateID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by)
-      VALUES(${privateID},${owned.projectID},${contributor})`;
-    const personalQuestion = await entry(
-      "question",
-      null,
-      "Private Project question",
-      {},
-      null,
-      privateID,
-    );
-    expect(
-      (await service.list(contributor)).items.some(
-        (item) => item.id === `question:${personalQuestion.id}`,
-      ),
-    ).toBe(true);
-    expect(
-      (await service.list(peer)).items.some(
-        (item) => item.id === `question:${personalQuestion.id}`,
-      ),
-    ).toBe(false);
-    const overview = await service.list(contributor);
+    const privID = uid();
+    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${privID},${o.projectID},${contrib})`;
+    const privQ = await h.addEntry(privID, "question", null, "Private Project question");
+    expect(await h.has(contrib, `question:${privQ.id}`)).toBe(true);
+    expect(await h.has(peer, `question:${privQ.id}`)).toBe(false);
+    const overview = await svc.list(contrib);
     expect(overview.count).toBe(
-      overview.items.filter((item) => item.needsAction || (item.unread && !item.archived)).length,
+      overview.items.filter((i) => i.needsAction || (i.unread && !i.archived)).length,
     );
 
-    const before = await service.ticket(owned.userID, owned.ticketID);
-    const collision = await Promise.allSettled(
-      [peer, contributor].map((id) =>
-        service.responsibility(owned.userID, owned.ticketID, {
-          commandId: crypto.randomUUID(),
-          expectedVersion: before.version,
-          responsibleId: id,
-        }),
+    const ver = (await svc.ticket(o.userID, o.ticketID)).version;
+    expect(
+      (await Promise.allSettled([peer, contrib].map((id) => h.assign(o.userID, ver, id)))).filter(
+        (r) => r.status === "fulfilled",
       ),
-    );
-    expect(collision.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    ).toHaveLength(1);
     await expect(
-      service.responsibility(owned.userID, owned.ticketID, {
-        commandId: crypto.randomUUID(),
-        expectedVersion: (await service.ticket(owned.userID, owned.ticketID)).version,
-        responsibleId: outsider,
-      }),
+      h.assign(o.userID, (await svc.ticket(o.userID, o.ticketID)).version, outsider),
     ).rejects.toThrow("active member");
-    await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${owned.projectID} AND user_id=${contributor}`;
-    expect((await service.list(contributor)).items).toEqual([]);
-    await expect(
-      service.receipt(contributor, {
-        itemId: discussion.id,
-        eventId: discussion.eventId,
-        action: "read",
-      }),
-    ).rejects.toThrow("changed");
-    await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${peer}`;
-    await expect(service.list(peer)).rejects.toThrow("disabled");
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+    await db.client`DELETE FROM kabiro.project_membership WHERE project_id=${o.projectID} AND user_id=${contrib}`;
+    expect((await svc.list(contrib)).items).toEqual([]);
+    await expect(h.rcpt(contrib, disc.id, disc.eventId, "read")).rejects.toThrow("changed");
+    await db.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${peer}`;
+    await expect(svc.list(peer)).rejects.toThrow("disabled");
+  });
 }, 120_000);
 
 test("Delivery, review supersession and blocked Inputs use the actual decision categories and independent management right", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await candidateReviewFixture(undefined, database);
-    const service = createInboxService(database);
-    await database.client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,turn_id=NULL WHERE change_id=${owned.changeID}`;
-    await database.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::jsonb,
-      completed_at=now() WHERE id=${owned.reviewID}`;
-    const taskID = `delivery:${owned.reviewID}`;
-    expect((await service.list(owned.userID)).items.some((item) => item.id === taskID)).toBe(true);
-    const feedbackID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha)
-      VALUES(${feedbackID},${owned.changeID},${owned.userID},'thread','open',${owned.commit})`;
-    expect((await service.list(owned.userID)).items.some((item) => item.id === taskID)).toBe(false);
-    await database.client`UPDATE kabiro.review_feedback SET state='resolved',version=version+1 WHERE id=${feedbackID}`;
-    expect((await service.list(owned.userID)).items.some((item) => item.id === taskID)).toBe(true);
-    await database.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,supersedes_id)
-      VALUES(${crypto.randomUUID()},${owned.verificationID},${owned.changeID},${owned.commit},${"a".repeat(40)},${owned.userID},2,${owned.reviewID})`;
-    expect((await service.list(owned.userID)).items.some((item) => item.id === taskID)).toBe(false);
+  await withCandidateInbox(async ({ db, o, h }) => {
+    await db.client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,turn_id=NULL WHERE change_id=${o.changeID}`;
+    await db.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::jsonb,completed_at=now() WHERE id=${o.reviewID}`;
+    const taskID = `delivery:${o.reviewID}`;
+    expect(await h.has(o.userID, taskID)).toBe(true);
+    const fbID = uid();
+    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha) VALUES(${fbID},${o.changeID},${o.userID},'thread','open',${o.commit})`;
+    expect(await h.has(o.userID, taskID)).toBe(false);
+    await db.client`UPDATE kabiro.review_feedback SET state='resolved',version=version+1 WHERE id=${fbID}`;
+    expect(await h.has(o.userID, taskID)).toBe(true);
+    await db.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,supersedes_id)
+      VALUES(${uid()},${o.verificationID},${o.changeID},${o.commit},${"a".repeat(40)},${o.userID},2,${o.reviewID})`;
+    expect(await h.has(o.userID, taskID)).toBe(false);
 
-    const managerID = crypto.randomUUID();
-    await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${managerID},'Contributor with management',${`${managerID}@inbox.test`},true)`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES(${owned.projectID},${managerID},'product-contributor',true,${owned.userID})`;
-    const hookID = crypto.randomUUID(),
-      policyID = crypto.randomUUID(),
-      incidentID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
-      VALUES(${hookID},${owned.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${managerID},'prepare-ticket','Clarify the received product request.')`;
-    await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,
-      title,context,state,reason)
-      VALUES(${incidentID},${hookID},${owned.projectID},${policyID},1,${"d".repeat(64)},${"e".repeat(64)},
-        'Owned request','Retained request','blocked','Connected source needs authorization.')`;
-    expect(
-      (await service.list(managerID)).items.find((item) => item.id === `input:${incidentID}`),
-    ).toMatchObject({ target: "inputs", needsAction: false, ticketId: null });
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `input:${incidentID}`),
-    ).toBe(false);
-    await database.client`UPDATE kabiro.monitoring_incident SET state='prepared' WHERE id=${incidentID}`;
-    expect(
-      (await service.list(managerID)).items.some((item) => item.id === `input:${incidentID}`),
-    ).toBe(false);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+    const mgrID = await h.addUser("product-contributor", "Contributor with management", true);
+    const hookID = uid(),
+      policyID = uid(),
+      incID = uid();
+    await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
+      VALUES(${hookID},${o.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${mgrID},'prepare-ticket','Clarify the received product request.')`;
+    await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state,reason)
+      VALUES(${incID},${hookID},${o.projectID},${policyID},1,${"d".repeat(64)},${"e".repeat(64)},'Owned request','Retained request','blocked','Connected source needs authorization.')`;
+    expect(await h.find(mgrID, `input:${incID}`)).toMatchObject({
+      target: "inputs",
+      needsAction: false,
+      ticketId: null,
+    });
+    expect(await h.has(o.userID, `input:${incID}`)).toBe(false);
+    await db.client`UPDATE kabiro.monitoring_incident SET state='prepared' WHERE id=${incID}`;
+    expect(await h.has(mgrID, `input:${incID}`)).toBe(false);
+  });
 }, 120_000);
 
 test("a stored provider failure reaches the Inbox in plain words", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const service = createInboxService(database);
-    await database.client`UPDATE kabiro.change SET state='failed',
-      failure='rate_limit_exceeded: Your requests to gpt-5.6-terra in swedencentral have exceeded token rate limit.'
-      WHERE id=${owned.changeID}`;
-    const item = (await service.list(owned.userID)).items.find(
-      (candidate) => candidate.id === `change:${owned.changeID}`,
-    );
+  await withInbox(async ({ db, o, h }) => {
+    await db.client`UPDATE kabiro.change SET state='failed',failure='rate_limit_exceeded: Your requests to gpt-5.6-terra in swedencentral have exceeded token rate limit.' WHERE id=${o.changeID}`;
+    const item = await h.find(o.userID, `change:${o.changeID}`);
     expect(item?.preview).toContain("limiting requests");
     expect(item?.preview).not.toContain("rate_limit_exceeded");
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+  });
 });
 
 test("responsibility CAS, retries and history share the owned transaction, including rollback on a rejected event", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const service = createInboxService(database);
-    const peer = crypto.randomUUID();
-    await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${peer},'Owned recipient',${`${peer}@inbox.test`},true)`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${owned.projectID},${peer},'developer',${owned.userID})`;
-    const command = { commandId: crypto.randomUUID(), expectedVersion: 0, responsibleId: peer };
-    const simultaneous = await Promise.all([
-      service.responsibility(owned.userID, owned.ticketID, command),
-      service.responsibility(owned.userID, owned.ticketID, command),
+  await withInbox(async ({ db, o, svc, h }) => {
+    const peer = await h.addUser("developer", "Owned recipient");
+    const cmdId = uid();
+    const sim = await Promise.all([
+      h.assign(o.userID, 0, peer, cmdId),
+      h.assign(o.userID, 0, peer, cmdId),
     ]);
-    expect(simultaneous.map((view) => view.version)).toEqual([1, 1]);
-    const history =
-      await database.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' ORDER BY id`;
+    expect(sim.map((v) => v.version)).toEqual([1, 1]);
+    const events = () =>
+      db.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' ORDER BY id`;
+    const history = await events();
     expect(history).toHaveLength(1);
-    for (const changed of [
-      { ...command, expectedVersion: 1 },
-      { ...command, responsibleId: null },
-    ])
-      await expect(service.responsibility(owned.userID, owned.ticketID, changed)).rejects.toThrow(
-        "identity changed",
-      );
-    await expect(service.responsibility(peer, owned.ticketID, command)).rejects.toThrow(
-      "identity changed",
-    );
-    await expect(
-      service.responsibility(owned.userID, owned.ticketID, {
-        ...command,
-        commandId: crypto.randomUUID(),
-      }),
-    ).rejects.toThrow("Responsibility changed");
-    await service.follow(peer, owned.ticketID, false);
+    await expect(h.assign(o.userID, 1, peer, cmdId)).rejects.toThrow("identity changed");
+    await expect(h.assign(o.userID, 0, null, cmdId)).rejects.toThrow("identity changed");
+    await expect(h.assign(peer, 0, peer, cmdId)).rejects.toThrow("identity changed");
+    await expect(h.assign(o.userID, 0, peer)).rejects.toThrow("Responsibility changed");
+    await svc.follow(peer, o.ticketID, false);
 
-    // The failure occurs after the current responsibility write. It must roll back
-    // that write and must not implicitly re-follow the recipient or retain an event.
-    await database.client`CREATE FUNCTION kabiro.reject_owned_inbox_event() RETURNS trigger
-      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Inbox event rejected'; END $$`;
-    await database.client`CREATE TRIGGER reject_owned_inbox_event BEFORE INSERT
-      ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_inbox_event()`;
-    await expect(
-      service.responsibility(owned.userID, owned.ticketID, {
-        commandId: crypto.randomUUID(),
-        expectedVersion: 1,
-        responsibleId: owned.userID,
-      }),
-    ).rejects.toMatchObject({
+    await db.client`CREATE FUNCTION kabiro.reject_owned_inbox_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Inbox event rejected'; END $$`;
+    await db.client`CREATE TRIGGER reject_owned_inbox_event BEFORE INSERT ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_inbox_event()`;
+    await expect(h.assign(o.userID, 1, o.userID)).rejects.toMatchObject({
       cause: expect.objectContaining({ message: "Owned Inbox event rejected" }),
     });
-    expect(await service.ticket(peer, owned.ticketID)).toMatchObject({
+    expect(await svc.ticket(peer, o.ticketID)).toMatchObject({
       responsibleId: peer,
       version: 1,
       following: false,
     });
-    expect(
-      await database.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' ORDER BY id`,
-    ).toEqual(history);
-    await database.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.audit_event`;
-    await database.client`DROP FUNCTION kabiro.reject_owned_inbox_event()`;
-    const cleared = await service.responsibility(owned.userID, owned.ticketID, {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 1,
+    expect(await events()).toEqual(history);
+    await db.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.audit_event`;
+    await db.client`DROP FUNCTION kabiro.reject_owned_inbox_event()`;
+    expect(await h.assign(o.userID, 1, null)).toMatchObject({ responsibleId: null, version: 2 });
+    expect(await h.assign(o.userID, 0, peer, cmdId)).toMatchObject({
       responsibleId: null,
+      version: 2,
     });
-    expect(cleared).toMatchObject({ responsibleId: null, version: 2 });
-    const replay = await service.responsibility(owned.userID, owned.ticketID, command);
-    expect(replay).toMatchObject({ responsibleId: null, version: 2 });
-    expect((await service.ticket(peer, owned.ticketID)).following).toBe(false);
+    expect((await svc.ticket(peer, o.ticketID)).following).toBe(false);
     expect(
-      await database.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' AND id=${command.commandId}`,
+      await db.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' AND id=${cmdId}`,
     ).toEqual(history);
-    expect(
-      await database.client`SELECT id FROM kabiro.audit_event WHERE kind='tickets.responsibility_event'`,
-    ).toHaveLength(2);
-    expect(await database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
+    expect(await events()).toHaveLength(2);
+    expect(await db.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
 
-    await database.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${owned.userID} WHERE id=${owned.ticketID}`;
-    await expect(service.ticket(peer, owned.ticketID)).rejects.toThrow("Ticket not found");
-    await expect(service.follow(peer, owned.ticketID, true)).rejects.toThrow("Ticket not found");
-    await expect(service.responsibility(owned.userID, owned.ticketID, command)).rejects.toThrow(
-      "Ticket not found",
-    );
-    expect((await service.list(peer)).items).toEqual([]);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+    await db.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${o.userID} WHERE id=${o.ticketID}`;
+    await expect(svc.ticket(peer, o.ticketID)).rejects.toThrow("Ticket not found");
+    await expect(svc.follow(peer, o.ticketID, true)).rejects.toThrow("Ticket not found");
+    await expect(h.assign(o.userID, 0, peer, cmdId)).rejects.toThrow("Ticket not found");
+    expect((await svc.list(peer)).items).toEqual([]);
+  });
 }, 120_000);
 
 test("Inbox groups exact conversation, Coding and review targets without exposing developer or private Project histories", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const service = createInboxService(database);
-    const contributor = crypto.randomUUID(),
-      peer = crypto.randomUUID(),
-      admin = crypto.randomUUID();
-    for (const [id, role] of [
-      [contributor, "product-contributor"],
-      [peer, "developer"],
-      [admin, null],
-    ] as const) {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${id},${role ?? "System manager"},${`${id}@inbox.test`},true)`;
-      if (role)
-        await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${owned.projectID},${id},${role},${owned.userID})`;
-    }
-    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${admin}`;
-    expect(
-      (await service.people(admin, owned.projectID)).some((person) => person.id === admin),
-    ).toBe(false);
-    await expect(
-      service.responsibility(admin, owned.ticketID, {
-        commandId: crypto.randomUUID(),
-        expectedVersion: 0,
-        responsibleId: admin,
-      }),
-    ).rejects.toThrow("active member");
-    await service.follow(contributor, owned.ticketID, false);
-    await service.follow(peer, owned.ticketID, true);
-    const conversationID = crypto.randomUUID(),
-      contextA = crypto.randomUUID(),
-      contextB = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
-      VALUES(${conversationID},${owned.projectID},${owned.ticketID},${owned.userID})`;
+  await withInbox(async ({ db, o, svc, h }) => {
+    const contrib = await h.addUser("product-contributor", "product-contributor");
+    const peer = await h.addUser("developer", "developer");
+    const admin = await h.addUser(null, "System manager");
+    await db.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${admin}`;
+    expect((await svc.people(admin, o.projectID)).some((p) => p.id === admin)).toBe(false);
+    await expect(h.assign(admin, 0, admin)).rejects.toThrow("active member");
+    await svc.follow(contrib, o.ticketID, false);
+    await svc.follow(peer, o.ticketID, true);
+
+    const convID = uid(),
+      ctxA = uid(),
+      ctxB = uid();
+    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${o.ticketID},${o.userID})`;
     const add = (
       kind: "question" | "user-message",
       body: string,
       payload: Record<string, unknown>,
-      id = conversationID,
-    ) =>
-      database.client.begin((sql) =>
-        appendConversationEntry(sql, id, {
-          kind,
-          body,
-          payload,
-          actor: kind === "question" ? "project-agent" : "user",
-          mode: "plan",
-          citations: [],
-          inReplyToEntryId: null,
-          requirementRevisionId: null,
-          ...(kind === "user-message" ? { createdBy: owned.userID } : {}),
-        }),
-      );
-    const questionA = await add("question", "Question in A", { contextId: contextA });
-    const questionB = await add("question", "Question in B", { contextId: contextB });
-    const original = await add("question", "Original question", {});
-    for (const question of [questionA, questionB, original])
-      expect(
-        (await service.list(peer)).items.find((item) => item.id === `question:${question.id}`),
-      ).toMatchObject({
-        eventId: question.id,
+      id = convID,
+    ) => h.addEntry(id, kind, kind === "user-message" ? o.userID : null, body, payload);
+    const qA = await add("question", "Question in A", { contextId: ctxA });
+    const qB = await add("question", "Question in B", { contextId: ctxB });
+    const orig = await add("question", "Original question", {});
+    for (const q of [qA, qB, orig])
+      expect(await h.find(peer, `question:${q.id}`)).toMatchObject({
+        eventId: q.id,
         target: "conversation",
-        targetId: question.id,
-        contextId:
-          question.id === original.id ? null : question.id === questionA.id ? contextA : contextB,
+        targetId: q.id,
+        contextId: q.id === orig.id ? null : q.id === qA.id ? ctxA : ctxB,
         needsAction: true,
       });
-    const replacementA = await add("question", "Current A question", { contextId: contextA });
-    const questions = (await service.list(peer)).items.filter((item) => item.needsAction);
-    expect(questions.some((item) => item.id === `question:${questionA.id}`)).toBe(false);
-    expect(questions.map((item) => item.eventId).sort()).toEqual(
-      [replacementA.id, questionB.id, original.id].sort(),
-    );
-    const token = mentionText({ id: contributor, name: "Contributor" });
+    const repA = await add("question", "Current A question", { contextId: ctxA });
+    const qs = (await svc.list(peer)).items.filter((i) => i.needsAction);
+    expect(qs.some((i) => i.id === `question:${qA.id}`)).toBe(false);
+    expect(qs.map((i) => i.eventId).sort()).toEqual([repA.id, qB.id, orig.id].sort());
+
+    const token = mentionText({ id: contrib, name: "Contributor" });
     await add("user-message", `Hidden developer mention ${token}`, {
-      contextId: contextB,
+      contextId: ctxB,
       visibility: "developer",
     });
-    await add("user-message", `Literal mention \`${token}\``, { contextId: contextB });
-    expect(
-      (await service.list(contributor)).items.filter((item) => item.id.startsWith("conversation:")),
-    ).toEqual([]);
-    await add("user-message", `First public mention ${token}`, { contextId: contextA });
-    const latest = await add("user-message", `Second public mention ${token}`, {
-      contextId: contextA,
-    });
-    const activityID = `conversation:${conversationID}:${contextA}`;
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === activityID),
-    ).toMatchObject({
+    await add("user-message", `Literal mention \`${token}\``, { contextId: ctxB });
+    expect((await svc.list(contrib)).items.filter((i) => i.id.startsWith("conversation:"))).toEqual(
+      [],
+    );
+    await add("user-message", `First public mention ${token}`, { contextId: ctxA });
+    const latest = await add("user-message", `Second public mention ${token}`, { contextId: ctxA });
+    const actID = `conversation:${convID}:${ctxA}`;
+    expect(await h.find(contrib, actID)).toMatchObject({
       eventId: latest.id,
       targetId: latest.id,
-      contextId: contextA,
+      contextId: ctxA,
       updates: 2,
       needsAction: false,
     });
-    const beforeReceipt =
-      await database.client`SELECT * FROM kabiro.conversation_entry ORDER BY id`;
-    await service.receipt(contributor, {
-      itemId: activityID,
-      eventId: latest.id,
-      action: "archive",
-    });
-    await service.receipt(contributor, {
-      itemId: activityID,
-      eventId: latest.id,
-      action: "unread",
-    });
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === activityID),
-    ).toMatchObject({
-      unread: true,
-      archived: false,
-    });
-    expect((await service.list(peer)).items.find((item) => item.id === activityID)?.unread).toBe(
-      true,
-    );
-    expect(await database.client`SELECT * FROM kabiro.conversation_entry ORDER BY id`).toEqual(
-      beforeReceipt,
+    const beforeRcpt = await db.client`SELECT * FROM kabiro.conversation_entry ORDER BY id`;
+    await h.rcpt(contrib, actID, latest.id, "archive");
+    await h.rcpt(contrib, actID, latest.id, "unread");
+    expect(await h.find(contrib, actID)).toMatchObject({ unread: true, archived: false });
+    expect((await h.find(peer, actID))?.unread).toBe(true);
+    expect(await db.client`SELECT * FROM kabiro.conversation_entry ORDER BY id`).toEqual(
+      beforeRcpt,
     );
 
     const first = await retainedCodingTurn(
-      owned,
+      o,
       "completed",
-      contextA,
+      ctxA,
       `Coding mention ${token}`,
       new Date(1000),
     );
     const last = await retainedCodingTurn(
-      owned,
+      o,
       "completed",
-      contextA,
+      ctxA,
       `Latest Coding mention ${token}`,
       new Date(2000),
     );
     const other = await retainedCodingTurn(
-      owned,
+      o,
       "completed",
-      contextB,
+      ctxB,
       "Separate Coding context",
       new Date(3000),
     );
-    const codingID = `coding:${owned.changeID}:${contextA}`;
-    expect((await service.list(peer)).items.find((item) => item.id === codingID)).toMatchObject({
+    const codingID = `coding:${o.changeID}:${ctxA}`;
+    expect(await h.find(peer, codingID)).toMatchObject({
       eventId: last.id,
       target: "coding",
       targetId: last.promptID,
-      contextId: contextA,
+      contextId: ctxA,
       updates: 2,
     });
-    expect(
-      (await service.list(peer)).items.find(
-        (item) => item.id === `coding:${owned.changeID}:${contextB}`,
-      ),
-    ).toMatchObject({
+    expect(await h.find(peer, `coding:${o.changeID}:${ctxB}`)).toMatchObject({
       eventId: other.id,
       targetId: other.promptID,
-      contextId: contextB,
+      contextId: ctxB,
       updates: 1,
     });
+    expect((await svc.list(contrib)).items.some((i) => i.id.startsWith("coding:"))).toBe(false);
+    expect((await svc.list(o.userID)).items.some((i) => i.id.startsWith("coding:"))).toBe(false);
+    await h.rcpt(peer, codingID, last.id, "read");
     expect(
-      (await service.list(contributor)).items.some((item) => item.id.startsWith("coding:")),
-    ).toBe(false);
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id.startsWith("coding:")),
-    ).toBe(false);
-    await service.receipt(peer, { itemId: codingID, eventId: last.id, action: "read" });
-    expect(
-      await database.client`SELECT id FROM kabiro.agent_turn WHERE id IN (${first.id},${last.id},${other.id})`,
+      await db.client`SELECT id FROM kabiro.agent_turn WHERE id IN (${first.id},${last.id},${other.id})`,
     ).toHaveLength(3);
 
-    const feedbackID = crypto.randomUUID(),
-      messageA = crypto.randomUUID(),
-      messageB = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha)
-      VALUES(${feedbackID},${owned.changeID},${contributor},'thread','implemented',${"a".repeat(40)})`;
-    await database.client`INSERT INTO kabiro.review_message(id,feedback_id,author_id,body,created_at)
-      VALUES
-        (${messageA},${feedbackID},${owned.userID},${`First feedback ${token}`},${new Date(1000).toISOString()}),
-        (${messageB},${feedbackID},${owned.userID},${`Latest feedback ${token}`},${new Date(2000).toISOString()})`;
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === `feedback:${feedbackID}`),
-    ).toMatchObject({
-      eventId: messageB,
+    const fbID = uid(),
+      msgA = uid(),
+      msgB = uid();
+    await db.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha) VALUES(${fbID},${o.changeID},${contrib},'thread','implemented',${"a".repeat(40)})`;
+    await db.client`INSERT INTO kabiro.review_message(id,feedback_id,author_id,body,created_at)
+      VALUES(${msgA},${fbID},${o.userID},${`First feedback ${token}`},${new Date(1000).toISOString()}),(${msgB},${fbID},${o.userID},${`Latest feedback ${token}`},${new Date(2000).toISOString()})`;
+    expect(await h.find(contrib, `feedback:${fbID}`)).toMatchObject({
+      eventId: msgB,
       target: "review",
-      targetId: feedbackID,
+      targetId: fbID,
       contextId: null,
       updates: 2,
     });
-    await service.responsibility(owned.userID, owned.ticketID, {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 0,
-      responsibleId: contributor,
-    });
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === `recheck:${feedbackID}`),
-    ).toMatchObject({
+    await h.assign(o.userID, 0, contrib);
+    expect(await h.find(contrib, `recheck:${fbID}`)).toMatchObject({
       target: "review",
-      targetId: feedbackID,
-      eventId: `${feedbackID}:1`,
+      targetId: fbID,
+      eventId: `${fbID}:1`,
       needsAction: true,
     });
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `recheck:${feedbackID}`),
-    ).toBe(false);
+    expect(await h.has(peer, `recheck:${fbID}`)).toBe(false);
 
-    const privateID = crypto.randomUUID(),
-      privateTurn = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by)
-      VALUES(${privateID},${owned.projectID},${contributor})`;
-    const privateQuestion = await add("question", "Private question", {}, privateID);
-    await database.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,
-      input,input_digest,authority,state)
-      VALUES(${privateTurn},${crypto.randomUUID()},${owned.projectID},${privateID},${contributor},
-        '{"kind":"project-message"}',${"a".repeat(64)},'{"mode":"plan"}','failed')`;
-    for (const viewer of [peer, admin, owned.userID]) {
-      const view = await service.list(viewer);
+    const privID = uid(),
+      privTurn = uid();
+    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${privID},${o.projectID},${contrib})`;
+    const privQ = await add("question", "Private question", {}, privID);
+    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,input_digest,authority,state)
+      VALUES(${privTurn},${uid()},${o.projectID},${privID},${contrib},'{"kind":"project-message"}',${"a".repeat(64)},'{"mode":"plan"}','failed')`;
+    for (const viewer of [peer, admin, o.userID])
       expect(
-        view.items.some(
-          (item) => item.eventId === privateQuestion.id || item.eventId === privateTurn,
+        (await svc.list(viewer)).items.some(
+          (i) => i.eventId === privQ.id || i.eventId === privTurn,
         ),
       ).toBe(false);
-    }
-    const privateItems = (await service.list(contributor)).items.filter(
-      (item) => item.ticketId === null,
-    );
-    expect(privateItems.map((item) => item.eventId).sort()).toEqual(
-      [privateQuestion.id, privateTurn].sort(),
-    );
-    const snapshot = await database.client`SELECT * FROM kabiro.agent_turn ORDER BY id`;
-    await service.list(admin);
-    await service.list(contributor);
-    expect(await database.client`SELECT * FROM kabiro.agent_turn ORDER BY id`).toEqual(snapshot);
-    await database.client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${contributor}`;
     expect(
-      (await service.people(peer, owned.projectID)).some((person) => person.id === contributor),
-    ).toBe(false);
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `recheck:${feedbackID}`),
-    ).toBe(true);
-    await expect(service.list(contributor)).rejects.toThrow("disabled");
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+      (await svc.list(contrib)).items
+        .filter((i) => i.ticketId === null)
+        .map((i) => i.eventId)
+        .sort(),
+    ).toEqual([privQ.id, privTurn].sort());
+    const snap = await db.client`SELECT * FROM kabiro.agent_turn ORDER BY id`;
+    await svc.list(admin);
+    await svc.list(contrib);
+    expect(await db.client`SELECT * FROM kabiro.agent_turn ORDER BY id`).toEqual(snap);
+    await db.client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${contrib}`;
+    expect((await svc.people(peer, o.projectID)).some((p) => p.id === contrib)).toBe(false);
+    expect(await h.has(peer, `recheck:${fbID}`)).toBe(true);
+    await expect(svc.list(contrib)).rejects.toThrow("disabled");
+  });
 }, 120_000);
 
 test("technical-design and failed Coding attention follows current revisions, pauses and retained terminal history", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const service = createInboxService(database);
-    const ticketID = crypto.randomUUID(),
-      revisionID = crypto.randomUUID(),
-      designID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-      VALUES(${ticketID},${owned.projectID},'Owned design attention','ready',${owned.userID})`;
-    await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      SELECT ${revisionID},${ticketID},1,canonical_content,content_digest,created_by
-      FROM kabiro.requirement_revision WHERE id=${owned.revisionID}`;
-    const design = async (id: string, ordinal: number, basis: string, previous: string | null) => {
+  await withInbox(async ({ db, o, svc, h }) => {
+    const tid = uid(),
+      revID = uid(),
+      desID = uid();
+    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${tid},${o.projectID},'Owned design attention','ready',${o.userID})`;
+    await db.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+      SELECT ${revID},${tid},1,canonical_content,content_digest,created_by FROM kabiro.requirement_revision WHERE id=${o.revisionID}`;
+    const design = async (id: string, ordinal: number, basis: string, prev: string | null) => {
       const content = `Owned design ${ordinal}`;
-      await database.client`INSERT INTO kabiro.technical_design_revision(id,ticket_id,requirement_revision_id,
-        previous_revision_id,ordinal,source_commit,canonical_content,content_digest,renderer_version,created_by,author_kind)
-        VALUES(${id},${ticketID},${basis},${previous},${ordinal},${"a".repeat(40)},${content},
-          ${createHash("sha256").update(content).digest("hex")},'owned-inbox-test',${owned.userID},'human')`;
+      await db.client`INSERT INTO kabiro.technical_design_revision(id,ticket_id,requirement_revision_id,previous_revision_id,ordinal,source_commit,canonical_content,content_digest,renderer_version,created_by,author_kind)
+        VALUES(${id},${tid},${basis},${prev},${ordinal},${"a".repeat(40)},${content},${createHash("sha256").update(content).digest("hex")},'owned-inbox-test',${o.userID},'human')`;
     };
-    await design(designID, 1, revisionID, null);
-    expect(
-      (await service.list(owned.userID)).items.find((item) => item.id === `design:${designID}`),
-    ).toMatchObject({
-      eventId: designID,
-      ticketId: ticketID,
+    await design(desID, 1, revID, null);
+    expect(await h.find(o.userID, `design:${desID}`)).toMatchObject({
+      eventId: desID,
+      ticketId: tid,
       target: "ticket",
       targetId: null,
       contextId: null,
       needsAction: true,
     });
-    const secondDesign = crypto.randomUUID();
-    await design(secondDesign, 2, revisionID, designID);
+    const d2 = uid();
+    await design(d2, 2, revID, desID);
+    expect(await h.has(o.userID, `design:${desID}`)).toBe(false);
+    expect(await h.has(o.userID, `design:${d2}`)).toBe(true);
+    const rev2 = uid();
+    await db.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+      SELECT ${rev2},ticket_id,2,canonical_content,content_digest,created_by FROM kabiro.requirement_revision WHERE id=${revID}`;
+    expect(await h.has(o.userID, `design:${d2}`)).toBe(false);
+    const d3 = uid();
+    await design(d3, 3, rev2, d2);
+    expect(await h.has(o.userID, `design:${d3}`)).toBe(true);
+    const convID = uid(),
+      planID = uid();
+    await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${convID},${o.projectID},${tid},${o.userID})`;
+    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,input_digest,authority,state)
+      VALUES(${planID},${uid()},${o.projectID},${tid},${convID},${o.userID},'{"kind":"project-message","intent":"technical-planning"}',${"a".repeat(64)},'{"mode":"plan"}','pending')`;
+    expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
+    await db.client`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${planID}`;
+    expect(await h.has(o.userID, `design:${d3}`)).toBe(true);
+    await db.client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,technical_design_revision_id,approved_by)
+      VALUES(${uid()},${tid},${rev2},${d3},${o.userID})`;
+    expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${designID}`),
-    ).toBe(false);
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${secondDesign}`),
-    ).toBe(true);
-    const secondRevision = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      SELECT ${secondRevision},ticket_id,2,canonical_content,content_digest,created_by
-      FROM kabiro.requirement_revision WHERE id=${revisionID}`;
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${secondDesign}`),
-    ).toBe(false);
-    const thirdDesign = crypto.randomUUID();
-    await design(thirdDesign, 3, secondRevision, secondDesign);
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${thirdDesign}`),
-    ).toBe(true);
-    const conversationID = crypto.randomUUID(),
-      planningID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
-      VALUES(${conversationID},${owned.projectID},${ticketID},${owned.userID})`;
-    await database.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,
-      input,input_digest,authority,state)
-      VALUES(${planningID},${crypto.randomUUID()},${owned.projectID},${ticketID},${conversationID},${owned.userID},
-        '{"kind":"project-message","intent":"technical-planning"}',${"a".repeat(64)},'{"mode":"plan"}','pending')`;
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${thirdDesign}`),
-    ).toBe(false);
-    await database.client`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${planningID}`;
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${thirdDesign}`),
-    ).toBe(true);
-    await database.client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,
-      technical_design_revision_id,approved_by)
-      VALUES(${crypto.randomUUID()},${ticketID},${secondRevision},${thirdDesign},${owned.userID})`;
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `design:${thirdDesign}`),
-    ).toBe(false);
-    expect(
-      await database.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`,
+      await db.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${tid}`,
     ).toHaveLength(3);
 
-    const context = crypto.randomUUID();
-    const failure = await retainedCodingTurn(
-      owned,
+    const ctx = uid();
+    const fail = await retainedCodingTurn(
+      o,
       "failed",
-      context,
+      ctx,
       "Owned failed Coding input",
       new Date(1000),
     );
-    expect(
-      (await service.list(owned.userID)).items.find((item) => item.id === `turn:${failure.id}`),
-    ).toMatchObject({
-      eventId: failure.id,
+    expect(await h.find(o.userID, `turn:${fail.id}`)).toMatchObject({
+      eventId: fail.id,
       target: "conversation",
       targetId: null,
-      contextId: context,
+      contextId: ctx,
       needsAction: true,
     });
-    const [history] =
-      await database.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${failure.id}`;
-    await database.client`UPDATE kabiro.ticket SET state='done' WHERE id=${owned.ticketID}`;
+    const readTurn = async () =>
+      (
+        await db.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${fail.id}`
+      )[0];
+    const history = await readTurn();
+    await db.client`UPDATE kabiro.ticket SET state='done' WHERE id=${o.ticketID}`;
     expect(
-      (await service.list(owned.userID)).items.some(
-        (item) => item.needsAction && item.ticketId === owned.ticketID,
-      ),
+      (await svc.list(o.userID)).items.some((i) => i.needsAction && i.ticketId === o.ticketID),
     ).toBe(false);
-    await database.client`UPDATE kabiro.ticket SET state='inbox' WHERE id=${owned.ticketID}`;
-    await retainedCodingTurn(owned, "completed", context, "Owned replacement", new Date(2000));
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `turn:${failure.id}`),
-    ).toBe(false);
-    const [after] =
-      await database.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${failure.id}`;
-    expect(after).toEqual(history);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+    await db.client`UPDATE kabiro.ticket SET state='inbox' WHERE id=${o.ticketID}`;
+    await retainedCodingTurn(o, "completed", ctx, "Owned replacement", new Date(2000));
+    expect(await h.has(o.userID, `turn:${fail.id}`)).toBe(false);
+    expect(await readTurn()).toEqual(history);
+  });
 }, 120_000);
 
 test("review and Verification retain exact candidate selection", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  try {
-    const owned = await candidateReviewFixture(undefined, database);
-    const service = createInboxService(database);
-    const peer = crypto.randomUUID(),
-      contributor = crypto.randomUUID();
-    for (const [id, role] of [
-      [peer, "developer"],
-      [contributor, "product-contributor"],
-    ] as const) {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${id},${role},${`${id}@inbox.test`},true)`;
-      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${owned.projectID},${id},${role},${owned.userID})`;
-    }
-    await database.client`UPDATE kabiro.candidate_review SET state='incomplete',
-      result='{"summary":"Owned incomplete review"}',completed_at=now() WHERE id=${owned.reviewID}`;
-    const reviewID = `review:${owned.reviewID}`,
-      checkID = `verification:${owned.verificationID}`;
-    expect(
-      (await service.list(contributor)).items.find((item) => item.id === reviewID),
-    ).toMatchObject({
-      eventId: owned.reviewID,
+  await withCandidateInbox(async ({ db, o, h }) => {
+    const peer = await h.addUser("developer", "developer");
+    const contrib = await h.addUser("product-contributor", "product-contributor");
+    await db.client`UPDATE kabiro.candidate_review SET state='incomplete',result='{"summary":"Owned incomplete review"}',completed_at=now() WHERE id=${o.reviewID}`;
+    const revID = `review:${o.reviewID}`,
+      chkID = `verification:${o.verificationID}`;
+    expect(await h.find(contrib, revID)).toMatchObject({
+      eventId: o.reviewID,
       target: "ticket",
       preview: "Owned incomplete review",
       needsAction: true,
     });
-    await database.client`UPDATE kabiro.verification SET state='failed',summary='Owned failed Verification',
-      repair_prompted_at=now() WHERE id=${owned.verificationID}`;
-    expect((await service.list(peer)).items.find((item) => item.id === checkID)).toMatchObject({
-      eventId: owned.verificationID,
+    await db.client`UPDATE kabiro.verification SET state='failed',summary='Owned failed Verification',repair_prompted_at=now() WHERE id=${o.verificationID}`;
+    expect(await h.find(peer, chkID)).toMatchObject({
+      eventId: o.verificationID,
       target: "ticket",
       preview: "Owned failed Verification",
       needsAction: true,
     });
-    expect((await service.list(contributor)).items.some((item) => item.id === checkID)).toBe(false);
-    const reviewHistory =
-      await database.client`SELECT * FROM kabiro.candidate_review WHERE id=${owned.reviewID}`;
-    const newerReview = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,
-      created_by,ordinal,supersedes_id,state)
-      VALUES(${newerReview},${owned.verificationID},${owned.changeID},${owned.commit},${"a".repeat(40)},
-        ${owned.userID},2,${owned.reviewID},'incomplete')`;
-    const reviews = await service.list(peer);
-    expect(reviews.items.some((item) => item.id === reviewID)).toBe(false);
-    expect(reviews.items.some((item) => item.id === `review:${newerReview}`)).toBe(true);
-    const newerCheck = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
-      created_by,state,created_at)
-      VALUES(${newerCheck},${owned.changeID},${"e".repeat(40)},1,${owned.userID},'pending',${new Date(Date.now() + 1000).toISOString()})`;
-    expect((await service.list(peer)).items.some((item) => item.id === checkID)).toBe(false);
-    await database.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,
-      branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-      SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,branch_name,commit_sha,${"e".repeat(40)},
-        ${"e".repeat(40)},'Owned successor candidate',${crypto.randomUUID()},'succeeded',created_by,now()
-      FROM kabiro.change_commit_operation WHERE change_id=${owned.changeID} AND sequence=1`;
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `review:${newerReview}`),
-    ).toBe(false);
-    expect(
-      await database.client`SELECT * FROM kabiro.candidate_review WHERE id=${owned.reviewID}`,
-    ).toEqual(reviewHistory);
-  } finally {
-    await database.client.end();
-    await host.dispose();
-  }
+    expect(await h.has(contrib, chkID)).toBe(false);
+    const revHist = await db.client`SELECT * FROM kabiro.candidate_review WHERE id=${o.reviewID}`;
+    const newer = uid();
+    await db.client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by,ordinal,supersedes_id,state)
+      VALUES(${newer},${o.verificationID},${o.changeID},${o.commit},${"a".repeat(40)},${o.userID},2,${o.reviewID},'incomplete')`;
+    expect(await h.has(peer, revID)).toBe(false);
+    expect(await h.has(peer, `review:${newer}`)).toBe(true);
+    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state,created_at)
+      VALUES(${uid()},${o.changeID},${"e".repeat(40)},1,${o.userID},'pending',${new Date(Date.now() + 1000).toISOString()})`;
+    expect(await h.has(peer, chkID)).toBe(false);
+    await db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
+      SELECT ${uid()},change_id,runtime_attempt_id,2,branch_name,commit_sha,${"e".repeat(40)},${"e".repeat(40)},'Owned successor candidate',${uid()},'succeeded',created_by,now()
+      FROM kabiro.change_commit_operation WHERE change_id=${o.changeID} AND sequence=1`;
+    expect(await h.has(peer, `review:${newer}`)).toBe(false);
+    expect(await db.client`SELECT * FROM kabiro.candidate_review WHERE id=${o.reviewID}`).toEqual(
+      revHist,
+    );
+  });
 }, 120_000);

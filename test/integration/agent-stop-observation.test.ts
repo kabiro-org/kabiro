@@ -4,6 +4,24 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { eventually } from "../fixtures/kabiro-process";
 
+type Owned = Awaited<ReturnType<typeof fixture>>;
+
+const uid = () => crypto.randomUUID();
+const isLatestMessage = (input: Request) => {
+  const url = new URL(input.url);
+  return url.pathname.endsWith("/message") && url.searchParams.get("limit") === "1";
+};
+
+async function persistDispatchedStop(owned: Owned) {
+  const stop = createChangeAgentStop(owned.database, owned.hub);
+  await stop.persist(owned.changeID);
+  const [row] = await owned.database.client<Array<{ stopID: string }>>`
+    UPDATE kabiro.change_agent_session SET stop_dispatched = true
+    WHERE change_id = ${owned.changeID} RETURNING stop_id AS "stopID"`;
+  if (!row) throw new Error("Owned Stop target required");
+  return { stop, stopID: row.stopID };
+}
+
 test("automatic Stop observation ends without clearing the admission barrier or replaying work", async () => {
   const owned = await fixture();
   const controller = owned.controller();
@@ -11,27 +29,24 @@ test("automatic Stop observation ends without clearing the admission barrier or 
   const sleep = Bun.sleep;
   const intervals: number[] = [];
   let historyReads = 0;
+  let emptyHistory = false;
   owned.hub.request = async (...args) => {
-    if (
-      new URL(args[2].url).pathname.endsWith("/message") &&
-      new URL(args[2].url).searchParams.get("limit") === "1"
-    ) {
-      historyReads += 1;
-      return Response.json({ data: [{ id: "owned-incomplete-message" }], cursor: {} });
+    if (isLatestMessage(args[2])) {
+      if (!emptyHistory) historyReads += 1;
+      return Response.json({
+        data: emptyHistory ? [] : [{ id: "owned-incomplete-message" }],
+        cursor: {},
+      });
     }
     return request(...args);
   };
   const clock = spyOn(Bun, "sleep").mockImplementation(async (duration) => {
     if (typeof duration !== "number" || duration < 1_000) return sleep(duration);
     intervals.push(duration);
-    // Keep the red baseline finite without changing the observer's own verdict.
     if (intervals.length >= 5) throw new Error("Owned observer exceeded its observation budget");
   });
   try {
-    const stop = createChangeAgentStop(owned.database, owned.hub);
-    await stop.persist(owned.changeID);
-    await owned.database.client`UPDATE kabiro.change_agent_session SET stop_dispatched = true
-      WHERE change_id = ${owned.changeID}`;
+    await persistDispatchedStop(owned);
     await controller.recover();
     for (let read = 0; read < 100; read += 1) {
       const state = await controller.get(owned.changeID);
@@ -46,32 +61,24 @@ test("automatic Stop observation ends without clearing the admission barrier or 
       stopPending: true,
       lastError: expect.stringContaining("Stop remains unconfirmed"),
     });
-    const readsAfterObservation = historyReads;
+    const readsAfter = historyReads;
     await controller.get(owned.changeID);
     await controller.get(owned.changeID);
-    expect(historyReads).toBe(readsAfterObservation);
+    expect(historyReads).toBe(readsAfter);
     await expect(
       createChangeAdmission(owned.database, buildModelID).admit(owned.changeID, owned.userID, {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         text: "Do not bypass an exhausted Stop observer",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.requests()).toBe(0);
+    expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
     expect(owned.commitCalls).toEqual([]);
     expect(await owned.controller().get(owned.changeID)).toMatchObject({
       stopPending: true,
       lastError: state.lastError,
     });
-    owned.hub.request = async (...args) =>
-      new URL(args[2].url).pathname.endsWith("/message") &&
-      new URL(args[2].url).searchParams.get("limit") === "1"
-        ? Response.json({ data: [], cursor: {} })
-        : request(...args);
-    // The Connector may become ready after the first finite observer ended.
-    // Its normal readiness callback must resume this saved Stop, not require a
-    // process restart or a new human Stop command.
+    emptyHistory = true;
     await controller.recoverRuntimeWork(owned.attemptID);
     await eventually(
       () => controller.get(owned.changeID),
@@ -85,8 +92,7 @@ test("automatic Stop observation ends without clearing the admission barrier or 
     const settledReads = historyReads;
     await controller.recoverRuntimeWork(owned.attemptID);
     expect(historyReads).toBe(settledReads);
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.requests()).toBe(0);
+    expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
   } finally {
     await controller.shutdown();
     clock.mockRestore();
@@ -100,18 +106,13 @@ test("runtime readiness during the final stale Stop read retains one follow-up o
   const controller = owned.controller();
   const request = owned.hub.request.bind(owned.hub);
   const sleep = Bun.sleep;
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let historyReads = 0;
   let historySettled = false;
   owned.hub.request = async (...args) => {
-    if (
-      new URL(args[2].url).pathname.endsWith("/message") &&
-      new URL(args[2].url).searchParams.get("limit") === "1"
-    ) {
+    if (isLatestMessage(args[2])) {
       const empty = historySettled;
-      historyReads++;
-      if (historyReads === 5) {
+      if (++historyReads === 5) {
         entered.resolve();
         await release.promise;
       }
@@ -122,13 +123,11 @@ test("runtime readiness during the final stale Stop read retains one follow-up o
     }
     return request(...args);
   };
-  const clock = spyOn(Bun, "sleep").mockImplementation((duration) =>
-    typeof duration === "number" && duration >= 1_000 ? Promise.resolve() : sleep(duration),
+  const clock = spyOn(Bun, "sleep").mockImplementation((d) =>
+    typeof d === "number" && d >= 1_000 ? Promise.resolve() : sleep(d),
   );
   try {
-    await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
-    await owned.database.client`UPDATE kabiro.change_agent_session SET stop_dispatched=true
-      WHERE change_id=${owned.changeID}`;
+    await persistDispatchedStop(owned);
     await controller.recover();
     await entered.promise;
     await controller.recoverRuntimeWork(owned.attemptID);
@@ -140,8 +139,7 @@ test("runtime readiness during the final stale Stop read retains one follow-up o
       "Readiness was lost while the final stale Stop observation was in flight",
     );
     expect(historyReads).toBe(6);
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.requests()).toBe(0);
+    expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
     expect(owned.commitCalls).toEqual([]);
   } finally {
     release.resolve();
@@ -153,61 +151,51 @@ test("runtime readiness during the final stale Stop read retains one follow-up o
 });
 
 test.each([
-  { prerequisite: "ready", reason: "Ordered history has not proved" },
-  { prerequisite: "undispatched", reason: "Interruption has not been dispatched" },
-  { prerequisite: "disconnected", reason: "Live Workspace status is unavailable" },
-  { prerequisite: "starting", reason: "Live Workspace status is unavailable" },
-  { prerequisite: "session-missing", reason: "OpenCode Session is not yet identifiable" },
-  { prerequisite: "assigned-stopped", reason: "Stopped compute cannot prove" },
-  { prerequisite: "assigned-paused", reason: "Paused compute retains assigned input" },
-  { prerequisite: "generation-changed", reason: "different Workspace generation" },
+  ["ready", "Ordered history has not proved"],
+  ["undispatched", "Interruption has not been dispatched"],
+  ["disconnected", "Live Workspace status is unavailable"],
+  ["starting", "Live Workspace status is unavailable"],
+  ["session-missing", "OpenCode Session is not yet identifiable"],
+  ["assigned-stopped", "Stopped compute cannot prove"],
+  ["assigned-paused", "Paused compute retains assigned input"],
+  ["generation-changed", "different Workspace generation"],
 ] as const)(
-  "Stop recovery summary describes $prerequisite without new execution",
-  async ({ prerequisite, reason }) => {
+  "Stop recovery summary describes %s without new execution",
+  async (prerequisite, reason) => {
     const owned = await fixture();
+    const sql = owned.database.client;
     const connected = owned.hub.connected;
     try {
       if (prerequisite === "assigned-stopped" || prerequisite === "assigned-paused") {
         const admitted = await createChangeAdmission(owned.database, buildModelID).admit(
           owned.changeID,
           owned.userID,
-          { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned assigned input" },
+          { kind: "change-prompt", commandId: uid(), text: "Owned assigned input" },
         );
-        await owned.database.client`UPDATE kabiro.change_agent_turn_intent
-        SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${admitted.turn.id}`;
-        await owned.database
-          .client`UPDATE kabiro.runtime_attempt SET state = ${prerequisite === "assigned-paused" ? "paused" : "stopped"}
-        WHERE id = ${owned.attemptID}`;
+        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${admitted.turn.id}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state = ${prerequisite === "assigned-paused" ? "paused" : "stopped"} WHERE id = ${owned.attemptID}`;
       }
       if (prerequisite === "disconnected") owned.hub.connected = () => false;
       if (prerequisite === "starting")
-        await owned.database.client`UPDATE kabiro.runtime_attempt SET state = 'starting'
-        WHERE id = ${owned.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
       if (prerequisite === "session-missing")
-        await owned.database
-          .client`UPDATE kabiro.change_agent_session SET opencode_session_id = NULL,
-            native_session_confirmed_at = NULL
-        WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = NULL, native_session_confirmed_at = NULL WHERE change_id = ${owned.changeID}`;
       if (prerequisite === "generation-changed")
-        await owned.database.client`UPDATE kabiro.change SET runtime_attempt_id = NULL
-        WHERE id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
       if (prerequisite === "ready")
-        await owned.database.client`UPDATE kabiro.change_agent_session SET stop_dispatched = true
-          WHERE change_id = ${owned.changeID}`;
-      const rows = await owned.database.client<Array<{ stopID: string; sessionID: string | null }>>`
-      SELECT stop_id AS "stopID", opencode_session_id AS "sessionID"
-      FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
-      if (!rows[0]) throw new Error("Owned Stop target required");
-      await stop.recordUnconfirmed(owned.changeID, { ...rows[0], attemptID: owned.attemptID });
+        await sql`UPDATE kabiro.change_agent_session SET stop_dispatched = true WHERE change_id = ${owned.changeID}`;
+      const [row] = await sql<Array<{ stopID: string; sessionID: string | null }>>`
+        SELECT stop_id AS "stopID", opencode_session_id AS "sessionID" FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
+      if (!row) throw new Error("Owned Stop target required");
+      await stop.recordUnconfirmed(owned.changeID, { ...row, attemptID: owned.attemptID });
       expect(await owned.controller().get(owned.changeID)).toMatchObject({
         state: "stopped",
         stopPending: true,
         lastError: expect.stringContaining(reason),
       });
-      expect(owned.interrupts()).toBe(0);
-      expect(owned.requests()).toBe(0);
+      expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
       expect(owned.commitCalls).toEqual([]);
     } finally {
       owned.hub.connected = connected;
@@ -221,21 +209,19 @@ test("an exhausted old observer cannot overwrite or dispatch a newer Stop", asyn
   try {
     const stop = createChangeAgentStop(owned.database, owned.hub);
     await stop.persist(owned.changeID);
-    const rows = await owned.database.client<Array<{ stopID: string }>>`
+    const [row] = await owned.database.client<Array<{ stopID: string }>>`
       SELECT stop_id AS "stopID" FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
-    if (!rows[0]) throw new Error("Owned Stop target required");
-    const oldTarget = { ...rows[0], attemptID: owned.attemptID, sessionID: owned.sessionID };
-    const newStopID = crypto.randomUUID();
-    await owned.database.client`UPDATE kabiro.change_agent_session
-      SET stop_id = ${newStopID}, last_error = 'Owned newer Stop detail' WHERE change_id = ${owned.changeID}`;
+    if (!row) throw new Error("Owned Stop target required");
+    const oldTarget = { ...row, attemptID: owned.attemptID, sessionID: owned.sessionID };
+    await owned.database
+      .client`UPDATE kabiro.change_agent_session SET stop_id = ${uid()}, last_error = 'Owned newer Stop detail' WHERE change_id = ${owned.changeID}`;
     await stop.recordUnconfirmed(owned.changeID, oldTarget);
     expect(await stop.confirm(owned.changeID, oldTarget.stopID)).toBe(true);
     expect(await owned.controller().get(owned.changeID)).toMatchObject({
       stopPending: true,
       lastError: "Owned newer Stop detail",
     });
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.requests()).toBe(0);
+    expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
   } finally {
     await owned.dispose();
   }
@@ -246,8 +232,7 @@ test("a later pending Stop gets its own observer while the previous observer sle
   const controller = owned.controller();
   const request = owned.hub.request.bind(owned.hub);
   const sleep = Bun.sleep;
-  const firstWait = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const [firstWait, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let waits = 0;
   let empty = false;
   let newerInboxUnavailable = false;
@@ -255,11 +240,8 @@ test("a later pending Stop gets its own observer while the previous observer sle
     const url = new URL(args[2].url);
     if (newerInboxUnavailable && url.pathname.endsWith("/inbox"))
       throw new Error("Owned newer Inbox read is unavailable");
-    if (url.pathname.endsWith("/message") && url.searchParams.get("limit") === "1")
-      return Response.json({
-        data: empty ? [] : [{ id: "owned-incomplete-message" }],
-        cursor: {},
-      });
+    if (isLatestMessage(args[2]))
+      return Response.json({ data: empty ? [] : [{ id: "owned-incomplete-message" }], cursor: {} });
     return request(...args);
   };
   const clock = spyOn(Bun, "sleep").mockImplementation(async (duration) => {
@@ -270,10 +252,7 @@ test("a later pending Stop gets its own observer while the previous observer sle
     }
   });
   try {
-    const stop = createChangeAgentStop(owned.database, owned.hub);
-    await stop.persist(owned.changeID);
-    await owned.database.client`UPDATE kabiro.change_agent_session SET stop_dispatched = true
-      WHERE change_id = ${owned.changeID}`;
+    const { stop } = await persistDispatchedStop(owned);
     await controller.recover();
     await firstWait.promise;
     empty = true;
@@ -281,22 +260,14 @@ test("a later pending Stop gets its own observer while the previous observer sle
     const next = await createChangeAdmission(owned.database, buildModelID).admit(
       owned.changeID,
       owned.userID,
-      { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned later Stop target" },
+      { kind: "change-prompt", commandId: uid(), text: "Owned later Stop target" },
     );
-    // Give the later observer a genuinely assigned input. Canceling an
-    // unbound preparation must preserve the previous confirmed Session Stop.
-    await owned.database.client.begin(async (sql) => {
-      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID}
-        WHERE turn_id=${next.turn.id}`;
-      await sql`UPDATE kabiro.change_agent_session SET state='starting',active_turn_id=${next.turn.id}
-        WHERE change_id=${owned.changeID}`;
+    await owned.database.client.begin(async (tx) => {
+      await tx`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${next.turn.id}`;
+      await tx`UPDATE kabiro.change_agent_session SET state='starting',active_turn_id=${next.turn.id} WHERE change_id=${owned.changeID}`;
     });
-    await stop.persist(owned.changeID);
-    await owned.database.client`UPDATE kabiro.change_agent_session SET stop_dispatched = true
-      WHERE change_id = ${owned.changeID}`;
+    await persistDispatchedStop(owned);
     empty = false;
-    // Missing queue evidence for the newly assigned input must keep this
-    // observer pending, independently of the earlier confirmed empty tree.
     newerInboxUnavailable = true;
     await controller.recover();
     let state = await controller.get(owned.changeID);
@@ -313,8 +284,7 @@ test("a later pending Stop gets its own observer while the previous observer sle
     release.resolve();
     await controller.shutdown();
     expect(await controller.get(owned.changeID)).toMatchObject({ lastError: state.lastError });
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.requests()).toBe(0);
+    expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
     expect(owned.commitCalls).toEqual([]);
   } finally {
     release.resolve();
@@ -330,10 +300,7 @@ test("recovery confirms a saved unconfirmed Stop without replaying interruption"
   const request = owned.hub.request.bind(owned.hub);
   let historyReads = 0;
   owned.hub.request = async (...args) => {
-    if (
-      new URL(args[2].url).pathname.endsWith("/message") &&
-      new URL(args[2].url).searchParams.get("limit") === "1"
-    ) {
+    if (isLatestMessage(args[2])) {
       historyReads += 1;
       return Response.json({ data: [], cursor: {} });
     }
@@ -341,14 +308,9 @@ test("recovery confirms a saved unconfirmed Stop without replaying interruption"
   };
   const controller = owned.controller();
   try {
-    const stop = createChangeAgentStop(owned.database, owned.hub);
-    await stop.persist(owned.changeID);
-    const rows = await owned.database.client<Array<{ stopID: string }>>`
-      UPDATE kabiro.change_agent_session SET stop_dispatched = true
-      WHERE change_id = ${owned.changeID} RETURNING stop_id AS "stopID"`;
-    if (!rows[0]) throw new Error("Owned Stop target required");
+    const { stop, stopID } = await persistDispatchedStop(owned);
     await stop.recordUnconfirmed(owned.changeID, {
-      ...rows[0],
+      stopID,
       attemptID: owned.attemptID,
       sessionID: owned.sessionID,
     });
@@ -367,8 +329,7 @@ test("recovery confirms a saved unconfirmed Stop without replaying interruption"
       lastError: null,
     });
     expect(historyReads).toBe(1);
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.requests()).toBe(0);
+    expect([owned.interrupts(), owned.requests()]).toEqual([0, 0]);
     expect(owned.commitCalls).toEqual([]);
   } finally {
     await controller.shutdown();

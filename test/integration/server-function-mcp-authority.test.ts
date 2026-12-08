@@ -20,17 +20,14 @@ import {
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
+const uid = () => crypto.randomUUID();
+
 test("compiled MCP and Input commands enforce current SQL authority, exact revisions, CAS and no inference on settings changes", async () => {
   const owned = await kabiroProcess();
   const database = owned.connect();
-  const manager = crypto.randomUUID(),
-    member = crypto.randomUUID(),
-    outsider = crypto.randomUUID();
-  const project = crypto.randomUUID(),
-    libraryID = crypto.randomUUID(),
-    revisionID = crypto.randomUUID();
-  const inputID = crypto.randomUUID(),
-    epoch = crypto.randomUUID();
+  const sql = database.client;
+  const [manager, member, outsider] = [uid(), uid(), uid()];
+  const [project, libraryID, revisionID, inputID, epoch] = [uid(), uid(), uid(), uid(), uid()];
   const origin = "https://kabiro.test";
   const wake: string[] = [];
   const connections = createMCPConnections(
@@ -79,6 +76,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     if (!value) throw new Error("Compiled SQL command returned no result");
     return value as ServerResult<unknown>;
   }
+  const ok = (actor: string, name: string, args: unknown[]) => serverCall(call(actor, name, args));
   const definition = {
     libraryId: libraryID,
     revisionId: revisionID,
@@ -94,42 +92,29 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     },
   };
   try {
-    for (const id of [manager, member, outsider])
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${id},'Owned native SQL account',${`${id}@owned-native.test`},true)`;
-    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
-    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+    for (const id of actors) {
+      await sql`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned native SQL account',${`${id}@owned-native.test`},true)`;
+    }
+    await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
+    await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${project},${`native-${project}`},'Owned native SQL Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
+    await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${project},${member},'product-contributor',false,${manager})`;
     expect(await call(member, "saveMCPDefinition", [definition])).toMatchObject({ ok: true });
     expect(await call(member, "saveMCPDefinition", [definition])).toMatchObject({ ok: true });
     expect(
       await call(member, "saveMCPDefinition", [{ ...definition, scope: "system" }]),
     ).toMatchObject({ ok: false, status: 403 });
-    expect(
-      mcpLibraryView.parse(await serverCall(call(outsider, "getMCPLibrary", []))).entries,
-    ).toEqual([]);
+    expect(mcpLibraryView.parse(await ok(outsider, "getMCPLibrary", [])).entries).toEqual([]);
     expect(
       await call(member, "saveMCPDefinition", [
-        {
-          ...definition,
-          content: { ...definition.content, name: "Changed exact command" },
-        },
+        { ...definition, content: { ...definition.content, name: "Changed exact command" } },
       ]),
     ).toMatchObject({ ok: false, status: 409 });
-    const sharedID = crypto.randomUUID(),
-      sharedRevision = crypto.randomUUID();
-    await serverCall(
-      call(manager, "saveMCPDefinition", [
-        {
-          ...definition,
-          libraryId: sharedID,
-          revisionId: sharedRevision,
-          scope: "system",
-        },
-      ]),
-    );
+    const [sharedID, sharedRevision] = [uid(), uid()];
+    await ok(manager, "saveMCPDefinition", [
+      { ...definition, libraryId: sharedID, revisionId: sharedRevision, scope: "system" },
+    ]);
     const tools = [
       {
         name: "read_issue",
@@ -146,9 +131,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
         readOnlyHint: false,
       },
     ];
-    // Only provider discovery is seeded. Human approvals, grants, CAS and
-    // execution eligibility below all run through the real controllers.
-    await database.client`UPDATE kabiro.mcp_library
+    await sql`UPDATE kabiro.mcp_library
       SET connection_revision_id=${sharedRevision},connection_state='review',connection_version=1,
           credential_epoch=${epoch},tools=${JSON.stringify(tools)}::jsonb,authorized_by=${manager}
       WHERE id=${sharedID}`;
@@ -164,19 +147,16 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     expect(
       await call(manager, "reviewMCPAccess", [
         sharedID,
-        {
-          ...review,
-          tools: [{ name: "read_issue", digest: "wrong" }],
-        },
+        { ...review, tools: [{ name: "read_issue", digest: "wrong" }] },
       ]),
     ).toMatchObject({ ok: false, status: 409 });
-    await serverCall(call(manager, "reviewMCPAccess", [sharedID, review]));
+    await ok(manager, "reviewMCPAccess", [sharedID, review]);
     const grant = { projectId: project, enabled: true, expectedVersion: 2 };
     expect(await call(member, "grantMCPProject", [sharedID, grant])).toMatchObject({
       ok: false,
       status: 403,
     });
-    await serverCall(call(manager, "grantMCPProject", [sharedID, grant]));
+    await ok(manager, "grantMCPProject", [sharedID, grant]);
     const choices = {
       libraryId: sharedID,
       revisionId: sharedRevision,
@@ -186,14 +166,14 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
       state: "enable",
       expectedVersion: 0,
     };
-    await serverCall(call(member, "saveMCPChoice", [choices]));
+    await ok(member, "saveMCPChoice", [choices]);
     expect(await call(member, "saveMCPChoice", [choices])).toMatchObject({
       ok: false,
       status: 409,
     });
     const save = {
       id: inputID,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 0,
       name: "Owned Input",
       enabled: true,
@@ -205,8 +185,8 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     });
     const created = z
       .object({ url: z.url() })
-      .parse(await serverCall(call(manager, "saveProjectInput", [project, save])));
-    expect(await serverCall(call(manager, "saveProjectInput", [project, save]))).toEqual(created);
+      .parse(await ok(manager, "saveProjectInput", [project, save]));
+    expect(await ok(manager, "saveProjectInput", [project, save])).toEqual(created);
     expect(
       await call(manager, "saveProjectInput", [project, { ...save, name: "Changed command" }]),
     ).toMatchObject({ ok: false, status: 409 });
@@ -214,42 +194,36 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
       ok: false,
       status: 404,
     });
-    const disable = { commandId: crypto.randomUUID(), expectedVersion: 1 };
-    await serverCall(call(manager, "disableProjectInput", [project, inputID, disable]));
-    await serverCall(call(manager, "disableProjectInput", [project, inputID, disable]));
-    const rotation = { commandId: crypto.randomUUID(), expectedVersion: 2 };
+    const disable = { commandId: uid(), expectedVersion: 1 };
+    await ok(manager, "disableProjectInput", [project, inputID, disable]);
+    await ok(manager, "disableProjectInput", [project, inputID, disable]);
+    const rotation = { commandId: uid(), expectedVersion: 2 };
     const rotated = z
       .object({ url: z.url() })
-      .parse(await serverCall(call(manager, "rotateProjectInput", [project, inputID, rotation])));
+      .parse(await ok(manager, "rotateProjectInput", [project, inputID, rotation]));
     expect(rotated.url).not.toBe(created.url);
-    expect(
-      await serverCall(call(manager, "rotateProjectInput", [project, inputID, rotation])),
-    ).toEqual(rotated);
-    const view = monitoringView.parse(
-      await serverCall(call(manager, "getProjectInputs", [project])),
-    );
+    expect(await ok(manager, "rotateProjectInput", [project, inputID, rotation])).toEqual(rotated);
+    const view = monitoringView.parse(await ok(manager, "getProjectInputs", [project]));
     expect(view.hooks).toMatchObject([{ id: inputID, enabled: false, version: 3 }]);
     expect(JSON.stringify(view)).not.toContain(new URL(rotated.url).pathname.split("/").at(-1));
-    await serverCall(call(manager, "disconnectMCP", [sharedID]));
-    const current = mcpLibraryView.parse(
-      await serverCall(call(manager, "getMCPLibrary", [project])),
-    );
-    expect(current.entries.find((entry) => entry.id === sharedID)?.connection).toMatchObject({
+    await ok(manager, "disconnectMCP", [sharedID]);
+    const current = mcpLibraryView.parse(await ok(manager, "getMCPLibrary", [project]));
+    expect(current.entries.find((e) => e.id === sharedID)?.connection).toMatchObject({
       state: "revoked",
       allowedTools: [],
     });
-    await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${member}`;
+    await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${member}`;
     expect(await call(member, "getMCPLibrary", [project])).toMatchObject({
       ok: false,
       status: 403,
     });
-    const [counts] = await database.client`SELECT
+    const [counts] = await sql`SELECT
       (SELECT count(*)::int FROM kabiro.audit_event WHERE kind='monitoring.command' AND payload->>'hookId'=${inputID}) AS commands,
       (SELECT count(*)::int FROM kabiro.agent_turn WHERE project_id=${project}) AS turns`;
     expect(counts).toMatchObject({ commands: 3, turns: 0 });
     expect(wake).toEqual([]);
   } finally {
-    await database.client.end();
+    await sql.end();
     await owned.dispose();
   }
 }, 60_000);

@@ -28,9 +28,6 @@ async function removeScratch(scratch: string, owner: string) {
   await rm(scratch, { recursive: true });
 }
 
-// Preserve the admitted Project HTTPS origin, SNI and certificate verification.
-// Only this fixture's exact CONNECT authority reaches its owned loopback server;
-// Git and the product transport never receive a file:// execution destination.
 async function gitTLSRemote(directory: string) {
   const hostname = "owned-build.kabiro.invalid";
   const certificate = resolve(directory, "git-cert.pem");
@@ -127,24 +124,32 @@ async function gitTLSRemote(directory: string) {
         tls.stop(true),
       ]);
       await Promise.allSettled([...pending]);
-      const failure = stopped.find((result) => result.status === "rejected");
+      const failure = stopped.find((r) => r.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;
     },
   };
 }
 
 function listenerClosed(port: number) {
-  return new Promise<boolean>((resolve) => {
+  return new Promise<boolean>((done) => {
     const socket = createConnection({ host: "127.0.0.1", port });
     const finish = (closed: boolean) => {
       socket.destroy();
-      resolve(closed);
+      done(closed);
     };
     socket.once("connect", () => finish(false));
     socket.once("error", (cause) => finish("code" in cause && cause.code === "ECONNREFUSED"));
     socket.setTimeout(500, () => finish(false));
   });
 }
+
+const withTimeout = <T>(promise: Promise<T>, ms: number, message: () => Promise<string> | string) =>
+  Promise.race([
+    promise,
+    Bun.sleep(ms).then(async () => {
+      throw new Error(await message());
+    }),
+  ]);
 
 const cases = ["git-prepare-commit", "git-push"].flatMap((action) =>
   ["restore", "mode revoked"].map((boundary) => [action, boundary] as const),
@@ -156,13 +161,12 @@ test.each(cases)(
     const scratch = await realpath(await mkdtemp(resolve(tmpdir(), "kabiro-owned-native-commit-")));
     const workspace = resolve(scratch, "checkout");
     const remote = resolve(scratch, "remote.git");
-    const marker = resolve(scratch, "owner");
     const scratchOwner = crypto.randomUUID();
     let passed = false;
     let tlsRemote: Awaited<ReturnType<typeof gitTLSRemote>> | undefined;
     const previousForge = new Map<string, string | undefined>();
     try {
-      await writeFile(marker, scratchOwner);
+      await writeFile(resolve(scratch, "owner"), scratchOwner);
       tlsRemote = await gitTLSRemote(scratch);
       const remoteTLS = tlsRemote;
       for (const [name, value] of Object.entries({
@@ -181,15 +185,10 @@ test.each(cases)(
       await git("add", "-A");
       await git("commit", "-m", "Owned base");
       const baseSHA = await git("rev-parse", "HEAD");
-      // Recovery scans all pending operations. Keep another suite's fake Hub
-      // from claiming these native operations, and never recover user data.
       const databaseProcess = await kabiroProcess();
       let owned: Awaited<ReturnType<typeof fixture>>;
       try {
         owned = await fixture(undefined, baseSHA, databaseProcess.connect());
-        // This transport/Git fixture owns an empty instruction selection.
-        // It is not the native Skill-installation proof, and must not inherit
-        // first-use library defaults merely because its database is external.
         await owned.database.client.begin((sql) =>
           disableStarterSkillsIn(sql, owned.userID, owned.projectID, owned.database),
         );
@@ -197,6 +196,7 @@ test.each(cases)(
         await databaseProcess.dispose();
         throw cause;
       }
+      const sql = owned.database.client;
       const nativeProcesses: ReturnType<typeof Bun.spawn>[] = [];
       const sockets = new Set<ServerWebSocket<RuntimeSocketData>>();
       const frames: Array<{ operationID: string; action: string; error: string | undefined }> = [];
@@ -207,25 +207,22 @@ test.each(cases)(
       const hash = (value: string) => createHash("sha256").update(value).digest("hex");
       owned.hub.allow(owned.attemptID, 1, hash(token), hash(token));
       owned.hub.parentOperation = RuntimeHub.prototype.parentOperation.bind(owned.hub);
-      const controller = owned.controller();
-      const recovery = owned.controller();
+      const [controller, recovery] = [owned.controller(), owned.controller()];
       let server: Bun.Server<RuntimeSocketData> | undefined;
       let serverPort: number | undefined;
       try {
         server = Bun.serve<RuntimeSocketData>({
           hostname: "127.0.0.1",
           port: 0,
-          fetch(request, server) {
+          fetch(request, srv) {
             const data = owned.hub.authorize(request, hash);
             if (!data) return new Response(null, { status: 401 });
-            if (
-              server.upgrade(request, {
-                data,
-                headers: { "sec-websocket-protocol": RuntimeHub.protocol() },
-              })
-            )
-              return;
-            return new Response(null, { status: 400 });
+            return srv.upgrade(request, {
+              data,
+              headers: { "sec-websocket-protocol": RuntimeHub.protocol() },
+            })
+              ? undefined
+              : new Response(null, { status: 400 });
           },
           websocket: {
             open(socket) {
@@ -233,31 +230,26 @@ test.each(cases)(
               owned.hub.open(socket);
             },
             message(socket, raw) {
-              const message = JSON.parse(String(raw)) as {
+              const msg = JSON.parse(String(raw)) as {
                 type: string;
                 operationId: string;
                 action: string;
                 error?: string;
               };
-              if (message.type === "hello") connections += 1;
-              if (message.type === "operation-response") {
-                frames.push({
-                  operationID: message.operationId,
-                  action: message.action,
-                  error: message.error,
-                });
-                if (loseNext && message.action === lostAction) {
+              if (msg.type === "hello") connections += 1;
+              if (msg.type === "operation-response") {
+                frames.push({ operationID: msg.operationId, action: msg.action, error: msg.error });
+                if (loseNext && msg.action === lostAction) {
                   loseNext = false;
-                  if (message.error) {
+                  if (msg.error) {
                     lost.reject(
                       new Error(
-                        `Owned native Git operation failed before acknowledgement loss: ${message.error}`,
+                        `Owned native Git operation failed before acknowledgement loss: ${msg.error}`,
                       ),
                     );
                     owned.hub.message(socket, raw);
                     return;
                   }
-                  // Git has executed in Go; its acknowledgement never reaches Kabiro.
                   socket.terminate();
                   lost.resolve();
                   return;
@@ -274,14 +266,12 @@ test.each(cases)(
         });
         serverPort = server.port;
         const controlURL = `ws://127.0.0.1:${serverPort}`;
-        const changes = await owned.database.client<{ branch: string }[]>`
-        SELECT branch_name AS branch FROM kabiro.change WHERE id = ${owned.changeID}`;
-        const branch = changes[0]?.branch;
+        const [change] = await sql<{ branch: string }[]>`
+          SELECT branch_name AS branch FROM kabiro.change WHERE id = ${owned.changeID}`;
+        const branch = change?.branch;
         if (!branch) throw new Error("Owned native Change missing");
         await command(["git", "init", "--bare", remote], scratch);
         await git("remote", "add", "origin", remote);
-        // The admitted Project and immutable native binding retain their real
-        // HTTPS destination. Only fixture seeding uses the local bare path.
         await command(["git", "-C", remote, "config", "http.receivepack", "true"], scratch);
         await git("push", "origin", `HEAD:refs/heads/${branch}`);
         const pushCount = resolve(remote, "owned-push-count");
@@ -299,9 +289,8 @@ test.each(cases)(
         );
         async function connect() {
           const before = connections;
-          const native = Bun.spawn(
-            [binary, "-test.run=^TestCommitControlFixture$", "-test.timeout=30s"],
-            {
+          nativeProcesses.push(
+            Bun.spawn([binary, "-test.run=^TestCommitControlFixture$", "-test.timeout=30s"], {
               env: {
                 PATH: process.env["PATH"] ?? "/usr/bin:/bin",
                 TMPDIR: tmpdir(),
@@ -319,18 +308,16 @@ test.each(cases)(
               },
               stdout: "ignore",
               stderr: "ignore",
-            },
+            }),
           );
-          nativeProcesses.push(native);
           await observe(
             async () => connections,
             (count) => count > before,
           );
         }
         const conversationID = crypto.randomUUID();
-        await owned.database
-          .client`INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
-        VALUES (${conversationID}, ${owned.projectID}, ${owned.ticketID}, 'build', ${owned.userID})`;
+        await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
+          VALUES (${conversationID}, ${owned.projectID}, ${owned.ticketID}, 'build', ${owned.userID})`;
         await connect();
         await controller.prompt(
           owned.changeID,
@@ -338,28 +325,18 @@ test.each(cases)(
           owned.userID,
           crypto.randomUUID(),
         );
-        await Promise.race([
+        await withTimeout(
           owned.requested,
-          Bun.sleep(15_000).then(async () => {
-            throw new Error(
-              `Owned native prompt was not dispatched: ${JSON.stringify(await controller.get(owned.changeID))}`,
-            );
-          }),
-        ]);
+          15_000,
+          async () =>
+            `Owned native prompt was not dispatched: ${JSON.stringify(await controller.get(owned.changeID))}`,
+        );
         owned.finish();
         owned.release();
-        await Promise.race([
-          lost.promise,
-          Bun.sleep(15_000).then(() => {
-            throw new Error("Native acknowledgement was not lost");
-          }),
-        ]);
+        await withTimeout(lost.promise, 15_000, () => "Native acknowledgement was not lost");
         await controller.shutdown();
-        const operations = await owned.database.client<
-          { id: string; state: string; error: string }[]
-        >`
-        SELECT id, state, last_error AS error FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
-        const operation = operations[0];
+        const [operation] = await sql<{ id: string; state: string; error: string }[]>`
+          SELECT id, state, last_error AS error FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
         if (!operation) throw new Error("Native commit intent missing");
         expect(operation.state).toBe(
           lostAction === "git-push" ? "push-intended" : "commit-intended",
@@ -376,18 +353,20 @@ test.each(cases)(
         await writeFile(resolve(workspace, "app.txt"), "later manual edit\n");
         await git("add", "app.txt");
         await writeFile(resolve(workspace, "manual.txt"), "later manual file\n");
-        const status = await git("status", "--porcelain");
-        const index = await git("diff", "--cached");
-        if (boundary === "mode revoked")
-          await owned.database
-            .client`UPDATE kabiro.ticket_conversation SET mode = 'plan', version = version + 1 WHERE id = ${conversationID}`;
+        const [status, index] = await Promise.all([
+          git("status", "--porcelain"),
+          git("diff", "--cached"),
+        ]);
+        if (boundary === "mode revoked") {
+          await sql`UPDATE kabiro.ticket_conversation SET mode = 'plan', version = version + 1 WHERE id = ${conversationID}`;
+        }
         const before = frames.length;
         await connect();
         await recovery.recover();
         await recovery.shutdown();
-        const settled = await owned.database.client<{ state: string }[]>`
-        SELECT state FROM kabiro.change_commit_operation WHERE id = ${operation.id}`;
-        expect(settled[0]?.state).toBe(boundary === "restore" ? "succeeded" : operation.state);
+        const [settled] = await sql<{ state: string }[]>`
+          SELECT state FROM kabiro.change_commit_operation WHERE id = ${operation.id}`;
+        expect(settled?.state).toBe(boundary === "restore" ? "succeeded" : operation.state);
         expect(frames.slice(before).map(({ action }) => action)).toEqual(
           boundary !== "restore"
             ? []
@@ -405,14 +384,10 @@ test.each(cases)(
         expect(await readFile(resolve(workspace, "manual.txt"), "utf8")).toBe(
           "later manual file\n",
         );
-        expect(await remoteSHA()).toBe(
-          boundary === "restore" || lostAction === "git-push" ? preparedSHA : baseSHA,
-        );
-        const pushes = await readFile(pushCount, "utf8").catch(() => "");
-        expect(pushes).toBe(boundary === "restore" || lostAction === "git-push" ? "push\n" : "");
-        expect(remoteTLS.observations.pushes).toBe(
-          boundary === "restore" || lostAction === "git-push" ? 1 : 0,
-        );
+        const pushed = boundary === "restore" || lostAction === "git-push";
+        expect(await remoteSHA()).toBe(pushed ? preparedSHA : baseSHA);
+        expect(await readFile(pushCount, "utf8").catch(() => "")).toBe(pushed ? "push\n" : "");
+        expect(remoteTLS.observations.pushes).toBe(pushed ? 1 : 0);
         expect(owned.requests()).toBe(1);
         expect((await recovery.get(owned.changeID)).state).toBe(
           boundary === "restore" ? "committed" : "waiting",
@@ -421,8 +396,6 @@ test.each(cases)(
       } finally {
         try {
           owned.release();
-          // Bun 1.3.14 can leave stop() unresolved after an upgraded peer is
-          // terminated. Check the actual socket/listener teardown instead.
           if (server) void server.stop(true);
           owned.hub.revoke(owned.attemptID);
           for (const socket of sockets) socket.terminate();
@@ -431,8 +404,6 @@ test.each(cases)(
             await native.exited;
           }
           if (serverPort) {
-            // Bun resolves url lazily. Reading it after stop can report port
-            // zero rather than the listener this fixture actually owned.
             const port = serverPort;
             await observe(
               () => listenerClosed(port),

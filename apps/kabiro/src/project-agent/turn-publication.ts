@@ -1,11 +1,9 @@
 import type { z } from "zod";
 import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
-import type { createAgentTurnStore } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
-import type { BroadcastPhraser } from "../conversations/api";
-import { type LearningSourceArtifact, retainLearningArtifactsIn } from "../learning/api";
+import { retainLearningArtifactsIn } from "../learning/api";
 import {
   knownModelRejection,
   ModelExecutionBoundError,
@@ -16,7 +14,8 @@ import { stripUnsupportedCitationReferences, validateCitations } from "./citatio
 import { ProjectContextLimitError } from "./context";
 import { persistProjectOutput } from "./effects";
 import { ProjectAgentOutputError } from "./structured-output";
-import type { ProjectAgentDatabase, ProjectKnowledgeTools } from "./turn-types";
+import type { TurnObservationState } from "./turn-tools";
+import type { ProjectTurnExecutionDeps } from "./turn-types";
 
 function authorityFailure(cause: unknown) {
   let current = cause;
@@ -103,43 +102,16 @@ function publicationFailureSummary(cause: unknown, step: string) {
   return `The Agent response could not be saved during ${step}. Your input is retained.`;
 }
 
-function publicationFailureCategory(cause: unknown) {
-  if (cause instanceof ProjectAgentOutputError) return "invalid-output";
-  if (cause instanceof CommandError) return cause.code;
-  return "persistence-or-renderer";
-}
-
 export async function publishProjectOutput(
-  deps: {
-    database: ProjectAgentDatabase;
-    turns: ReturnType<typeof createAgentTurnStore>;
-    knowledge?: ProjectKnowledgeTools;
-    broadcastPhraser?: BroadcastPhraser;
-  },
-  params: {
-    owner: AgentTurnRecord;
-    token: string;
-    output: ProjectAgentOutput;
-    codeRead: boolean;
-    technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>;
-    fullPlanningSourceCommit?: string;
-    readCodeSources: Set<string>;
-    projectSources: Set<string>;
-    learningArtifacts: LearningSourceArtifact[];
-  },
+  deps: Pick<ProjectTurnExecutionDeps, "database" | "turns" | "knowledge" | "broadcastPhraser">,
+  owner: AgentTurnRecord,
+  token: string,
+  output: ProjectAgentOutput,
+  state: TurnObservationState,
+  technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
+  fullPlanningSourceCommit?: string,
 ) {
   const { database, turns, knowledge } = deps;
-  const {
-    owner,
-    token,
-    output,
-    codeRead,
-    technicalPlanning,
-    fullPlanningSourceCommit,
-    readCodeSources,
-    projectSources,
-    learningArtifacts,
-  } = params;
   const { command } = owner;
   let publicationStep = "source validation";
   try {
@@ -147,8 +119,8 @@ export async function publishProjectOutput(
       projectID: command.projectId,
       citations: output.citations,
       userID: command.createdBy,
-      readCodeSources,
-      projectSources,
+      readCodeSources: state.readCodeSources,
+      projectSources: state.projectSources,
     });
 
     publicationStep = "technical source validation";
@@ -187,12 +159,12 @@ export async function publishProjectOutput(
           transaction,
           owner,
           output,
-          codeRead || Boolean(technicalPlanning),
+          state.codeRead || Boolean(technicalPlanning),
           technical,
           fullPlanningSourceCommit,
           deps.broadcastPhraser,
         );
-        await retainLearningArtifactsIn(transaction, owner, learningArtifacts);
+        await retainLearningArtifactsIn(transaction, owner, state.learningArtifacts);
       },
     );
     if (!settled) throw new CommandError("conflict", "The Agent turn no longer owns this response");
@@ -208,7 +180,12 @@ export async function publishProjectOutput(
     console.error("Project response publication failed", {
       turnID: owner.id,
       step: publicationStep,
-      category: publicationFailureCategory(cause),
+      category:
+        cause instanceof ProjectAgentOutputError
+          ? "invalid-output"
+          : cause instanceof CommandError
+            ? cause.code
+            : "persistence-or-renderer",
     });
     throw cause;
   }

@@ -183,18 +183,22 @@ export function createSessionArchives(
         )
         .orderBy(asc(operation.createdAt), asc(operation.scopeId))
         .limit(4);
+      const updateArchive = (
+        key: string,
+        values: Parameters<ReturnType<typeof db.update<typeof operation>>["set"]>[0],
+      ) =>
+        db
+          .update(operation)
+          .set({ ...values, updatedAt: sql`now()` })
+          .where(and(eq(operation.idempotencyKey, key), ne(operation.state, "saved")));
       for (const checkpoint of pending) {
         const key = sessionArchiveKey(checkpoint.turnID);
-        await db
-          .update(operation)
-          .set({
-            payload: sql`${operation.payload} || jsonb_build_object(
+        await updateArchive(key, {
+          payload: sql`${operation.payload} || jsonb_build_object(
               'attempts', COALESCE((${operation.payload}->>'attempts')::integer, 0) + 1,
               'retryAfter', now() + interval '1 minute'
             )`,
-            updatedAt: sql`now()`,
-          })
-          .where(and(eq(operation.idempotencyKey, key), ne(operation.state, "saved")));
+        });
         try {
           const saved = await saveNativeSessionArchive(
             client(checkpoint.runtimeAttemptID),
@@ -202,35 +206,27 @@ export function createSessionArchives(
             checkpoint,
             checkpoint.source,
           );
-          await db
-            .update(operation)
-            .set({
-              state: "saved",
-              error: null,
-              completedAt: sql`now()`,
-              updatedAt: sql`now()`,
-              payload: sql`${operation.payload} || ${JSON.stringify({
-                manifestKey: saved.key,
-                manifestSha256: saved.manifestSHA256,
-                throughMessageId: saved.manifest.checkpoint.throughMessageID,
-                producerVersion: saved.manifest.producer.version,
-                summary: saved.summary,
-              })}::jsonb`,
-            })
-            .where(and(eq(operation.idempotencyKey, key), ne(operation.state, "saved")));
+          await updateArchive(key, {
+            state: "saved",
+            error: null,
+            completedAt: sql`now()`,
+            payload: sql`${operation.payload} || ${JSON.stringify({
+              manifestKey: saved.key,
+              manifestSha256: saved.manifestSHA256,
+              throughMessageId: saved.manifest.checkpoint.throughMessageID,
+              producerVersion: saved.manifest.producer.version,
+              summary: saved.summary,
+            })}::jsonb`,
+          });
         } catch {
           // Neither native errors nor object-store errors may leak transcript
           // bytes, credentials or signed URLs into product diagnostics.
-          await db
-            .update(operation)
-            .set({
-              state: "failed",
-              error:
-                "Transcript archive save could not be confirmed; retry pending. Recovery uses the last successfully saved checkpoint.",
-              updatedAt: sql`now()`,
-              payload: sql`${operation.payload} || jsonb_build_object('retryAfter', now() + interval '1 minute')`,
-            })
-            .where(and(eq(operation.idempotencyKey, key), ne(operation.state, "saved")));
+          await updateArchive(key, {
+            state: "failed",
+            error:
+              "Transcript archive save could not be confirmed; retry pending. Recovery uses the last successfully saved checkpoint.",
+            payload: sql`${operation.payload} || jsonb_build_object('retryAfter', now() + interval '1 minute')`,
+          });
           console.warn("[kabiro] native transcript archive save failed", {
             turnID: checkpoint.turnID,
           });
@@ -412,46 +408,42 @@ export function createSessionArchives(
       return saving;
     },
     async status(changeID: string) {
-      const latest = await database.db
-        .select({
-          turnID: operation.scopeId,
-          state: sql<"pending" | "failed" | "saved">`${operation.state}`,
-          attempts: sql<number>`(${operation.payload}->>'attempts')::integer`,
-          lastError: operation.error,
-        })
-        .from(operation)
-        .innerJoin(agentTurn, sql`${agentTurn.id}::text = ${operation.scopeId}`)
-        .where(
-          and(
-            eq(operation.kind, SESSION_ARCHIVE_KIND),
-            eq(operation.scopeType, "agent_turn"),
-            eq(agentTurn.changeId, changeID),
-          ),
-        )
-        .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-        .limit(1);
-      const [checkpoint] = await database.db
-        .select({
-          turnID: operation.scopeId,
-          sessionID: sql<string>`${operation.payload}->>'sessionId'`,
-          runtimeAttemptID: sql<string>`${operation.payload}->>'runtimeAttemptId'`,
-          savedAt: sql<string>`${operation.completedAt}::text`,
-          throughMessageID: sql<string>`${operation.payload}->>'throughMessageId'`,
-        })
-        .from(operation)
-        .innerJoin(agentTurn, sql`${agentTurn.id}::text = ${operation.scopeId}`)
-        .where(
-          and(
-            eq(operation.kind, SESSION_ARCHIVE_KIND),
-            eq(operation.scopeType, "agent_turn"),
-            eq(agentTurn.changeId, changeID),
-            eq(operation.state, "saved"),
-          ),
-        )
-        .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-        .limit(1);
+      const latestArchiveWhere = (savedOnly = false) =>
+        and(
+          eq(operation.kind, SESSION_ARCHIVE_KIND),
+          eq(operation.scopeType, "agent_turn"),
+          eq(agentTurn.changeId, changeID),
+          ...(savedOnly ? [eq(operation.state, "saved")] : []),
+        );
+      const [[latest], [checkpoint]] = await Promise.all([
+        database.db
+          .select({
+            turnID: operation.scopeId,
+            state: sql<"pending" | "failed" | "saved">`${operation.state}`,
+            attempts: sql<number>`(${operation.payload}->>'attempts')::integer`,
+            lastError: operation.error,
+          })
+          .from(operation)
+          .innerJoin(agentTurn, sql`${agentTurn.id}::text = ${operation.scopeId}`)
+          .where(latestArchiveWhere())
+          .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+          .limit(1),
+        database.db
+          .select({
+            turnID: operation.scopeId,
+            sessionID: sql<string>`${operation.payload}->>'sessionId'`,
+            runtimeAttemptID: sql<string>`${operation.payload}->>'runtimeAttemptId'`,
+            savedAt: sql<string>`${operation.completedAt}::text`,
+            throughMessageID: sql<string>`${operation.payload}->>'throughMessageId'`,
+          })
+          .from(operation)
+          .innerJoin(agentTurn, sql`${agentTurn.id}::text = ${operation.scopeId}`)
+          .where(latestArchiveWhere(true))
+          .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+          .limit(1),
+      ]);
       return {
-        latest: latest[0] ?? null,
+        latest: latest ?? null,
         lastSaved: checkpoint ?? null,
         recovery:
           "Last successfully saved completed-turn transcript only; unsaved work, external files and execution state may be unavailable.",

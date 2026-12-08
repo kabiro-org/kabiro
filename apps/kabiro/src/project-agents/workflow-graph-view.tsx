@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   ProjectAgentWorkflowRunResult,
   ProjectAgentWorkflowStepState,
@@ -7,10 +7,11 @@ import type {
 } from "#domain/project/agents";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon, type IconName } from "../icon";
 import { runProjectAgentWorkflow } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
+import { AgentOrb } from "./agent-orb";
 import {
   bindWorkflowCanvasEvents,
   WorkflowGraphEdges,
@@ -18,16 +19,167 @@ import {
   WorkflowZoomDock,
 } from "./workflow-graph-canvas";
 import {
-  type WorkflowInsertActionItem,
-  type WorkflowInsertCategory,
-  WorkflowInsertMenu,
-} from "./workflow-insert-menu";
-import {
   type GraphEdge,
   layoutWorkflowHorizontalDAG,
   type PositionedNode,
 } from "./workflow-layout";
 import { WorkflowGraphHeader, WorkflowInspectorAside } from "./workflow-node-inspector";
+
+type WorkflowInsertCategory = "actions" | "logic" | "human";
+type WorkflowInsertActionItem = {
+  id: string;
+  category: WorkflowInsertCategory;
+  key: Parameters<typeof t>[0];
+  icon: IconName | "orb";
+  tile: string;
+  instruction: string;
+};
+
+const WORKFLOW_INSERT_ACTIONS: readonly WorkflowInsertActionItem[] = (
+  [
+    [
+      "trigger-agent",
+      "actions",
+      "desktop.agentsWorkflowAddTriggerAgent",
+      "orb",
+      "",
+      "an agent step calling mastra.getAgent(...) to generate or classify a response",
+    ],
+    [
+      "call-function",
+      "actions",
+      "desktop.agentsWorkflowAddCallFunction",
+      "ide",
+      "bg-code text-ink",
+      "a typed createStep function that transforms or validates data",
+    ],
+    [
+      "use-mcp",
+      "actions",
+      "desktop.agentsWorkflowAddUseMcp",
+      "link",
+      "bg-accent text-river-deep",
+      "a tool step that calls a connected MCP server or external API",
+    ],
+    [
+      "branch-condition",
+      "logic",
+      "desktop.agentsWorkflowAddBranch",
+      "epic",
+      "bg-[color-mix(in_srgb,var(--color-warning)_18%,transparent)] text-ink",
+      "a .branch(...) conditional router with explicit predicates for each path",
+    ],
+    [
+      "parallel-steps",
+      "logic",
+      "desktop.agentsWorkflowAddParallel",
+      "epic",
+      "bg-accent text-river-deep",
+      "a .parallel([...]) fan-out running two independent steps concurrently",
+    ],
+    [
+      "human-approval",
+      "human",
+      "desktop.agentsWorkflowAddApproval",
+      "check",
+      "bg-[color-mix(in_srgb,var(--color-warning)_20%,transparent)] text-ink",
+      "a human-in-the-loop approval gate using suspend() and resumeSchema",
+    ],
+    [
+      "escalate-team",
+      "human",
+      "desktop.agentsWorkflowAddEscalate",
+      "agent",
+      "bg-accent-strong text-river-deep",
+      "an escalation handoff step that notifies a team or creates a follow-up ticket",
+    ],
+  ] as const
+).map(([id, category, key, icon, tile, instruction]) => ({
+  id,
+  category,
+  key,
+  icon,
+  tile,
+  instruction,
+}));
+
+const INSERT_CATEGORIES: ReadonlyArray<{
+  id: WorkflowInsertCategory;
+  key: Parameters<typeof t>[0];
+  icon: IconName;
+}> = [
+  { id: "logic", key: "desktop.agentsWorkflowAddCategoryLogic", icon: "epic" },
+  { id: "actions", key: "desktop.agentsWorkflowAddCategoryActions", icon: "play" },
+  { id: "human", key: "desktop.agentsWorkflowAddCategoryHuman", icon: "check" },
+];
+
+function WorkflowInsertMenu(props: {
+  edge: GraphEdge;
+  left: number;
+  top: number;
+  category: WorkflowInsertCategory;
+  onCategoryChange: (next: WorkflowInsertCategory) => void;
+  onPickAction: (item: WorkflowInsertActionItem) => void;
+}) {
+  return (
+    <div
+      data-insert-popover="true"
+      role="dialog"
+      aria-label="Add workflow step"
+      class="absolute z-30 grid w-[372px] gap-1.5 rounded-2xl border border-line-strong bg-[rgb(var(--surface-rgb))] p-2 shadow-float"
+      style={{ left: `${props.left}px`, top: `${props.top}px` }}
+    >
+      <div class="border-b border-line-subtle px-2 pt-0.5 pb-1.5 font-mono text-[10.5px] text-ink-muted">
+        {t("desktop.agentsWorkflowInsertBetween", {
+          from: props.edge.from.node.label,
+          to: props.edge.to.node.label,
+        })}
+      </div>
+      <div class="grid grid-cols-[132px_minmax(0,1fr)] gap-1.5">
+        <div class="grid content-start gap-0.5 border-r border-line-subtle pr-1.5">
+          <For each={INSERT_CATEGORIES}>
+            {(cat) => (
+              <button
+                type="button"
+                data-active={props.category === cat.id ? "true" : "false"}
+                class="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:font-semibold data-[active=true]:text-river-deep [&_svg]:size-3.5"
+                onClick={() => props.onCategoryChange(cat.id)}
+              >
+                <Icon name={cat.icon} />
+                <span class="truncate">{t(cat.key)}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <div class="grid content-start gap-0.5 pl-0.5">
+          <For each={WORKFLOW_INSERT_ACTIONS.filter((a) => a.category === props.category)}>
+            {(action) => (
+              <button
+                type="button"
+                class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-xs font-medium text-ink transition-colors hover:bg-code"
+                onClick={() => props.onPickAction(action)}
+              >
+                <Show
+                  when={action.icon === "orb"}
+                  fallback={
+                    <span
+                      class={`inline-grid size-5.5 flex-none place-items-center rounded-md [&_svg]:size-3 ${action.tile}`}
+                    >
+                      <Icon name={action.icon as IconName} />
+                    </span>
+                  }
+                >
+                  <AgentOrb seed="workflow-new-agent" size={20} />
+                </Show>
+                <span class="truncate">{t(action.key)}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export interface WorkflowGraphViewProps {
   projectID?: string | undefined;
@@ -60,6 +212,8 @@ function resolveArrowNavigationTarget(
   const idx = sameCol.findIndex((p) => p.node.id === current.id);
   return sameCol[key === "ArrowDown" ? idx + 1 : idx - 1]?.node.id;
 }
+
+export type WorkflowTestRunnerState = ReturnType<typeof useWorkflowTestRunner>;
 
 function useWorkflowTestRunner(
   props: WorkflowGraphViewProps,
@@ -285,7 +439,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     const wf = activeWorkflow();
     setInsertMenu(null);
     props.onEditStepWithAI({
-      title: `${item.label()}: after ${edge.from.node.label}`,
+      title: `${t(item.key)}: after ${edge.from.node.label}`,
       prompt: `Insert ${item.instruction} between "${edge.from.node.label}" and "${edge.to.node.label}" in ${wf?.path ?? "src/mastra/workflows/"} (workflow "${wf?.id ?? ""}"). Ask me for any missing business logic details before editing.`,
     });
   }
@@ -413,22 +567,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
               workflow={activeWorkflow()}
               activeNode={activeNode()}
               nodeLabelById={nodeLabelById()}
-              runInputJson={runner.runInputJson()}
-              onRunInputJsonChange={runner.setRunInputJson}
-              replayHintVisible={runner.replayHintVisible()}
-              onDismissReplayHint={() => runner.setReplayHintVisible(false)}
-              runningWorkflow={runner.runningWorkflow()}
-              runError={runner.runError()}
-              runResult={runner.runResult()}
-              runStepByNodeId={runner.runStepByNodeId()}
-              resumeNote={runner.resumeNote()}
-              onResumeNoteChange={runner.setResumeNote}
-              onResetRun={() => {
-                runner.setRunResult(null);
-                runner.setRunError("");
-              }}
-              onRun={() => void runner.execute()}
-              onResume={(nodeId, decision) => void runner.execute({ nodeId, decision })}
+              runner={runner}
               onSelectNode={setSelectedNodeId}
               onEditStepWithAI={props.onEditStepWithAI}
               onOpenReferencedAgent={props.onOpenReferencedAgent}

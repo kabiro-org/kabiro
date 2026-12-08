@@ -25,11 +25,31 @@ import {
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
+type DeliveryFixture = Awaited<ReturnType<typeof setup>>;
+
+const uid = () => crypto.randomUUID();
+const sha = (ch: string) => ch.repeat(40);
+
+const passed = candidateReviewResultInput.parse({
+  verdict: "passed",
+  summary: "Approved behavior independently inspected.",
+  criteria: [
+    {
+      criterion: 1,
+      status: "passed",
+      evidence: "Observed the required behavior in the exact candidate.",
+    },
+  ],
+  findings: [],
+  ui: "not-applicable",
+});
+
 async function setup(autofix = false) {
   const f = await candidateReviewFixture(undefined, undefined, autofix);
-  await f.database.client`INSERT INTO kabiro.operation(
+  const sql = f.database.client;
+  await sql`INSERT INTO kabiro.operation(
     id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-    SELECT ${crypto.randomUUID()},'delivery.pull_request','change',id::text,
+    SELECT ${uid()},'delivery.pull_request','change',id::text,
       'delivery.pull_request:owned-'||id,NULL,'succeeded',
       jsonb_build_object(
         'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
@@ -40,7 +60,7 @@ async function setup(autofix = false) {
       created_by,now()
     FROM kabiro.change WHERE id=${f.changeID}`;
   let head = f.commit;
-  let base = "a".repeat(40);
+  let base = sha("a");
   let merges = 0;
   let changedFiles = ["src/invoice.ts", "test/invoice.test.ts"];
   let baseReads = 0;
@@ -50,16 +70,11 @@ async function setup(autofix = false) {
   const forge = {
     getPullRequest: async () => ({ number: 1, headSha: head, merged: false }),
     getDefaultBranch: async () => {
-      baseReads++;
-      if (baseReads > 1) await beforeMergeRead?.();
+      if (++baseReads > 1) await beforeMergeRead?.();
       return { headSha: base };
     },
-    listFiles: async (_repository: unknown, ref: string) =>
-      changedFiles.map((path) => ({
-        path,
-        sha: ref === "a".repeat(40) ? "b".repeat(40) : "c".repeat(40),
-        size: 10,
-      })),
+    listFiles: async (_repo: unknown, ref: string) =>
+      changedFiles.map((path) => ({ path, sha: ref === sha("a") ? sha("b") : sha("c"), size: 10 })),
     listActionRuns: async () => [],
     getFile: async () => "export const owned = true;\n",
     mergeFastForward: async () => {
@@ -90,11 +105,7 @@ async function setup(autofix = false) {
         const accepted = await createChangeAdmission(f.database, buildModelID).admit(
           changeID,
           userID,
-          {
-            kind: "change-repair",
-            commandId: commandID,
-            text,
-          },
+          { kind: "change-repair", commandId: commandID, text },
         );
         if (!accepted.replayed) corrections.push(text);
       },
@@ -109,19 +120,19 @@ async function setup(autofix = false) {
       turn.ownerToken,
       "completed",
       result?.summary ?? "Incomplete",
-      async (sql) => {
-        await sql`UPDATE kabiro.candidate_review SET state=${result?.verdict ?? "incomplete"},
-        result=${result === null ? null : JSON.stringify(result)}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
-        await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      async (tx) => {
+        await tx`UPDATE kabiro.candidate_review SET state=${result?.verdict ?? "incomplete"},
+          result=${result === null ? null : JSON.stringify(result)}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
+        await tx`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
       },
     );
   }
   async function completeCheck(status: "confirmed" | "dismissed" | "unresolved" = "confirmed") {
-    const [latest] = await f.database.client<{ id: string; source: string }[]>`
+    const [latest] = await sql<{ id: string; source: string }[]>`
       SELECT id,finding_source_id AS source FROM kabiro.candidate_review
       WHERE change_id=${f.changeID} ORDER BY ordinal DESC LIMIT 1`;
     if (!latest?.source) throw new Error("No focused finding check was admitted");
-    const [source] = await f.database.client<{ result: CandidateReviewResult }[]>`
+    const [source] = await sql<{ result: CandidateReviewResult }[]>`
       SELECT result FROM kabiro.candidate_review WHERE id=${latest.source}`;
     if (!source) throw new Error("Missing original claim batch");
     const turn = await f.activeReview(latest.id);
@@ -129,10 +140,7 @@ async function setup(autofix = false) {
     await reviewer.call(
       turn.id,
       turn.ownerToken,
-      {
-        name: "review_read",
-        arguments: { path: changedFiles[0] },
-      },
+      { name: "review_read", arguments: { path: changedFiles[0] } },
       "own-check",
     );
     await reviewer.call(
@@ -163,9 +171,9 @@ async function setup(autofix = false) {
       turn.ownerToken,
       "completed",
       "Owned check settled",
-      async (sql) => {
-        await sql`UPDATE kabiro.candidate_review SET state=result->>'verdict',completed_at=now() WHERE id=${latest.id}`;
-        await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      async (tx) => {
+        await tx`UPDATE kabiro.candidate_review SET state=result->>'verdict',completed_at=now() WHERE id=${latest.id}`;
+        await tx`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
       },
     );
     return latest.id;
@@ -173,9 +181,7 @@ async function setup(autofix = false) {
   const origin = "https://owned-candidate-delivery.test";
   const endpoint = await compiledKabiroEndpoint({
     origin,
-    session: async (request) => ({
-      user: { id: request.headers.get("x-owned-actor") ?? f.userID },
-    }),
+    session: async (req) => ({ user: { id: req.headers.get("x-owned-actor") ?? f.userID } }),
     maintenance: async () => false,
     requireFresh: async () => {},
     services: {
@@ -191,6 +197,7 @@ async function setup(autofix = false) {
   }
   return {
     ...f,
+    sql,
     controller,
     native,
     reviews,
@@ -202,212 +209,187 @@ async function setup(autofix = false) {
     setFiles: (files: string[]) => {
       changedFiles = files;
     },
-    beforeMergeRead: (callback: () => Promise<void>) => {
-      beforeMergeRead = callback;
+    beforeMergeRead: (cb: () => Promise<void>) => {
+      beforeMergeRead = cb;
     },
-    setHead: (value: string) => {
-      head = value;
+    setHead: (v: string) => {
+      head = v;
     },
-    setBase: (value: string) => {
-      base = value;
+    setBase: (v: string) => {
+      base = v;
     },
   };
 }
-const passed = candidateReviewResultInput.parse({
-  verdict: "passed",
-  summary: "Approved behavior independently inspected.",
-  criteria: [
-    {
-      criterion: 1,
-      status: "passed",
-      evidence: "Observed the required behavior in the exact candidate.",
-    },
-  ],
-  findings: [],
-  ui: "not-applicable",
-});
 
-test("Autofix records delegated Delivery provenance and merges only the exact independently reviewed application candidate", async () => {
-  const f = await setup(true);
+async function withSetup<T>(fn: (f: DeliveryFixture) => Promise<T>, autofix = false) {
+  const f = await setup(autofix);
   try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow("eligible");
+    return await fn(f);
+  } finally {
+    await f.dispose();
+  }
+}
+
+const waitMergeState = (f: DeliveryFixture, state: string) =>
+  observe(
+    () => f.controller.get(f.changeID),
+    (v) => v?.["mergeState"] === state,
+  );
+
+const approvalRows = (f: DeliveryFixture) =>
+  f.sql`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
+
+test("Autofix records delegated Delivery provenance and merges only the exact independently reviewed application candidate", () =>
+  withSetup(async (f) => {
+    const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
+    await expect(f.controller.approve(f.changeID, f.userID, monitoring.incidentID)).rejects.toThrow(
+      "eligible",
+    );
     await f.complete(passed);
     const review = await f.turns.getByCommand(f.reviewID);
     expect(review?.authority).toMatchObject({
       mode: "build",
-      monitoringIncidentId: f.monitoring.incidentID,
+      monitoringIncidentId: monitoring.incidentID,
     });
     expect(
-      await f.database
-        .client`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND admitted_mcp <> '{}'::jsonb`,
+      await f.sql`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND admitted_mcp <> '{}'::jsonb`,
     ).toHaveLength(0);
-    await f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID);
-    await observe(
-      () => f.controller.get(f.changeID),
-      (value) => value?.["mergeState"] === "succeeded",
-    );
+    await f.controller.approve(f.changeID, f.userID, monitoring.incidentID);
+    await waitMergeState(f, "succeeded");
     expect(f.merges()).toBe(1);
     expect(f.base()).toBe(f.commit);
-    const [approval] = await f.database.client<
-      { incident: string; policy: string; commit: string; review: string }[]
-    >`
-      SELECT monitoring_incident_id AS incident,monitoring_policy_id AS policy,commit_sha AS commit,candidate_review_id AS review
+    const [approval] = await f.sql<
+      {
+        incident: string;
+        policy: string;
+        commit: string;
+        review: string;
+      }[]
+    >`SELECT monitoring_incident_id AS incident,monitoring_policy_id AS policy,commit_sha AS commit,candidate_review_id AS review
       FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
     expect(approval).toEqual({
-      incident: f.monitoring.incidentID,
-      policy: f.monitoring.policyID,
+      incident: monitoring.incidentID,
+      policy: monitoring.policyID,
       commit: f.commit,
       review: f.reviewID,
     });
     expect(
-      await f.database.client`SELECT id FROM kabiro.audit_event
-      WHERE kind='monitoring.evidence' AND scope_type='incident' AND scope_id=${f.monitoring.incidentID}
-        AND payload->>'kind'='delivery-candidate' AND payload->>'commitSha'=${f.commit}`,
+      await f.sql`SELECT id FROM kabiro.audit_event
+        WHERE kind='monitoring.evidence' AND scope_type='incident' AND scope_id=${monitoring.incidentID}
+          AND payload->>'kind'='delivery-candidate' AND payload->>'commitSha'=${f.commit}`,
     ).toHaveLength(1);
-  } finally {
-    await f.dispose();
-  }
-});
+  }, true));
 
 test.each(["package.json", ".forgejo/workflows/check.yml", "infra/runtime.ts"])(
   "Autofix cannot approve operational or dependency changes in %s",
-  async (path) => {
-    const f = await setup(true);
-    try {
-      if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
+  (path) =>
+    withSetup(async (f) => {
+      const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
       await f.complete(passed);
       f.setFiles([path]);
       await expect(
-        f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
+        f.controller.approve(f.changeID, f.userID, monitoring.incidentID),
       ).rejects.toThrow("application-code");
       expect(f.merges()).toBe(0);
-      expect(
-        await f.database
-          .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-      ).toHaveLength(0);
-    } finally {
-      await f.dispose();
-    }
-  },
+      expect(await approvalRows(f)).toHaveLength(0);
+    }, true),
 );
 
-test("Autofix cannot approve an open human Thread or stale candidate", async () => {
-  const f = await setup(true);
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
+test("Autofix cannot approve an open human Thread or stale candidate", () =>
+  withSetup(async (f) => {
+    const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
     await f.complete(passed);
     const human = createVisualReviewController(f.database);
     const feedback = await human.create(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       kind: "thread",
       body: "The observed edge case still needs checking.",
     });
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow("open review Threads");
+    await expect(f.controller.approve(f.changeID, f.userID, monitoring.incidentID)).rejects.toThrow(
+      "open review Threads",
+    );
     await human.update(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       feedbackId: feedback.feedbackId,
       expectedVersion: 1,
       action: "resolve",
     });
-    f.setHead("e".repeat(40));
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow("eligible");
-    expect(f.merges()).toBe(0);
-  } finally {
-    await f.dispose();
-  }
-});
-
-test("disabling Autofix after approval but before merge fences the irreversible command", async () => {
-  const f = await setup(true);
-  const reached = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-    await f.complete(passed);
-    f.beforeMergeRead(async () => {
-      reached.resolve();
-      await release.promise;
-    });
-    await f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID);
-    await reached.promise;
-    await createMonitoringController(
-      f.database,
-      "owned-key",
-      "https://kabiro.example",
-      () => {},
-    ).change(f.projectID, f.monitoring.hookID, f.userID, "disable", {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 1,
-    });
-    release.resolve();
-    await observe(
-      () => f.controller.get(f.changeID),
-      (value) => value?.["mergeState"] === "failed",
+    f.setHead(sha("e"));
+    await expect(f.controller.approve(f.changeID, f.userID, monitoring.incidentID)).rejects.toThrow(
+      "eligible",
     );
     expect(f.merges()).toBe(0);
-    expect(f.base()).toBe("a".repeat(40));
-  } finally {
-    release.resolve();
-    await f.dispose();
-  }
-});
+  }, true));
 
-test("human source takeover disables delegated Delivery without removing explicit human approval", async () => {
-  const f = await setup(true);
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
+test("disabling Autofix after approval but before merge fences the irreversible command", () =>
+  withSetup(async (f) => {
+    const [reached, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    try {
+      const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
+      await f.complete(passed);
+      f.beforeMergeRead(async () => {
+        reached.resolve();
+        await release.promise;
+      });
+      await f.controller.approve(f.changeID, f.userID, monitoring.incidentID);
+      await reached.promise;
+      await createMonitoringController(
+        f.database,
+        "owned-key",
+        "https://kabiro.example",
+        () => {},
+      ).change(f.projectID, monitoring.hookID, f.userID, "disable", {
+        commandId: uid(),
+        expectedVersion: 1,
+      });
+      release.resolve();
+      await waitMergeState(f, "failed");
+      expect(f.merges()).toBe(0);
+      expect(f.base()).toBe(sha("a"));
+    } finally {
+      release.resolve();
+    }
+  }, true));
+
+test("human source takeover disables delegated Delivery without removing explicit human approval", () =>
+  withSetup(async (f) => {
+    const monitoring = fixtureValue(f.monitoring, "Missing owned monitoring delegation");
     await f.complete(passed);
-    const writer = await f.writers.takeOver(f.changeID, f.userID, crypto.randomUUID());
-    expect(writer.canWrite).toBe(true);
+    expect((await f.writers.takeOver(f.changeID, f.userID, uid())).canWrite).toBe(true);
     const details = await f.controller.get(f.changeID);
     expect(details?.["monitoringState"]).toBe("blocked");
     expect(details?.["monitoringReason"]).toContain("source editing");
     await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
+      f.controller.approve(f.changeID, f.userID, monitoring.incidentID),
     ).rejects.toThrow();
     expect(f.merges()).toBe(0);
     await f.controller.approve(f.changeID, f.userID);
-    await observe(
-      () => f.controller.get(f.changeID),
-      (value) => value?.["mergeState"] === "succeeded",
-    );
-    const [approval] = await f.database.client<{ policy: string | null }[]>`
+    await waitMergeState(f, "succeeded");
+    const [approval] = await f.sql<{ policy: string | null }[]>`
       SELECT monitoring_policy_id AS policy FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
     expect(approval?.policy).toBeNull();
-  } finally {
-    await f.dispose();
-  }
-});
+  }, true));
 
-test("ordinary comments do not block Delivery, but open and implemented Threads do", async () => {
-  const f = await setup();
-  try {
+test("ordinary comments do not block Delivery, but open and implemented Threads do", () =>
+  withSetup(async (f) => {
     await f.complete(passed);
     const human = createVisualReviewController(f.database);
     await human.create(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       kind: "comment",
       body: "Looks good.",
     });
     const thread = await human.create(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       kind: "thread",
       body: "Please check the empty state.",
     });
     expect((await f.controller.get(f.changeID))?.["openReviewThreads"]).toBe(1);
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("open review Threads");
-    await f.database
-      .client`UPDATE kabiro.review_feedback SET state='implemented' WHERE id=${fixtureValue(thread.feedbackId, "thread.feedbackId")}`;
+    await f.sql`UPDATE kabiro.review_feedback SET state='implemented' WHERE id=${fixtureValue(thread.feedbackId, "thread.feedbackId")}`;
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("open review Threads");
     await human.update(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       feedbackId: thread.feedbackId,
       expectedVersion: 1,
       action: "resolve",
@@ -416,96 +398,85 @@ test("ordinary comments do not block Delivery, but open and implemented Threads 
     expect((await f.controller.get(f.changeID))?.["approvedAt"]).toBeDefined();
     await expect(
       human.create(f.changeID, f.userID, {
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         kind: "thread",
         body: "Too late to race the merge",
       }),
     ).rejects.toThrow("read-only");
-  } finally {
-    await f.dispose();
-  }
-});
+  }));
 
-test("Delivery rechecks Threads after waiting on the shared Change lock", async () => {
-  const f = await setup();
-  const locked = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  let writer: Promise<unknown> | undefined;
-  try {
-    await f.complete(passed);
-    writer = f.database.client.begin(async (sql) => {
-      await sql`SELECT id FROM kabiro.change WHERE id=${f.changeID} FOR UPDATE`;
-      await sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha)
-        VALUES(${crypto.randomUUID()},${f.changeID},${f.userID},'thread',${f.commit})`;
-      locked.resolve();
-      await release.promise;
-    });
-    await locked.promise;
-    const approving = f.controller.approve(f.changeID, f.userID).then(
-      () => null,
-      (cause: unknown) => cause,
-    );
-    await observe(
-      async () => {
-        const [row] = await f.database.client<{ waiting: boolean }[]>`
-        SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-          AND wait_event_type='Lock' AND LOWER(query) LIKE '%for update of%'
-          AND LOWER(query) LIKE '%change%' AND LOWER(query) LIKE '%ticket%') AS waiting`;
-        return row?.waiting;
-      },
-      Boolean,
-      "Delivery did not contend for the Change lock",
-    );
-    release.resolve();
-    await writer;
-    const failure = await approving;
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toContain("open review Threads");
-    const approvals = await f.database
-      .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
-    expect(approvals).toHaveLength(0);
-  } finally {
-    release.resolve();
-    await writer?.catch(() => {});
-    await f.dispose();
-  }
-});
+test("Delivery rechecks Threads after waiting on the shared Change lock", () =>
+  withSetup(async (f) => {
+    const [locked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let writer: Promise<unknown> | undefined;
+    try {
+      await f.complete(passed);
+      writer = f.sql.begin(async (tx) => {
+        await tx`SELECT id FROM kabiro.change WHERE id=${f.changeID} FOR UPDATE`;
+        await tx`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha)
+          VALUES(${uid()},${f.changeID},${f.userID},'thread',${f.commit})`;
+        locked.resolve();
+        await release.promise;
+      });
+      await locked.promise;
+      const approving = f.controller.approve(f.changeID, f.userID).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      await observe(
+        async () =>
+          (
+            await f.sql<{ waiting: boolean }[]>`
+              SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                AND wait_event_type='Lock' AND LOWER(query) LIKE '%for update of%'
+                AND LOWER(query) LIKE '%change%' AND LOWER(query) LIKE '%ticket%') AS waiting`
+          )[0]?.waiting,
+        Boolean,
+        "Delivery did not contend for the Change lock",
+      );
+      release.resolve();
+      await writer;
+      const failure = await approving;
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain("open review Threads");
+      expect(await approvalRows(f)).toHaveLength(0);
+    } finally {
+      release.resolve();
+      await writer?.catch(() => {});
+    }
+  }));
 
-test("a settled Stop can resume submitted checks without repeating implementation or clearing a later Stop", async () => {
-  const f = await setup();
-  try {
-    const stopID = crypto.randomUUID();
-    await f.database.client`UPDATE kabiro.change_agent_session SET state='stopped',
-      stop_id=${stopID},stop_pending=false WHERE change_id=${f.changeID}`;
+test("a settled Stop can resume submitted checks without repeating implementation or clearing a later Stop", () =>
+  withSetup(async (f) => {
+    const stopID = uid();
+    await f.sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_id=${stopID},stop_pending=false WHERE change_id=${f.changeID}`;
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(0);
     expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ checksStopId: stopID });
-    const commandID = crypto.randomUUID();
+    const commandID = uid();
+    const resumeArgs = [
+      f.changeID,
+      { commandId: commandID, verificationId: f.verificationID, stopId: stopID },
+    ];
     await Promise.all([
-      f.native("resumeVerification", [
-        f.changeID,
-        { commandId: commandID, verificationId: f.verificationID, stopId: stopID },
-      ]),
-      f.native("resumeVerification", [
-        f.changeID,
-        { commandId: commandID, verificationId: f.verificationID, stopId: stopID },
-      ]),
+      f.native("resumeVerification", resumeArgs),
+      f.native("resumeVerification", resumeArgs),
     ]);
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(1);
     expect(f.requests()).toBe(0);
     expect(f.corrections).toHaveLength(0);
-    const [implementation] = await f.database.client<{ state: string }[]>`
-      SELECT state FROM kabiro.agent_turn WHERE id=${f.initial.id}`;
-    expect(implementation?.state).toBe("completed");
-    const laterStopID = crypto.randomUUID();
-    await f.database.client`UPDATE kabiro.change_agent_session SET state='stopped',
-      stop_id=${laterStopID},stop_pending=false WHERE change_id=${f.changeID}`;
-    await f.native("resumeVerification", [
-      f.changeID,
-      { commandId: commandID, verificationId: f.verificationID, stopId: stopID },
-    ]);
-    const [session] = await f.database.client<{ state: string; stopID: string }[]>`
+    expect(
+      (
+        await f.sql<
+          { state: string }[]
+        >`SELECT state FROM kabiro.agent_turn WHERE id=${f.initial.id}`
+      )[0]?.state,
+    ).toBe("completed");
+    const laterStopID = uid();
+    await f.sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_id=${laterStopID},stop_pending=false WHERE change_id=${f.changeID}`;
+    await f.native("resumeVerification", resumeArgs);
+    const [session] = await f.sql<{ state: string; stopID: string }[]>`
       SELECT state,stop_id AS "stopID" FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
     expect(session).toMatchObject({ state: "stopped", stopID: laterStopID });
     await expect(
@@ -514,10 +485,7 @@ test("a settled Stop can resume submitted checks without repeating implementatio
         { commandId: commandID, verificationId: f.verificationID, stopId: laterStopID },
       ]),
     ).rejects.toMatchObject({ status: 409 });
-  } finally {
-    await f.dispose();
-  }
-});
+  }));
 
 test.each([
   "unconfirmed-stop",
@@ -527,65 +495,56 @@ test.each([
   "contributor",
   "wrong-verification",
   "cancelling",
-])(
-  "resuming checks refuses %s instead of bypassing its authority or source fence",
-  async (condition) => {
-    const f = await setup();
-    try {
-      const stopID = crypto.randomUUID();
-      await f.database.client`UPDATE kabiro.change_agent_session SET state='stopped',
+])("resuming checks refuses %s instead of bypassing its authority or source fence", (condition) =>
+  withSetup(async (f) => {
+    const stopID = uid();
+    await f.sql`UPDATE kabiro.change_agent_session SET state='stopped',
         stop_id=${stopID},stop_pending=${condition === "unconfirmed-stop"} WHERE change_id=${f.changeID}`;
-      if (condition === "human-writer")
-        await f.database.client`UPDATE kabiro.change_writer SET state='human',turn_id=NULL,
+    if (condition === "human-writer") {
+      await f.sql`UPDATE kabiro.change_writer SET state='human',turn_id=NULL,
           user_id=${f.userID},fence_required=false,fence_attempt_id=NULL WHERE change_id=${f.changeID}`;
-      if (condition === "unfinished-source")
-        await f.database
-          .client`UPDATE kabiro.change_agent_session SET active_turn_id=NULL WHERE change_id=${f.changeID}`;
-      if (condition === "contributor")
-        await f.database.client`UPDATE kabiro.project_membership SET role='product-contributor'
-          WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      if (condition === "cancelling")
-        await f.database.client`UPDATE kabiro.change SET cancel_requested_at=now()
-          WHERE id=${f.changeID}`;
-      if (!["contributor", "newer-stop", "wrong-verification"].includes(condition))
-        expect((await f.controller.get(f.changeID))?.["checksStopId"]).toBeNull();
-      await expect(
-        f.controller.resumeChecks(
-          f.changeID,
-          f.userID,
-          crypto.randomUUID(),
-          condition === "wrong-verification" ? crypto.randomUUID() : f.verificationID,
-          condition === "newer-stop" ? crypto.randomUUID() : stopID,
-        ),
-      ).rejects.toMatchObject({ code: condition === "contributor" ? "forbidden" : "conflict" });
-      const [session] = await f.database.client<{ state: string }[]>`
-        SELECT state FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
-      expect(session?.state).toBe("stopped");
-      expect(f.reviews).toHaveLength(0);
-      expect(f.requests()).toBe(0);
-    } finally {
-      await f.dispose();
     }
-  },
+    if (condition === "unfinished-source")
+      await f.sql`UPDATE kabiro.change_agent_session SET active_turn_id=NULL WHERE change_id=${f.changeID}`;
+    if (condition === "contributor") {
+      await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+    }
+    if (condition === "cancelling")
+      await f.sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
+    if (!["contributor", "newer-stop", "wrong-verification"].includes(condition))
+      expect((await f.controller.get(f.changeID))?.["checksStopId"]).toBeNull();
+    await expect(
+      f.controller.resumeChecks(
+        f.changeID,
+        f.userID,
+        uid(),
+        condition === "wrong-verification" ? uid() : f.verificationID,
+        condition === "newer-stop" ? uid() : stopID,
+      ),
+    ).rejects.toMatchObject({ code: condition === "contributor" ? "forbidden" : "conflict" });
+    expect(
+      (
+        await f.sql<
+          { state: string }[]
+        >`SELECT state FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`
+      )[0]?.state,
+    ).toBe("stopped");
+    expect(f.reviews).toHaveLength(0);
+    expect(f.requests()).toBe(0);
+  }),
 );
 
-test("successful CI alone cannot deliver and admits just one independent review", async () => {
-  const f = await setup();
-  try {
+test("successful CI alone cannot deliver and admits just one independent review", () =>
+  withSetup(async (f) => {
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
     await f.controller.reconcile(f.changeID);
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(1);
     expect(f.corrections).toHaveLength(0);
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-    ).toHaveLength(0);
+    expect(await approvalRows(f)).toHaveLength(0);
     expect((await f.controller.get(f.changeID))?.["reviewState"]).toBe("pending");
-  } finally {
-    await f.dispose();
-  }
-});
+  }));
+
 test.each([
   "missing-candidate",
   "pending-review",
@@ -594,18 +553,15 @@ test.each([
   "changed-base",
 ])(
   "normal Delivery approval returns a conflict for %s without recording approval or merging",
-  async (condition) => {
-    const f = await setup();
-    try {
+  (condition) =>
+    withSetup(async (f) => {
       if (!["missing-candidate", "pending-review"].includes(condition)) await f.complete(passed);
       if (condition === "missing-candidate")
-        await f.database.client`UPDATE kabiro.change_commit_operation SET state='failed'
-          WHERE change_id=${f.changeID}`;
+        await f.sql`UPDATE kabiro.change_commit_operation SET state='failed' WHERE change_id=${f.changeID}`;
       if (condition === "failed-verification")
-        await f.database.client`UPDATE kabiro.verification SET state='failed'
-          WHERE id=${f.verificationID}`;
-      if (condition === "changed-head") f.setHead("e".repeat(40));
-      if (condition === "changed-base") f.setBase("b".repeat(40));
+        await f.sql`UPDATE kabiro.verification SET state='failed' WHERE id=${f.verificationID}`;
+      if (condition === "changed-head") f.setHead(sha("e"));
+      if (condition === "changed-base") f.setBase(sha("b"));
       await expect(f.native("approveDelivery", [f.changeID])).rejects.toMatchObject({
         status: 409,
         message:
@@ -613,68 +569,55 @@ test.each([
             ? "Change has no delivered commit candidate"
             : "Current commit is not eligible for delivery",
       });
+      expect(await approvalRows(f)).toHaveLength(0);
       expect(
-        await f.database
-          .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-      ).toHaveLength(0);
-      expect(
-        await f.database
-          .client`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
+        await f.sql`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
       ).toHaveLength(0);
       expect(f.merges()).toBe(0);
       expect(f.reviews).toHaveLength(0);
       expect(f.corrections).toHaveLength(0);
-    } finally {
-      await f.dispose();
-    }
-  },
+    }),
 );
-test("human approval records the exact completed review and newer source cannot reuse it", async () => {
-  const f = await setup();
-  try {
+
+test("human approval records the exact completed review and newer source cannot reuse it", () =>
+  withSetup(async (f) => {
     await f.complete(passed);
-    const [before] = await f.database
-      .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
-    expect(before).toBeUndefined();
+    expect((await approvalRows(f))[0]).toBeUndefined();
     await f.native("approveDelivery", [f.changeID]);
-    const [approval] = await f.database.client<{ review: string; sha: string }[]>`
+    const [approval] = await f.sql<{ review: string; sha: string }[]>`
       SELECT candidate_review_id AS review,commit_sha AS sha FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
     expect(approval).toEqual({ review: f.reviewID, sha: f.commit });
     await observe(
       async () =>
         (
-          await f.database.client<
-            { state: string }[]
-          >`SELECT state FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`
+          await f.sql<{ state: string }[]>`
+            SELECT state FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`
         )[0]?.state,
       (state) => state === "succeeded",
     );
-  } finally {
-    await f.dispose();
-  }
-});
-test("a changed candidate needs new Verification and review, not the previous pass", async () => {
-  const f = await setup();
-  try {
+  }));
+
+test("a changed candidate needs new Verification and review, not the previous pass", () =>
+  withSetup(async (f) => {
     await f.complete(passed);
-    const newer = "e".repeat(40);
+    const newer = sha("e");
     f.setHead(newer);
-    await f.database.client`INSERT INTO kabiro.change_commit_operation(
+    await f.sql`INSERT INTO kabiro.change_commit_operation(
       id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
       observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-      SELECT ${crypto.randomUUID()},id,runtime_attempt_id,2,branch_name,${f.commit},${newer},${newer},
-        'Owned correction',${crypto.randomUUID()},'succeeded',created_by,now()
+      SELECT ${uid()},id,runtime_attempt_id,2,branch_name,${f.commit},${newer},${newer},
+        'Owned correction',${uid()},'succeeded',created_by,now()
       FROM kabiro.change WHERE id=${f.changeID}`;
-    await f.database.client`INSERT INTO kabiro.verification(
+    await f.sql`INSERT INTO kabiro.verification(
       id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
-      VALUES(${crypto.randomUUID()},${f.changeID},${newer},1,2,${f.userID},'succeeded',now())`;
+      VALUES(${uid()},${f.changeID},${newer},1,2,${f.userID},'succeeded',now())`;
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
     const replay = await createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID);
     expect(replay.replayed).toBe(true);
     expect(replay.turn.state).toBe("completed");
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(1);
-    const [fresh] = await f.database.client<{ id: string; focus: string; prompt: string }[]>`
+    const [fresh] = await f.sql<{ id: string; focus: string; prompt: string }[]>`
       SELECT review.id,review.focus_review_id AS focus,intent.prompt_text AS prompt
       FROM kabiro.candidate_review review JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
       WHERE review.change_id=${f.changeID} AND review.commit_sha=${newer}`;
@@ -684,55 +627,41 @@ test("a changed candidate needs new Verification and review, not the previous pa
     if (!fresh) throw new Error("Missing fresh correction review");
     const turn = await f.activeReview(fresh.id);
     const source = createCandidateReviewController(f.database, {
-      listFiles: async () => [{ path: "src/invoice.ts", sha: "c".repeat(40), size: 100 }],
+      listFiles: async () => [{ path: "src/invoice.ts", sha: sha("c"), size: 100 }],
       getFile: async (_repo: unknown, _path: string, ref: string) =>
         ref === f.commit ? "export const fixed = false;" : "export const fixed = true;",
     } as unknown as ReturnType<typeof createForgejoClient>);
     const diff = await source.call(
       turn.id,
       turn.ownerToken,
-      {
-        name: "review_diff",
-        arguments: { path: "src/invoice.ts", comparison: "previous" },
-      },
+      { name: "review_diff", arguments: { path: "src/invoice.ts", comparison: "previous" } },
       "correction-diff",
     );
     expect(JSON.stringify(diff)).toContain("-export const fixed = false;");
     expect(JSON.stringify(diff)).toContain("+export const fixed = true;");
     expect(
-      await f.database.client`SELECT id FROM kabiro.candidate_review WHERE change_id=${f.changeID}`,
+      await f.sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${f.changeID}`,
     ).toHaveLength(2);
-  } finally {
-    await f.dispose();
-  }
-});
+  }));
 
-test("changed Requirements cannot reuse a review of the earlier approved scope", async () => {
-  const f = await setup();
-  try {
+test("changed Requirements cannot reuse a review of the earlier approved scope", () =>
+  withSetup(async (f) => {
     await f.complete(passed);
     const content = JSON.stringify({
       summary: "A new requirement",
       acceptanceCriteria: ["A different accepted behavior"],
       nonGoals: [],
     });
-    await f.database
-      .client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      VALUES(${crypto.randomUUID()},${f.ticketID},2,${content},${createHash("sha256").update(content).digest("hex")},${f.userID})`;
+    await f.sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+      VALUES(${uid()},${f.ticketID},2,${content},${createHash("sha256").update(content).digest("hex")},${f.userID})`;
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toMatchObject({
       code: "conflict",
     });
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-    ).toHaveLength(0);
-  } finally {
-    await f.dispose();
-  }
-});
-test("only reproducible blocking review findings feed one targeted correction", async () => {
-  const f = await setup();
-  try {
+    expect(await approvalRows(f)).toHaveLength(0);
+  }));
+
+test("only reproducible blocking review findings feed one targeted correction", () =>
+  withSetup(async (f) => {
     await f.complete(
       candidateReviewResultInput.parse({
         ...passed,
@@ -761,26 +690,21 @@ test("only reproducible blocking review findings feed one targeted correction", 
     await f.controller.reconcile(f.changeID);
     expect(f.corrections).toHaveLength(0);
     expect(f.reviews).toHaveLength(1);
-    const checkedID = await f.completeCheck();
-    expect((await f.review(checkedID))?.state).toBe("changes-requested");
+    expect((await f.review(await f.completeCheck()))?.state).toBe("changes-requested");
     await f.controller.reconcile(f.changeID);
     expect(f.corrections).toHaveLength(1);
     expect(f.corrections[0]).toContain("Call sum(2,3)");
     expect(f.corrections[0]).toContain("sum.ts:1");
     expect(f.corrections[0]).not.toContain("Rename everything");
     expect((await f.review())?.state).toBe("changes-requested");
-  } finally {
-    await f.dispose();
-  }
-});
-test("explicit incomplete-review retry gets a fresh identity and does not rewrite or replay the first attempt", async () => {
-  const f = await setup();
-  try {
+  }));
+
+test("explicit incomplete-review retry gets a fresh identity and does not rewrite or replay the first attempt", () =>
+  withSetup(async (f) => {
     await f.complete(null);
     const old = await f.review();
-    await f.database
-      .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    const commandID = crypto.randomUUID();
+    await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+    const commandID = uid();
     await Promise.all([
       f.native("retryCandidateReview", [
         f.changeID,
@@ -792,35 +716,23 @@ test("explicit incomplete-review retry gets a fresh identity and does not rewrit
       ]),
     ]);
     await expect(
-      f.native("retryCandidateReview", [
-        f.changeID,
-        { commandId: commandID, reviewId: crypto.randomUUID() },
-      ]),
+      f.native("retryCandidateReview", [f.changeID, { commandId: commandID, reviewId: uid() }]),
     ).rejects.toMatchObject({ status: 409 });
     await expect(
-      f.native("retryCandidateReview", [
-        f.changeID,
-        { commandId: crypto.randomUUID(), reviewId: f.reviewID },
-      ]),
+      f.native("retryCandidateReview", [f.changeID, { commandId: uid(), reviewId: f.reviewID }]),
     ).rejects.toMatchObject({ status: 409 });
     expect(f.reviews).toHaveLength(1);
-    const sessions = await f.database.client<{ session: string }[]>`SELECT session_id AS session
-      FROM kabiro.change_agent_turn_intent intent JOIN kabiro.candidate_review review ON review.turn_id=intent.turn_id
-      WHERE review.change_id=${f.changeID}`;
-    expect(new Set(sessions.map((item) => item.session)).size).toBe(2);
+    const sessions = await f.sql<{ session: string }[]>`
+      SELECT session_id AS session FROM kabiro.change_agent_turn_intent intent
+      JOIN kabiro.candidate_review review ON review.turn_id=intent.turn_id WHERE review.change_id=${f.changeID}`;
+    expect(new Set(sessions.map((i) => i.session)).size).toBe(2);
     expect(await f.review()).toEqual(old);
     expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ reviewState: "pending" });
-    await expect(f.native("approveDelivery", [f.changeID])).rejects.toMatchObject({
-      status: 403,
-    });
-  } finally {
-    await f.dispose();
-  }
-});
+    await expect(f.native("approveDelivery", [f.changeID])).rejects.toMatchObject({ status: 403 });
+  }));
 
-test("an unresolved finding check requests no repair and explicit retry stays focused on the immutable claim batch", async () => {
-  const f = await setup();
-  try {
+test("an unresolved finding check requests no repair and explicit retry stays focused on the immutable claim batch", () =>
+  withSetup(async (f) => {
     await f.complete(
       candidateReviewResultInput.parse({
         ...passed,
@@ -841,12 +753,10 @@ test("an unresolved finding check requests no repair and explicit retry stays fo
     await f.controller.reconcile(f.changeID);
     expect(f.corrections).toEqual([]);
     await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow("not eligible");
-    const commandID = crypto.randomUUID();
+    const commandID = uid();
     await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
     await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
-    const [retry] = await f.database.client<
-      { source: string; supersedes: string; prompt: string }[]
-    >`
+    const [retry] = await f.sql<{ source: string; supersedes: string; prompt: string }[]>`
       SELECT review.finding_source_id AS source,review.supersedes_id AS supersedes,intent.prompt_text AS prompt
       FROM kabiro.candidate_review review JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
       WHERE review.id=${commandID}`;
@@ -856,10 +766,7 @@ test("an unresolved finding check requests no repair and explicit retry stays fo
     expect(await f.review(checkID)).toEqual(before);
     expect(f.reviews).toHaveLength(2);
     expect(f.corrections).toEqual([]);
-  } finally {
-    await f.dispose();
-  }
-});
+  }));
 
 test.each(
   (["starting", "failed"] as const).flatMap((changeState) =>
@@ -869,9 +776,8 @@ test.each(
   ),
 )(
   "review retry after bootstrap interruption only replaces settled compute: %s / %s",
-  async (changeState, runtimeState) => {
-    const f = await setup();
-    try {
+  (changeState, runtimeState) =>
+    withSetup(async (f) => {
       if (changeState === "failed") {
         const interrupted = await f.activeReview();
         await f.turns.settle(
@@ -882,27 +788,21 @@ test.each(
         );
       } else await f.complete(null);
       const originalReview = await f.review(f.reviewID);
-      await f.database.client`UPDATE kabiro.change SET state=${changeState} WHERE id=${f.changeID}`;
-      await f.database.client`UPDATE kabiro.runtime_attempt SET state=${runtimeState}
-        WHERE id=${f.attemptID}`;
-      await f.database
-        .client`UPDATE kabiro.change_agent_session SET state=${changeState === "failed" ? "failed" : "stopped"},stop_pending=false
-        WHERE change_id=${f.changeID}`;
-      const commandID = crypto.randomUUID();
+      await f.sql`UPDATE kabiro.change SET state=${changeState} WHERE id=${f.changeID}`;
+      await f.sql`UPDATE kabiro.runtime_attempt SET state=${runtimeState} WHERE id=${f.attemptID}`;
+      await f.sql`UPDATE kabiro.change_agent_session SET state=${changeState === "failed" ? "failed" : "stopped"},stop_pending=false WHERE change_id=${f.changeID}`;
+      const commandID = uid();
       if (["stopped", "failed"].includes(runtimeState)) {
         await f.controller.retryReview(f.changeID, f.userID, commandID, f.reviewID);
         expect(f.reviews).toHaveLength(1);
-        const freshID = f.reviews[0];
-        if (!freshID) throw new Error("Expected the new owned review turn");
-        const fresh = await f.turns.get(freshID);
+        const fresh = await f.turns.get(fixtureValue(f.reviews[0], "f.reviews[0]"));
         expect(fresh?.command.kind).toBe("change-review");
-        expect(fresh?.authority).toMatchObject({
-          mode: "build",
-          review: { commitSha: f.commit },
-        });
-        const [change] = await f.database.client<{ state: string }[]>`
-          SELECT state FROM kabiro.change WHERE id=${f.changeID}`;
-        expect(change?.state).toBe("starting");
+        expect(fresh?.authority).toMatchObject({ mode: "build", review: { commitSha: f.commit } });
+        expect(
+          (
+            await f.sql<{ state: string }[]>`SELECT state FROM kabiro.change WHERE id=${f.changeID}`
+          )[0]?.state,
+        ).toBe("starting");
       } else {
         await expect(
           f.controller.retryReview(f.changeID, f.userID, commandID, f.reviewID),
@@ -913,15 +813,11 @@ test.each(
       expect(f.requests()).toBe(0);
       expect(f.corrections).toEqual([]);
       await expect(f.controller.approve(f.changeID, f.userID)).rejects.toThrow();
-    } finally {
-      await f.dispose();
-    }
-  },
+    }),
 );
 
-test("automatic correction retains every compact finding rather than cutting feedback at the chat limit", async () => {
-  const f = await setup();
-  try {
+test("automatic correction retains every compact finding rather than cutting feedback at the chat limit", () =>
+  withSetup(async (f) => {
     const findings = Array.from({ length: 5 }, (_, index) => ({
       severity: "blocking" as const,
       title: `Reproducible defect ${index + 1}`,
@@ -947,7 +843,4 @@ test("automatic correction retains every compact finding rather than cutting fee
     expect(f.corrections[0]).toEndWith(
       "Kabiro will submit the corrected candidate for new exact Verification and independent review.",
     );
-  } finally {
-    await f.dispose();
-  }
-});
+  }));

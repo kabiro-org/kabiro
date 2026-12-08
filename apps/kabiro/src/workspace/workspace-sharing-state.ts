@@ -1,7 +1,45 @@
 import type { WriterView } from "../agent/contracts";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { writerStatusText } from "./writer-status-label";
+
+const AGENT_WORK_LABEL = {
+  uncertain: "workspace.writerAgentOutcomeUnconfirmed",
+  failed: "workspace.writerAgentWorkFailed",
+  completed: "workspace.writerAgentWorkSettled",
+  stopped: "workspace.writerAgentWorkSettled",
+} as const satisfies Record<string, Parameters<typeof t>[0]>;
+
+export function writerStatusText(view: WriterView): string {
+  if (view.stopPending) return t("workspace.writerStopPending");
+  if (view.state === "human") {
+    if (view.canWrite) return t("workspace.writerYouAreEditing");
+    const name = view.actor?.user?.name ?? t("workspace.writerAnotherDeveloper");
+    return view.presence?.idle
+      ? t("workspace.writerHoldsEditingIdle", { name })
+      : t("workspace.writerIsEditing", { name });
+  }
+  if (view.state === "handoff") {
+    if (view.handoffKind === "release") return t("workspace.writerReleasing");
+    return view.requester
+      ? t("workspace.writerTransferringTo", { name: view.requester.name })
+      : t("workspace.writerHandoffInProgress");
+  }
+  if (view.state === "agent" || view.state === "agent-preparing") {
+    const work = view.actor?.workState;
+    const key =
+      work && work in AGENT_WORK_LABEL
+        ? AGENT_WORK_LABEL[work as keyof typeof AGENT_WORK_LABEL]
+        : view.state === "agent-preparing"
+          ? "workspace.writerAgentPreparing"
+          : "workspace.writerAgentWorking";
+    const label = t(key);
+    if (!view.actor?.user) return label;
+    return view.actor.delegated
+      ? t("workspace.writerAgentDelegatedBy", { label, name: view.actor.user.name })
+      : t("workspace.writerAgentRequestedBy", { label, name: view.actor.user.name });
+  }
+  return t("workspace.writerEditingAvailable");
+}
 
 export type AvailableWorkspace = {
   workspaceID: string;

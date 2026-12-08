@@ -225,26 +225,19 @@ export function projectStudioTools(
             : agents;
 
           return {
-            agents: filteredAgents.map((a) => ({
-              id: a.id,
-              slug: a.slug,
-              name: a.name,
-              description: a.description,
-              instructionsExcerpt: a.instructions.slice(0, 400),
-              mcpCount: a.mcpConnectionIds?.length ?? 0,
-              subAgentCount: a.subAgentIds?.length ?? 0,
-              capabilities: a.capabilities ?? {},
-            })),
-            recentProductionRuns: runs.slice(0, 12).map((r) => ({
-              entityName: r.entityName,
-              kind: r.kind,
-              status: r.status,
-              environment: r.environment,
-              promptVersion: r.promptVersion,
-              durationMs: r.durationMs,
-              feedbackScore: r.feedbackScore,
-              ...(r.errorMessage ? { errorMessage: r.errorMessage.slice(0, 200) } : {}),
-              createdAt: r.createdAt.toISOString(),
+            agents: filteredAgents.map(
+              ({ instructions, mcpConnectionIds, subAgentIds, capabilities, ...a }) => ({
+                ...a,
+                instructionsExcerpt: instructions.slice(0, 400),
+                mcpCount: mcpConnectionIds?.length ?? 0,
+                subAgentCount: subAgentIds?.length ?? 0,
+                capabilities: capabilities ?? {},
+              }),
+            ),
+            recentProductionRuns: runs.slice(0, 12).map(({ errorMessage, createdAt, ...r }) => ({
+              ...r,
+              ...(errorMessage ? { errorMessage: errorMessage.slice(0, 200) } : {}),
+              createdAt: createdAt.toISOString(),
             })),
           };
         });

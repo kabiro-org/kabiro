@@ -11,10 +11,13 @@ import {
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
-import { ChannelsSchedulesA2aRows, SafetyAndQualitySection } from "./agent-extensions-sections";
-import { VoiceExtensionRow } from "./agent-extensions-voice";
+import {
+  ChannelsSchedulesA2aRows,
+  SafetyAndQualitySection,
+  VoiceExtensionRow,
+} from "./agent-extensions-sections";
 
-export function AgentExtensionsStrip(props: {
+export interface AgentExtensionsStripProps {
   agentName: string;
   agentSlug: string;
   mastraRoot: string;
@@ -26,7 +29,12 @@ export function AgentExtensionsStrip(props: {
   onChangeCapabilities: (next: ProjectAgentCapabilities) => void;
   onWireExtension: (input: { title: string; prompt: string }) => void;
   onOpenSettings?: (() => void) | undefined;
-}) {
+}
+
+const QUICK_CHIP_BTN =
+  "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-river-deep [&_svg]:size-3.5";
+
+export function AgentExtensionsStrip(props: AgentExtensionsStripProps) {
   const [voiceExpanded, setVoiceExpanded] = createSignal(false);
   const [addingSchedule, setAddingSchedule] = createSignal(false);
 
@@ -39,66 +47,35 @@ export function AgentExtensionsStrip(props: {
     ),
   );
 
+  function patchCaps(patch: Partial<ProjectAgentCapabilities>) {
+    props.onChangeCapabilities({ ...props.capabilities, ...patch });
+  }
+
   function updateVoice(next: ProjectAgentVoiceConfig | null) {
     if (next === null) setVoiceExpanded(false);
-    props.onChangeCapabilities({ ...props.capabilities, voice: next });
+    patchCaps({ voice: next });
   }
 
   function enableVoice(mode: "realtime" | "composite") {
-    const next: ProjectAgentVoiceConfig =
+    updateVoice(
       mode === "realtime"
-        ? {
-            mode: "realtime",
-            provider: "google-gemini-live",
-            speaker: "Puck",
-            language: "de-DE",
-          }
+        ? { mode: "realtime", provider: "google-gemini-live", speaker: "Puck", language: "de-DE" }
         : {
             mode: "composite",
             inputProvider: "deepgram",
             outputProvider: "elevenlabs",
             speaker: "Rachel",
             language: "de-DE",
-          };
-    updateVoice(next);
+          },
+    );
     setVoiceExpanded(true);
   }
 
   function addOrEnableChannel(kind: ProjectAgentChannelKind) {
-    const exists = props.capabilities.channels.some((c) => c.kind === kind);
-    const channels = exists
+    const channels = props.capabilities.channels.some((c) => c.kind === kind)
       ? props.capabilities.channels.map((c) => (c.kind === kind ? { ...c, enabled: true } : c))
       : [...props.capabilities.channels, { kind, enabled: true }];
-    props.onChangeCapabilities({ ...props.capabilities, channels });
-  }
-
-  function removeChannel(kind: ProjectAgentChannelKind) {
-    props.onChangeCapabilities({
-      ...props.capabilities,
-      channels: props.capabilities.channels.filter((c) => c.kind !== kind),
-    });
-  }
-
-  function commitSchedule(cron: string, prompt: string) {
-    props.onChangeCapabilities({
-      ...props.capabilities,
-      schedules: [
-        ...props.capabilities.schedules,
-        { id: crypto.randomUUID(), cron, prompt, enabled: true },
-      ],
-    });
-    setAddingSchedule(false);
-  }
-
-  function removeSchedule(id: string) {
-    props.onChangeCapabilities({
-      ...props.capabilities,
-      schedules: props.capabilities.schedules.filter((s) => s.id !== id),
-    });
-  }
-
-  function toggleA2a(enabled: boolean) {
-    props.onChangeCapabilities({ ...props.capabilities, a2a: { enabled } });
+    patchCaps({ channels });
   }
 
   function wireWithAi(
@@ -166,7 +143,7 @@ export function AgentExtensionsStrip(props: {
                 <span>{t("desktop.agentsSchedulesAdd")}</span>
               </MenuItem>
               <Show when={!props.capabilities.a2a.enabled}>
-                <MenuItem value="a2a" onSelect={() => toggleA2a(true)}>
+                <MenuItem value="a2a" onSelect={() => patchCaps({ a2a: { enabled: true } })}>
                   <Icon name="link" />
                   <span>{t("desktop.agentsA2aTitle")}</span>
                 </MenuItem>
@@ -179,11 +156,7 @@ export function AgentExtensionsStrip(props: {
           when={hasActiveExtensions()}
           fallback={
             <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-river-deep [&_svg]:size-3.5"
-                onClick={() => enableVoice("realtime")}
-              >
+              <button type="button" class={QUICK_CHIP_BTN} onClick={() => enableVoice("realtime")}>
                 <Icon name="mic" />
                 <span>{t("desktop.agentsVoiceModeRealtime")}</span>
                 <span class="font-mono text-[10px] text-ink-faint">+</span>
@@ -192,7 +165,7 @@ export function AgentExtensionsStrip(props: {
                 {(ch) => (
                   <button
                     type="button"
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-river-deep [&_svg]:size-3.5"
+                    class={QUICK_CHIP_BTN}
                     onClick={() => addOrEnableChannel(ch.kind)}
                   >
                     <Icon name="comment" />
@@ -208,44 +181,31 @@ export function AgentExtensionsStrip(props: {
             <Show when={voiceEnabled() && voiceConfig()}>
               {(vc) => (
                 <VoiceExtensionRow
+                  strip={props}
                   voice={vc()}
                   expanded={voiceExpanded()}
-                  installedPackages={props.installedPackages}
-                  configuredEnvKeys={props.configuredEnvKeys}
                   onToggleExpand={() => setVoiceExpanded((v) => !v)}
                   onUpdateVoice={updateVoice}
                   onWireVoice={() => wireWithAi("voice", t("desktop.agentsVoiceTitle"))}
-                  onOpenSettings={props.onOpenSettings}
                 />
               )}
             </Show>
 
             <ChannelsSchedulesA2aRows
-              capabilities={props.capabilities}
-              installedPackages={props.installedPackages}
-              configuredEnvKeys={props.configuredEnvKeys}
+              strip={props}
               addingSchedule={addingSchedule()}
-              onCancelAddSchedule={() => setAddingSchedule(false)}
-              onCommitSchedule={commitSchedule}
-              onRemoveChannel={removeChannel}
-              onRemoveSchedule={removeSchedule}
-              onDisableA2a={() => toggleA2a(false)}
+              onCloseSchedule={() => setAddingSchedule(false)}
+              patchCaps={patchCaps}
               onWireWithAi={wireWithAi}
-              onOpenSettings={props.onOpenSettings}
             />
           </div>
         </Show>
       </section>
 
       <SafetyAndQualitySection
-        capabilities={props.capabilities}
-        installedPackages={props.installedPackages}
-        configuredEnvKeys={props.configuredEnvKeys}
-        repoProcessors={props.repoProcessors}
-        repoScorers={props.repoScorers}
-        onChangeCapabilities={props.onChangeCapabilities}
+        strip={props}
+        patchCaps={patchCaps}
         onWireGuardrails={() => wireWithAi("guardrails", t("desktop.agentsSafetyTitle"))}
-        onOpenSettings={props.onOpenSettings}
       />
     </div>
   );

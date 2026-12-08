@@ -1,8 +1,7 @@
-import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import type { RuntimeHub } from "../runtime/api";
 import type { createWorkspaceCommands } from "../workspace/api";
+import { extractMarkedJson, runWorkspaceHarness } from "./agent-workspace-exec";
 
 export type WorkspaceStepExecutionResult =
   | {
@@ -24,7 +23,6 @@ export type WorkspaceStepExecutor = (input: {
 
 const RESULT_MARKER = "__KABIRO_WF_STEP_RESULT__:";
 const STEP_TIMEOUT_MS = 12_000;
-const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted", "uncertain"]);
 
 /**
  * Inline Bun runner executed inside an already-awake project Workspace.
@@ -69,82 +67,36 @@ try {
 `.trim();
 
 export function parseWorkspaceStepStdout(stdout: string): WorkspaceStepExecutionResult {
-  const lines = stdout.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i] ?? "";
-    const idx = line.indexOf(RESULT_MARKER);
-    if (idx < 0) continue;
-    try {
-      const parsed = JSON.parse(line.slice(idx + RESULT_MARKER.length)) as {
-        found?: boolean;
-        ok?: boolean;
-        output?: unknown;
-        error?: string;
-      };
-      if (!parsed.found) return { executed: false };
-      if (!parsed.ok) {
-        return {
-          executed: true,
-          status: "error",
-          outputPreview: String(parsed.error || "Step threw an error in Workspace.").slice(0, 320),
-        };
-      }
-      const outputData =
-        parsed.output && typeof parsed.output === "object" && !Array.isArray(parsed.output)
-          ? (parsed.output as Record<string, unknown>)
-          : undefined;
-      const preview =
-        typeof parsed.output === "string"
-          ? parsed.output
-          : parsed.output !== undefined
-            ? JSON.stringify(parsed.output)
-            : "Completed in Workspace";
-      return {
-        executed: true,
-        status: "ok",
-        outputPreview: `Workspace: ${preview}`.slice(0, 320),
-        outputData,
-      };
-    } catch {
-      return { executed: false };
-    }
+  const parsed = extractMarkedJson<{
+    found?: boolean;
+    ok?: boolean;
+    output?: unknown;
+    error?: string;
+  }>(stdout, RESULT_MARKER);
+  if (!parsed?.found) return { executed: false };
+  if (!parsed.ok) {
+    return {
+      executed: true,
+      status: "error",
+      outputPreview: String(parsed.error || "Step threw an error in Workspace.").slice(0, 320),
+    };
   }
-  return { executed: false };
-}
-
-async function pollWorkspaceStepCompletion(params: {
-  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
-  userID: string;
-  commandID: string;
-  deadline: number;
-}): Promise<WorkspaceStepExecutionResult | null> {
-  const { workspaceCommands, userID, commandID, deadline } = params;
-  let stdout = "";
-  let stdoutOffset = 0;
-  let stderrOffset = 0;
-
-  while (Date.now() < deadline) {
-    const page = await workspaceCommands
-      .read(userID, {
-        commandID,
-        stdout: stdoutOffset,
-        stderr: stderrOffset,
-      })
-      .catch(() => null);
-    if (!page) return null;
-    if (page.stdout) stdout += page.stdout;
-    if ("stdoutNext" in page && typeof page.stdoutNext === "number") {
-      stdoutOffset = page.stdoutNext;
-    }
-    if ("stderrNext" in page && typeof page.stderrNext === "number") {
-      stderrOffset = page.stderrNext;
-    }
-    if (TERMINAL_STATES.has(page.state)) {
-      return parseWorkspaceStepStdout(stdout);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 180));
-  }
-  return null;
+  const outputData =
+    parsed.output && typeof parsed.output === "object" && !Array.isArray(parsed.output)
+      ? (parsed.output as Record<string, unknown>)
+      : undefined;
+  const preview =
+    typeof parsed.output === "string"
+      ? parsed.output
+      : parsed.output !== undefined
+        ? JSON.stringify(parsed.output)
+        : "Completed in Workspace";
+  return {
+    executed: true,
+    status: "ok",
+    outputPreview: `Workspace: ${preview}`.slice(0, 320),
+    outputData,
+  };
 }
 
 /**
@@ -156,60 +108,25 @@ export function createWorkspaceStepExecutor(dependencies: {
   workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
   runtimeHub: Pick<RuntimeHub, "connected">;
 }): WorkspaceStepExecutor {
-  const { database, workspaceCommands, runtimeHub } = dependencies;
-
-  async function findAwakeWorkspaceID(projectID: string, userID: string): Promise<string | null> {
-    const rows = await database.db
-      .select({
-        workspaceId: developmentWorkspace.id,
-        ownerUserId: developmentWorkspace.ownerUserId,
-        attemptId: runtimeAttempt.id,
-      })
-      .from(developmentWorkspace)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.workspaceId, developmentWorkspace.id))
-      .where(and(eq(developmentWorkspace.projectId, projectID), eq(runtimeAttempt.state, "ready")))
-      .orderBy(desc(runtimeAttempt.generation))
-      .limit(12);
-
-    const connected = rows.filter((row) => runtimeHub.connected(row.attemptId));
-    const personal = connected.find((row) => row.ownerUserId === userID);
-    return personal?.workspaceId ?? connected[0]?.workspaceId ?? null;
-  }
-
   return async (input) => {
     if (!input.workflowPath || !/\.(ts|tsx|mts|js|mjs)$/i.test(input.workflowPath)) {
       return { executed: false };
     }
-    const workspaceID = await findAwakeWorkspaceID(input.projectID, input.userID);
-    if (!workspaceID) return { executed: false };
-
-    const commandID = crypto.randomUUID();
-    try {
-      await workspaceCommands.start(input.userID, {
-        requestID: commandID,
-        workspaceID,
-        command: 'bun -e "$KABIRO_WF_HARNESS"',
-        env: {
-          KABIRO_WF_HARNESS: WORKSPACE_STEP_HARNESS,
-          KABIRO_WF_FILE: input.workflowPath,
-          KABIRO_WF_STEP_ID: input.stepId,
-          KABIRO_WF_STEP_LABEL: input.stepLabel,
-          KABIRO_WF_INPUT: JSON.stringify(input.payload),
-        },
-      });
-    } catch {
-      return { executed: false };
-    }
-
-    const completed = await pollWorkspaceStepCompletion({
-      workspaceCommands,
+    const res = await runWorkspaceHarness(dependencies, {
       userID: input.userID,
-      commandID,
-      deadline: Date.now() + STEP_TIMEOUT_MS,
+      projectID: input.projectID,
+      command: 'bun -e "$KABIRO_WF_HARNESS"',
+      env: {
+        KABIRO_WF_HARNESS: WORKSPACE_STEP_HARNESS,
+        KABIRO_WF_FILE: input.workflowPath,
+        KABIRO_WF_STEP_ID: input.stepId,
+        KABIRO_WF_STEP_LABEL: input.stepLabel,
+        KABIRO_WF_INPUT: JSON.stringify(input.payload),
+      },
+      timeoutMs: STEP_TIMEOUT_MS,
     });
-    if (completed) return completed;
-
-    await workspaceCommands.cancel(input.userID, commandID, "shell").catch(() => undefined);
+    if (res.status === "unavailable") return { executed: false };
+    if (res.status === "done") return parseWorkspaceStepStdout(res.stdout);
     return {
       executed: true,
       status: "error",

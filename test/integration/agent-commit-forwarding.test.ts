@@ -9,13 +9,13 @@ import { fixture } from "../fixtures/change-agent-turns";
 
 async function forwarding(connections?: number) {
   const owned = await fixture();
-  const entered = Promise.withResolvers<Record<string, string>>();
-  const release = Promise.withResolvers<void>();
-  owned.hub.parentOperation = async (_attempt, operation) => {
-    expect(Object.values(operation).every((value) => typeof value === "string")).toBe(true);
-    entered.resolve(
-      Object.fromEntries(Object.entries(operation).map(([key, value]) => [key, String(value)])),
-    );
+  const [entered, release] = [
+    Promise.withResolvers<Record<string, string>>(),
+    Promise.withResolvers<void>(),
+  ];
+  owned.hub.parentOperation = async (_attempt, op) => {
+    expect(Object.values(op).every((v) => typeof v === "string")).toBe(true);
+    entered.resolve(Object.fromEntries(Object.entries(op).map(([k, v]) => [k, String(v)])));
     await release.promise;
     throw new Error("Owned unsent fixture commit released for cleanup");
   };
@@ -52,11 +52,12 @@ async function forwarding(connections?: number) {
   return {
     owned,
     database,
+    sql: database.client,
     operation,
     frames,
     hub,
     transport: createAgentCommitTransport(database, hub),
-    respond() {
+    respond: () =>
       hub.message(
         parent,
         JSON.stringify({
@@ -65,8 +66,7 @@ async function forwarding(connections?: number) {
           action: operation.action,
           commitSha: "d".repeat(40),
         }),
-      );
-    },
+      ),
     async dispose() {
       hub.revoke(owned.attemptID);
       release.resolve();
@@ -81,8 +81,7 @@ test("push rejects a destination outside the exact Project before sending a pare
   const scope = await forwarding();
   try {
     const sha = "d".repeat(40);
-    await scope.database
-      .client`UPDATE kabiro.change_commit_operation SET state='push-intended',commit_sha=${sha} WHERE id=${scope.operation.operationId}`;
+    await scope.sql`UPDATE kabiro.change_commit_operation SET state='push-intended',commit_sha=${sha} WHERE id=${scope.operation.operationId}`;
     const push = {
       ...scope.operation,
       action: "git-push" as const,
@@ -110,7 +109,7 @@ test.each([
 ] as const)("the actual parent frame rejects changed %s authority", async (boundary) => {
   const scope = await forwarding();
   try {
-    const { owned } = scope;
+    const { owned, sql } = scope;
     if (boundary === "Stop")
       await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
     if (boundary === "Requirements") {
@@ -119,32 +118,23 @@ test.each([
         acceptanceCriteria: ["Needs exact approval"],
         nonGoals: [],
       });
-      await owned.database
-        .client`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-          VALUES (${crypto.randomUUID()}, ${owned.ticketID}, 2, ${content}, ${createHash("sha256").update(content).digest("hex")}, ${owned.userID})`;
+      await sql`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
+        VALUES (${crypto.randomUUID()}, ${owned.ticketID}, 2, ${content}, ${createHash("sha256").update(content).digest("hex")}, ${owned.userID})`;
     }
     if (boundary === "mode")
-      await owned.database
-        .client`UPDATE kabiro.ticket_conversation SET mode='plan',version=version+1
-        WHERE project_id=${owned.projectID} AND ticket_id=${owned.ticketID}`;
+      await sql`UPDATE kabiro.ticket_conversation SET mode='plan',version=version+1 WHERE project_id=${owned.projectID} AND ticket_id=${owned.ticketID}`;
     if (boundary === "generation")
-      await owned.database
-        .client`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
     if (boundary === "Session")
-      await owned.database
-        .client`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_replacement' WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_replacement' WHERE change_id = ${owned.changeID}`;
     if (boundary === "operation")
-      await owned.database
-        .client`UPDATE kabiro.change_commit_operation SET state = 'failed', completed_at = now() WHERE id = ${scope.operation.operationId}`;
+      await sql`UPDATE kabiro.change_commit_operation SET state = 'failed', completed_at = now() WHERE id = ${scope.operation.operationId}`;
     if (boundary === "runtime")
-      await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
     if (boundary === "runtime Stop")
-      await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${owned.attemptID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${owned.attemptID}`;
     if (boundary === "native Delete")
-      await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET delete_intended_at=now() WHERE id=${owned.attemptID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET delete_intended_at=now() WHERE id=${owned.attemptID}`;
     await expect(scope.transport(owned.attemptID, scope.operation)).rejects.toThrow(
       "authority changed before dispatch",
     );
@@ -159,8 +149,7 @@ test("a sent prepare releases the only SQL connection before the parent response
   const scope = await forwarding(1);
   const response = scope.transport(scope.owned.attemptID, scope.operation);
   try {
-    for (let observation = 0; !scope.frames.length && observation < 50; observation += 1)
-      await Bun.sleep(10);
+    for (let i = 0; !scope.frames.length && i < 50; i += 1) await Bun.sleep(10);
     expect(scope.frames[0]?.["action"]).toBe("git-prepare-commit");
     const stopping = createChangeAgentStop(scope.database, scope.owned.hub).persist(
       scope.owned.changeID,

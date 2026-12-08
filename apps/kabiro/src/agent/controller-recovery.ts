@@ -175,29 +175,24 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
   const { database, archives, candidates, activity, reconcileStop, execute } = deps;
   const recoverExternal = createExternalTurnRecovery(deps);
 
+  const listTurnsByState = (
+    states: readonly ("pending" | "dispatching" | "running" | "uncertain")[],
+  ) =>
+    database.db
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(and(isNotNull(agentTurn.changeId), inArray(agentTurn.state, [...states])))
+      .orderBy(asc(agentTurn.createdAt));
+
   async function recover() {
     if (activity.isClosed()) return;
     activity.run(archives.savePending());
     await reconcileFailedSessionProjections(database);
     for (const operation of await candidates.pending())
       activity.run(candidates.reconcile(operation.id, true));
-    const external = await database.db
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          isNotNull(agentTurn.changeId),
-          inArray(agentTurn.state, ["dispatching", "running", "uncertain"]),
-        ),
-      )
-      .orderBy(asc(agentTurn.createdAt));
-    for (const turn of external) activity.run(recoverExternal(turn.id));
-    const pending = await database.db
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(and(isNotNull(agentTurn.changeId), eq(agentTurn.state, "pending")))
-      .orderBy(asc(agentTurn.createdAt));
-    for (const turn of pending) activity.run(execute(turn.id));
+    for (const turn of await listTurnsByState(["dispatching", "running", "uncertain"]))
+      activity.run(recoverExternal(turn.id));
+    for (const turn of await listTurnsByState(["pending"])) activity.run(execute(turn.id));
     const stopped = await database.db
       .select({ changeID: changeAgentSession.changeId })
       .from(changeAgentSession)

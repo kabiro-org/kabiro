@@ -1,13 +1,13 @@
 import type { ServerWebSocket } from "bun";
-import { isAppProcessName } from "./hub-frames";
-import type {
-  AttemptActivity,
-  ConnectorAuthority,
-  ConnectorMessage,
-  ProcessMap,
-  RuntimeSocketData,
-  StatusObservation,
-} from "./hub-types";
+import {
+  type AttemptActivity,
+  type ConnectorAuthority,
+  type ConnectorMessage,
+  isAppProcessName,
+  type ProcessMap,
+  type RuntimeSocketData,
+  type StatusObservation,
+} from "./hub-frames";
 import type { RuntimeProcessSnapshot } from "./process-contract";
 import { RuntimeProcessEvents } from "./process-events";
 

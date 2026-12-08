@@ -1,12 +1,106 @@
 import { kabiroRequestURL } from "../request-origin";
-import {
-  type ConnectorMessage,
-  MAX_APP_AUTHORIZATION_BYTES,
-  MAX_BROWSER_APP_HEADER_BYTES,
-  MAX_BROWSER_APP_HEADERS,
-  MAX_RESPONSE_COOKIE_BYTES,
-  MAX_RESPONSE_COOKIES,
-} from "./hub-types";
+import type { RuntimeProcessSnapshot } from "./process-contract";
+
+export { RuntimeParentOperationError } from "#domain/runtime/errors";
+
+export const HUB_PROTOCOL = "kabiro-runtime-connector-v1";
+const MAX_RESPONSE_COOKIES = 128;
+const MAX_RESPONSE_COOKIE_BYTES = 64 << 10;
+const MAX_BROWSER_APP_HEADERS = 128;
+const MAX_BROWSER_APP_HEADER_BYTES = 64 << 10;
+const MAX_APP_AUTHORIZATION_BYTES = 16 << 10;
+export const MAX_BROWSER_SOCKET_FRAME_BYTES = 64 << 10;
+export const MAX_BROWSER_SOCKET_QUEUE_BYTES = 1 << 20;
+
+export type RuntimeSocketData =
+  | {
+      readonly kind: "connector";
+      readonly role: "parent" | "child";
+      readonly attemptID: string;
+      readonly generation: number;
+    }
+  | {
+      readonly kind: "browser";
+      readonly attemptID: string;
+      readonly channel: string;
+      readonly path: string;
+      readonly theiaConnectionToken?: string;
+      readonly accessToken?: string;
+      readonly headers?: Record<string, string>;
+      readonly protocol?: string;
+    };
+
+export type ConnectorMessage = {
+  type: string;
+  role?: string;
+  phase?: string;
+  process?: string;
+  processLabel?: string;
+  processState?: string;
+  startedAt?: string;
+  exitCode?: number;
+  terminalId?: string;
+  terminalCount?: number;
+  terminalBusy?: number;
+  terminalRevision?: number;
+  commandCount?: number;
+  channels?: Array<{ name?: string; kind?: string; target?: string }>;
+  sourceEpoch?: number;
+  error?: string;
+  streamId?: string;
+  status?: number;
+  headers?: Record<string, string>;
+  cookies?: string[];
+  data?: string;
+  messageType?: number;
+  protocol?: string;
+  theiaConnectionToken?: string;
+  operationId?: string;
+  action?: string;
+  commitSha?: string;
+  remoteSha?: string;
+};
+
+export type ParentOperationResult = { commitSHA?: string; remoteSHA?: string; data?: string };
+export type BrowserAppIdentity = { actorUID: string; generation: number; target: string };
+export type BrowserAppFrame = { messageType: 1 | 2; data: Uint8Array };
+export type ConnectorAuthority = {
+  parentHash: string;
+  childHash: string;
+  generation: number;
+  actorUID?: string;
+};
+export type StatusObservation = {
+  authority: ConnectorAuthority | undefined;
+  terminal: boolean;
+  timer?: Timer;
+};
+export type AttemptActivity = {
+  lastUse: number;
+  terminals: number | null;
+  busyTerminals: number | null;
+  terminalObservedAt: number;
+  revision: number;
+};
+export type ProcessMap = Map<string, RuntimeProcessSnapshot>;
+
+export function createControlledStream<T>(
+  cancel: () => void,
+  strategy: QueuingStrategy<T>,
+): { stream: ReadableStream<T>; controller: ReadableStreamDefaultController<T> } {
+  let controller: ReadableStreamDefaultController<T> | undefined;
+  const stream = new ReadableStream<T>(
+    {
+      start(value) {
+        controller = value;
+      },
+      cancel,
+    },
+    strategy,
+  );
+  if (!controller) throw new Error("ReadableStream controller was not initialized");
+  return { stream, controller };
+}
 
 export function browserAppRequestHeaders(input: Headers) {
   const connection = new Set(
@@ -73,30 +167,28 @@ export function isAppProcessName(value: string | undefined): value is string {
   return value === "app" || /^app-[a-z][a-z0-9-]{0,26}$/.test(value ?? "");
 }
 
+const STRIPPED_RUNTIME_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "connection",
+  "host",
+  "origin",
+  "proxy-authorization",
+  "sec-websocket-key",
+  "sec-websocket-version",
+  "sec-websocket-protocol",
+  "sec-websocket-extensions",
+  "upgrade",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-forwarded-prefix",
+  "forwarded",
+]);
+
 export function safeRuntimeHeaders(headers: Headers) {
   const result: Record<string, string> = {};
-  for (const [name, value] of headers) {
-    switch (name.toLowerCase()) {
-      case "authorization":
-      case "cookie":
-      case "connection":
-      case "host":
-      case "origin":
-      case "proxy-authorization":
-      case "sec-websocket-key":
-      case "sec-websocket-version":
-      case "sec-websocket-protocol":
-      case "sec-websocket-extensions":
-      case "upgrade":
-      case "x-forwarded-host":
-      case "x-forwarded-proto":
-      case "x-forwarded-prefix":
-      case "forwarded":
-        break;
-      default:
-        result[name] = value;
-    }
-  }
+  for (const [name, value] of headers)
+    if (!STRIPPED_RUNTIME_HEADERS.has(name.toLowerCase())) result[name] = value;
   return result;
 }
 
@@ -122,13 +214,16 @@ function isSameAttemptAppOrigin(
   const candidateDot = candidate.hostname.indexOf(".");
   if (targetDot <= 0 || candidateDot <= 0) return undefined;
   const targetSuffix = targetURL.hostname.slice(targetDot);
-  const candidateSuffix = candidate.hostname.slice(candidateDot);
-  if (targetSuffix !== candidateSuffix || !targetSuffix.startsWith(".runtime.")) return undefined;
-  const hex = attemptID.replaceAll("-", "");
-  const targetLabel = targetURL.hostname.slice(0, targetDot);
-  const candidateLabel = candidate.hostname.slice(0, candidateDot);
-  const appLabelPattern = new RegExp(`^${hex}(?:-app|app-[a-z][a-z0-9-]{0,26})$`);
-  return appLabelPattern.test(targetLabel) && appLabelPattern.test(candidateLabel)
+  if (
+    targetSuffix !== candidate.hostname.slice(candidateDot) ||
+    !targetSuffix.startsWith(".runtime.")
+  )
+    return undefined;
+  const appLabelPattern = new RegExp(
+    `^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`,
+  );
+  return appLabelPattern.test(targetURL.hostname.slice(0, targetDot)) &&
+    appLabelPattern.test(candidate.hostname.slice(0, candidateDot))
     ? candidate.origin
     : undefined;
 }
@@ -137,8 +232,6 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
   const headers = safeRuntimeHeaders(request.headers);
   const url = kabiroRequestURL(request, process.env["KABIRO_BASE_URL"]);
   const prefix = url.pathname.slice(0, url.pathname.length - new URL(path, url).pathname.length);
-  // Internal health/browser-tool requests deliberately have no browser proxy
-  // context. They never receive cookies or caller-supplied forwarding headers.
   if (!url.pathname.startsWith("/runtime/")) return headers;
   const match = prefix.match(
     /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/,
@@ -146,7 +239,6 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
   if (!match?.[1]) throw new Error("App runtime path is not scoped");
   headers["x-forwarded-host"] = url.host;
   headers["x-forwarded-proto"] = url.protocol.slice(0, -1);
-  // Origin-scoped routing uses this mount internally, not as the App's public base.
   headers["x-forwarded-prefix"] = originScoped ? "" : prefix;
   const originHeader = request.headers.get("origin");
   const allowedOrigin = originHeader
@@ -188,9 +280,6 @@ export function theiaConnectionToken(headers: Headers) {
   return token && token.length <= 256 && /^[A-Za-z0-9._~-]+$/.test(token) ? token : undefined;
 }
 
-// An untrusted App cannot set Kabiro/IDE credentials or cookies for other
-// runtime paths. Preserve values/expiry, but bind browser state to its runtime
-// path and top-level site so sessions also work in Kabiro's cross-site iframe.
 export function scopeAppCookies(response: Response, path: string, originScoped = false) {
   if (!/^\/runtime\/[a-f0-9-]{36}\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/.test(path))
     throw new Error("App cookie path is not scoped");
@@ -233,8 +322,9 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
 }
 
 export function scopeTheiaConnectionCookie(response: Response, runtimePath: string) {
-  const setCookie = response.headers.get("set-cookie");
-  const token = setCookie?.match(/(?:^|,\s*)theia-connection-token=([^;]+)/)?.[1];
+  const token = response.headers
+    .get("set-cookie")
+    ?.match(/(?:^|,\s*)theia-connection-token=([^;]+)/)?.[1];
   if (!token || !/^[A-Za-z0-9._~-]{1,256}$/.test(token)) return response;
   const headers = new Headers(response.headers);
   headers.set(

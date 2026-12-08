@@ -2,19 +2,15 @@ import { type ActivityNavigation, activityNavigation } from "./activity-navigati
 import { bounded, readableError } from "./native-errors";
 
 type ActivityStatus = "pending" | "streaming" | "running" | "completed" | "error";
-
-function activityStatus(value: string): ActivityStatus | undefined {
-  switch (value) {
-    case "pending":
-    case "streaming":
-    case "running":
-    case "completed":
-    case "error":
-      return value;
-    default:
-      return undefined;
-  }
-}
+const ACTIVITY_STATUSES = new Set<string>([
+  "pending",
+  "streaming",
+  "running",
+  "completed",
+  "error",
+]);
+const activityStatus = (value: string): ActivityStatus | undefined =>
+  ACTIVITY_STATUSES.has(value) ? (value as ActivityStatus) : undefined;
 
 type ProjectToolState = {
   status: string;
@@ -73,17 +69,9 @@ export type AgentProjectedMessage = {
 export function navigationMessages(messages: AgentProjectedMessage[], allowed: boolean) {
   if (allowed) return messages;
   return messages.map((message) => {
-    const activity = message.activity;
-    if (!activity?.navigation) return message;
-    return {
-      ...message,
-      activity: {
-        name: activity.name,
-        status: activity.status,
-        ...(activity.detail !== undefined ? { detail: activity.detail } : {}),
-        ...(activity.truncated !== undefined ? { truncated: activity.truncated } : {}),
-      },
-    };
+    if (!message.activity?.navigation) return message;
+    const { navigation: _, ...activity } = message.activity;
+    return { ...message, activity };
   });
 }
 
@@ -122,12 +110,9 @@ function isKabiroBootstrapMessage(message: { text: string; metadata?: Record<str
     message.metadata?.["kabiroBootstrap"] === true ||
     (message.text.startsWith("Implement the approved ticket: ") &&
       message.text.includes("\nApproved specification:\n") &&
-      (message.text.endsWith(
+      message.text.endsWith(
         "Do not commit or push; Kabiro does that after you finish successfully.",
-      ) ||
-        message.text.endsWith(
-          "Do not commit or push; Kabiro does that after you finish successfully.",
-        )))
+      ))
   );
 }
 

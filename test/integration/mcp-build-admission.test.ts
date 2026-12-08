@@ -9,7 +9,15 @@ import { createMCPSourceEndpoint, mcpSourceAlias } from "../../apps/kabiro/src/m
 import { projectResearchTools } from "../../apps/kabiro/src/project-agent/research-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMonitoringDelegation } from "../fixtures/monitoring";
-import { fixtureValue } from "../fixtures/value";
+
+const uid = () => crypto.randomUUID();
+const noSecrets = {
+  configured: false,
+  read: async () => undefined,
+  create: async () => {
+    throw new Error("No credentials configured");
+  },
+};
 
 test("a human-approved Build retains the prepared Input's exact shared sources independently of hook activation", async () => {
   const f = await fixture();
@@ -26,25 +34,23 @@ test("a human-approved Build retains the prepared Input's exact shared sources i
       .client`UPDATE kabiro.monitoring_incident SET state='prepared' WHERE id=${seeded.incidentID}`;
     await f.database
       .client`UPDATE kabiro.monitoring_hook SET enabled=false WHERE id=${seeded.hookID}`;
-    const admission = createChangeAdmission(f.database, buildModelID);
-    const first = await admission.admit(f.changeID, f.userID, {
-      kind: "change-start",
-      commandId: crypto.randomUUID(),
-    });
+    const first = await createChangeAdmission(f.database, buildModelID).admit(
+      f.changeID,
+      f.userID,
+      {
+        kind: "change-start",
+        commandId: uid(),
+      },
+    );
     const library = createMCPConnections(
       f.database,
-      {
-        configured: false,
-        read: async () => undefined,
-        create: async () => {
-          throw new Error("No new provider authorization");
-        },
-      },
+      noSecrets,
       "owned-input-admission",
       "https://kabiro.example",
     ).library;
-    const assignments = await library.assignments(first.turn.id);
-    expect(assignments.map((source) => source.connectionId)).toEqual([seeded.connectionID]);
+    expect((await library.assignments(first.turn.id)).map((s) => s.connectionId)).toEqual([
+      seeded.connectionID,
+    ]);
     expect(first.turn.authority.mode).toBe("build");
     if (first.turn.authority.mode === "build")
       expect(first.turn.authority.monitoringIncidentId).toBeUndefined();
@@ -59,30 +65,26 @@ test.each([true, false])(
     const f = await fixture();
     const turns = createAgentTurnStore(f.database);
     const admission = createChangeAdmission(f.database, buildModelID);
-    const id = crypto.randomUUID();
-    const revisionId = crypto.randomUUID();
-    const [manager] = await f.database.client<
-      Array<{ id: string }>
-    >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
+    const id = uid(),
+      revisionId = uid();
+    const [manager] = await f.database.client<Array<{ id: string }>>`
+      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
     if (!manager) throw new Error("Owned fixture manager missing");
+    const managerId = manager.id;
     const handler = createMcpHandler(() => {
       const server = new McpServer({ name: "Owned admission source", version: "1" });
       server.registerTool(
         "read",
         { inputSchema: z.object({}), annotations: { readOnlyHint: true } },
-        async () => ({ content: [{ type: "text", text: "Owned read" }] }),
+        async () => ({
+          content: [{ type: "text", text: "Owned read" }],
+        }),
       );
       return server;
     });
     const connections = createMCPConnections(
       f.database,
-      {
-        configured: false,
-        read: async () => undefined,
-        create: async () => {
-          throw new Error("This public source needs no credentials");
-        },
-      },
+      noSecrets,
       "owned-build-mcp-key",
       "https://kabiro.example",
       async (url, init) => handler.fetch(new Request(url, init)),
@@ -103,10 +105,10 @@ test.each([true, false])(
             roles: ["build"],
           },
         },
-        fixtureValue(manager, "manager").id,
+        managerId,
       );
-      await connections.connect(id, fixtureValue(manager, "manager").id, {
-        commandId: crypto.randomUUID(),
+      await connections.connect(id, managerId, {
+        commandId: uid(),
         revisionId,
         expectedVersion: 0,
       });
@@ -115,19 +117,10 @@ test.each([true, false])(
       );
       const tool = connection.tools[0];
       if (!tool) throw new Error("Owned source tool missing");
-      await connections.library.review(
-        id,
-        fixtureValue(manager, "manager").id,
-        connection.version,
-        [{ name: tool.name, digest: tool.digest }],
-      );
-      await connections.library.grant(
-        id,
-        f.projectID,
-        fixtureValue(manager, "manager").id,
-        true,
-        connection.version + 1,
-      );
+      await connections.library.review(id, managerId, connection.version, [
+        { name: tool.name, digest: tool.digest },
+      ]);
+      await connections.library.grant(id, f.projectID, managerId, true, connection.version + 1);
       await connections.library.choose(
         {
           libraryId: id,
@@ -138,14 +131,14 @@ test.each([true, false])(
           state: "required",
           expectedVersion: 0,
         },
-        fixtureValue(manager, "manager").id,
+        managerId,
       );
     }
     try {
       if (initiallyEnabled) await setup();
       const first = await admission.admit(f.changeID, f.userID, {
         kind: "change-start",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
       });
       const original = await connections.library.assignments(first.turn.id);
       expect(original).toHaveLength(initiallyEnabled ? 1 : 0);
@@ -166,7 +159,7 @@ test.each([true, false])(
                 ? {
                     ownerToken: token,
                     session: {
-                      id: crypto.randomUUID(),
+                      id: uid(),
                       ordinal: 1,
                       turnID: owner.id,
                       changeID: f.changeID,
@@ -234,12 +227,12 @@ test.each([true, false])(
             state: "disable",
             expectedVersion: 1,
           },
-          manager.id,
+          managerId,
         );
       else await setup();
       const correction = await admission.admit(f.changeID, f.userID, {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         text: "Correct the same approved work",
       });
       expect(await connections.library.assignments(correction.turn.id)).toEqual(original);

@@ -5,19 +5,22 @@ import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
-for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
-  test(`MCP calls propagate cancellation through ${phase} without later dispatch`, async () => {
+const uid = () => crypto.randomUUID();
+
+test.each(["initialize", "tools/list", "tools/call"] as const)(
+  "MCP calls propagate cancellation through %s without later dispatch",
+  async (phase) => {
     const host = await kabiroProcess();
     const database = host.connect();
-    const userId = crypto.randomUUID();
-    const projectId = crypto.randomUUID();
-    const id = crypto.randomUUID();
-    const revisionId = crypto.randomUUID();
+    const userId = uid(),
+      projectId = uid(),
+      id = uid(),
+      revisionId = uid();
     const controller = new AbortController();
-    const entered = Promise.withResolvers<Request>();
-    const release = Promise.withResolvers<Response>();
-    let blocking = false;
-    let calls = 0;
+    const entered = Promise.withResolvers<Request>(),
+      release = Promise.withResolvers<Response>();
+    let blocking = false,
+      calls = 0;
     const handler = createMcpHandler(() => {
       const server = new McpServer({ name: "Owned cancellation source", version: "1" });
       server.registerTool(
@@ -43,27 +46,26 @@ for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
       "https://kabiro.example",
       async (input, init) => {
         const request = new Request(input, init);
-        if (blocking && request.method === "POST") {
-          const message = await request.clone().json();
-          if (message.method === phase) {
-            entered.resolve(request);
-            request.signal.addEventListener("abort", () => release.reject(request.signal.reason), {
-              once: true,
-            });
-            return release.promise;
-          }
+        if (
+          blocking &&
+          request.method === "POST" &&
+          (await request.clone().json()).method === phase
+        ) {
+          entered.resolve(request);
+          request.signal.addEventListener("abort", () => release.reject(request.signal.reason), {
+            once: true,
+          });
+          return release.promise;
         }
         return handler.fetch(request);
       },
     );
     let work: Promise<unknown> | undefined;
     try {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${userId},'Owned cancellation manager',${`${userId}@cancellation.test`},true)`;
+      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userId},'Owned cancellation manager',${`${userId}@cancellation.test`},true)`;
       await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectId},${`owned-cancellation-${projectId}`},'Owned cancellation Project',
-          'https://forge.example/owned/cancellation.git','main','.kabiro/actor-template.json',${userId})`;
+        VALUES(${projectId},${`owned-cancellation-${projectId}`},'Owned cancellation Project','https://forge.example/owned/cancellation.git','main','.kabiro/actor-template.json',${userId})`;
       await connections.library.save(
         {
           libraryId: id,
@@ -82,11 +84,7 @@ for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
         },
         userId,
       );
-      await connections.connect(id, userId, {
-        commandId: crypto.randomUUID(),
-        revisionId,
-        expectedVersion: 0,
-      });
+      await connections.connect(id, userId, { commandId: uid(), revisionId, expectedVersion: 0 });
       const full = await database.client.begin((sql) => connections.library.connectionIn(sql, id));
       const tool = full.tools[0];
       if (!tool) throw new Error("Owned read tool missing");
@@ -103,6 +101,7 @@ for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
       };
       const call = (signal: AbortSignal, authorize: () => Promise<void> = async () => {}) =>
         connections.call(assignment, projectId, userId, "read", {}, authorize, signal);
+
       blocking = true;
       work = call(controller.signal);
       void work.catch(() => {});
@@ -114,14 +113,12 @@ for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
       expect(
         (await database.client.begin((sql) => connections.library.connectionIn(sql, id))).state,
       ).toBe("ready");
+
       blocking = false;
       await expect(call(controller.signal)).rejects.toThrow();
       expect(calls).toBe(0);
-      // Cancellation while checking authority must not open another transport.
-      const duringAuthorization = new AbortController();
-      await expect(
-        call(duringAuthorization.signal, async () => duringAuthorization.abort()),
-      ).rejects.toThrow();
+      const duringAuth = new AbortController();
+      await expect(call(duringAuth.signal, async () => duringAuth.abort())).rejects.toThrow();
       expect(calls).toBe(0);
       expect(await call(new AbortController().signal)).toEqual({
         content: "Owned read",
@@ -135,5 +132,6 @@ for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
       await database.client.end();
       await host.dispose();
     }
-  }, 60_000);
-}
+  },
+  60_000,
+);

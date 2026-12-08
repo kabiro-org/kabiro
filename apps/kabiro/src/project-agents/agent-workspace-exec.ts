@@ -152,44 +152,79 @@ try {
 }
 `.trim();
 
-function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResult {
+export function extractMarkedJson<T>(stdout: string, marker: string): T | null {
   const lines = stdout.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i] ?? "";
-    const idx = line.indexOf(RESULT_MARKER);
+    const idx = line.indexOf(marker);
     if (idx < 0) continue;
     try {
-      const parsed = JSON.parse(line.slice(idx + RESULT_MARKER.length)) as {
-        found?: boolean;
-        ok?: boolean;
-        outputText?: string;
-        modelId?: string;
-        durationMs?: number;
-        inputTokens?: number | null;
-        outputTokens?: number | null;
-        steps?: ProjectAgentRunStep[];
-        scorerResults?: Array<{ id: string; score: number; reason?: string }>;
-      };
-      if (!parsed.found || !parsed.ok || typeof parsed.outputText !== "string") {
-        return { executed: false };
-      }
-      return {
-        executed: true,
-        outputText: parsed.outputText,
-        modelId: parsed.modelId || "workspace-mastra",
-        durationMs: Math.max(1, Number(parsed.durationMs) || 1),
-        inputTokens: typeof parsed.inputTokens === "number" ? parsed.inputTokens : null,
-        outputTokens: typeof parsed.outputTokens === "number" ? parsed.outputTokens : null,
-        steps: Array.isArray(parsed.steps) ? parsed.steps : [],
-        ...(Array.isArray(parsed.scorerResults) && parsed.scorerResults.length > 0
-          ? { scorerResults: parsed.scorerResults }
-          : {}),
-      };
+      return JSON.parse(line.slice(idx + marker.length)) as T;
     } catch {
-      return { executed: false };
+      return null;
     }
   }
-  return { executed: false };
+  return null;
+}
+
+type WorkspaceExecDeps = {
+  database: ReturnType<typeof createDatabase>;
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
+  runtimeHub: Pick<RuntimeHub, "connected">;
+};
+
+async function pollWorkspaceCommandOutput(
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>,
+  userID: string,
+  commandID: string,
+  timeoutMs: number,
+): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  let stdout = "";
+  let stdoutOffset = 0;
+  let stderrOffset = 0;
+
+  while (Date.now() < deadline) {
+    const page = await workspaceCommands
+      .read(userID, { commandID, stdout: stdoutOffset, stderr: stderrOffset })
+      .catch(() => null);
+    if (!page) return null;
+    if (page.stdout) stdout += page.stdout;
+    if ("stdoutNext" in page && typeof page.stdoutNext === "number") stdoutOffset = page.stdoutNext;
+    if ("stderrNext" in page && typeof page.stderrNext === "number") stderrOffset = page.stderrNext;
+    if (TERMINAL_STATES.has(page.state)) return stdout;
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  }
+  return null;
+}
+
+function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResult {
+  const parsed = extractMarkedJson<{
+    found?: boolean;
+    ok?: boolean;
+    outputText?: string;
+    modelId?: string;
+    durationMs?: number;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    steps?: ProjectAgentRunStep[];
+    scorerResults?: Array<{ id: string; score: number; reason?: string }>;
+  }>(stdout, RESULT_MARKER);
+  if (!parsed?.found || !parsed.ok || typeof parsed.outputText !== "string") {
+    return { executed: false };
+  }
+  return {
+    executed: true,
+    outputText: parsed.outputText,
+    modelId: parsed.modelId || "workspace-mastra",
+    durationMs: Math.max(1, Number(parsed.durationMs) || 1),
+    inputTokens: typeof parsed.inputTokens === "number" ? parsed.inputTokens : null,
+    outputTokens: typeof parsed.outputTokens === "number" ? parsed.outputTokens : null,
+    steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+    ...(Array.isArray(parsed.scorerResults) && parsed.scorerResults.length > 0
+      ? { scorerResults: parsed.scorerResults }
+      : {}),
+  };
 }
 
 export async function findAwakeWorkspaceID(
@@ -219,8 +254,54 @@ export async function findAwakeWorkspaceID(
     .limit(12);
 
   const connected = rows.filter((row) => runtimeHub.connected(row.attemptId));
-  const personal = connected.find((row) => row.ownerUserId === userID);
-  return personal?.workspaceId ?? connected[0]?.workspaceId ?? null;
+  return (
+    connected.find((row) => row.ownerUserId === userID)?.workspaceId ??
+    connected[0]?.workspaceId ??
+    null
+  );
+}
+
+export async function runWorkspaceHarness(
+  dependencies: WorkspaceExecDeps,
+  input: {
+    userID: string;
+    projectID: string;
+    command: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+  },
+): Promise<{ status: "unavailable" } | { status: "timeout" } | { status: "done"; stdout: string }> {
+  const { database, workspaceCommands, runtimeHub } = dependencies;
+  const workspaceID = await findAwakeWorkspaceID(
+    database,
+    runtimeHub,
+    input.projectID,
+    input.userID,
+  );
+  if (!workspaceID) return { status: "unavailable" };
+
+  const commandID = crypto.randomUUID();
+  try {
+    await workspaceCommands.start(input.userID, {
+      requestID: commandID,
+      workspaceID,
+      command: input.command,
+      env: input.env,
+    });
+  } catch {
+    return { status: "unavailable" };
+  }
+
+  const stdout = await pollWorkspaceCommandOutput(
+    workspaceCommands,
+    input.userID,
+    commandID,
+    input.timeoutMs,
+  );
+  if (stdout !== null) return { status: "done", stdout };
+
+  await workspaceCommands.cancel(input.userID, commandID, "shell").catch(() => undefined);
+  return { status: "timeout" };
 }
 
 /**
@@ -228,69 +309,24 @@ export async function findAwakeWorkspaceID(
  * repo `createTool()`, `processors/`, `scorers/`, and `@mastra/voice-*` run for real.
  * Never wakes paused compute; gracefully falls back to `{ executed: false }`.
  */
-export function createWorkspaceAgentExecutor(dependencies: {
-  database: ReturnType<typeof createDatabase>;
-  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
-  runtimeHub: Pick<RuntimeHub, "connected">;
-}): WorkspaceAgentExecutor {
-  const { database, workspaceCommands, runtimeHub } = dependencies;
-
+export function createWorkspaceAgentExecutor(
+  dependencies: WorkspaceExecDeps,
+): WorkspaceAgentExecutor {
   return async (input) => {
-    const workspaceID = await findAwakeWorkspaceID(
-      database,
-      runtimeHub,
-      input.projectID,
-      input.userID,
-    );
-    if (!workspaceID) return { executed: false };
-
-    const commandID = crypto.randomUUID();
-    try {
-      await workspaceCommands.start(input.userID, {
-        requestID: commandID,
-        workspaceID,
-        command: 'bun -e "$KABIRO_AGENT_HARNESS"',
-        env: {
-          KABIRO_AGENT_HARNESS: WORKSPACE_AGENT_HARNESS,
-          KABIRO_AGENT_MASTRA_ROOT: input.mastraRoot,
-          KABIRO_AGENT_SLUG: input.agentSlug,
-          KABIRO_AGENT_MESSAGE: input.message,
-          KABIRO_AGENT_HISTORY: JSON.stringify(input.history.slice(-12)),
-          KABIRO_AGENT_SCORERS: JSON.stringify(input.scorerIds ?? []),
-        },
-      });
-    } catch {
-      return { executed: false };
-    }
-
-    const deadline = Date.now() + RUN_TIMEOUT_MS;
-    let stdout = "";
-    let stdoutOffset = 0;
-    let stderrOffset = 0;
-
-    while (Date.now() < deadline) {
-      const page = await workspaceCommands
-        .read(input.userID, {
-          commandID,
-          stdout: stdoutOffset,
-          stderr: stderrOffset,
-        })
-        .catch(() => null);
-      if (!page) break;
-      if (page.stdout) stdout += page.stdout;
-      if ("stdoutNext" in page && typeof page.stdoutNext === "number") {
-        stdoutOffset = page.stdoutNext;
-      }
-      if ("stderrNext" in page && typeof page.stderrNext === "number") {
-        stderrOffset = page.stderrNext;
-      }
-      if (TERMINAL_STATES.has(page.state)) {
-        return parseWorkspaceAgentStdout(stdout);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 180));
-    }
-
-    await workspaceCommands.cancel(input.userID, commandID, "shell").catch(() => undefined);
-    return { executed: false };
+    const res = await runWorkspaceHarness(dependencies, {
+      userID: input.userID,
+      projectID: input.projectID,
+      command: 'bun -e "$KABIRO_AGENT_HARNESS"',
+      env: {
+        KABIRO_AGENT_HARNESS: WORKSPACE_AGENT_HARNESS,
+        KABIRO_AGENT_MASTRA_ROOT: input.mastraRoot,
+        KABIRO_AGENT_SLUG: input.agentSlug,
+        KABIRO_AGENT_MESSAGE: input.message,
+        KABIRO_AGENT_HISTORY: JSON.stringify(input.history.slice(-12)),
+        KABIRO_AGENT_SCORERS: JSON.stringify(input.scorerIds ?? []),
+      },
+      timeoutMs: RUN_TIMEOUT_MS,
+    });
+    return res.status === "done" ? parseWorkspaceAgentStdout(res.stdout) : { executed: false };
   };
 }

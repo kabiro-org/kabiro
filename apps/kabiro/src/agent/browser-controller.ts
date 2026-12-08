@@ -1,7 +1,7 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql as query, type SQL } from "drizzle-orm";
+import { buildBrowserSession } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import { type DesktopCall, desktopCallInput } from "#domain/conversation/desktop-tools";
-import { buildBrowserSession } from "#db/schema";
 import { createReviewMedia } from "../review/api";
 import {
   createBrowserCallGuard,
@@ -9,7 +9,6 @@ import {
   executeBrowserCall,
   renewTurnBrowser,
 } from "./browser-controller-actions";
-import { createBrowserSessionCloser } from "./browser-controller-cleanup";
 import {
   type BrowserMediaContext,
   finishBrowserRecording,
@@ -27,7 +26,11 @@ import {
   type BrowserControllerDatabase,
   type BrowserNativeClient,
   type BrowserSession,
+  classifyBrowserSession,
+  LIVE_BROWSER_STATES,
   ownerIdentity,
+  reopenableBrowserFailure,
+  safeBrowserFailureMessage,
 } from "./browser-controller-types";
 import { createAgentTurnStore } from "./turn-store";
 
@@ -40,10 +43,83 @@ export function createBuildBrowserController(
   const turns = createAgentTurnStore(database);
   const renewing = new Set<string>();
   const terminalSessions = new Set<string>();
+  const closing = new Map<string, Promise<void>>();
   const guard = createBrowserCallGuard();
   const sessionCtx = { database, secret, turns, native };
-  const cleanup = createBrowserSessionCloser(sessionCtx, (id) => guard.clearObservation(id));
-  const actionCtx = { ...sessionCtx, media, guard, closeSession: cleanup.closeSession };
+
+  async function closeSession(id: string, cause?: unknown) {
+    const previous = closing.get(id);
+    if (previous) return previous;
+    const safeReason = safeBrowserFailureMessage(cause);
+    const summary = safeReason ? `Inspection ended: ${safeReason}` : null;
+    const reopenAllowed = reopenableBrowserFailure(cause);
+    const work = (async () => {
+      await database.db
+        .update(buildBrowserSession)
+        .set({
+          state: "closing",
+          reopenAllowed,
+          cleanupIntendedAt: query`COALESCE(${buildBrowserSession.cleanupIntendedAt}, now())`,
+          outcomeSummary: query`COALESCE(${summary}, ${buildBrowserSession.outcomeSummary})`,
+        })
+        .where(
+          and(
+            eq(buildBrowserSession.id, id),
+            inArray(buildBrowserSession.state, LIVE_BROWSER_STATES),
+          ),
+        );
+      const session = await readBrowserSession(database, id);
+      if (!session || classifyBrowserSession(session).state === "closed") return;
+      await interruptRecordings(
+        database,
+        { kind: "session", sessionID: id },
+        "Recording interrupted. App observations and QA results are retained separately.",
+      );
+      guard.clearObservation(id);
+      const fallbackSummary = (fallback: string) =>
+        query`CASE WHEN ${buildBrowserSession.outcomeSummary} LIKE 'Inspection ended: %'
+          THEN ${buildBrowserSession.outcomeSummary} ELSE ${fallback} END`;
+      try {
+        await native.close(session);
+        await database.db
+          .update(buildBrowserSession)
+          .set({
+            state: "closed",
+            cleanupConfirmedAt: query`now()`,
+            outcomeSummary: fallbackSummary(
+              "Original native Browser Actor and template deletion confirmed",
+            ),
+          })
+          .where(and(eq(buildBrowserSession.id, id), eq(buildBrowserSession.state, "closing")));
+      } catch {
+        // Parent teardown or a disconnected control socket is not native absence.
+        await database.db
+          .update(buildBrowserSession)
+          .set({
+            outcomeSummary: fallbackSummary(
+              "Native Browser cleanup is unconfirmed; retain its original identity for cleanup",
+            ),
+          })
+          .where(and(eq(buildBrowserSession.id, id), eq(buildBrowserSession.state, "closing")));
+      }
+    })();
+    closing.set(id, work);
+    try {
+      await work;
+    } finally {
+      closing.delete(id);
+    }
+  }
+
+  async function closeWhere(where: SQL | undefined) {
+    const sessions = await database.db
+      .select({ id: buildBrowserSession.id })
+      .from(buildBrowserSession)
+      .where(where);
+    await Promise.all(sessions.map(({ id }) => closeSession(id)));
+  }
+
+  const actionCtx = { ...sessionCtx, media, guard, closeSession };
   const mediaCtx: BrowserMediaContext = {
     database,
     turns,
@@ -54,37 +130,33 @@ export function createBuildBrowserController(
   };
 
   return {
-    prepare(turnID: string, ownerToken: string) {
-      return prepareBrowserSession(sessionCtx, turnID, ownerToken);
-    },
-
-    authorize(id: string, authorization: string | null, purpose: "browser" | "facade" = "browser") {
-      return authorizeBrowserSession(
+    prepare: (turnID: string, ownerToken: string) =>
+      prepareBrowserSession(sessionCtx, turnID, ownerToken),
+    authorize: (
+      id: string,
+      authorization: string | null,
+      purpose: "browser" | "facade" = "browser",
+    ) =>
+      authorizeBrowserSession(
         sessionCtx,
         id,
         authorization,
         purpose === "facade" ? "facade" : "active",
-      );
-    },
-
-    authorizeRuntime(
+      ),
+    authorizeRuntime: (
       attemptID: string,
       turnID: string,
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
-    ) {
-      return authorizeRuntimeBrowser(sessionCtx, attemptID, turnID, authorization, purpose);
-    },
-
-    call(
+    ) => authorizeRuntimeBrowser(sessionCtx, attemptID, turnID, authorization, purpose),
+    call: (
       session: BrowserSession,
       ownerToken: string,
       input: unknown,
       requestID: string | number,
       signal?: AbortSignal,
-    ): Promise<BuildBrowserResult> {
-      return executeBrowserCall(actionCtx, session, ownerToken, input, requestID, signal);
-    },
+    ): Promise<BuildBrowserResult> =>
+      executeBrowserCall(actionCtx, session, ownerToken, input, requestID, signal),
 
     async callDesktop(
       session: BrowserSession,
@@ -101,17 +173,8 @@ export function createBuildBrowserController(
         parsed,
         signal,
       );
-      if (parsed.name === "desktop_shell") {
-        terminalSessions.add(session.id);
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: (output.data ?? "{}").slice(0, 32_768),
-          },
-        ],
-      };
+      if (parsed.name === "desktop_shell") terminalSessions.add(session.id);
+      return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },
 
     async finishRecording(session: BrowserSession, ownerToken: string, signal?: AbortSignal) {
@@ -142,9 +205,8 @@ export function createBuildBrowserController(
       }
     },
 
-    renewTurn(turnID: string, ownerToken: string) {
-      return renewTurnBrowser(actionCtx, renewing, turnID, ownerToken);
-    },
+    renewTurn: (turnID: string, ownerToken: string) =>
+      renewTurnBrowser(actionCtx, renewing, turnID, ownerToken),
 
     async closeTurn(turnID: string) {
       await interruptRecordings(
@@ -156,12 +218,26 @@ export function createBuildBrowserController(
         .select({ id: buildBrowserSession.id, ownerID: buildBrowserSession.ownerId })
         .from(buildBrowserSession)
         .where(eq(buildBrowserSession.turnId, turnID));
-      await Promise.all(sessions.map(({ id }) => cleanup.closeSession(id)));
+      await Promise.all(sessions.map(({ id }) => closeSession(id)));
       for (const session of sessions) guard.clearTurnOwner(turnID, session.ownerID);
     },
 
-    closeChange: cleanup.closeChange,
-    reconcileCleanup: cleanup.reconcileCleanup,
-    recover: cleanup.recover,
+    closeChange: (changeID: string) =>
+      closeWhere(
+        and(eq(buildBrowserSession.changeId, changeID), ne(buildBrowserSession.state, "closed")),
+      ),
+    reconcileCleanup: () => closeWhere(eq(buildBrowserSession.state, "closing")),
+    recover: (attemptID?: string) =>
+      closeWhere(
+        and(
+          ne(buildBrowserSession.state, "closed"),
+          attemptID === undefined
+            ? undefined
+            : and(
+                eq(buildBrowserSession.runtimeAttemptId, attemptID),
+                eq(buildBrowserSession.state, "closing"),
+              ),
+        ),
+      ),
   };
 }

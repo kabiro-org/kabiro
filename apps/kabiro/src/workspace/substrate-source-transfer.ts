@@ -5,25 +5,23 @@ import { substrateSource } from "#db/schema";
 import { CommandError } from "../command-error";
 import { objectDigest, type PrivateObjects } from "../storage/objects";
 import { initialSourceActorIn } from "./source-initialization";
-import {
-  checkedBundle,
-  objectKey,
-  sourceBundle,
-  sourceCheckpoint,
-} from "./substrate-source-checkpoints";
 import type { SourceHostManager } from "./substrate-source-host";
 import {
   type ActorFreezingSourceLease,
   type ActorFrozenSourceLease,
   type ClassifiedSourceLease,
+  checkedBundle,
   classifySourceLease,
   type FrozenSourceLease,
   isFrozenLease,
   type NonWritableSourceLease,
+  objectKey,
   readSourceLease,
   type ServiceFreezingSourceLease,
   type ServiceFrozenSourceLease,
   type SourceSQL,
+  sourceBundle,
+  sourceCheckpoint,
 } from "./substrate-source-state";
 
 export async function freezeSourceLease(

@@ -10,50 +10,47 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
+const uid = () => crypto.randomUUID();
+
 test("compiled Access commands bind actors, retain Fresh Auth and maintenance, and reject forged account/membership inputs", async () => {
-  const origin = "https://kabiro.test";
-  const actorID = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
-  const targetID = crypto.randomUUID();
-  const commandID = crypto.randomUUID();
-  let fresh = false,
-    maintenance = false;
+  const [origin, actorID, projectID, targetID, commandID] = [
+    "https://kabiro.test",
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+  ];
+  let fresh = false;
+  let maintenance = false;
   const effects: Array<{ method: string; args: unknown[] }> = [];
-  const entryURL = pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href;
-  const entry: typeof import("../../apps/kabiro/src/start-server") = await import(entryURL);
-  const observe = (method: string, args: unknown[]) => {
-    effects.push({ method, args });
-  };
+  const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
+    pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
+  );
+  const observe = (method: string, args: unknown[]) => void effects.push({ method, args });
   const services = {
     access: {
-      async authentication(actor, current) {
-        return { fresh: current, email: `${actor}@fixture.test`, companySignIn: false };
-      },
-      async createUser(...args) {
+      authentication: async (actor, current) => ({
+        fresh: current,
+        email: `${actor}@fixture.test`,
+        companySignIn: false,
+      }),
+      createUser: async (...args) => {
         observe("create", args);
         return { id: targetID, name: "Owned account", email: "owned@fixture.test" };
       },
-      async setAccountAccess(...args) {
-        observe("access", args);
-      },
-      async endAccountSessions(...args) {
-        observe("end-account-sessions", args);
-      },
-      async endOwnSessions(...args) {
-        observe("end-own-sessions", args);
-      },
-      async setMember(...args) {
+      setAccountAccess: async (...args) => observe("access", args),
+      endAccountSessions: async (...args) => observe("end-account-sessions", args),
+      endOwnSessions: async (...args) => observe("end-own-sessions", args),
+      setMember: async (...args) => {
         observe("membership", args);
         return { userId: targetID, role: args[2].role, manageProject: args[2].manageProject };
       },
-      async removeMember(...args) {
-        observe("remove-member", args);
-      },
-      async saveIdentity(...args) {
+      removeMember: async (...args) => observe("remove-member", args),
+      saveIdentity: async (...args) => {
         observe("identity", args);
         throw new CommandError("conflict", "Sign-in save identity was reused");
       },
-      async activateIdentity(...args) {
+      activateIdentity: async (...args) => {
         observe("activate", args);
         throw new CommandError("conflict", "Sign-in setup is not ready");
       },
@@ -100,36 +97,28 @@ test("compiled Access commands bind actors, retain Fresh Auth and maintenance, a
     expect(await call(name, args)).toMatchObject({ ok: false, status: 503 });
   expect(effects).toEqual([]);
   maintenance = false;
-  expect(await call("createAccount", [{ ...account, actorID: targetID }])).toMatchObject({
-    ok: false,
-    status: 400,
-  });
-  expect(
-    await call("saveProjectMember", [
-      projectID,
-      { email: account.email, role: "developer", userID: targetID },
-    ]),
-  ).toMatchObject({ ok: false, status: 400 });
-  expect(await call("setAccountAccess", [targetID, "true"])).toMatchObject({
-    ok: false,
-    status: 400,
-  });
-  expect(await call("removeProjectMember", ["not-a-project", targetID])).toMatchObject({
-    ok: false,
-    status: 400,
-  });
+  for (const [name, args] of [
+    ["createAccount", [{ ...account, actorID: targetID }]],
+    [
+      "saveProjectMember",
+      [projectID, { email: account.email, role: "developer", userID: targetID }],
+    ],
+    ["setAccountAccess", [targetID, "true"]],
+    ["removeProjectMember", ["not-a-project", targetID]],
+  ] as Array<[string, unknown[]]>) {
+    expect(await call(name, args)).toMatchObject({ ok: false, status: 400 });
+  }
   expect(effects).toEqual([]);
   for (const [name, args] of commands) {
-    const result = await call(name, args);
-    expect(result).toMatchObject(
+    expect(await call(name, args)).toMatchObject(
       name.includes("Identity") ? { ok: false, status: 409 } : { ok: true },
     );
   }
-  expect(effects.map((effect) => effect.args[0])).toEqual(commands.map(() => actorID));
-  expect(effects.find((effect) => effect.method === "membership")?.args).toEqual([
+  expect(effects.map((e) => e.args[0])).toEqual(commands.map(() => actorID));
+  expect(effects.find((e) => e.method === "membership")?.args).toEqual([
     actorID,
     projectID,
     { email: account.email, role: "developer", manageProject: false },
   ]);
-  expect(effects.find((effect) => effect.method === "end-own-sessions")?.args).toEqual([actorID]);
+  expect(effects.find((e) => e.method === "end-own-sessions")?.args).toEqual([actorID]);
 });

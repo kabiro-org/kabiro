@@ -1,14 +1,15 @@
+import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withAdvisoryLock,
-} from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { projectEnvironment } from "#db/schema";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import {
+  parseSubstrateProjectTemplate,
+  type SubstrateProjectTemplate,
+} from "#runtime-kubernetes/substrate-project-template";
+import type { SourceStartupConfiguration } from "../workspace/api";
 import { prepareRuntimeRepository, runtimeSourceCapability } from "./git-http";
 import {
   type BoundNativeProvisioningFacts,
@@ -25,21 +26,45 @@ import { renderSubstrateTemplate, substrateBootstrapCA } from "./substrate-templ
 
 export type SubstrateDatabase = ReturnType<typeof createDatabase>;
 export type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
+export type FrozenProjectTemplate = NonNullable<SourceStartupConfiguration["actorTemplate"]>;
+export type ProjectConfigurationReader = (
+  repository: string,
+  revision: string,
+  actorTemplatePath: string,
+) => Promise<SourceStartupConfiguration>;
 
-export function substrateAtespaceName(attemptID: string, sharedAtespace?: string) {
-  return sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
+export const substrateAtespaceName = (attemptID: string, sharedAtespace?: string) =>
+  sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
+
+export const declaredAppName = (id: string, primaryApp: string | undefined) =>
+  id === primaryApp ? "app" : `app-${id}`;
+
+export function buildAppChannels(contract: SystemContract) {
+  return contract.apps.map((app) => ({
+    name: declaredAppName(app.id, contract.primaryApp),
+    kind: "app" as const,
+    target: `http://127.0.0.1:${app.port}`,
+    healthPath: app.healthPath,
+  }));
 }
 
-function substrateTemplateName(attemptID: string, sharedAtespace?: string) {
-  return sharedAtespace ? `runtime-${attemptID.replaceAll("-", "")}` : "runtime";
-}
-
-export async function withSubstrateAdvisoryLock<T>(
-  database: SubstrateDatabase,
-  lockKey: string,
-  run: (sql: SubstrateDatabase["client"]) => Promise<T>,
-): Promise<T> {
-  return withAdvisoryLock(database, lockKey, run);
+export async function nativeProjectConfiguration(
+  retained: FrozenProjectTemplate | undefined,
+  read: ProjectConfigurationReader | undefined,
+  repository: string,
+  revision: string,
+  path: string,
+) {
+  if (!retained && !read)
+    throw new Error("Native execution requires the normal exact-revision Project reader");
+  const frozen = retained ?? (await read?.(repository, revision, path))?.actorTemplate;
+  if (!frozen) throw new Error(`Saved ${path} is required for native execution`);
+  if (
+    frozen.path !== path ||
+    createHash("sha256").update(frozen.content).digest("hex") !== frozen.sha256
+  )
+    throw new Error("Project ActorTemplate version is unconfirmed");
+  return { frozen, template: parseSubstrateProjectTemplate(frozen.content) };
 }
 
 export async function assertCurrentSubstrateDatabase(
@@ -68,12 +93,7 @@ export async function readProjectEnvironmentIn(
         eq(projectEnvironment.environment, environmentName),
       ),
     );
-  return row
-    ? {
-        version: Number(row.version),
-        secretKey: row.secretKey ?? null,
-      }
-    : undefined;
+  return row ? { version: Number(row.version), secretKey: row.secretKey ?? null } : undefined;
 }
 
 export function buildBoundSubstrateBase(
@@ -135,7 +155,9 @@ export function renderBoundSubstrateTemplate(options: {
   browserToolsImage?: string;
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
-  const templateName = substrateTemplateName(options.attemptID, options.config.atespace);
+  const templateName = options.config.atespace
+    ? `runtime-${options.attemptID.replaceAll("-", "")}`
+    : "runtime";
   const kabiroOrigin = `https://${new URL(options.config.connectorURL).host}`;
   const repositoryURL = new URL(
     `/internal/runtime-source/${options.attemptID}/${runtimeSourceCapability(options.attemptID)}`,

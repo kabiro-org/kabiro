@@ -2,8 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
 import { buildBrowserSession, candidateReview, reviewMedia } from "#db/schema";
+import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
 import { maximumRecordingBytes } from "../review/api";
 import {
   type BrowserControllerDatabase,
@@ -64,6 +64,78 @@ export async function interruptRecordings(
     .catch(() => {});
 }
 
+async function insertRecordingIntent(
+  ctx: BrowserMediaContext,
+  session: BrowserSession,
+  ownerToken: string,
+  sourceContext: "null" | "terminal",
+): Promise<string | undefined> {
+  let id: string | undefined;
+  const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
+    await ctx.validateCurrentIn(sql, session, ownerToken);
+    const db = drizzleTransaction(sql);
+    const [intent] = await db
+      .insert(reviewMedia)
+      .select(
+        db
+          .select({
+            id: query<string>`${session.id}::uuid`.as("id"),
+            changeId: candidateReview.changeId,
+            reviewId: candidateReview.id,
+            browserSessionId: query<string>`${session.id}::uuid`.as("browser_session_id"),
+            createdBy: query<null>`NULL::uuid`.as("created_by"),
+            kind: query<string>`'recording'::text`.as("kind"),
+            commitSha: candidateReview.commitSha,
+            runtimeAttemptId: query<string>`${session.attemptID}::uuid`.as("runtime_attempt_id"),
+            sourceContext: (sourceContext === "terminal"
+              ? query<Record<string, unknown>>`'{"format":"terminal"}'::jsonb`
+              : query<null>`NULL::jsonb`
+            ).as("source_context"),
+            state: query<string>`'intended'::text`.as("state"),
+            byteLength: query<null>`NULL::integer`.as("byte_length"),
+            sha256: query<null>`NULL::text`.as("sha256"),
+            durationMs: query<null>`NULL::integer`.as("duration_ms"),
+            reason: query<null>`NULL::text`.as("reason"),
+            createdAt: query<Date>`clock_timestamp()`.as("created_at"),
+            completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
+            deletedAt: query<null>`NULL::timestamptz`.as("deleted_at"),
+          })
+          .from(candidateReview)
+          .where(
+            and(
+              eq(candidateReview.turnId, session.turnID),
+              isNull(candidateReview.findingSourceId),
+            ),
+          ),
+      )
+      .onConflictDoNothing()
+      .returning({ id: reviewMedia.id, state: reviewMedia.state });
+    if (intent && (sourceContext === "terminal" || intent.state === "intended")) id = intent.id;
+  });
+  return allowed ? id : undefined;
+}
+
+async function publishRecordingMedia(
+  ctx: BrowserMediaContext,
+  session: BrowserSession,
+  ownerToken: string,
+  id: string,
+  bytes: Uint8Array,
+  durationMs: number,
+  signal?: AbortSignal,
+  note?: "Unchanged frames shortened.",
+) {
+  // Slow state-volume I/O must not hold the turn lock and starve its
+  // ownership heartbeat. Publication is a separate, short fenced commit.
+  const proof = await ctx.media.stage(id, bytes);
+  signal?.throwIfAborted();
+  await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
+    await ctx.validateCurrentIn(sql, session, ownerToken);
+    await ctx.media.complete(proof, durationMs, sql, note);
+    await ctx.validateCurrentIn(sql, session, ownerToken);
+  });
+}
+
 export async function beginBrowserRecording(
   ctx: BrowserMediaContext,
   session: BrowserSession,
@@ -73,53 +145,13 @@ export async function beginBrowserRecording(
   // Only independent review sessions record; implementation never does.
   let id: string | undefined;
   try {
-    const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      await ctx.validateCurrentIn(sql, session, ownerToken);
-      const db = drizzleTransaction(sql);
-      const [intent] = await db
-        .insert(reviewMedia)
-        .select(
-          db
-            .select({
-              id: query<string>`${session.id}::uuid`.as("id"),
-              changeId: candidateReview.changeId,
-              reviewId: candidateReview.id,
-              browserSessionId: query<string>`${session.id}::uuid`.as("browser_session_id"),
-              createdBy: query<null>`NULL::uuid`.as("created_by"),
-              kind: query<string>`'recording'::text`.as("kind"),
-              commitSha: candidateReview.commitSha,
-              runtimeAttemptId: query<string>`${session.attemptID}::uuid`.as("runtime_attempt_id"),
-              sourceContext: query<null>`NULL::jsonb`.as("source_context"),
-              state: query<string>`'intended'::text`.as("state"),
-              byteLength: query<null>`NULL::integer`.as("byte_length"),
-              sha256: query<null>`NULL::text`.as("sha256"),
-              durationMs: query<null>`NULL::integer`.as("duration_ms"),
-              reason: query<null>`NULL::text`.as("reason"),
-              createdAt: query<Date>`clock_timestamp()`.as("created_at"),
-              completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
-              deletedAt: query<null>`NULL::timestamptz`.as("deleted_at"),
-            })
-            .from(candidateReview)
-            .where(
-              and(
-                eq(candidateReview.turnId, session.turnID),
-                isNull(candidateReview.findingSourceId),
-              ),
-            ),
-        )
-        .onConflictDoNothing()
-        .returning({ id: reviewMedia.id, state: reviewMedia.state });
-      if (intent?.state === "intended") id = intent.id;
-    });
-    if (!allowed || !id) return;
+    id = await insertRecordingIntent(ctx, session, ownerToken, "null");
+    if (!id) return;
     const output = await ctx.dispatch(session, ownerToken, "browser-recording-start");
     const started = z.object({ startedAt: z.iso.datetime() }).parse(JSON.parse(output.data ?? ""));
     await ctx.database.db
       .update(reviewMedia)
-      .set({
-        state: "recording",
-        createdAt: query`${started.startedAt}::timestamptz`,
-      })
+      .set({ state: "recording", createdAt: query`${started.startedAt}::timestamptz` })
       .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")));
   } catch {
     if (id) {
@@ -190,15 +222,16 @@ export async function finishBrowserRecording(
     }
     const bytes = Buffer.concat(chunks);
     if (bytes.readUInt32BE(0) !== 0x1a45dfa3) throw new Error("Recording is not WebM");
-    // Slow state-volume I/O must not hold the turn lock and starve its
-    // ownership heartbeat. Publication is a separate, short fenced commit.
-    const proof = await ctx.media.stage(recording.id, bytes);
-    signal?.throwIfAborted();
-    await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      await ctx.validateCurrentIn(sql, session, ownerToken);
-      await ctx.media.complete(proof, manifest.durationMs, sql, manifest.note);
-      await ctx.validateCurrentIn(sql, session, ownerToken);
-    });
+    await publishRecordingMedia(
+      ctx,
+      session,
+      ownerToken,
+      recording.id,
+      bytes,
+      manifest.durationMs,
+      signal,
+      manifest.note,
+    );
   } catch {
     await interruptRecordings(
       ctx.database,
@@ -246,54 +279,17 @@ export async function finishTerminalRecording(
     const bytes = new TextEncoder().encode(manifest.cast);
     validateTerminalCastBytes(bytes);
 
-    const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      await ctx.validateCurrentIn(sql, session, ownerToken);
-      const db = drizzleTransaction(sql);
-      const [intent] = await db
-        .insert(reviewMedia)
-        .select(
-          db
-            .select({
-              id: query<string>`${session.id}::uuid`.as("id"),
-              changeId: candidateReview.changeId,
-              reviewId: candidateReview.id,
-              browserSessionId: query<string>`${session.id}::uuid`.as("browser_session_id"),
-              createdBy: query<null>`NULL::uuid`.as("created_by"),
-              kind: query<string>`'recording'::text`.as("kind"),
-              commitSha: candidateReview.commitSha,
-              runtimeAttemptId: query<string>`${session.attemptID}::uuid`.as("runtime_attempt_id"),
-              sourceContext: query<Record<string, unknown>>`'{"format":"terminal"}'::jsonb`.as(
-                "source_context",
-              ),
-              state: query<string>`'intended'::text`.as("state"),
-              byteLength: query<null>`NULL::integer`.as("byte_length"),
-              sha256: query<null>`NULL::text`.as("sha256"),
-              durationMs: query<null>`NULL::integer`.as("duration_ms"),
-              reason: query<null>`NULL::text`.as("reason"),
-              createdAt: query<Date>`clock_timestamp()`.as("created_at"),
-              completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
-              deletedAt: query<null>`NULL::timestamptz`.as("deleted_at"),
-            })
-            .from(candidateReview)
-            .where(
-              and(
-                eq(candidateReview.turnId, session.turnID),
-                isNull(candidateReview.findingSourceId),
-              ),
-            ),
-        )
-        .onConflictDoNothing()
-        .returning({ id: reviewMedia.id });
-      mediaID = intent?.id;
-    });
-    if (!allowed || !mediaID) return;
-    const proof = await ctx.media.stage(mediaID, bytes);
-    signal?.throwIfAborted();
-    await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      await ctx.validateCurrentIn(sql, session, ownerToken);
-      await ctx.media.complete(proof, manifest.durationMs, sql);
-      await ctx.validateCurrentIn(sql, session, ownerToken);
-    });
+    mediaID = await insertRecordingIntent(ctx, session, ownerToken, "terminal");
+    if (!mediaID) return;
+    await publishRecordingMedia(
+      ctx,
+      session,
+      ownerToken,
+      mediaID,
+      bytes,
+      manifest.durationMs,
+      signal,
+    );
   } catch {
     if (mediaID) {
       await interruptRecordings(

@@ -25,6 +25,7 @@ import {
   runtimeAttempt,
   workspaceSharedDocument,
 } from "#db/schema";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
@@ -33,7 +34,6 @@ import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../agent/a
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { RuntimeHub } from "../runtime/api";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import { personalGitStatus } from "./personal-git";
 

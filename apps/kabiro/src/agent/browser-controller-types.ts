@@ -77,35 +77,23 @@ export const READ_ONLY_OBSERVATION_CALLS = new Set<BuildBrowserCall["name"]>([
   "browser_http_observations",
 ]);
 
-export function classifyBrowserSession(session: BrowserSession): BrowserSessionPhase {
-  switch (session.state) {
-    case "intended":
-      return { state: "intended", session, isReopened: session.ordinal > 1 };
-    case "active":
-      return { state: "active", session };
-    case "closing":
-      return { state: "closing", session };
-    case "closed":
-      return { state: "closed", session };
-  }
-}
+export const classifyBrowserSession = (session: BrowserSession): BrowserSessionPhase =>
+  session.state === "intended"
+    ? { state: "intended", session, isReopened: session.ordinal > 1 }
+    : { state: session.state, session };
 
-export function isLiveBrowserPhase(phase: BrowserSessionPhase): boolean {
-  return phase.state === "intended" || phase.state === "active";
-}
+export const isLiveBrowserPhase = (phase: BrowserSessionPhase): boolean =>
+  phase.state === "intended" || phase.state === "active";
 
-export function isSessionUsableForPurpose(
+export const isSessionUsableForPurpose = (
   phase: BrowserSessionPhase,
   purpose: BrowserAuthorizationPurpose,
-): boolean {
-  if (purpose === "facade") return true;
-  if (isLiveBrowserPhase(phase)) return true;
-  return purpose === "reopen" && phase.state === "closed";
-}
+): boolean =>
+  purpose === "facade" ||
+  isLiveBrowserPhase(phase) ||
+  (purpose === "reopen" && phase.state === "closed");
 
-export function ownerIdentity(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
+export const ownerIdentity = (token: string) => createHash("sha256").update(token).digest("hex");
 
 export function browserIdentity(turnID: string, ownerID: string, ordinal = 1) {
   const key = `kabiro-browser-v1:${turnID}:${ownerID}${ordinal > 1 ? `:${ordinal}` : ""}`;
@@ -113,9 +101,8 @@ export function browserIdentity(turnID: string, ownerID: string, ordinal = 1) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export function sessionCapability(secret: string, id: string) {
-  return createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
-}
+export const sessionCapability = (secret: string, id: string) =>
+  createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
 
 export function matchesBearer(authorization: string | null, token: string): boolean {
   if (!authorization) return false;

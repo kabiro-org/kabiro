@@ -12,8 +12,7 @@ import {
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../access/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
-import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/api";
+import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 
 const nativeView = z.object({
@@ -80,11 +79,14 @@ export function createWorkspaceCommands(
   const starts = new Set<Promise<unknown>>();
   let closing = false;
   const ready = createWorkspaceComputeAccess(database, hub, runtime, () => closing);
+  const commandWhere = (id: string, ...extra: Parameters<typeof and>) =>
+    and(eq(operation.id, id), eq(operation.kind, COMMAND_KIND), ...extra);
+
   async function row(id: string) {
     const [record] = await database.db
       .select(commandFields)
       .from(operation)
-      .where(and(eq(operation.id, id), eq(operation.kind, COMMAND_KIND)));
+      .where(commandWhere(id));
     if (!record) throw new CommandError("not-found", "Command not found");
     return record;
   }
@@ -125,9 +127,8 @@ export function createWorkspaceCommands(
         updatedAt: query`now()`,
       })
       .where(
-        and(
-          eq(operation.id, value.id),
-          eq(operation.kind, COMMAND_KIND),
+        commandWhere(
+          value.id,
           query`${operation.payload}->>'runtimeAttemptId' = ${attemptID}`,
           query`${operation.payload}->>'inputDigest' = ${value.digest}`,
           notInArray(operation.state, [...terminalStates]),
@@ -276,7 +277,7 @@ export function createWorkspaceCommands(
           const [current] = await db
             .select(commandFields)
             .from(operation)
-            .where(and(eq(operation.id, input.requestID), eq(operation.kind, COMMAND_KIND)))
+            .where(commandWhere(input.requestID))
             .for("update");
           if (
             !current ||
@@ -296,7 +297,7 @@ export function createWorkspaceCommands(
               payload: query`${operation.payload} || jsonb_build_object('dispatchAttemptedAt', now())`,
               updatedAt: query`now()`,
             })
-            .where(and(eq(operation.id, input.requestID), eq(operation.kind, COMMAND_KIND)));
+            .where(commandWhere(input.requestID));
           return true;
         });
         const record = await row(input.requestID);
@@ -319,14 +320,12 @@ export function createWorkspaceCommands(
             true,
           );
         } catch {
-          // Persisted dispatch forbids automatic replay, including after a lost transport response.
           await database.db
             .update(operation)
             .set({ state: "uncertain", updatedAt: query`now()` })
             .where(
-              and(
-                eq(operation.id, record.id),
-                eq(operation.kind, COMMAND_KIND),
+              commandWhere(
+                record.id,
                 inArray(operation.state, ["start-intended", "dispatching", "starting"]),
               ),
             );
@@ -365,13 +364,7 @@ export function createWorkspaceCommands(
           await database.db
             .update(operation)
             .set({ state: "interrupted", completedAt: query`now()`, updatedAt: query`now()` })
-            .where(
-              and(
-                eq(operation.id, record.id),
-                eq(operation.kind, COMMAND_KIND),
-                notInArray(operation.state, [...terminalStates]),
-              ),
-            );
+            .where(commandWhere(record.id, notInArray(operation.state, [...terminalStates])));
       }
       await authorized(userID, record);
       return { ...view(await row(record.id)), observation: observed ? "current" : "retained" };

@@ -24,22 +24,14 @@ export interface DesktopVncBackend {
   sessionBelongsToChange(sessionId: string, changeId: string): boolean;
 }
 
-interface AttachedVnc {
+type VncSocket = ServerWebSocket<DesktopVncSocketData>;
+type AttachedVnc = {
   stream: { send(chunk: Uint8Array): void; close(): void };
   sessionId: string;
   attemptID?: string | undefined;
   readOnly: boolean;
-}
+};
 
-/**
- * Bridges browser WebSockets (`@novnc/novnc`) to an active Substrate Desktop
- * Actor's multiplexed VNC relay over the existing inbound mTLS WebSocket.
- *
- * - QA Live mode strictly enforces `readOnly: true` (both here and server-side
- *   in the Go `rfbReadOnlyFilter` inside `kabiro-native-browser`).
- * - Interactive Preview mode tracks viewer counts and schedules idle cleanup
- *   after `idleTimeoutMs` (default 10 minutes) once the last viewer disconnects.
- */
 export function createDesktopVncHandler(
   backend: DesktopVncBackend,
   options: {
@@ -49,53 +41,36 @@ export function createDesktopVncHandler(
   } = {},
 ) {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_PREVIEW_DESKTOP_IDLE_MS;
-  const attached = new WeakMap<ServerWebSocket<DesktopVncSocketData>, AttachedVnc>();
-  const attemptSockets = new Map<string, Set<ServerWebSocket<DesktopVncSocketData>>>();
+  const attached = new WeakMap<VncSocket, AttachedVnc>();
+  const attemptSockets = new Map<string, Set<VncSocket>>();
   const previewViewerCounts = new Map<string, number>();
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  function trackAttemptSocket(
-    attemptID: string | undefined,
-    socket: ServerWebSocket<DesktopVncSocketData>,
-  ) {
-    if (!attemptID) return;
-    let set = attemptSockets.get(attemptID);
-    if (!set) {
-      set = new Set();
-      attemptSockets.set(attemptID, set);
-    }
-    set.add(socket);
-  }
-
-  function untrackAttemptSocket(
-    attemptID: string | undefined,
-    socket: ServerWebSocket<DesktopVncSocketData>,
-  ) {
-    if (!attemptID) return;
-    const set = attemptSockets.get(attemptID);
-    if (!set) return;
-    set.delete(socket);
-    if (set.size === 0) attemptSockets.delete(attemptID);
+  function detachSocket(socket: VncSocket) {
+    const current = attached.get(socket);
+    if (!current) return;
+    attached.delete(socket);
+    current.stream.close();
   }
 
   function cancelIdleTimer(attemptID: string) {
     const existing = idleTimers.get(attemptID);
-    if (existing) {
-      clearTimeout(existing);
-      idleTimers.delete(attemptID);
-    }
+    if (!existing) return;
+    clearTimeout(existing);
+    idleTimers.delete(attemptID);
   }
 
   function scheduleIdleCleanup(attemptID: string) {
     if (!options.onPreviewIdle) return;
     cancelIdleTimer(attemptID);
-    const timer = setTimeout(() => {
-      idleTimers.delete(attemptID);
-      if ((previewViewerCounts.get(attemptID) ?? 0) === 0) {
-        void Promise.resolve(options.onPreviewIdle?.(attemptID)).catch(() => {});
-      }
-    }, idleTimeoutMs);
-    idleTimers.set(attemptID, timer);
+    idleTimers.set(
+      attemptID,
+      setTimeout(() => {
+        idleTimers.delete(attemptID);
+        if ((previewViewerCounts.get(attemptID) ?? 0) === 0)
+          void Promise.resolve(options.onPreviewIdle?.(attemptID)).catch(() => {});
+      }, idleTimeoutMs),
+    );
   }
 
   function decrementPreviewViewer(attemptID: string) {
@@ -103,65 +78,64 @@ export function createDesktopVncHandler(
     if (next === 0) {
       previewViewerCounts.delete(attemptID);
       scheduleIdleCleanup(attemptID);
-    } else {
-      previewViewerCounts.set(attemptID, next);
-    }
+    } else previewViewerCounts.set(attemptID, next);
   }
 
-  async function resolveVncSessionId(data: DesktopVncSocketData) {
+  function resolveSessionId(data: DesktopVncSocketData) {
     const existing =
       data.sessionId ??
       (data.attemptID ? backend.findLiveSessionForAttempt(data.attemptID) : undefined);
-    if (existing) return existing;
-    if (data.mode === "preview" && data.attemptID && options.ensurePreviewSession) {
+    if (existing) return Promise.resolve(existing);
+    if (data.mode === "preview" && data.attemptID && options.ensurePreviewSession)
       return options.ensurePreviewSession(data.attemptID, data.userID);
-    }
-    return undefined;
+    return Promise.resolve(undefined);
   }
 
-  function openVncStreamForSocket(
-    socket: ServerWebSocket<DesktopVncSocketData>,
-    resolvedSessionId: string,
-    enforcedReadOnly: boolean,
-  ) {
-    return backend.openVnc(resolvedSessionId, {
-      readOnly: enforcedReadOnly,
-      onData(chunk) {
+  const openVncStream = (socket: VncSocket, sessionId: string, readOnly: boolean) =>
+    backend.openVnc(sessionId, {
+      readOnly,
+      onData: (chunk) => {
         if (socket.readyState === 1) socket.sendBinary(chunk);
       },
-      onClose(reason) {
-        if (socket.readyState === 1) {
+      onClose: (reason) => {
+        if (socket.readyState === 1)
           socket.close(1000, reason?.slice(0, 120) ?? "Virtual desktop closed");
-        }
       },
     });
-  }
 
-  async function attachSocketToSession(socket: ServerWebSocket<DesktopVncSocketData>) {
+  const trackAttemptSocket = (attemptID: string | undefined, socket: VncSocket) => {
+    if (!attemptID) return;
+    const set = attemptSockets.get(attemptID) ?? new Set<VncSocket>();
+    set.add(socket);
+    attemptSockets.set(attemptID, set);
+  };
+
+  async function attachSocketToSession(socket: VncSocket) {
     const { mode, readOnly, attemptID } = socket.data;
     const enforcedReadOnly = mode === "qa-live" ? true : readOnly;
-    const isPreview = mode === "preview" && Boolean(attemptID);
-    const resolvedSessionId = await resolveVncSessionId(socket.data);
+    const previewAttemptID = mode === "preview" ? attemptID : undefined;
+    const resolvedSessionId = await resolveSessionId(socket.data);
     if (!resolvedSessionId) {
-      if (socket.readyState === 1) {
+      if (socket.readyState === 1)
         socket.close(1013, "No active virtual desktop session for this target");
-      }
       return;
     }
     if (socket.readyState !== 1) {
-      if (isPreview && attemptID && (previewViewerCounts.get(attemptID) ?? 0) === 0) {
-        scheduleIdleCleanup(attemptID);
-      }
+      if (previewAttemptID && (previewViewerCounts.get(previewAttemptID) ?? 0) === 0)
+        scheduleIdleCleanup(previewAttemptID);
       return;
     }
-    if (isPreview && attemptID) {
-      cancelIdleTimer(attemptID);
-      previewViewerCounts.set(attemptID, (previewViewerCounts.get(attemptID) ?? 0) + 1);
+    if (previewAttemptID) {
+      cancelIdleTimer(previewAttemptID);
+      previewViewerCounts.set(
+        previewAttemptID,
+        (previewViewerCounts.get(previewAttemptID) ?? 0) + 1,
+      );
     }
-    const stream = await openVncStreamForSocket(socket, resolvedSessionId, enforcedReadOnly);
+    const stream = await openVncStream(socket, resolvedSessionId, enforcedReadOnly);
     if (socket.readyState !== 1) {
       stream.close();
-      if (isPreview && attemptID) decrementPreviewViewer(attemptID);
+      if (previewAttemptID) decrementPreviewViewer(previewAttemptID);
       return;
     }
     attached.set(socket, {
@@ -174,62 +148,45 @@ export function createDesktopVncHandler(
   }
 
   return {
-    open(socket: ServerWebSocket<DesktopVncSocketData>) {
+    open(socket: VncSocket) {
       void attachSocketToSession(socket).catch((cause) => {
-        if (socket.readyState === 1) {
+        if (socket.readyState === 1)
           socket.close(
             1011,
             cause instanceof Error ? cause.message.slice(0, 120) : "Virtual desktop unavailable",
           );
-        }
       });
     },
-
-    message(socket: ServerWebSocket<DesktopVncSocketData>, message: string | Buffer) {
+    message(socket: VncSocket, message: string | Buffer) {
       const current = attached.get(socket);
       if (!current) return;
-      const bytes =
-        typeof message === "string" ? new TextEncoder().encode(message) : new Uint8Array(message);
-      current.stream.send(bytes);
+      current.stream.send(
+        typeof message === "string" ? new TextEncoder().encode(message) : new Uint8Array(message),
+      );
     },
-
-    close(socket: ServerWebSocket<DesktopVncSocketData>) {
-      const current = attached.get(socket);
-      if (current) {
-        attached.delete(socket);
-        current.stream.close();
-      }
-      untrackAttemptSocket(socket.data.attemptID, socket);
-      if (socket.data.mode === "preview" && socket.data.attemptID) {
-        decrementPreviewViewer(socket.data.attemptID);
+    close(socket: VncSocket) {
+      detachSocket(socket);
+      const { attemptID, mode } = socket.data;
+      if (attemptID) {
+        const set = attemptSockets.get(attemptID);
+        set?.delete(socket);
+        if (set?.size === 0) attemptSockets.delete(attemptID);
+        if (mode === "preview") decrementPreviewViewer(attemptID);
       }
     },
-
     cleanupAttempt(attemptID: string) {
       cancelIdleTimer(attemptID);
       previewViewerCounts.delete(attemptID);
       const sockets = attemptSockets.get(attemptID);
-      if (sockets) {
-        attemptSockets.delete(attemptID);
-        for (const socket of sockets) {
-          const current = attached.get(socket);
-          if (current) {
-            attached.delete(socket);
-            current.stream.close();
-          }
-          if (socket.readyState === 1) {
-            socket.close(1000, "Workspace paused or stopped");
-          }
-        }
+      if (!sockets) return;
+      attemptSockets.delete(attemptID);
+      for (const socket of sockets) {
+        detachSocket(socket);
+        if (socket.readyState === 1) socket.close(1000, "Workspace paused or stopped");
       }
     },
-
-    activePreviewViewers(attemptID: string) {
-      return previewViewerCounts.get(attemptID) ?? 0;
-    },
-
-    hasLiveSessionForChange(sessionId: string, changeId: string) {
-      return backend.sessionBelongsToChange(sessionId, changeId);
-    },
+    activePreviewViewers: (attemptID: string) => previewViewerCounts.get(attemptID) ?? 0,
+    hasLiveSessionForChange: (sessionId: string, changeId: string) =>
+      backend.sessionBelongsToChange(sessionId, changeId),
   };
 }

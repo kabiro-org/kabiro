@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import { createDeveloperIDEClient } from "#runtime-kubernetes/developer-ide";
 import { createDeveloperIDEKubernetesClient } from "#runtime-kubernetes/developer-ide-kubernetes";
-import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import upstream from "../../upstream.json";
 import { eventually } from "../fixtures/kabiro-process";
 
@@ -18,25 +18,21 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
   const identity = developerIDEIdentity(owner, 1, crypto.randomUUID());
   const directory = resolve(".kabiro/test-results/native-ide-kubernetes", owner);
   await mkdir(directory, { recursive: true });
+  const writeEvidence = (name: string, payload: unknown) =>
+    writeFile(resolve(directory, name), JSON.stringify(payload), { flag: "wx", mode: 0o600 });
   const input = {
     identity,
-    // This ordinary container proves Kubernetes admission and ownership only.
-    // It is not the Theia application or a native Substrate Actor qualification.
     image: upstream.node.image,
     namespaceUID: null as string | null,
     podUID: null as string | null,
   };
-  await writeFile(
-    resolve(directory, "intent.json"),
-    JSON.stringify({
-      owner,
-      context,
-      ...input,
-      nativeSubstrateProof: false,
-      editorApplicationProof: false,
-    }),
-    { flag: "wx", mode: 0o600 },
-  );
+  await writeEvidence("intent.json", {
+    owner,
+    context,
+    ...input,
+    nativeSubstrateProof: false,
+    editorApplicationProof: false,
+  });
   const calls: string[][] = [];
   let namespaceUID: string | undefined;
   let podUID: string | undefined;
@@ -50,11 +46,11 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
     );
     if (args[0] === "create" && result.exitCode === 0) {
       const declaration = JSON.parse(body ?? "null");
-      const metadata = z
+      const { uid } = z
         .object({ metadata: z.object({ uid: z.string().min(1) }) })
         .parse(JSON.parse(result.stdout)).metadata;
-      if (declaration.kind === "Namespace") namespaceUID = metadata.uid;
-      if (declaration.kind === "Pod") podUID = metadata.uid;
+      if (declaration.kind === "Namespace") namespaceUID = uid;
+      if (declaration.kind === "Pod") podUID = uid;
     }
     return result;
   };
@@ -74,16 +70,15 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
     input.podUID = admitted.podUID;
     if (!namespaceUID || !podUID)
       throw Error("Original editor Create identities were not recorded");
-    expect(input.namespaceUID).toBe(namespaceUID);
-    expect(input.podUID).toBe(podUID);
+    expect([input.namespaceUID, input.podUID]).toEqual([namespaceUID, podUID]);
     await eventually(
       () => client.observe(input),
-      (value) => value?.failed === true,
+      (v) => v?.failed === true,
       "Owned Node component did not finish in its nonprivileged editor declaration",
       60_000,
     );
     const readPod = async () => {
-      const result = await execute([
+      const res = await execute([
         "get",
         "pod",
         identity.podName,
@@ -92,8 +87,8 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
         "-o",
         "json",
       ]);
-      if (result.exitCode !== 0) throw Error("Owned editor Pod was not independently observed");
-      return JSON.parse(result.stdout);
+      if (res.exitCode !== 0) throw Error("Owned editor Pod was not independently observed");
+      return JSON.parse(res.stdout);
     };
     const pod = await readPod();
     expect(pod.status.phase).toBe("Succeeded");
@@ -112,27 +107,21 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
     await client.stop(input);
     expect(await client.observe(input)).toBeNull();
     await client.stop(input);
-    expect(calls.filter((args) => args[0] === "create")).toHaveLength(2);
-    expect(calls.filter((args) => args[0] === "delete")).toHaveLength(1);
+    expect(calls.filter((a) => a[0] === "create")).toHaveLength(2);
+    expect(calls.filter((a) => a[0] === "delete")).toHaveLength(1);
     expect(
-      calls.some(
-        (args) => args.includes("apply") || args.includes("patch") || args.includes("finalize"),
-      ),
+      calls.some((a) => a.includes("apply") || a.includes("patch") || a.includes("finalize")),
     ).toBe(false);
-    await writeFile(
-      resolve(directory, "observations.json"),
-      JSON.stringify({
-        lifecycleAssertionsPassed: true,
-        namespaceUID,
-        podUID,
-        node: pod.spec.nodeName,
-        image: input.image,
-        calls,
-        nativeSubstrateProof: false,
-        editorApplicationProof: false,
-      }),
-      { flag: "wx", mode: 0o600 },
-    );
+    await writeEvidence("observations.json", {
+      lifecycleAssertionsPassed: true,
+      namespaceUID,
+      podUID,
+      node: pod.spec.nodeName,
+      image: input.image,
+      calls,
+      nativeSubstrateProof: false,
+      editorApplicationProof: false,
+    });
   } catch (cause) {
     failed = true;
     failure = cause;
@@ -167,11 +156,11 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
         kind: "DeleteOptions",
         preconditions: { uid: namespaceUID },
       };
-      await writeFile(
-        resolve(directory, "cleanup-intent.json"),
-        JSON.stringify({ context, namespace: identity.namespace, deletion }),
-        { flag: "wx", mode: 0o600 },
-      );
+      await writeEvidence("cleanup-intent.json", {
+        context,
+        namespace: identity.namespace,
+        deletion,
+      });
       const deleted = await execute(
         ["delete", "--raw", `/api/v1/namespaces/${identity.namespace}`, "-f", "-"],
         JSON.stringify(deletion),
@@ -179,32 +168,24 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
       if (deleted.exitCode !== 0) throw Error("Owned editor Namespace deletion is unconfirmed");
       await eventually(
         () => kubernetes.getNamespace(identity.namespace),
-        (value) => value === null,
+        (v) => v === null,
         "Owned editor Namespace remained",
         60_000,
       );
     }
-    await writeFile(
-      resolve(directory, "cleanup.json"),
-      JSON.stringify({ removed: true, namespaceUID, podUID }),
-      { flag: "wx", mode: 0o600 },
-    );
+    await writeEvidence("cleanup.json", { removed: true, namespaceUID, podUID });
   } catch (cause) {
     if (failed) throw new AggregateError([failure, cause], "Editor proof and owned cleanup failed");
     throw cause;
   }
   if (failed) throw failure;
-  await writeFile(
-    resolve(directory, "result.json"),
-    JSON.stringify({
-      passed: true,
-      namespaceUID,
-      podUID,
-      observations: "observations.json",
-      cleanup: "cleanup.json",
-      nativeSubstrateProof: false,
-      editorApplicationProof: false,
-    }),
-    { flag: "wx", mode: 0o600 },
-  );
+  await writeEvidence("result.json", {
+    passed: true,
+    namespaceUID,
+    podUID,
+    observations: "observations.json",
+    cleanup: "cleanup.json",
+    nativeSubstrateProof: false,
+    editorApplicationProof: false,
+  });
 }, 180_000);

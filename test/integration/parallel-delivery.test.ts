@@ -18,14 +18,19 @@ import {
 import { fixtureValue } from "../fixtures/value";
 
 type Fixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
+type ForgeClient = ReturnType<typeof createForgejoClient>;
+type DeliveryRuntime = Parameters<typeof createDeliveryController>[1];
+
+const uid = () => crypto.randomUUID();
+const baseSHA = "a".repeat(40);
 const main = "e".repeat(40);
 const integrated = "f".repeat(40);
 
-// These controller proofs need PostgreSQL and injected peers, not an application build.
 let postgresServer: ReturnType<typeof ownedPostgresServer> | undefined;
 afterAll(async () => {
   await (await postgresServer)?.dispose();
 }, 60_000);
+
 async function candidateReviewFixture(
   canonical?: string,
   externalDatabase?: ReturnType<typeof createDatabase>,
@@ -38,7 +43,7 @@ async function candidateReviewFixture(
     ? JSON.parse(supplied)
     : ownedServer?.identity;
   if (!identity) throw Error("Owned Delivery PostgreSQL identity is missing");
-  const target = await ownedTestDatabase(identity, crypto.randomUUID());
+  const target = await ownedTestDatabase(identity, uid());
   const previous = process.env["DATABASE_URL"];
   let database: ReturnType<typeof createDatabase>;
   try {
@@ -67,6 +72,18 @@ async function candidateReviewFixture(
   }
 }
 
+async function withFixture<T>(fn: (f: Fixture) => Promise<T>) {
+  const f = await candidateReviewFixture();
+  try {
+    return await fn(f);
+  } finally {
+    await f.dispose();
+  }
+}
+
+const run = (name: string, fn: (f: Fixture) => Promise<void>) =>
+  test(name, () => withFixture(fn), 60_000);
+
 async function passingReview(f: Fixture) {
   const turn = await f.activeReview();
   await f.turns.settle(
@@ -87,31 +104,19 @@ async function passingReview(f: Fixture) {
     },
   );
 }
-function delivery(
+
+function makeController(
   f: Fixture,
-  queued = false,
-  beforeMerge?: () => Promise<void>,
-  runtime?: Parameters<typeof createDeliveryController>[1],
+  opts: {
+    forge: unknown;
+    runtime?: Partial<DeliveryRuntime> | undefined;
+    agent?: Parameters<typeof createDeliveryController>[2] | undefined;
+    integration?: Parameters<typeof createDeliveryController>[5] | undefined;
+  },
 ) {
-  let merges = 0;
-  let baseReads = 0;
-  const forge = {
-    getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: merges > 0 }),
-    getDefaultBranch: async () => {
-      if (++baseReads > 1) await beforeMerge?.();
-      return { headSha: merges ? f.commit : "a".repeat(40) };
-    },
-    listFiles: async (_repository: unknown, ref: string) => [
-      { path: "src/application.ts", sha: ref, size: 10 },
-    ],
-    mergeFastForward: async () => {
-      merges++;
-      return { headSha: f.commit };
-    },
-  } as unknown as ReturnType<typeof createForgejoClient>;
-  const controller = createDeliveryController(
+  return createDeliveryController(
     f.database,
-    runtime ?? {
+    {
       startVerification: async () => null,
       startStagingReplacement: async () => null,
       pause: async (id) => {
@@ -119,180 +124,256 @@ function delivery(
         return null;
       },
       stop: async () => null,
+      ...opts.runtime,
     },
-    { prompt: async () => null },
+    opts.agent ?? { prompt: async () => null },
     async () => {},
-    { client: forge, owner: "owned" },
-    queued
+    { client: opts.forge as ForgeClient, owner: "owned" },
+    opts.integration,
+  );
+}
+
+function delivery(
+  f: Fixture,
+  queued = false,
+  beforeMerge?: () => Promise<void>,
+  runtime?: DeliveryRuntime,
+) {
+  let merges = 0;
+  let baseReads = 0;
+  const forge = {
+    getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: merges > 0 }),
+    getDefaultBranch: async () => {
+      if (++baseReads > 1) await beforeMerge?.();
+      return { headSha: merges ? f.commit : baseSHA };
+    },
+    listFiles: async (_repo: unknown, ref: string) => [
+      { path: "src/application.ts", sha: ref, size: 10 },
+    ],
+    mergeFastForward: async () => {
+      merges++;
+      return { headSha: f.commit };
+    },
+  };
+  const controller = makeController(f, {
+    forge,
+    runtime,
+    integration: queued
       ? {
           reconcile: async () => {
             throw new Error("Unchanged main needs no integration");
           },
         }
       : undefined,
-  );
+  });
   return { controller, merges: () => merges };
 }
+
 async function retainedPR(f: Fixture) {
   await f.database.client`INSERT INTO kabiro.operation(
     id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-    SELECT ${crypto.randomUUID()},'delivery.pull_request','change',id::text,
-      'delivery.pull_request:owned-'||id,NULL,'succeeded',
+    SELECT ${uid()},'delivery.pull_request','change',id::text,'delivery.pull_request:owned-'||id,NULL,'succeeded',
       jsonb_build_object(
         'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
         'baseBranch','main','headBranch',branch_name,'commitSha',${f.commit}::text,
         'firstHeadSha',${f.commit}::text,'title','Owned candidate','body',''
       ),
-      jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),
-      created_by,now()
+      jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),created_by,now()
     FROM kabiro.change WHERE id=${f.changeID}`;
+}
+
+async function additionalTicket(f: Fixture, change = false) {
+  const [ticketID, revisionID, approvalID, changeID] = [uid(), uid(), uid(), uid()];
+  const sql = f.database.client;
+  await sql`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by) VALUES(${ticketID},${f.projectID},'Dependent Ticket','ready',${f.userID})`;
+  await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+    SELECT ${revisionID},${ticketID},1,canonical_content,content_digest,${f.userID} FROM kabiro.requirement_revision WHERE id=${f.revisionID}`;
+  if (change) {
+    await sql`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by) VALUES(${approvalID},${ticketID},${revisionID},${f.userID})`;
+    await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
+      VALUES(${changeID},${f.projectID},${ticketID},${approvalID},${`kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${baseSHA},'active',${f.userID})`;
+  }
+  return {
+    ticketID,
+    revisionID,
+    changeID,
+    async dispose() {
+      await sql.begin(async (tx) => {
+        await tx`SET LOCAL session_replication_role=replica`;
+        await tx`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
+        await tx`DELETE FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE ticket_id=${ticketID})`;
+        await tx`DELETE FROM kabiro.change_writer WHERE change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
+        await tx`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
+        await tx`DELETE FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`;
+        await tx`DELETE FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
+        await tx`DELETE FROM kabiro.ticket_dependency WHERE ticket_id=${ticketID} OR prerequisite_id=${ticketID}`;
+        await tx`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${f.projectID}`;
+      });
+    },
+  };
+}
+
+async function seedApprovalAndMerge(
+  sql: Fixture["database"]["client"],
+  f: Fixture,
+  state: "pending" | "succeeded" | "ambiguous",
+  keyPrefix: string,
+) {
+  const approvalID = uid();
+  await sql`INSERT INTO kabiro.delivery_approval(id,change_id,verification_id,commit_sha,approved_by,candidate_review_id)
+    VALUES(${approvalID},${f.changeID},${f.verificationID},${f.commit},${f.userID},${f.reviewID})`;
+  await sql`INSERT INTO kabiro.operation(
+    id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
+    VALUES(${uid()},'delivery.merge','change',${f.changeID},
+      ${`delivery.merge:${keyPrefix}:${f.changeID}`},
+      ${state === "succeeded" ? null : `delivery.merge:${f.changeID}`},${state},
+      jsonb_build_object(
+        'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${baseSHA}::text,
+        'pullRequestNumber',1,'approvalId',${approvalID}::text
+      ),
+      CASE WHEN ${state}='succeeded' THEN jsonb_build_object('mergeSha',${f.commit}::text) ELSE NULL END,
+      ${f.userID},CASE WHEN ${state}='succeeded' THEN now() ELSE NULL END)`;
+}
+
+async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = "succeeded") {
+  const sql = f.database.client;
+  await passingReview(f);
+  await seedApprovalAndMerge(sql, f, "succeeded", "owned-merge");
+  await sql`INSERT INTO kabiro.staging_promotion(
+      id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
+      supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by,completed_at)
+    VALUES(${uid()},${f.changeID},${f.projectID},1,${f.commit},NULL,NULL,
+      NULL,NULL,${promotion},NULL,${`delivery.promotion:${f.changeID}:1`},${f.userID},now())`;
+  await sql`UPDATE kabiro.change SET state=${promotion === "succeeded" ? "delivered" : "delivering"}::kabiro.change_state WHERE id=${f.changeID}`;
+  if (promotion === "succeeded")
+    await sql`UPDATE kabiro.ticket SET state='done' WHERE id=${f.ticketID}`;
 }
 
 test.each(["released", "claimed-by-another-change"] as const)(
   "Delivery slot release during manual approval: %s",
-  async (interleaving) => {
-    const f = await candidateReviewFixture();
-    let controller: ReturnType<typeof createDeliveryController> | undefined;
-    let other: Awaited<ReturnType<typeof additionalTicket>> | undefined;
-    try {
-      await passingReview(f);
-      await retainedPR(f);
-      if (interleaving === "claimed-by-another-change") other = await additionalTicket(f, true);
-      const queue = createDeliveryCoordination(f.database);
-      let released = false;
-      const forge = {
-        getPullRequest: async () => {
-          if (!released) {
-            released = true;
-            await queue.release(f.changeID);
-            if (other) expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
-          }
-          return { number: 1, headSha: f.commit, merged: false };
-        },
-        getDefaultBranch: async () => ({ headSha: "a".repeat(40) }),
-        mergeFastForward: async () => ({ headSha: f.commit }),
-      } as unknown as ReturnType<typeof createForgejoClient>;
-      controller = createDeliveryController(
-        f.database,
-        {
-          startVerification: async () => null,
-          startStagingReplacement: async () => null,
-          pause: async () => {
-            throw new Error("A lost Delivery slot must not pause Coding compute");
+  (interleaving) =>
+    withFixture(async (f) => {
+      const sql = f.database.client;
+      let controller: ReturnType<typeof createDeliveryController> | undefined;
+      let other: Awaited<ReturnType<typeof additionalTicket>> | undefined;
+      try {
+        await passingReview(f);
+        await retainedPR(f);
+        if (interleaving === "claimed-by-another-change") other = await additionalTicket(f, true);
+        const queue = createDeliveryCoordination(f.database);
+        let released = false;
+        controller = makeController(f, {
+          forge: {
+            getPullRequest: async () => {
+              if (!released) {
+                released = true;
+                await queue.release(f.changeID);
+                if (other) expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
+              }
+              return { number: 1, headSha: f.commit, merged: false };
+            },
+            getDefaultBranch: async () => ({ headSha: baseSHA }),
+            mergeFastForward: async () => ({ headSha: f.commit }),
           },
-          stop: async () => null,
-        },
-        { prompt: async () => null },
-        async () => {},
-        { client: forge, owner: "owned" },
-        {
-          reconcile: async () => {
-            throw new Error("Unchanged main needs no integration");
+          runtime: {
+            pause: async () => {
+              throw new Error("A lost Delivery slot must not pause Coding compute");
+            },
           },
-        },
-      );
-      if (other) {
-        await expect(controller.approve(f.changeID, f.userID)).rejects.toThrow(
-          "This candidate no longer owns the Project Delivery slot.",
-        );
-        expect(
-          await f.database
-            .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-        ).toHaveLength(0);
-        const [slot] = await f.database.client<{ changeID: string }[]>`
-          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project
-          WHERE id=${f.projectID}`;
-        expect(slot?.changeID).toBe(other.changeID);
-      } else {
-        await controller.approve(f.changeID, f.userID);
-        expect(
-          await f.database.client`SELECT id FROM kabiro.delivery_approval
-            WHERE change_id=${f.changeID} AND candidate_review_id=${f.reviewID}
-              AND verification_id=${f.verificationID} AND commit_sha=${f.commit}`,
-        ).toHaveLength(1);
-        expect(
-          await f.database
-            .client`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
-        ).toHaveLength(1);
+          integration: {
+            reconcile: async () => {
+              throw new Error("Unchanged main needs no integration");
+            },
+          },
+        });
+        if (other) {
+          await expect(controller.approve(f.changeID, f.userID)).rejects.toThrow(
+            "This candidate no longer owns the Project Delivery slot.",
+          );
+          expect(
+            await sql`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
+          ).toHaveLength(0);
+          expect(
+            (
+              await sql<
+                { changeID: string }[]
+              >`SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${f.projectID}`
+            )[0]?.changeID,
+          ).toBe(other.changeID);
+        } else {
+          await controller.approve(f.changeID, f.userID);
+          expect(
+            await sql`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}
+              AND candidate_review_id=${f.reviewID} AND verification_id=${f.verificationID} AND commit_sha=${f.commit}`,
+          ).toHaveLength(1);
+          expect(
+            await sql`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
+          ).toHaveLength(1);
+        }
+        expect(released).toBe(true);
+      } finally {
+        await controller?.close();
+        await other?.dispose();
       }
-      expect(released).toBe(true);
-    } finally {
-      await controller?.close();
-      await other?.dispose();
-      await f.dispose();
-    }
-  },
+    }),
   60_000,
 );
 
-test("Delivery slot release rechecks a merge intent after waiting for its row lock", async () => {
-  const f = await candidateReviewFixture();
+run("Delivery slot release rechecks a merge intent after waiting for its row lock", async (f) => {
+  const sql = f.database.client;
   let release: Promise<void> | undefined;
   try {
     await passingReview(f);
     const queue = createDeliveryCoordination(f.database);
     expect(await queue.claim(f.projectID, f.changeID)).toBe(true);
-    await f.database.client.begin(async (sql) => {
-      await sql`SELECT id FROM kabiro.project
-        WHERE id=${f.projectID} FOR UPDATE`;
+    await sql.begin(async (tx) => {
+      await tx`SELECT id FROM kabiro.project WHERE id=${f.projectID} FOR UPDATE`;
       release = queue.release(f.changeID);
       await eventually(
-        () => f.database.client<{ waiting: boolean }[]>`
+        () => sql<{ waiting: boolean }[]>`
           SELECT EXISTS(SELECT 1 FROM pg_stat_activity
             WHERE datname=current_database() AND pid<>pg_backend_pid()
               AND wait_event_type='Lock' AND query LIKE '%"kabiro"."project"%' AND query LIKE '%delivery_queue_change_id%') AS waiting`,
         (rows) => rows[0]?.waiting === true,
         "The original release did not reach the locked Delivery slot",
       );
-      const approvalID = crypto.randomUUID();
-      await sql`INSERT INTO kabiro.delivery_approval(
-        id,change_id,verification_id,commit_sha,approved_by,candidate_review_id)
-        VALUES(${approvalID},${f.changeID},${f.verificationID},${f.commit},${f.userID},${f.reviewID})`;
-      await sql`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-        VALUES(${crypto.randomUUID()},'delivery.merge','change',${f.changeID},
-          ${`delivery.merge:owned-release-race:${f.changeID}`},${`delivery.merge:${f.changeID}`},'pending',
-          jsonb_build_object(
-            'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-            'pullRequestNumber',1,'approvalId',${approvalID}::text
-          ),${f.userID})`;
+      await seedApprovalAndMerge(tx as unknown as typeof sql, f, "pending", "owned-release-race");
     });
     await release;
-    const [slot] = await f.database.client<{ changeID: string | null }[]>`
-      SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project
-      WHERE id=${f.projectID}`;
-    expect(slot?.changeID).toBe(f.changeID);
+    expect(
+      (
+        await sql<
+          { changeID: string | null }[]
+        >`SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${f.projectID}`
+      )[0]?.changeID,
+    ).toBe(f.changeID);
   } finally {
     await release?.catch(() => {});
-    await f.dispose();
   }
-}, 60_000);
+});
 
 test.each(["open", "implemented"] as const)(
   "human feedback %s blocks integration and merge, not submitted checks or independent review",
-  async (feedbackState) => {
-    const f = await candidateReviewFixture();
-    const feedbackID = crypto.randomUUID();
-    let integrations = 0;
-    let reviews = 0;
-    try {
+  (feedbackState) =>
+    withFixture(async (f) => {
+      const sql = f.database.client;
+      const feedbackID = uid();
+      let integrations = 0;
+      let reviews = 0;
       await retainedPR(f);
-      await f.database.client`UPDATE kabiro.change_agent_session SET state='committed'
-        WHERE change_id=${f.changeID}`;
-      await f.database.client`DELETE FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
-      await f.database.client`DELETE FROM kabiro.verification WHERE id=${f.verificationID}`;
-      await f.database.client`INSERT INTO kabiro.review_feedback
-        (id,change_id,author_id,kind,state,commit_sha)
+      await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      await sql`DELETE FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
+      await sql`DELETE FROM kabiro.verification WHERE id=${f.verificationID}`;
+      await sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha)
         VALUES(${feedbackID},${f.changeID},${f.userID},'thread',${feedbackState},${f.commit})`;
-      const forge = {
-        getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
-        getDefaultBranch: async () => ({ headSha: main }),
-        getFile: async () => "Owned protected workflow",
-        listActionRuns: async () => [],
-      } as unknown as ReturnType<typeof createForgejoClient>;
-      const controller = createDeliveryController(
-        f.database,
-        {
+      const controller = makeController(f, {
+        forge: {
+          getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
+          getDefaultBranch: async () => ({ headSha: main }),
+          getFile: async () => "Owned protected workflow",
+          listActionRuns: async () => [],
+        },
+        runtime: {
           startVerification: async () => {
             throw new Error("Owned checks wait for the forge run observation");
           },
@@ -302,49 +383,45 @@ test.each(["open", "implemented"] as const)(
           pause: async () => {
             throw new Error("Open human feedback cannot pause Coding compute");
           },
-          stop: async () => null,
         },
-        {
+        agent: {
           prompt: async () => {
             throw new Error("Checking submitted work cannot commission implementation");
           },
           review: async (changeID, reviewID, userID) => {
-            const admitted = await createReviewAdmission(f.database)(changeID, reviewID, userID);
-            if (!admitted.replayed) reviews++;
+            if (!(await createReviewAdmission(f.database)(changeID, reviewID, userID)).replayed)
+              reviews++;
           },
         },
-        async () => {},
-        { client: forge, owner: "owned" },
-        {
+        integration: {
           reconcile: async () => {
             integrations++;
             throw new Error("Open human feedback cannot integrate source");
           },
         },
-      );
+      });
       await controller.reconcile(f.changeID);
-      const [verification] = await f.database.client<
-        { id: string; state: string; commit: string }[]
-      >`
+      const [verification] = await sql<{ id: string; state: string; commit: string }[]>`
         SELECT id,state,commit_sha AS commit FROM kabiro.verification WHERE change_id=${f.changeID}`;
       expect(verification).toMatchObject({ state: "pending", commit: f.commit });
-      await f.database.client`UPDATE kabiro.verification SET state='succeeded',completed_at=now(),
-        action_run_id=1 WHERE id=${fixtureValue(verification, "verification").id}`;
+      await sql`UPDATE kabiro.verification SET state='succeeded',completed_at=now(),action_run_id=1 WHERE id=${fixtureValue(verification, "verification").id}`;
       await controller.reconcile(f.changeID);
       expect(reviews).toBe(1);
       expect(integrations).toBe(0);
       expect((await controller.get(f.changeID))?.["openReviewThreads"]).toBe(1);
       expect(
-        await f.database
-          .client`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
+        await sql`SELECT id FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`,
       ).toHaveLength(0);
       expect(
-        await f.database
-          .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
+        await sql`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
       ).toHaveLength(0);
-      const [thread] = await f.database.client<{ state: string }[]>`
-        SELECT state FROM kabiro.review_feedback WHERE id=${feedbackID}`;
-      expect(thread?.state).toBe(feedbackState);
+      expect(
+        (
+          await sql<
+            { state: string }[]
+          >`SELECT state FROM kabiro.review_feedback WHERE id=${feedbackID}`
+        )[0]?.state,
+      ).toBe(feedbackState);
       const independent = await additionalTicket(f, true);
       try {
         const queue = createDeliveryCoordination(f.database);
@@ -353,83 +430,16 @@ test.each(["open", "implemented"] as const)(
       } finally {
         await independent.dispose();
       }
-    } finally {
-      await f.dispose();
-    }
-  },
+    }),
   60_000,
 );
 
-async function additionalTicket(f: Fixture, change = false) {
-  const ticketID = crypto.randomUUID(),
-    revisionID = crypto.randomUUID(),
-    approvalID = crypto.randomUUID(),
-    changeID = crypto.randomUUID();
-  await f.database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
-    VALUES(${ticketID},${f.projectID},'Dependent Ticket','ready',${f.userID})`;
-  await f.database
-    .client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-    SELECT ${revisionID},${ticketID},1,canonical_content,content_digest,${f.userID} FROM kabiro.requirement_revision WHERE id=${f.revisionID}`;
-  if (change) {
-    await f.database
-      .client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
-      VALUES(${approvalID},${ticketID},${revisionID},${f.userID})`;
-    await f.database
-      .client`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-      VALUES(${changeID},${f.projectID},${ticketID},${approvalID},${`kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'active',${f.userID})`;
-  }
-  return {
-    ticketID,
-    revisionID,
-    changeID,
-    async dispose() {
-      await f.database.client.begin(async (sql) => {
-        await sql`SET LOCAL session_replication_role=replica`;
-        await sql`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
-        await sql`DELETE FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE ticket_id=${ticketID})`;
-        await sql`DELETE FROM kabiro.change_writer WHERE change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
-        await sql`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
-        await sql`DELETE FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`;
-        await sql`DELETE FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
-        await sql`DELETE FROM kabiro.ticket_dependency WHERE ticket_id=${ticketID} OR prerequisite_id=${ticketID}`;
-        await sql`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${f.projectID}`;
-      });
-    },
-  };
-}
-async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = "succeeded") {
-  await passingReview(f);
-  const approvalID = crypto.randomUUID();
-  await f.database
-    .client`INSERT INTO kabiro.delivery_approval(id,change_id,verification_id,commit_sha,approved_by,candidate_review_id)
-    VALUES(${approvalID},${f.changeID},${f.verificationID},${f.commit},${f.userID},${f.reviewID})`;
-  await f.database
-    .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-    VALUES(${crypto.randomUUID()},'delivery.merge','change',${f.changeID},
-      ${`delivery.merge:owned-merge:${f.changeID}`},NULL,'succeeded',
-      jsonb_build_object(
-        'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-        'pullRequestNumber',1,'approvalId',${approvalID}::text
-      ),
-      jsonb_build_object('mergeSha',${f.commit}::text),${f.userID},now())`;
-  await f.database.client`INSERT INTO kabiro.staging_promotion(
-      id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
-      supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by,completed_at)
-    VALUES(${crypto.randomUUID()},${f.changeID},${f.projectID},1,${f.commit},NULL,NULL,
-      NULL,NULL,${promotion},NULL,${`delivery.promotion:${f.changeID}:1`},${f.userID},now())`;
-  await f.database
-    .client`UPDATE kabiro.change SET state=${promotion === "succeeded" ? "delivered" : "delivering"}::kabiro.change_state WHERE id=${f.changeID}`;
-  if (promotion === "succeeded")
-    await f.database.client`UPDATE kabiro.ticket SET state='done' WHERE id=${f.ticketID}`;
-}
-
-test("lost integration acknowledgement observes the exact operation instead of repeating Git writes", async () => {
-  const f = await candidateReviewFixture();
-  try {
-    const queue = createDeliveryCoordination(f.database);
-    await queue.claim(f.projectID, f.changeID);
-    await f.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+run(
+  "lost integration acknowledgement observes the exact operation instead of repeating Git writes",
+  async (f) => {
+    const sql = f.database.client;
+    await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
+    await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
     const actions: string[] = [];
     f.hub.parentOperation = async (_attempt, message, beforeSend) => {
       let sent = false;
@@ -456,320 +466,307 @@ test("lost integration acknowledgement observes the exact operation instead of r
     expect(actions).toEqual(["git-prepare-integration"]);
     expect(await integration.reconcile(f.changeID, main)).toBe(true);
     expect(actions).toEqual(["git-prepare-integration", "git-observe-commit", "git-push"]);
-    const [commit] = await f.database.client<
-      { base: string; isMerge: boolean; state: string }[]
-    >`SELECT integration_base_sha AS base,
-      is_merge AS "isMerge",state FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`;
-    expect(commit).toEqual({ base: main, isMerge: true, state: "succeeded" });
-    const [change] = await f.database.client<
-      { base: string }[]
-    >`SELECT base_sha AS base FROM kabiro.change WHERE id=${f.changeID}`;
-    expect(change?.base).toBe("a".repeat(40));
+    expect(
+      (
+        await sql<{ base: string; isMerge: boolean; state: string }[]>`
+      SELECT integration_base_sha AS base,is_merge AS "isMerge",state FROM kabiro.change_commit_operation
+      WHERE change_id=${f.changeID} AND source='integration'`
+      )[0],
+    ).toEqual({ base: main, isMerge: true, state: "succeeded" });
+    expect(
+      (
+        await sql<
+          { base: string }[]
+        >`SELECT base_sha AS base FROM kabiro.change WHERE id=${f.changeID}`
+      )[0]?.base,
+    ).toBe(baseSHA);
     await expect(
       createReviewAdmission(f.database)(f.changeID, f.reviewID, f.userID),
     ).rejects.toThrow("current verified candidate");
-    const verificationID = crypto.randomUUID(),
-      reviewID = crypto.randomUUID();
-    await f.database
-      .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
-      VALUES(${verificationID},${f.changeID},${integrated},1,2,${f.userID},'succeeded',now())`;
-    await f.database
-      .client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by)
-      VALUES(${reviewID},${verificationID},${f.changeID},${integrated},${main},${f.userID})`;
+    const [verificationID, reviewID] = [uid(), uid()];
+    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
+    VALUES(${verificationID},${f.changeID},${integrated},1,2,${f.userID},'succeeded',now())`;
+    await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by)
+    VALUES(${reviewID},${verificationID},${f.changeID},${integrated},${main},${f.userID})`;
     expect((await createReviewAdmission(f.database)(f.changeID, reviewID, f.userID)).replayed).toBe(
       false,
     );
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+  },
+);
 
-test("Project Delivery is exclusive, blocked work can be bypassed, and failed Promotion fences later Delivery after recovery", async () => {
-  const f = await candidateReviewFixture(),
-    other = await additionalTicket(f, true);
-  try {
-    const queue = createDeliveryCoordination(f.database);
-    const claims = await Promise.all([
-      queue.claim(f.projectID, f.changeID),
-      queue.claim(f.projectID, other.changeID),
-    ]);
-    expect(claims.filter(Boolean)).toHaveLength(1);
-    await queue.release(claims[0] ? f.changeID : other.changeID);
-    expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
-    await queue.release(other.changeID);
-    expect(await queue.claim(f.projectID, f.changeID)).toBe(true);
-    await observedDelivery(f, "failed");
-    await queue.release(f.changeID);
-    expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
-    expect(await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID)).toBe(
-      false,
-    );
-  } finally {
-    await other.dispose();
-    await f.dispose();
-  }
-}, 60_000);
-
-test("dependent implementation rejects until prerequisite Delivery succeeds, then commissions on the delivered base", async () => {
-  const f = await candidateReviewFixture(),
-    dependent = await additionalTicket(f);
-  try {
-    await f.database
-      .client`INSERT INTO kabiro.ticket_dependency(project_id,ticket_id,prerequisite_id,created_by)
-      VALUES(${f.projectID},${dependent.ticketID},${f.ticketID},${f.userID})`;
-    let base = "a".repeat(40),
-      starts = 0;
-    const forge = {
-      getDefaultBranch: async () => ({ name: "main", headSha: base }),
-      getBranch: async (_repository: unknown, name: string) => ({ name, headSha: base }),
-      ensureBranch: async (_repository: unknown, name: string) => ({ name, headSha: base }),
-    } as unknown as ReturnType<typeof createForgejoClient>;
-    const config = {
-      KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1",
-      KABIRO_FORGEJO_TOKEN: "owned",
-      KABIRO_FORGEJO_OWNER: "owned",
-    };
-    const previous = Object.fromEntries(Object.keys(config).map((key) => [key, process.env[key]]));
-    let changes: ReturnType<typeof createChangeController>;
+run(
+  "Project Delivery is exclusive, blocked work can be bypassed, and failed Promotion fences later Delivery after recovery",
+  async (f) => {
+    const other = await additionalTicket(f, true);
     try {
-      Object.assign(process.env, config);
-      changes = createChangeController(
-        f.database,
-        { stop: async () => null },
-        undefined,
-        undefined,
-        forge,
+      const queue = createDeliveryCoordination(f.database);
+      const claims = await Promise.all([
+        queue.claim(f.projectID, f.changeID),
+        queue.claim(f.projectID, other.changeID),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      await queue.release(claims[0] ? f.changeID : other.changeID);
+      expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
+      await queue.release(other.changeID);
+      expect(await queue.claim(f.projectID, f.changeID)).toBe(true);
+      await observedDelivery(f, "failed");
+      await queue.release(f.changeID);
+      expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
+      expect(await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID)).toBe(
+        false,
       );
     } finally {
-      for (const [key, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
+      await other.dispose();
     }
-    const commandID = crypto.randomUUID();
-    await expect(
-      changes.start(dependent.ticketID, f.userID, {
-        commandID,
+  },
+);
+
+run(
+  "dependent implementation rejects until prerequisite Delivery succeeds, then commissions on the delivered base",
+  async (f) => {
+    const sql = f.database.client;
+    const dependent = await additionalTicket(f);
+    try {
+      await sql`INSERT INTO kabiro.ticket_dependency(project_id,ticket_id,prerequisite_id,created_by)
+      VALUES(${f.projectID},${dependent.ticketID},${f.ticketID},${f.userID})`;
+      let base = baseSHA;
+      let starts = 0;
+      const forge = {
+        getDefaultBranch: async () => ({ name: "main", headSha: base }),
+        getBranch: async (_repo: unknown, name: string) => ({ name, headSha: base }),
+        ensureBranch: async (_repo: unknown, name: string) => ({ name, headSha: base }),
+      } as unknown as ForgeClient;
+      const config = {
+        KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1",
+        KABIRO_FORGEJO_TOKEN: "owned",
+        KABIRO_FORGEJO_OWNER: "owned",
+      };
+      const previous = Object.fromEntries(Object.keys(config).map((k) => [k, process.env[k]]));
+      let changes: ReturnType<typeof createChangeController>;
+      try {
+        Object.assign(process.env, config);
+        changes = createChangeController(
+          f.database,
+          { stop: async () => null },
+          undefined,
+          undefined,
+          forge,
+        );
+      } finally {
+        for (const [k, v] of Object.entries(previous)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+      const startOpts = {
+        commandID: uid(),
         revisionID: dependent.revisionID,
         admitBuild: async () => {
           starts++;
         },
-      }),
-    ).rejects.toMatchObject({
-      code: "conflict",
-      message: expect.stringContaining("Prerequisites must be delivered"),
-    });
-    expect(starts).toBe(0);
-    expect(
-      await f.database.client`SELECT id FROM kabiro.change WHERE ticket_id=${dependent.ticketID}`,
-    ).toHaveLength(0);
-    await observedDelivery(f);
-    base = f.commit;
-    const started = await changes.start(dependent.ticketID, f.userID, {
-      commandID,
-      revisionID: dependent.revisionID,
-      admitBuild: async () => {
-        starts++;
-      },
-    });
-    expect(started?.baseSha).toBe(f.commit);
-    await eventually(
-      async () => {
-        const [row] = await f.database.client<
-          { state: string }[]
-        >`SELECT operation.state FROM kabiro.operation operation
-        JOIN kabiro.change change ON change.id::text=operation.scope_id
-        WHERE operation.kind='delivery.branch_create' AND operation.scope_type='change'
-          AND change.ticket_id=${dependent.ticketID}`;
-        return row?.state === "succeeded";
-      },
-      (ready) => ready,
-      "The commissioned dependent branch did not settle",
-    );
-    expect(starts).toBe(1);
-  } finally {
-    await dependent.dispose();
-    await f.dispose();
-  }
-}, 60_000);
+      };
+      await expect(changes.start(dependent.ticketID, f.userID, startOpts)).rejects.toMatchObject({
+        code: "conflict",
+        message: expect.stringContaining("Prerequisites must be delivered"),
+      });
+      expect(starts).toBe(0);
+      expect(
+        await sql`SELECT id FROM kabiro.change WHERE ticket_id=${dependent.ticketID}`,
+      ).toHaveLength(0);
+      await observedDelivery(f);
+      base = f.commit;
+      expect((await changes.start(dependent.ticketID, f.userID, startOpts))?.baseSha).toBe(
+        f.commit,
+      );
+      await eventually(
+        async () =>
+          (
+            await sql<{ state: string }[]>`
+            SELECT operation.state FROM kabiro.operation operation
+            JOIN kabiro.change change ON change.id::text=operation.scope_id
+            WHERE operation.kind='delivery.branch_create' AND operation.scope_type='change'
+              AND change.ticket_id=${dependent.ticketID}`
+          )[0]?.state === "succeeded",
+        (ready) => ready,
+        "The commissioned dependent branch did not settle",
+      );
+      expect(starts).toBe(1);
+    } finally {
+      await dependent.dispose();
+    }
+  },
+);
 
-test("only observed integration conflicts commission the existing implementer", async () => {
-  const f = await candidateReviewFixture();
-  try {
-    await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
+run("only observed integration conflicts commission the existing implementer", async (f) => {
+  await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
+  await f.database
+    .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+  f.hub.parentOperation = async (_attempt, _message, beforeSend) => {
+    await beforeSend?.(() => {});
+    throw new RuntimeParentOperationError("git-prepare-integration", "integration has conflicts");
+  };
+  const prompts: { id: string; text: string }[] = [];
+  const integration = createChangeIntegration(
+    f.database,
+    f.hub,
+    {
+      prompt: async (_change, text, _user, id) => {
+        prompts.push({ id, text });
+      },
+    },
+    { startPersisted: async () => null },
+  );
+  expect(await integration.reconcile(f.changeID, main)).toBe(false);
+  expect(prompts).toHaveLength(0);
+  expect(await integration.reconcile(f.changeID, main)).toBe(false);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]?.text).toContain(main);
+  expect(prompts[0]?.text).toContain("Do not start another merge");
+});
+
+run("a human writer fences integration without dispatching Git or inference", async (f) => {
+  await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
+  await f.database
+    .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},turn_id=NULL WHERE change_id=${f.changeID}`;
+  f.hub.parentOperation = async () => {
+    throw new Error("Must not dispatch");
+  };
+  const integration = createChangeIntegration(
+    f.database,
+    f.hub,
+    {
+      prompt: async () => {
+        throw new Error("Must not infer");
+      },
+    },
+    { startPersisted: async () => null },
+  );
+  expect(await integration.reconcile(f.changeID, main)).toBe(false);
+  expect(
     await f.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
-    f.hub.parentOperation = async (_attempt, _message, beforeSend) => {
-      await beforeSend?.(() => {});
-      throw new RuntimeParentOperationError("git-prepare-integration", "integration has conflicts");
-    };
-    const prompts: { id: string; text: string }[] = [];
-    const integration = createChangeIntegration(
-      f.database,
-      f.hub,
-      {
-        prompt: async (_change, text, _user, id) => {
-          prompts.push({ id, text });
-        },
-      },
-      { startPersisted: async () => null },
-    );
-    expect(await integration.reconcile(f.changeID, main)).toBe(false);
-    expect(prompts).toHaveLength(0);
-    expect(await integration.reconcile(f.changeID, main)).toBe(false);
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]?.text).toContain(main);
-    expect(prompts[0]?.text).toContain("Do not start another merge");
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+      .client`SELECT id FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`,
+  ).toHaveLength(0);
+});
 
-test("a human writer fences integration without dispatching Git or inference", async () => {
-  const f = await candidateReviewFixture();
-  try {
-    await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
-    await f.database
-      .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},turn_id=NULL WHERE change_id=${f.changeID}`;
-    f.hub.parentOperation = async () => {
-      throw new Error("Must not dispatch");
-    };
-    const integration = createChangeIntegration(
-      f.database,
-      f.hub,
-      {
-        prompt: async () => {
-          throw new Error("Must not infer");
-        },
-      },
-      { startPersisted: async () => null },
-    );
-    expect(await integration.reconcile(f.changeID, main)).toBe(false);
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`,
-    ).toHaveLength(0);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
-
-test("a candidate awaiting human Delivery does not reclaim the queue ahead of independent work", async () => {
-  const f = await candidateReviewFixture(),
-    other = await additionalTicket(f, true);
-  try {
-    await passingReview(f);
-    await retainedPR(f);
-    const d = delivery(f, true),
-      queue = createDeliveryCoordination(f.database);
-    await d.controller.reconcile(f.changeID);
-    const [held] = await f.database.client<
-      { sha: string }[]
-    >`SELECT delivery_waiting_sha AS sha FROM kabiro.change WHERE id=${f.changeID}`;
-    expect(held?.sha).toBe(f.commit);
-    expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
-    await d.controller.reconcile(f.changeID);
-    const [slot] = await f.database.client<
-      { id: string }[]
-    >`SELECT delivery_queue_change_id AS id FROM kabiro.project WHERE id=${f.projectID}`;
-    expect(slot?.id).toBe(other.changeID);
-  } finally {
-    await other.dispose();
-    await f.dispose();
-  }
-}, 60_000);
-
-test("human-approved Delivery merges the reviewed commit and keeps healthy Staging until its replacement is ready", async () => {
-  const owned = await candidateReviewFixture();
-  const database = owned.database;
-  let native: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
-  let controller: ReturnType<typeof createDeliveryController> | undefined;
-  try {
-    const f = owned;
+run(
+  "a candidate awaiting human Delivery does not reclaim the queue ahead of independent work",
+  async (f) => {
+    const sql = f.database.client;
     const other = await additionalTicket(f, true);
-    const jobs = await nativeJobsFixture(database, f.projectID);
-    native = jobs;
-    await passingReview(f);
-    await retainedPR(f);
-    const queue = createDeliveryCoordination(f.database);
-    await database.client`UPDATE kabiro.project
-      SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
-      WHERE id=${f.projectID}`;
-    const previous = await jobs.startStaging(f.userID);
-    await database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
-    const paused: string[] = [];
-    const d = delivery(f, true, undefined, {
-      startVerification: async () => {
-        throw Error("Completed exact checks must not commission another native job");
-      },
-      startStagingReplacement: async (id, userID) => {
-        await jobs.startStaging(userID, id);
-        return null;
-      },
-      pause: async (id) => {
-        expect(id).toBe(f.attemptID);
-        paused.push(id);
-        return null;
-      },
-      stop: async (id) => {
-        expect(id).not.toBe(f.attemptID);
-        await jobs.stop(id);
-        return null;
-      },
-    });
-    controller = d.controller;
-    await d.controller.approve(f.changeID, f.userID);
-    await d.controller.reconcile(f.changeID);
-    expect(d.merges()).toBe(1);
-    const [promotion] = await f.database.client<
-      { id: string; replacement: string }[]
-    >`SELECT id,replacement_runtime_attempt_id AS replacement
-      FROM kabiro.staging_promotion WHERE change_id=${f.changeID}`;
-    expect(promotion).toBeDefined();
-    const replacement = fixtureValue(promotion, "promotion").replacement;
-    expect(replacement).not.toBe(previous);
-    await d.controller.reconcile(f.changeID);
-    const [stillHealthy] = await f.database.client<
-      { id: string }[]
-    >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id=${f.projectID}`;
-    expect(stillHealthy?.id).toBe(previous);
-    expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacement}`;
-    await d.controller.reconcile(f.changeID);
-    const [delivered] = await f.database.client<
-      { state: string; revision: string }[]
-    >`SELECT ticket.state,project.staging_preview->>'revision' AS revision
-      FROM kabiro.ticket ticket
-      JOIN kabiro.project project ON project.id=ticket.project_id
-      WHERE ticket.id=${f.ticketID}`;
-    expect(delivered).toEqual({ state: "done", revision: f.commit });
-    expect(paused).toEqual([f.attemptID]);
-    expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
-    expect(jobs.calls.filter((call) => call.method === "CreateActor")).toHaveLength(2);
-    expect(jobs.calls.filter((call) => call.method === "DeleteActor")).toHaveLength(1);
-    const [retired] = await database.client`SELECT deleted_at IS NOT NULL AS confirmed
-      FROM kabiro.runtime_attempt WHERE id=${previous}`;
-    expect(retired).toEqual({ confirmed: true });
-  } finally {
     try {
+      await passingReview(f);
+      await retainedPR(f);
+      const d = delivery(f, true);
+      const queue = createDeliveryCoordination(f.database);
+      await d.controller.reconcile(f.changeID);
+      expect(
+        (
+          await sql<
+            { sha: string }[]
+          >`SELECT delivery_waiting_sha AS sha FROM kabiro.change WHERE id=${f.changeID}`
+        )[0]?.sha,
+      ).toBe(f.commit);
+      expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
+      await d.controller.reconcile(f.changeID);
+      expect(
+        (
+          await sql<
+            { id: string }[]
+          >`SELECT delivery_queue_change_id AS id FROM kabiro.project WHERE id=${f.projectID}`
+        )[0]?.id,
+      ).toBe(other.changeID);
+    } finally {
+      await other.dispose();
+    }
+  },
+);
+
+run(
+  "human-approved Delivery merges the reviewed commit and keeps healthy Staging until its replacement is ready",
+  async (f) => {
+    const sql = f.database.client;
+    let native: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
+    let controller: ReturnType<typeof createDeliveryController> | undefined;
+    try {
+      const other = await additionalTicket(f, true);
+      const jobs = await nativeJobsFixture(f.database, f.projectID);
+      native = jobs;
+      await passingReview(f);
+      await retainedPR(f);
+      const queue = createDeliveryCoordination(f.database);
+      await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: baseSHA, runtimeAttemptId: null })}::jsonb WHERE id=${f.projectID}`;
+      const previous = await jobs.startStaging(f.userID);
+      await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
+      const paused: string[] = [];
+      const d = delivery(f, true, undefined, {
+        startVerification: async () => {
+          throw Error("Completed exact checks must not commission another native job");
+        },
+        startStagingReplacement: async (id, userID) => {
+          await jobs.startStaging(userID, id);
+          return null;
+        },
+        pause: async (id) => {
+          expect(id).toBe(f.attemptID);
+          paused.push(id);
+          return null;
+        },
+        stop: async (id) => {
+          expect(id).not.toBe(f.attemptID);
+          await jobs.stop(id);
+          return null;
+        },
+      });
+      controller = d.controller;
+      await d.controller.approve(f.changeID, f.userID);
+      await d.controller.reconcile(f.changeID);
+      expect(d.merges()).toBe(1);
+      const [promotion] = await sql<{ id: string; replacement: string }[]>`
+      SELECT id,replacement_runtime_attempt_id AS replacement FROM kabiro.staging_promotion WHERE change_id=${f.changeID}`;
+      const replacement = fixtureValue(promotion, "promotion").replacement;
+      expect(replacement).not.toBe(previous);
+      await d.controller.reconcile(f.changeID);
+      expect(
+        (
+          await sql<
+            { id: string }[]
+          >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id=${f.projectID}`
+        )[0]?.id,
+      ).toBe(previous);
+      expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
+      await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacement}`;
+      await d.controller.reconcile(f.changeID);
+      expect(
+        (
+          await sql<{ state: string; revision: string }[]>`
+        SELECT ticket.state,project.staging_preview->>'revision' AS revision
+        FROM kabiro.ticket ticket JOIN kabiro.project project ON project.id=ticket.project_id
+        WHERE ticket.id=${f.ticketID}`
+        )[0],
+      ).toEqual({ state: "done", revision: f.commit });
+      expect(paused).toEqual([f.attemptID]);
+      expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
+      expect(jobs.calls.filter((c) => c.method === "CreateActor")).toHaveLength(2);
+      expect(jobs.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
+      expect(
+        (
+          await sql`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${previous}`
+        )[0],
+      ).toEqual({ confirmed: true });
+    } finally {
       await controller?.close();
       await native?.close();
-      await owned.dispose();
-    } finally {
-      owned?.restoreEnvironment();
     }
-  }
-}, 60_000);
+  },
+);
 
-test("a cold Ticket Sandbox waits without marking undispatched integration as an uncertain Git write", async () => {
-  const f = await candidateReviewFixture();
-  try {
+run(
+  "a cold Ticket Sandbox waits without marking undispatched integration as an uncertain Git write",
+  async (f) => {
+    const sql = f.database.client;
     await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
-    await f.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
+    await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
     const actions: string[] = [];
     f.hub.parentOperation = async (_attempt, message, beforeSend) => {
       await beforeSend?.(() => {});
@@ -784,95 +781,79 @@ test("a cold Ticket Sandbox waits without marking undispatched integration as an
     );
     expect(await integration.reconcile(f.changeID, main)).toBe(false);
     expect(actions).toHaveLength(0);
-    const [intent] = await f.database.client<{ error: string | null }[]>`SELECT last_error AS error
-      FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`;
-    expect(intent?.error).toBeNull();
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
+    expect(
+      (
+        await sql<
+          { error: string | null }[]
+        >`SELECT last_error AS error FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`
+      )[0]?.error,
+    ).toBeNull();
+    await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
     expect(await integration.reconcile(f.changeID, main)).toBe(true);
     expect(actions).toEqual(["git-prepare-integration", "git-push"]);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
+  },
+);
 
-test("a second Kabiro process cannot reconcile through another process's Project Delivery command", async () => {
-  const f = await candidateReviewFixture(),
-    owner = f.database.coordination();
-  const key = `delivery-project:${f.projectID}`;
-  try {
-    await passingReview(f);
-    await retainedPR(f);
-    await owner`SELECT pg_advisory_lock(hashtextextended(${key},0))`;
-    const d = delivery(f, true);
-    await d.controller.reconcile(f.changeID);
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha IS NOT NULL`,
-    ).toHaveLength(0);
-    await owner`SELECT pg_advisory_unlock(hashtextextended(${key},0))`;
-    await d.controller.reconcile(f.changeID);
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha=${f.commit}`,
-    ).toHaveLength(1);
-    expect(d.merges()).toBe(0);
-  } finally {
-    await owner.end();
-    await f.dispose();
-  }
-}, 60_000);
+run(
+  "a second Kabiro process cannot reconcile through another process's Project Delivery command",
+  async (f) => {
+    const owner = f.database.coordination();
+    const key = `delivery-project:${f.projectID}`;
+    try {
+      await passingReview(f);
+      await retainedPR(f);
+      await owner`SELECT pg_advisory_lock(hashtextextended(${key},0))`;
+      const d = delivery(f, true);
+      await d.controller.reconcile(f.changeID);
+      expect(
+        await f.database
+          .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha IS NOT NULL`,
+      ).toHaveLength(0);
+      await owner`SELECT pg_advisory_unlock(hashtextextended(${key},0))`;
+      await d.controller.reconcile(f.changeID);
+      expect(
+        await f.database
+          .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha=${f.commit}`,
+      ).toHaveLength(1);
+      expect(d.merges()).toBe(0);
+    } finally {
+      await owner.end();
+    }
+  },
+);
 
-test("an unconfirmed merge remains fenced when the default branch moves beyond its exact candidate", async () => {
-  const f = await candidateReviewFixture(),
-    other = await additionalTicket(f, true);
-  try {
-    await passingReview(f);
-    await retainedPR(f);
-    const approvalID = crypto.randomUUID();
-    await f.database
-      .client`INSERT INTO kabiro.delivery_approval(id,change_id,verification_id,commit_sha,approved_by,candidate_review_id)
-        VALUES(${approvalID},${f.changeID},${f.verificationID},${f.commit},${f.userID},${f.reviewID})`;
-    await f.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-        VALUES(${crypto.randomUUID()},'delivery.merge','change',${f.changeID},
-          ${`delivery.merge:uncertain:${f.changeID}`},${`delivery.merge:${f.changeID}`},'ambiguous',
-          jsonb_build_object(
-            'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-            'pullRequestNumber',1,'approvalId',${approvalID}::text
-          ),${f.userID})`;
-    await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
-    const forge = {
-      getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: true }),
-      getDefaultBranch: async () => ({ headSha: main }),
-      mergeFastForward: async () => {
-        throw new Error("An unconfirmed merge must not be repeated against a moved branch");
-      },
-    } as unknown as ReturnType<typeof createForgejoClient>;
-    const controller = createDeliveryController(
-      f.database,
-      {
-        startVerification: async () => null,
-        startStagingReplacement: async () => null,
-        pause: async () => {
-          throw new Error("An unconfirmed merge must not pause Coding compute");
+run(
+  "an unconfirmed merge remains fenced when the default branch moves beyond its exact candidate",
+  async (f) => {
+    const other = await additionalTicket(f, true);
+    try {
+      await passingReview(f);
+      await retainedPR(f);
+      await seedApprovalAndMerge(f.database.client, f, "ambiguous", "uncertain");
+      await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
+      const controller = makeController(f, {
+        forge: {
+          getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: true }),
+          getDefaultBranch: async () => ({ headSha: main }),
+          mergeFastForward: async () => {
+            throw new Error("An unconfirmed merge must not be repeated against a moved branch");
+          },
         },
-        stop: async () => null,
-      },
-      { prompt: async () => null },
-      async () => {},
-      { client: forge, owner: "owned" },
-    );
-    await controller.reconcile(f.changeID);
-    const [row] = await f.database.client<
-      { state: string; completedAt: string | null }[]
-    >`SELECT state,completed_at AS "completedAt" FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`;
-    expect(row).toEqual({ state: "ambiguous", completedAt: null });
-    expect(await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID)).toBe(
-      false,
-    );
-  } finally {
-    await other.dispose();
-    await f.dispose();
-  }
-}, 60_000);
+        runtime: {
+          pause: async () => {
+            throw new Error("An unconfirmed merge must not pause Coding compute");
+          },
+        },
+      });
+      await controller.reconcile(f.changeID);
+      const [row] = await f.database.client<{ state: string; completedAt: string | null }[]>`
+      SELECT state,completed_at AS "completedAt" FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`;
+      expect(row).toEqual({ state: "ambiguous", completedAt: null });
+      expect(await createDeliveryCoordination(f.database).claim(f.projectID, other.changeID)).toBe(
+        false,
+      );
+    } finally {
+      await other.dispose();
+    }
+  },
+);

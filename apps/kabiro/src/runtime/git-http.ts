@@ -37,6 +37,16 @@ export type RuntimeForgeConfig = {
   publicURL?: string;
 };
 
+async function runGit(args: string[]) {
+  const proc = Bun.spawn(["git", ...args], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { stdout, stderr, exitCode };
+}
+
 export async function resolveRepositoryRevision(
   repositoryURL: string,
   branch: string,
@@ -52,19 +62,16 @@ export async function resolveRepositoryRevision(
     if (!current) throw new Error("Project default branch is unavailable");
     return current.headSha;
   }
-  const process = Bun.spawn(
-    ["git", "ls-remote", "--exit-code", "--refs", repositoryURL, `refs/heads/${branch}`],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const [output, error, exitCode] = await Promise.all([
-    new Response(process.stdout).text(),
-    new Response(process.stderr).text(),
-    process.exited,
+  const { stdout, stderr, exitCode } = await runGit([
+    "ls-remote",
+    "--exit-code",
+    "--refs",
+    repositoryURL,
+    `refs/heads/${branch}`,
   ]);
-  const revision = output.trim().split(/\s+/)[0];
-  if (exitCode !== 0 || !revision?.match(/^[0-9a-f]{40,64}$/)) {
-    throw new Error(`Resolve Project revision: ${error || "branch not found"}`);
-  }
+  const revision = stdout.trim().split(/\s+/)[0];
+  if (exitCode !== 0 || !revision?.match(/^[0-9a-f]{40,64}$/))
+    throw new Error(`Resolve Project revision: ${stderr || "branch not found"}`);
   return revision;
 }
 
@@ -79,20 +86,16 @@ export async function readRepositoryFileAtRevision(
     !/^[0-9a-f]{40,64}$/.test(revision) ||
     path.startsWith("/") ||
     path.split("/").some((segment) => !segment || segment === "." || segment === "..")
-  ) {
+  )
     throw new Error("Repository file request is invalid");
-  }
-  const process = Bun.spawn(
-    ["git", "-C", decodeURIComponent(source.pathname), "show", `${revision}:${path}`],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  const [content, error, exitCode] = await Promise.all([
-    new Response(process.stdout).text(),
-    new Response(process.stderr).text(),
-    process.exited,
+  const { stdout, stderr, exitCode } = await runGit([
+    "-C",
+    decodeURIComponent(source.pathname),
+    "show",
+    `${revision}:${path}`,
   ]);
-  if (exitCode !== 0) throw new Error(error.trim() || `Repository file ${path} does not exist`);
-  return content;
+  if (exitCode !== 0) throw new Error(stderr.trim() || `Repository file ${path} does not exist`);
+  return stdout;
 }
 
 export async function prepareRuntimeRepository(
@@ -109,25 +112,16 @@ export async function prepareRuntimeRepository(
   const destination = runtimeSourcePath(attemptID);
   await rm(destination, { recursive: true, force: true });
   await mkdir(sourceRoot, { recursive: true });
-  for (const arguments_ of [
+  for (const args of [
     ["clone", "--no-checkout", "--", decodeURIComponent(source.pathname), destination],
     ["-C", destination, "checkout", "--detach", revision],
   ]) {
-    const process = Bun.spawn(["git", ...arguments_], { stdout: "ignore", stderr: "pipe" });
-    const error = await new Response(process.stderr).text();
-    if ((await process.exited) !== 0) throw new Error(`Prepare runtime source: ${error}`);
+    const { stderr, exitCode } = await runGit(args);
+    if (exitCode !== 0) throw new Error(`Prepare runtime source: ${stderr}`);
   }
-  const status = Bun.spawn(["git", "-C", destination, "status", "--porcelain"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [output, error, code] = await Promise.all([
-    new Response(status.stdout).text(),
-    new Response(status.stderr).text(),
-    status.exited,
-  ]);
-  if (code !== 0 || output.trim())
-    throw new Error(`Runtime source checkout is not clean: ${error}`);
+  const { stdout, stderr, exitCode } = await runGit(["-C", destination, "status", "--porcelain"]);
+  if (exitCode !== 0 || stdout.trim())
+    throw new Error(`Runtime source checkout is not clean: ${stderr}`);
   return `file://${destination}`;
 }
 

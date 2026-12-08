@@ -9,7 +9,7 @@ import {
   takeOverIdleEditing,
 } from "../server-functions/writer";
 import { observeKabiroRead } from "../zero/reads";
-import { writerStatusText } from "./writer-status-label";
+import { writerStatusText } from "./workspace-sharing-state";
 
 type WriterAction = "release" | "idle-takeover";
 

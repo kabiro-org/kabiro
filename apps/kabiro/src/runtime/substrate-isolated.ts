@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { runtimeAttempt, substrateProvision } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import type { SystemContract } from "#domain/system-contract/system-contract";
@@ -23,18 +23,18 @@ import {
   substrateStagingOwner,
 } from "./substrate-isolated-grant";
 import {
+  buildIsolatedProvisionPlan,
   classifyIsolatedProvisionPhase,
   classifyIsolatedRecoveryAction,
   ensureStagingPreviewDecision,
   type IsolatedProvision,
-} from "./substrate-isolated-phase";
-import { buildIsolatedProvisionPlan, wrapStagingCapacityCall } from "./substrate-isolated-plan";
-import type { ProjectConfigurationReader } from "./substrate-project-configuration";
+  wrapStagingCapacityCall,
+} from "./substrate-isolated-plan";
 import {
   buildBoundSubstrateBase,
+  type ProjectConfigurationReader,
   provisionAndPrepareBoundResources,
   substrateAtespaceName,
-  withSubstrateAdvisoryLock,
 } from "./substrate-provisioning-shared";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -195,7 +195,7 @@ export function createSubstrateIsolated(
     },
     async stage(userID: string, promotionID?: string) {
       const key = promotionID ? `native-isolated:${promotionID}` : `staging:${config.projectID}`;
-      const outcome = await withSubstrateAdvisoryLock(database, key, async (sql) => {
+      const outcome = await withAdvisoryLock(database, key, async (sql) => {
         const decision = await ensureStagingPreviewDecision({
           sql,
           projectID: config.projectID,
@@ -219,15 +219,12 @@ export function createSubstrateIsolated(
       return execution(outcome.row).start(userID);
     },
     async publish(publicationID: string, userID: string) {
-      const row = await withSubstrateAdvisoryLock(
-        database,
-        `native-isolated:${publicationID}`,
-        (sql) =>
-          provision(
-            { isolatedID: publicationID, isolatedKind: "publication", promotionID: null },
-            userID,
-            sql,
-          ),
+      const row = await withAdvisoryLock(database, `native-isolated:${publicationID}`, (sql) =>
+        provision(
+          { isolatedID: publicationID, isolatedKind: "publication", promotionID: null },
+          userID,
+          sql,
+        ),
       );
       return execution(row).start(userID);
     },
@@ -259,10 +256,8 @@ export function createSubstrateIsolated(
         const runtime = await this.forAttempt(row.id);
         const action = classifyIsolatedRecoveryAction(row.state);
         if (action === "stop") await runtime?.stop();
-        else if (action === "start") {
-          const persisted = await saved(row.id);
-          await runtime?.start(persisted.intent.createdBy);
-        } else await runtime?.recover();
+        else if (action === "start") await runtime?.start((await saved(row.id)).intent.createdBy);
+        else await runtime?.recover();
       }
     },
   };

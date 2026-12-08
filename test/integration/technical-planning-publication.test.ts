@@ -6,11 +6,13 @@ import { technicalPlanningOutstandingIn } from "../../apps/kabiro/src/technical-
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
+const uid = () => crypto.randomUUID();
+
 test("the real planning controller publishes a source-grounded design when its optional diagram cannot render", async () => {
   const host = await kabiroProcess();
   const database = host.connect();
   const owned = await fixture(undefined, undefined, database);
-  const ticketID = crypto.randomUUID();
+  const ticketID = uid();
   const commitSha = "a".repeat(40);
   const content = {
     context: "The existing setup unnecessarily requires private migration references.",
@@ -27,8 +29,8 @@ test("the real planning controller publishes a source-grounded design when its o
       },
     ],
   };
-  let requests = 0;
-  let reads = 0;
+  let requests = 0,
+    reads = 0;
   const provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -36,8 +38,7 @@ test("the real planning controller publishes a source-grounded design when its o
       const body = (await request.json()) as { stream?: boolean };
       requests++;
       const discovering = requests === 1;
-      const reading = requests === 2;
-      const tooling = discovering || reading;
+      const tooling = discovering || requests === 2;
       const message = tooling
         ? {
             role: "assistant",
@@ -50,12 +51,7 @@ test("the real planning controller publishes a source-grounded design when its o
                   arguments: JSON.stringify(
                     discovering
                       ? { query: "tools/setup.mjs" }
-                      : {
-                          path: "tools/setup.mjs",
-                          commitSha,
-                          startLine: 1,
-                          lineCount: 20,
-                        },
+                      : { path: "tools/setup.mjs", commitSha, startLine: 1, lineCount: 20 },
                   ),
                 },
               },
@@ -83,42 +79,36 @@ test("the real planning controller publishes a source-grounded design when its o
             }),
           };
       const common = { id: `owned-planning-${requests}`, created: 1, model: "owned-planning" };
+      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
       const finishReason = tooling ? "tool_calls" : "stop";
       if (!body.stream)
         return Response.json({
           ...common,
           object: "chat.completion",
           choices: [{ index: 0, message, finish_reason: finishReason }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          usage,
         });
+      const delta = tooling
+        ? { ...message, tool_calls: message.tool_calls?.map((call, index) => ({ ...call, index })) }
+        : message;
+      const chunks = [
+        {
+          ...common,
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta, finish_reason: null }],
+        },
+        {
+          ...common,
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+          usage,
+        },
+      ];
       return new Response(
-        `${[
-          {
-            ...common,
-            object: "chat.completion.chunk",
-            choices: [
-              {
-                index: 0,
-                delta: tooling
-                  ? {
-                      ...message,
-                      tool_calls: message.tool_calls?.map((call, index) => ({ ...call, index })),
-                    }
-                  : message,
-                finish_reason: null,
-              },
-            ],
-          },
-          {
-            ...common,
-            object: "chat.completion.chunk",
-            choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
-            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-          },
-        ]
-          .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
-          .join("")}data: [DONE]\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
+        `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
+        {
+          headers: { "content-type": "text/event-stream" },
+        },
       );
     },
   });
@@ -129,14 +119,14 @@ test("the real planning controller publishes a source-grounded design when its o
     KABIRO_MODEL_API_KEY: "owned-publication-fixture",
     KABIRO_PROJECT_AGENT_MODEL: "owned-planning",
   };
-  const previous = Object.keys(environment).map((key) => [key, process.env[key]] as const);
+  const previous = Object.keys(environment).map((k) => [k, process.env[k]] as const);
   const controllers = new Set<ReturnType<typeof createProjectAgentController>>();
-  function controller() {
+  const controller = () => {
     const value = createProjectAgentController(database, {
       codePaths: async () => ({ commitSha, paths: ["tools/setup.mjs"], truncated: false }),
-      code: async (_project, value) => {
+      code: async (_project, raw) => {
         reads++;
-        const input = codeReadInput.parse(value);
+        const input = codeReadInput.parse(raw);
         expect(input.commitSha).toBe(commitSha);
         expect(input.path).toBe("tools/setup.mjs");
         return {
@@ -149,13 +139,13 @@ test("the real planning controller publishes a source-grounded design when its o
     });
     controllers.add(value);
     return value;
-  }
+  };
   try {
-    for (const [key, value] of Object.entries(environment)) process.env[key] = value;
+    Object.assign(process.env, environment);
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
       VALUES(${ticketID},${owned.projectID},'Separate private references','ready',${owned.userID})`;
     const product = await createTicketDocumentController(database).save(ticketID, owned.userID, {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: null,
@@ -173,7 +163,7 @@ test("the real planning controller publishes a source-grounded design when its o
       ticketID,
       "Prepare the technical design for the confirmed requirements.",
       owned.userID,
-      crypto.randomUUID(),
+      uid(),
       "technical-planning",
     );
     expect(result?.turn?.state).toBe("completed");
@@ -181,8 +171,9 @@ test("the real planning controller publishes a source-grounded design when its o
     expect(requests).toBe(3);
     const [saved] = await database.client<
       { canonical: string; renders: (string | null)[]; commit: string; productID: string }[]
-    >`SELECT canonical_content AS canonical,diagram_renders AS renders,source_commit AS commit,
-      requirement_revision_id AS "productID" FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`;
+    >`
+      SELECT canonical_content AS canonical,diagram_renders AS renders,source_commit AS commit,requirement_revision_id AS "productID"
+      FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`;
     expect(JSON.parse(saved?.canonical ?? "null")).toEqual(content);
     expect(saved?.renders).toEqual([null]);
     expect(saved?.commit).toBe(commitSha);
@@ -199,6 +190,7 @@ test("the real planning controller publishes a source-grounded design when its o
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id=${ticketID}`,
     ).toHaveLength(0);
+
     await planner.shutdown();
     const recovered = controller();
     await recovered.recover();
@@ -208,11 +200,11 @@ test("the real planning controller publishes a source-grounded design when its o
       await database.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`,
     ).toHaveLength(1);
   } finally {
-    await Promise.all([...controllers].map((value) => value.shutdown()));
+    await Promise.all([...controllers].map((v) => v.shutdown()));
     await provider.stop(true);
-    for (const [key, value] of previous)
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+    for (const [k, v] of previous)
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
     await database.client.end();
     await host.dispose();
   }

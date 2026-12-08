@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
-import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
+import type { LearningCase, LearningEdit, LearningResult } from "#domain/conversation/learning";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 import { createWorkReviewOutput } from "../../apps/kabiro/src/learning/judge-output";
@@ -17,18 +17,168 @@ import { fixtureValue } from "../fixtures/value";
 const before = "Ask for a hostname before looking at repository sources.";
 const after = "Inspect repository sources before asking for a hostname.";
 const instructions = `${before}\nNever change approvals or execution permissions.`;
+const uid = () => crypto.randomUUID();
+const must = <T>(v: T | undefined, label = "fixture") => fixtureValue(v, label);
+type Db = ReturnType<typeof createDatabase>;
+type Service = ReturnType<typeof createLearningService>;
+type Worker = ReturnType<typeof createLearningWorker>;
+
+async function withDb<T>(
+  run: (ctx: {
+    db: Db;
+    makeWorker: (
+      review: NonNullable<NonNullable<Parameters<typeof createLearningWorker>[1]>["review"]>,
+    ) => Worker;
+  }) => Promise<T>,
+  modelEnv = false,
+) {
+  const host = await kabiroProcess(),
+    db = host.connect();
+  const prev = {
+    url: process.env["KABIRO_MODEL_BASE_URL"],
+    key: process.env["KABIRO_MODEL_API_KEY"],
+  };
+  const workers: Worker[] = [];
+  if (modelEnv) {
+    process.env["KABIRO_MODEL_BASE_URL"] = "https://owned.invalid/v1";
+    process.env["KABIRO_MODEL_API_KEY"] = "owned-not-a-real-key";
+  }
+  try {
+    return await run({
+      db,
+      makeWorker: (review) => {
+        const w = createLearningWorker(db, { signingKey: "owned", review });
+        workers.push(w);
+        return w;
+      },
+    });
+  } finally {
+    for (const w of workers) w.close();
+    if (prev.url === undefined) delete process.env["KABIRO_MODEL_BASE_URL"];
+    else process.env["KABIRO_MODEL_BASE_URL"] = prev.url;
+    if (prev.key === undefined) delete process.env["KABIRO_MODEL_API_KEY"];
+    else process.env["KABIRO_MODEL_API_KEY"] = prev.key;
+    await db.client.end({ timeout: 2 });
+    await host.dispose();
+  }
+}
+
+const undo = (
+  svc: Service,
+  userId: string,
+  app: { applicationId: string; revisionId: string },
+  commandId = uid(),
+) =>
+  svc.rollback(userId, {
+    commandId,
+    applicationId: app.applicationId,
+    expectedRevisionId: app.revisionId,
+  });
+
+const applyCmd = (proposalId: string, edit: LearningEdit, extra: Record<string, unknown> = {}) => ({
+  commandId: uid(),
+  proposalId,
+  decision: "apply" as const,
+  editDigest: learningEditDigest(edit),
+  ...extra,
+});
+
+async function latestRev(
+  skills: ReturnType<typeof createSkillController>,
+  userId: string,
+  projectId: string,
+  libraryId: string,
+) {
+  const library = await skills.getLibrary(userId, projectId);
+  const entry = must(library.entries.find((e) => e.id === libraryId));
+  return { library, revision: must(entry.revisions[0]) };
+}
+
+const unknownResult = (cases: LearningCase[], explanation: string): LearningResult => ({
+  cases: cases.map((c) => ({
+    caseId: c.id,
+    fulfillment: "unknown",
+    rework: "unknown",
+    verification: "unknown",
+    explanation,
+    evidenceIds: [],
+  })),
+  findings: [],
+  proposals: [],
+});
+
+async function skillExample(db: Db) {
+  const o = await fixture(undefined, undefined, db);
+  await db.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+  const skills = createSkillController(db);
+  const libraryId = uid(),
+    revisionId = uid();
+  const content = {
+    key: "owned-research-method",
+    name: "Owned research method",
+    description: "Use for source-backed investigation.",
+    roles: ["planning", "build"] as Array<"planning" | "build">,
+    instructions,
+    references: [],
+  };
+  await skills.library.save(
+    {
+      libraryId,
+      revisionId,
+      expectedRevision: 0,
+      scope: "project",
+      projectId: o.projectID,
+      content,
+    },
+    o.userID,
+  );
+  for (const role of content.roles)
+    await skills.chooseLibrary(
+      {
+        libraryId,
+        scope: "project",
+        projectId: o.projectID,
+        role,
+        state: "enable",
+        revisionId,
+        expectedVersion: 0,
+      },
+      o.userID,
+      o.projectID,
+    );
+  const edit: LearningEdit = {
+    target: { kind: "skill", id: libraryId, revisionId, version: 1, field: "instructions" },
+    before,
+    after,
+  };
+  const proposal = await retainedEditProposal(db, {
+    projectId: o.projectID,
+    userId: o.userID,
+    edit,
+    text: instructions,
+  });
+  const svc = createLearningService(db);
+  return {
+    ...o,
+    skills,
+    libraryId,
+    revisionId,
+    content,
+    edit,
+    proposal,
+    svc,
+    apply: applyCmd(proposal.id, edit),
+  };
+}
 
 test("personal guidance adoption changes only its Project activation and stays private", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const first = await fixture(undefined, undefined, database),
-      second = await fixture(undefined, undefined, database);
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${second.projectID},${first.userID},'developer',${second.userID})`;
-    const skills = createSkillController(database),
-      libraryId = crypto.randomUUID(),
-      revisionId = crypto.randomUUID();
+  await withDb(async ({ db }) => {
+    const first = await fixture(undefined, undefined, db),
+      second = await fixture(undefined, undefined, db);
+    await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${second.projectID},${first.userID},'developer',${second.userID})`;
+    const skills = createSkillController(db),
+      libraryId = uid(),
+      revisionId = uid();
     await skills.library.save(
       {
         libraryId,
@@ -65,69 +215,60 @@ test("personal guidance adoption changes only its Project activation and stays p
       before,
       after,
     };
-    const proposal = await retainedEditProposal(database, {
+    const proposal = await retainedEditProposal(db, {
       projectId: first.projectID,
       userId: first.userID,
       edit,
       text: instructions,
       private: true,
     });
-    const service = createLearningService(database),
-      view = await service.get(first.userID, first.projectID, true);
-    expect(view.proposals[0]?.requiresPrivateRelease).toBe(false);
-    const applied = (await service.decide(first.userID, {
-      commandId: crypto.randomUUID(),
-      proposalId: proposal.id,
-      decision: "apply",
-      editDigest: learningEditDigest(edit),
-    })) as { revisionId: string };
+    const svc = createLearningService(db);
+    expect(
+      (await svc.get(first.userID, first.projectID, true)).proposals[0]?.requiresPrivateRelease,
+    ).toBe(false);
+    const applied = (await svc.decide(first.userID, applyCmd(proposal.id, edit))) as {
+      revisionId: string;
+    };
     const [own] =
-      await database.client`SELECT revision_id FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId} AND scope='personal' AND context_id=${first.projectID}`;
+      await db.client`SELECT revision_id FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId} AND scope='personal' AND context_id=${first.projectID}`;
     const [other] =
-      await database.client`SELECT revision_id,version FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId} AND scope='personal' AND context_id=${second.projectID}`;
+      await db.client`SELECT revision_id,version FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId} AND scope='personal' AND context_id=${second.projectID}`;
     expect(own?.["revision_id"]).toBe(applied.revisionId);
     expect(other).toMatchObject({ revision_id: revisionId, version: 1 });
     expect(
       (await skills.getLibrary(second.userID, second.projectID)).entries.some(
-        (item) => item.id === libraryId,
+        (e) => e.id === libraryId,
       ),
     ).toBe(false);
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("Monitoring refuses a result whose development permission was revoked during its read", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const value = await skillExample(database);
-    await retainedEditProposal(database, {
-      projectId: value.projectID,
-      userId: value.userID,
-      edit: value.edit,
+  await withDb(async ({ db }) => {
+    const v = await skillExample(db);
+    await retainedEditProposal(db, {
+      projectId: v.projectID,
+      userId: v.userID,
+      edit: v.edit,
       text: instructions,
       developerOnly: true,
       title: "Owned development-only finding",
     });
     let changed = false;
-    const client = new Proxy(database.client, {
-      get(target, property, receiver) {
-        if (property !== "unsafe") return Reflect.get(target, property, receiver);
+    const client = new Proxy(db.client, {
+      get(target, prop, recv) {
+        if (prop !== "unsafe") return Reflect.get(target, prop, recv);
         return (...args: Parameters<typeof target.unsafe>) => {
           const result = target.unsafe(...args);
           if (!args[0].includes('"kabiro"."learning_proposal"."application" is not null'))
             return result;
-          // Drizzle consumes row arrays through Postgres.js values(), not the tagged-call path.
           const values = result.values.bind(result);
           result.values = () =>
             (async () => {
               const rows = await values();
               if (!changed) {
                 changed = true;
-                await database.client`UPDATE kabiro.project_membership SET role='product-contributor'
-            WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
+                await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
               }
               return rows;
             })() as ReturnType<typeof result.values>;
@@ -136,723 +277,484 @@ test("Monitoring refuses a result whose development permission was revoked durin
       },
     });
     await expect(
-      createLearningService({ ...database, client }).get(value.userID, value.projectID),
+      createLearningService({ ...db, client }).get(v.userID, v.projectID),
     ).rejects.toThrow("permissions changed");
-    const current = await value.service.get(value.userID, value.projectID);
-    expect(JSON.stringify(current)).not.toContain("Owned development-only finding");
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+    expect(JSON.stringify(await v.svc.get(v.userID, v.projectID))).not.toContain(
+      "Owned development-only finding",
+    );
+  });
 }, 60_000);
 
 test("a private owner can release an exact edit request without publishing its case packet or granting implementation", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const value = await skillExample(database);
-    const proposal = await retainedEditProposal(database, {
-      projectId: value.projectID,
-      userId: value.userID,
-      edit: value.edit,
+  await withDb(async ({ db }) => {
+    const v = await skillExample(db);
+    const proposal = await retainedEditProposal(db, {
+      projectId: v.projectID,
+      userId: v.userID,
+      edit: v.edit,
       text: instructions,
       private: true,
     });
-    await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
-    const request = {
-      commandId: crypto.randomUUID(),
+    await db.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
+    const req = {
+      commandId: uid(),
       proposalId: proposal.id,
       decision: "create-ticket",
       releasePrivate: true,
     };
-    await expect(value.service.decide(value.userID, request)).rejects.toThrow(
-      "exact proposed edit",
-    );
-    const command = { ...request, editDigest: learningEditDigest(value.edit) };
-    const result = (await value.service.decide(value.userID, command)) as { ticketId: string };
-    expect(await value.service.decide(value.userID, command)).toEqual(result);
-    const [ticket] = await database.client<
+    await expect(v.svc.decide(v.userID, req)).rejects.toThrow("exact proposed edit");
+    const cmd = { ...req, editDigest: learningEditDigest(v.edit) };
+    const result = (await v.svc.decide(v.userID, cmd)) as { ticketId: string };
+    expect(await v.svc.decide(v.userID, cmd)).toEqual(result);
+    const [ticket] = await db.client<
       { description: string }[]
     >`SELECT description FROM kabiro.ticket WHERE id=${result.ticketId}`;
     expect(ticket?.description).toContain(before);
     expect(ticket?.description).toContain(after);
-    expect(ticket?.description).toContain(value.revisionId);
+    expect(ticket?.description).toContain(v.revisionId);
     expect(ticket?.description).not.toContain(proposal.source.id);
     expect(ticket?.description).not.toContain("Owned fixture observed");
     expect(
-      await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${result.ticketId}`,
+      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id=${result.ticketId}`,
     ).toHaveLength(0);
     expect(
-      await database.client`SELECT id FROM kabiro.learning_proposal WHERE id=${proposal.id} AND application IS NOT NULL`,
+      await db.client`SELECT id FROM kabiro.learning_proposal WHERE id=${proposal.id} AND application IS NOT NULL`,
     ).toHaveLength(0);
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("private setup lessons do not flow into a later non-manager research review", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  const previous = {
-    url: process.env["KABIRO_MODEL_BASE_URL"],
-    key: process.env["KABIRO_MODEL_API_KEY"],
-  };
-  let worker: ReturnType<typeof createLearningWorker> | undefined;
-  try {
-    const value = await skillExample(database);
-    await retainedEditProposal(database, {
-      projectId: value.projectID,
-      userId: value.userID,
-      edit: value.edit,
+  await withDb(async ({ db, makeWorker }) => {
+    const v = await skillExample(db);
+    await retainedEditProposal(db, {
+      projectId: v.projectID,
+      userId: v.userID,
+      edit: v.edit,
       text: instructions,
       private: true,
       activity: "setup",
       title: "PRIVATE-SETUP-NOTE-CONTENT",
     });
-    await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
-    const source = {
-      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
+    await db.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
+    const src = {
+      ...must(calibrationCases[0]),
       id: "owned:later-private-research",
-      projectId: value.projectID,
-      ownerId: value.userID,
+      projectId: v.projectID,
+      ownerId: v.userID,
       settledAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
     };
-    await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
-      VALUES(${source.id},${value.projectID},${value.userID},${value.userID},false,'research','completed',${source.settledAt},${JSON.stringify(source)}::jsonb,true)`;
-    process.env["KABIRO_MODEL_BASE_URL"] = "https://owned.invalid/v1";
-    process.env["KABIRO_MODEL_API_KEY"] = "owned-not-a-secret";
+    await db.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
+      VALUES(${src.id},${v.projectID},${v.userID},${v.userID},false,'research','completed',${src.settledAt},${JSON.stringify(src)}::jsonb,true)`;
     const packets: string[] = [];
-    worker = createLearningWorker(database, {
-      signingKey: "owned",
-      review: async (input) => {
-        if (fixtureValue(input.cases[0], "input.cases[0]").id.startsWith("calibration:"))
-          return calibratedResult();
-        packets.push(JSON.stringify(input.cases));
-        return {
-          cases: input.cases.map((item) => ({
-            caseId: item.id,
-            fulfillment: "unknown",
-            rework: "unknown",
-            verification: "unknown",
-            explanation: "Owned observation.",
-            evidenceIds: [],
-          })),
-          findings: [],
-          proposals: [],
-        };
-      },
+    const worker = makeWorker(async (input) => {
+      if (must(input.cases[0]).id.startsWith("calibration:")) return calibratedResult();
+      packets.push(JSON.stringify(input.cases));
+      return unknownResult(input.cases, "Owned observation.");
     });
     await worker.sweep();
     await worker.sweep();
     expect(packets).toHaveLength(1);
     expect(packets[0]).not.toContain("PRIVATE-SETUP-NOTE-CONTENT");
-  } finally {
-    worker?.close();
-    if (previous.url === undefined) delete process.env["KABIRO_MODEL_BASE_URL"];
-    else process.env["KABIRO_MODEL_BASE_URL"] = previous.url;
-    if (previous.key === undefined) delete process.env["KABIRO_MODEL_API_KEY"];
-    else process.env["KABIRO_MODEL_API_KEY"] = previous.key;
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  }, true);
 }, 60_000);
 
-async function skillExample(database: ReturnType<typeof createDatabase>) {
-  const owned = await fixture(undefined, undefined, database);
-  await database.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-  const skills = createSkillController(database);
-  const libraryId = crypto.randomUUID(),
-    revisionId = crypto.randomUUID();
-  const content = {
-    key: "owned-research-method",
-    name: "Owned research method",
-    description: "Use for source-backed investigation.",
-    roles: ["planning", "build"] as Array<"planning" | "build">,
-    instructions,
-    references: [],
-  };
-  await skills.library.save(
-    {
-      libraryId,
-      revisionId,
-      expectedRevision: 0,
-      scope: "project",
-      projectId: owned.projectID,
-      content,
-    },
-    owned.userID,
-  );
-  for (const role of content.roles)
-    await skills.chooseLibrary(
-      {
-        libraryId,
-        scope: "project",
-        projectId: owned.projectID,
-        role,
-        state: "enable",
-        revisionId,
-        expectedVersion: 0,
-      },
-      owned.userID,
-      owned.projectID,
-    );
-  const edit: LearningEdit = {
-    target: { kind: "skill", id: libraryId, revisionId, version: 1, field: "instructions" },
-    before,
-    after,
-  };
-  const proposal = await retainedEditProposal(database, {
-    projectId: owned.projectID,
-    userId: owned.userID,
-    edit,
-    text: instructions,
-  });
-  const service = createLearningService(database);
-  const apply = {
-    commandId: crypto.randomUUID(),
-    proposalId: proposal.id,
-    decision: "apply" as const,
-    editDigest: learningEditDigest(edit),
-  };
-  return { ...owned, skills, libraryId, revisionId, content, edit, proposal, service, apply };
-}
-
 test("work review retains a reverted proposal's exact edit separately from a different Skill target", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  const previous = {
-    url: process.env["KABIRO_MODEL_BASE_URL"],
-    key: process.env["KABIRO_MODEL_API_KEY"],
-  };
-  let worker: ReturnType<typeof createLearningWorker> | undefined;
-  try {
-    const value = await skillExample(database);
-    const applied = (await value.service.decide(value.userID, value.apply)) as {
+  await withDb(async ({ db, makeWorker }) => {
+    const v = await skillExample(db);
+    const applied = (await v.svc.decide(v.userID, v.apply)) as {
       applicationId: string;
       revisionId: string;
     };
-    await value.service.rollback(value.userID, {
-      commandId: crypto.randomUUID(),
-      applicationId: applied.applicationId,
-      expectedRevisionId: applied.revisionId,
-    });
-    const target = {
-      ...value.edit.target,
-      id: crypto.randomUUID(),
-      revisionId: crypto.randomUUID(),
-    };
-    await value.skills.library.save(
+    await undo(v.svc, v.userID, applied);
+    const target = { ...v.edit.target, id: uid(), revisionId: uid() };
+    await v.skills.library.save(
       {
         libraryId: target.id,
         revisionId: target.revisionId,
         expectedRevision: 0,
         scope: "project",
-        projectId: value.projectID,
-        content: { ...value.content, key: "owned-distinct-method" },
+        projectId: v.projectID,
+        content: { ...v.content, key: "owned-distinct-method" },
       },
-      value.userID,
+      v.userID,
     );
-    const source: LearningCase = {
-      ...value.proposal.source,
+    const src: LearningCase = {
+      ...v.proposal.source,
       id: "owned:distinct-target",
       settledAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
-      targets: value.proposal.source.targets.map((item) => ({ ...item, target })),
-      evidence: value.proposal.source.evidence.map((item) =>
-        item.kind === "configuration" ? { ...item, body: JSON.stringify(target) } : item,
+      targets: v.proposal.source.targets.map((t) => ({ ...t, target })),
+      evidence: v.proposal.source.evidence.map((e) =>
+        e.kind === "configuration" ? { ...e, body: JSON.stringify(target) } : e,
       ),
     };
-    await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
-      VALUES(${source.id},${value.projectID},NULL,${value.userID},false,'research','completed',
-        ${source.settledAt},${JSON.stringify(source)}::jsonb,true)`;
-    process.env["KABIRO_MODEL_BASE_URL"] = "https://owned.invalid/v1";
-    process.env["KABIRO_MODEL_API_KEY"] = "owned-not-a-real-key";
+    await db.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
+      VALUES(${src.id},${v.projectID},NULL,${v.userID},false,'research','completed',${src.settledAt},${JSON.stringify(src)}::jsonb,true)`;
     const packets: LearningCase[][] = [];
-    worker = createLearningWorker(database, {
-      signingKey: "owned",
-      review: async (input) => {
-        if (input.cases[0]?.id.startsWith("calibration:")) return calibratedResult();
-        packets.push(input.cases);
-        // Inspect the admitted context, not a simulated model decision or proposal.
-        return {
-          cases: input.cases.map((item) => ({
-            caseId: item.id,
-            fulfillment: "unknown",
-            rework: "unknown",
-            verification: "unknown",
-            explanation: "Owned packet inspection only.",
-            evidenceIds: [],
-          })),
-          findings: [],
-          proposals: [],
-        };
-      },
+    const worker = makeWorker(async (input) => {
+      if (input.cases[0]?.id.startsWith("calibration:")) return calibratedResult();
+      packets.push(input.cases);
+      return unknownResult(input.cases, "Owned packet inspection only.");
     });
-    await worker.sweep();
-    await worker.sweep();
-    await worker.sweep();
+    for (let i = 0; i < 3; i++) await worker.sweep();
     expect(packets).toHaveLength(1);
-    const cases = fixtureValue(packets[0], "packets[0]");
-    const [review] = await database.client<{ input: LearningCase[]; state: string }[]>`
-      SELECT input,state FROM kabiro.learning_review WHERE kind='work' AND input->0->>'id'=${source.id}`;
-    expect(review?.state).toBe("completed");
-    expect(review?.input).toEqual(cases);
+    const cases = must(packets[0]);
+    const [review] = await db.client<
+      { input: LearningCase[]; state: string }[]
+    >`SELECT input,state FROM kabiro.learning_review WHERE kind='work' AND input->0->>'id'=${src.id}`;
+    expect(review).toEqual({ state: "completed", input: cases });
     const wire = createWorkReviewOutput(cases).cases;
     expect(wire[0]?.targets[0]?.target).toEqual(target);
-    const prior = fixtureValue(
-      wire[0]?.evidence.find((item) => item.body.includes(value.proposal.id)),
-      "prior proposal evidence",
-    );
+    const prior = must(wire[0]?.evidence.find((e) => e.body.includes(v.proposal.id)));
     expect(JSON.parse(prior.body)).toEqual([
       {
-        id: value.proposal.id,
+        id: v.proposal.id,
         state: "applied",
         applicationState: "reverted",
-        title: value.proposal.content.title,
+        title: v.proposal.content.title,
         target: "skill",
-        change: value.proposal.content.change,
-        edit: value.edit,
+        change: v.proposal.content.change,
+        edit: v.edit,
       },
     ]);
     expect(prior.body).not.toContain(target.id);
     expect(prior.body).not.toContain(target.revisionId);
-  } finally {
-    worker?.close();
-    if (previous.url === undefined) delete process.env["KABIRO_MODEL_BASE_URL"];
-    else process.env["KABIRO_MODEL_BASE_URL"] = previous.url;
-    if (previous.key === undefined) delete process.env["KABIRO_MODEL_API_KEY"];
-    else process.env["KABIRO_MODEL_API_KEY"] = previous.key;
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  }, true);
 }, 60_000);
 
 test("concurrent Learning policy saves retain one version and exact immutable command input", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    await database.client`UPDATE kabiro.project_membership SET manage_project=true
-      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-    const service = createLearningService(database);
-    const commands = [false, true].map((enabled) => ({
-      commandId: crypto.randomUUID(),
-      projectId: owned.projectID,
+  await withDb(async ({ db }) => {
+    const o = await fixture(undefined, undefined, db);
+    await db.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+    const svc = createLearningService(db);
+    const cmds = [false, true].map((enabled) => ({
+      commandId: uid(),
+      projectId: o.projectID,
       scope: "project",
       expectedVersion: 0,
       enabled,
       automaticSkills: !enabled,
     }));
-    const results = await Promise.allSettled(
-      commands.map((command) => service.set(owned.userID, command)),
+    const results = await Promise.allSettled(cmds.map((c) => svc.set(o.userID, c)));
+    const winner = must(cmds[results.findIndex((r) => r.status === "fulfilled")]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(await svc.set(o.userID, winner)).toEqual({ version: 1 });
+    await expect(svc.set(o.userID, { ...winner, enabled: !winner.enabled })).rejects.toThrow(
+      "identity was reused",
     );
-    const winningIndex = results.findIndex((result) => result.status === "fulfilled");
-    const winner = fixtureValue(commands[winningIndex], "winning policy command");
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
-    expect(await service.set(owned.userID, winner)).toEqual({ version: 1 });
-    await expect(
-      service.set(owned.userID, { ...winner, enabled: !winner.enabled }),
-    ).rejects.toThrow("identity was reused");
-    const [policy] = await database.client<
-      { enabled: boolean; automatic: boolean; version: number }[]
-    >`
-      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,
-        (learning_policy->'project'->>'automaticSkills')::boolean AS automatic,
-        (learning_policy->'project'->>'version')::int AS version
-      FROM kabiro.project
-      WHERE id=${owned.projectID}`;
+    const [policy] = await db.client<{ enabled: boolean; automatic: boolean; version: number }[]>`
+      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,(learning_policy->'project'->>'automaticSkills')::boolean AS automatic,(learning_policy->'project'->>'version')::int AS version
+      FROM kabiro.project WHERE id=${o.projectID}`;
     expect(policy).toEqual({
       enabled: winner.enabled,
       automatic: winner.automaticSkills,
       version: 1,
     });
-    const saved = await database.client<{ input: unknown; result: unknown }[]>`
-      SELECT payload->'input' AS input,payload->'result' AS result
-      FROM kabiro.audit_event
-      WHERE kind='learning.command' AND id=ANY(${commands.map((command) => command.commandId)}::uuid[])`;
+    const saved = await db.client<{ input: unknown; result: unknown }[]>`
+      SELECT payload->'input' AS input,payload->'result' AS result FROM kabiro.audit_event WHERE kind='learning.command' AND id=ANY(${cmds.map((c) => c.commandId)}::uuid[])`;
     expect([...saved]).toEqual([{ input: winner, result: { version: 1 } }]);
     expect(
-      await database.client`SELECT id FROM kabiro.usage_operation WHERE purpose='learning'`,
+      await db.client`SELECT id FROM kabiro.usage_operation WHERE purpose='learning'`,
     ).toHaveLength(0);
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  });
 }, 60_000);
 
 test("contended Drizzle decisions replay one exact command without duplicating the applied revision", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  const entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  let locker: Promise<unknown> | undefined;
-  let decisions: Promise<PromiseSettledResult<unknown>[]> | undefined;
-  try {
-    const value = await skillExample(database);
-    locker = database.client.begin(async (sql) => {
-      await sql`SELECT id FROM kabiro.learning_proposal WHERE id=${value.proposal.id} FOR UPDATE`;
-      entered.resolve();
-      await release.promise;
-    });
-    void locker.catch(entered.reject);
-    await entered.promise;
-    decisions = Promise.allSettled([
-      value.service.decide(value.userID, value.apply),
-      value.service.decide(value.userID, value.apply),
-    ]);
-    await eventually(
-      async () => {
-        const [waiting] = await database.client<{ count: number }[]>`
-          SELECT count(*)::int AS count FROM pg_stat_activity
-          WHERE datname=current_database() AND wait_event_type='Lock'
-            AND query LIKE ${'%for update of "proposal"%'}`;
-        return waiting?.count ?? 0;
-      },
-      (count) => count === 2,
-      "Both Learning decisions did not contend on the proposal row",
-      3_000,
-    );
-    release.resolve();
-    await locker;
-    const results = await decisions;
-    expect(results.every((result) => result.status === "fulfilled")).toBe(true);
-    expect(results[1]).toEqual(results[0]);
-    expect(
-      await database.client`SELECT id FROM kabiro.audit_event WHERE dedupe_key=${`learning.command:${value.apply.commandId}`}`,
-    ).toHaveLength(1);
-    expect(
-      await database.client`SELECT id FROM kabiro.learning_proposal WHERE id=${value.proposal.id} AND application IS NOT NULL`,
-    ).toHaveLength(1);
-    expect(
-      await database.client`SELECT id FROM kabiro.skill_revision WHERE library_id=${value.libraryId}`,
-    ).toHaveLength(2);
-    const [original] = await database.client<{ content: unknown }[]>`
-      SELECT content FROM kabiro.learning_proposal WHERE id=${value.proposal.id}`;
-    expect(original?.content).toEqual(value.proposal.content);
-  } finally {
-    release.resolve();
-    await locker;
-    await decisions;
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  await withDb(async ({ db }) => {
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    let locker: Promise<unknown> | undefined;
+    let decisions: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      const v = await skillExample(db);
+      locker = db.client.begin(async (sql) => {
+        await sql`SELECT id FROM kabiro.learning_proposal WHERE id=${v.proposal.id} FOR UPDATE`;
+        entered.resolve();
+        await release.promise;
+      });
+      void locker.catch(entered.reject);
+      await entered.promise;
+      decisions = Promise.allSettled([
+        v.svc.decide(v.userID, v.apply),
+        v.svc.decide(v.userID, v.apply),
+      ]);
+      await eventually(
+        async () =>
+          (
+            await db.client<
+              { count: number }[]
+            >`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE ${'%for update of "proposal"%'}`
+          )[0]?.count ?? 0,
+        (n) => n === 2,
+        "Both Learning decisions did not contend on the proposal row",
+        3_000,
+      );
+      release.resolve();
+      await locker;
+      const results = await decisions;
+      expect(results.every((r) => r.status === "fulfilled")).toBe(true);
+      expect(results[1]).toEqual(results[0]);
+      expect(
+        await db.client`SELECT id FROM kabiro.audit_event WHERE dedupe_key=${`learning.command:${v.apply.commandId}`}`,
+      ).toHaveLength(1);
+      expect(
+        await db.client`SELECT id FROM kabiro.learning_proposal WHERE id=${v.proposal.id} AND application IS NOT NULL`,
+      ).toHaveLength(1);
+      expect(
+        await db.client`SELECT id FROM kabiro.skill_revision WHERE library_id=${v.libraryId}`,
+      ).toHaveLength(2);
+      expect(
+        (
+          await db.client<
+            { content: unknown }[]
+          >`SELECT content FROM kabiro.learning_proposal WHERE id=${v.proposal.id}`
+        )[0]?.content,
+      ).toEqual(v.proposal.content);
+    } finally {
+      release.resolve();
+      await locker;
+      await decisions;
+    }
+  });
 }, 60_000);
 
 test("a confirmed Skill edit atomically publishes, adopts for new work, and rolls back without rewriting admitted intent", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const value = await skillExample(database);
-    const turn = crypto.randomUUID(),
-      command = crypto.randomUUID();
-    const authority = {
+  await withDb(async ({ db }) => {
+    const v = await skillExample(db);
+    const turn = uid(),
+      cmd = uid();
+    const auth = {
       mode: "build",
-      requirementRevisionId: value.revisionID,
+      requirementRevisionId: v.revisionID,
       modelId: "owned",
-      skillRevisionIds: [value.revisionId],
+      skillRevisionIds: [v.revisionId],
     };
-    await database.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state)
-      VALUES(${turn},${command},${value.projectID},${value.ticketID},${value.changeID},${value.userID},
-        ${JSON.stringify({ kind: "change-start", commandId: command, projectId: value.projectID, ticketId: value.ticketID, changeId: value.changeID, createdBy: value.userID, conversationId: null })}::jsonb,
-        ${"a".repeat(64)},${JSON.stringify(authority)}::jsonb,'completed')`;
-    // A manager may maintain defaults without acquiring development authority.
-    await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
-    const applied = (await value.service.decide(value.userID, value.apply)) as {
+    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state)
+      VALUES(${turn},${cmd},${v.projectID},${v.ticketID},${v.changeID},${v.userID},
+        ${JSON.stringify({ kind: "change-start", commandId: cmd, projectId: v.projectID, ticketId: v.ticketID, changeId: v.changeID, createdBy: v.userID, conversationId: null })}::jsonb,
+        ${"a".repeat(64)},${JSON.stringify(auth)}::jsonb,'completed')`;
+    await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
+    const applied = (await v.svc.decide(v.userID, v.apply)) as {
       applicationId: string;
       revisionId: string;
     };
-    expect(await value.service.decide(value.userID, value.apply)).toEqual(applied);
-    const library = await value.skills.getLibrary(value.userID, value.projectID);
-    const current = fixtureValue(
-      fixtureValue(
-        library.entries.find((item) => item.id === value.libraryId),
-        "library.entries.find((item) => item.id === value.libraryId)",
-      ).revisions[0],
-      "library.entries.find((item) => item.id === value.libraryId)!.revisions[0]",
+    expect(await v.svc.decide(v.userID, v.apply)).toEqual(applied);
+    const { library, revision: cur } = await latestRev(
+      v.skills,
+      v.userID,
+      v.projectID,
+      v.libraryId,
     );
-    expect(current.id).toBe(applied.revisionId);
-    expect(current.content.instructions).toBe(instructions.replace(before, after));
-    expect(current.content.roles).toEqual(value.content.roles);
+    expect(cur.id).toBe(applied.revisionId);
+    expect(cur.content.instructions).toBe(instructions.replace(before, after));
+    expect(cur.content.roles).toEqual(v.content.roles);
     expect(
       library.choices
-        .filter((choice) => choice.libraryId === value.libraryId)
-        .every((choice) => choice.revisionId === applied.revisionId),
+        .filter((c) => c.libraryId === v.libraryId)
+        .every((c) => c.revisionId === applied.revisionId),
     ).toBe(true);
-    const [retained] = await database.client<
-      { authority: unknown }[]
-    >`SELECT authority FROM kabiro.agent_turn WHERE id=${turn}`;
-    expect(retained?.authority).toEqual(authority);
-    const undo = {
-      commandId: crypto.randomUUID(),
-      applicationId: applied.applicationId,
-      expectedRevisionId: applied.revisionId,
-    };
-    const reverted = (await value.service.rollback(value.userID, undo)) as {
+    expect(
+      (
+        await db.client<
+          { authority: unknown }[]
+        >`SELECT authority FROM kabiro.agent_turn WHERE id=${turn}`
+      )[0]?.authority,
+    ).toEqual(auth);
+
+    const undoId = uid();
+    const reverted = (await undo(v.svc, v.userID, applied, undoId)) as {
       revisionId: string;
       version: number;
     };
-    expect(await value.service.rollback(value.userID, undo)).toEqual(reverted);
+    expect(await undo(v.svc, v.userID, applied, undoId)).toEqual(reverted);
     expect(reverted.version).toBe(3);
-    const restored = await value.skills.getLibrary(value.userID, value.projectID);
+    const restored = await latestRev(v.skills, v.userID, v.projectID, v.libraryId);
+    expect(restored.revision.content.instructions).toBe(instructions);
     expect(
-      fixtureValue(
-        fixtureValue(
-          restored.entries.find((item) => item.id === value.libraryId),
-          "restored.entries.find((item) => item.id === value.libraryId)",
-        ).revisions[0],
-        "restored.entries.find((item) => item.id === value.libraryId)!.revisions[0]",
-      ).content.instructions,
-    ).toBe(instructions);
-    expect(
-      restored.choices
-        .filter((choice) => choice.libraryId === value.libraryId)
-        .every((choice) => choice.revisionId === reverted.revisionId),
+      restored.library.choices
+        .filter((c) => c.libraryId === v.libraryId)
+        .every((c) => c.revisionId === reverted.revisionId),
     ).toBe(true);
-    const [application] =
-      await database.client`SELECT application->>'state' AS state,application->>'revertedRevisionId' AS reverted_revision_id
-        FROM kabiro.learning_proposal WHERE application->>'id'=${applied.applicationId}`;
-    expect(application?.["state"]).toBe("reverted");
+    expect(
+      (
+        await db.client`SELECT application->>'state' AS state FROM kabiro.learning_proposal WHERE application->>'id'=${applied.applicationId}`
+      )[0]?.["state"],
+    ).toBe("reverted");
     const repeatEdit = {
-      ...value.edit,
-      target: { ...value.edit.target, revisionId: reverted.revisionId, version: 3 },
+      ...v.edit,
+      target: { ...v.edit.target, revisionId: reverted.revisionId, version: 3 },
     };
-    const repeat = await retainedEditProposal(database, {
-      projectId: value.projectID,
-      userId: value.userID,
+    const repeat = await retainedEditProposal(db, {
+      projectId: v.projectID,
+      userId: v.userID,
       edit: repeatEdit,
       text: instructions,
     });
-    await expect(
-      value.service.decide(value.userID, {
-        ...value.apply,
-        commandId: crypto.randomUUID(),
-        proposalId: repeat.id,
-        editDigest: learningEditDigest(repeatEdit),
-      }),
-    ).rejects.toThrow("already rolled back");
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+    await expect(v.svc.decide(v.userID, applyCmd(repeat.id, repeatEdit))).rejects.toThrow(
+      "already rolled back",
+    );
+  });
 }, 60_000);
 
 test("Skill application and rollback preserve newer human revisions, explicit choices and inherited authority", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const value = await skillExample(database);
+  await withDb(async ({ db }) => {
+    const v = await skillExample(db);
     await expect(
-      value.service.decide(value.userID, { ...value.apply, editDigest: "b".repeat(64) }),
+      v.svc.decide(v.userID, { ...v.apply, editDigest: "b".repeat(64) }),
     ).rejects.toThrow("exact proposed edit");
-    const applied = (await value.service.decide(value.userID, value.apply)) as {
+    const applied = (await v.svc.decide(v.userID, v.apply)) as {
       applicationId: string;
       revisionId: string;
     };
-    await value.skills.chooseLibrary(
+    await v.skills.chooseLibrary(
       {
-        libraryId: value.libraryId,
+        libraryId: v.libraryId,
         scope: "project",
-        projectId: value.projectID,
+        projectId: v.projectID,
         role: "planning",
         state: "disable",
         revisionId: applied.revisionId,
         expectedVersion: 2,
       },
-      value.userID,
-      value.projectID,
+      v.userID,
+      v.projectID,
     );
-    await expect(
-      value.service.rollback(value.userID, {
-        commandId: crypto.randomUUID(),
-        applicationId: applied.applicationId,
-        expectedRevisionId: applied.revisionId,
-      }),
-    ).rejects.toThrow("choices changed");
-    const human = crypto.randomUUID();
-    await value.skills.library.save(
+    await expect(undo(v.svc, v.userID, applied)).rejects.toThrow("choices changed");
+    const human = uid();
+    await v.skills.library.save(
       {
-        libraryId: value.libraryId,
+        libraryId: v.libraryId,
         revisionId: human,
         expectedRevision: 2,
         scope: "project",
-        projectId: value.projectID,
-        content: { ...value.content, instructions: "A newer human method." },
+        projectId: v.projectID,
+        content: { ...v.content, instructions: "A newer human method." },
       },
-      value.userID,
+      v.userID,
     );
-    await expect(
-      value.service.rollback(value.userID, {
-        commandId: crypto.randomUUID(),
-        applicationId: applied.applicationId,
-        expectedRevisionId: applied.revisionId,
-      }),
-    ).rejects.toThrow("newer or unavailable revision");
-    await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
-    await expect(
-      value.service.rollback(value.userID, {
-        commandId: crypto.randomUUID(),
-        applicationId: applied.applicationId,
-        expectedRevisionId: applied.revisionId,
-      }),
-    ).rejects.toThrow("Project Manager");
-    expect(
-      fixtureValue(
-        fixtureValue(
-          (await value.skills.getLibrary(value.userID, value.projectID)).entries.find(
-            (item) => item.id === value.libraryId,
-          ),
-          "(await value.skills.getLibrary(value.userID, value.projectID)).entries.find( (item) => item.id === value.libraryId, )",
-        ).revisions[0],
-        "(await value.skills.getLibrary(value.userID, value.projectID)).entries.find( (item) => item.id === value.libraryId, )!.r",
-      ).id,
-    ).toBe(human);
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+    await expect(undo(v.svc, v.userID, applied)).rejects.toThrow("newer or unavailable revision");
+    await db.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
+    await expect(undo(v.svc, v.userID, applied)).rejects.toThrow("Project Manager");
+    expect((await latestRev(v.skills, v.userID, v.projectID, v.libraryId)).revision.id).toBe(human);
+  });
 }, 60_000);
 
 test("private Knowledge edits require release of the exact edit, preserve human notes, and retain immutable history", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    const page = crypto.randomUUID(),
-      base = crypto.randomUUID(),
+  await withDb(async ({ db }) => {
+    const o = await fixture(undefined, undefined, db);
+    const page = uid(),
+      base = uid(),
       body = `${before}\n\nHuman note: preserve this paragraph.`;
-    await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${page},${owned.projectID},'owned-guide','  Owned guide  ',${body},${before},${"a".repeat(40)},${owned.userID})`;
-    await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-      VALUES(${base},${page},1,'human','  Owned guide  ',${body},${before},${"a".repeat(40)},${owned.userID})`;
-    await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${base} WHERE id=${page}`;
+    await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
+      VALUES(${page},${o.projectID},'owned-guide','  Owned guide  ',${body},${before},${"a".repeat(40)},${o.userID})`;
+    await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
+      VALUES(${base},${page},1,'human','  Owned guide  ',${body},${before},${"a".repeat(40)},${o.userID})`;
+    await db.client`UPDATE kabiro.knowledge_page SET current_revision_id=${base} WHERE id=${page}`;
     const edit: LearningEdit = {
       target: { kind: "knowledge", id: page, revisionId: base, version: 1, field: "body" },
       before,
       after,
     };
-    const proposal = await retainedEditProposal(database, {
-      projectId: owned.projectID,
-      userId: owned.userID,
+    const proposal = await retainedEditProposal(db, {
+      projectId: o.projectID,
+      userId: o.userID,
       edit,
       text: body,
       private: true,
     });
-    const service = createLearningService(database);
-    const command = {
-      commandId: crypto.randomUUID(),
-      proposalId: proposal.id,
-      decision: "apply",
-      editDigest: learningEditDigest(edit),
-    };
-    await expect(service.decide(owned.userID, command)).rejects.toThrow(
-      "release this exact private edit",
-    );
-    const applied = (await service.decide(owned.userID, { ...command, releasePrivate: true })) as {
+    const svc = createLearningService(db);
+    const cmd = applyCmd(proposal.id, edit);
+    await expect(svc.decide(o.userID, cmd)).rejects.toThrow("release this exact private edit");
+    const applied = (await svc.decide(o.userID, { ...cmd, releasePrivate: true })) as {
       applicationId: string;
       revisionId: string;
     };
-    const [saved] =
-      await database.client`SELECT title,current_body,generated_body,version FROM kabiro.knowledge_page WHERE id=${page}`;
-    expect(saved?.["title"]).toBe("  Owned guide  ");
-    expect(saved?.["current_body"]).toBe(body.replace(before, after));
-    expect(saved?.["generated_body"]).toBe(before);
-    const [count] =
-      await database.client`SELECT count(*)::int AS count FROM kabiro.knowledge_revision WHERE page_id=${page}`;
-    expect(count?.["count"]).toBe(2);
-    const rollback = (await service.rollback(owned.userID, {
-      commandId: crypto.randomUUID(),
-      applicationId: applied.applicationId,
-      expectedRevisionId: applied.revisionId,
-    })) as { revisionId: string };
+    expect(
+      (
+        await db.client`SELECT title,current_body,generated_body,version FROM kabiro.knowledge_page WHERE id=${page}`
+      )[0],
+    ).toMatchObject({
+      title: "  Owned guide  ",
+      current_body: body.replace(before, after),
+      generated_body: before,
+    });
+    expect(
+      (
+        await db.client`SELECT count(*)::int AS count FROM kabiro.knowledge_revision WHERE page_id=${page}`
+      )[0]?.["count"],
+    ).toBe(2);
+    const rollback = (await undo(svc, o.userID, applied)) as { revisionId: string };
     expect(rollback.revisionId).not.toBe(base);
-    const [restored] =
-      await database.client`SELECT current_body,generated_body,version FROM kabiro.knowledge_page WHERE id=${page}`;
-    expect(restored?.["current_body"]).toBe(body);
-    expect(restored?.["version"]).toBe("3");
-    // A later human edit is an authority fence, never a rollback target.
+    expect(
+      (
+        await db.client`SELECT current_body,generated_body,version FROM kabiro.knowledge_page WHERE id=${page}`
+      )[0],
+    ).toMatchObject({ current_body: body, version: "3" });
+
     const secondEdit = {
       ...edit,
       target: { ...edit.target, revisionId: rollback.revisionId, version: 3 },
       after: "Check sources before asking a human.",
     };
-    const second = await retainedEditProposal(database, {
-      projectId: owned.projectID,
-      userId: owned.userID,
+    const second = await retainedEditProposal(db, {
+      projectId: o.projectID,
+      userId: o.userID,
       edit: secondEdit,
       text: body,
       private: true,
     });
-    const appliedAgain = (await service.decide(owned.userID, {
-      ...command,
-      commandId: crypto.randomUUID(),
-      proposalId: second.id,
-      releasePrivate: true,
-      editDigest: learningEditDigest(secondEdit),
-    })) as { applicationId: string; revisionId: string };
-    await database.client.begin((sql) =>
+    const appliedAgain = (await svc.decide(
+      o.userID,
+      applyCmd(second.id, secondEdit, { releasePrivate: true }),
+    )) as { applicationId: string; revisionId: string };
+    await db.client.begin((sql) =>
       editKnowledgeIn(
         sql,
         page,
         { expectedVersion: 4, title: "Owned guide", body: "A newer human document." },
-        owned.userID,
+        o.userID,
       ),
     );
-    await expect(
-      service.rollback(owned.userID, {
-        commandId: crypto.randomUUID(),
-        applicationId: appliedAgain.applicationId,
-        expectedRevisionId: appliedAgain.revisionId,
-      }),
-    ).rejects.toThrow("changed");
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+    await expect(undo(svc, o.userID, appliedAgain)).rejects.toThrow("changed");
+  });
 }, 60_000);
 
 test("Input edits preserve the delegation, sources, key and enabled state and wait for admitted work", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    await database.client`UPDATE kabiro.project_membership SET role='product-contributor',manage_project=true
-      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-    const hook = crypto.randomUUID(),
-      policy = crypto.randomUUID(),
-      incident = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions,source_assignments)
-      VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
-    await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
-      VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned event','Owned event','queued')`;
+  await withDb(async ({ db }) => {
+    const o = await fixture(undefined, undefined, db);
+    await db.client`UPDATE kabiro.project_membership SET role='product-contributor',manage_project=true WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
+    const hook = uid(),
+      policy = uid(),
+      incident = uid();
+    await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions,source_assignments)
+      VALUES(${hook},${o.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${o.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
+    await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
+      VALUES(${incident},${hook},${o.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned event','Owned event','queued')`;
     const edit: LearningEdit = {
       target: { kind: "input", id: hook, revisionId: policy, version: 1, field: "instructions" },
       before,
       after,
     };
-    const proposal = await retainedEditProposal(database, {
-      projectId: owned.projectID,
-      userId: owned.userID,
+    const proposal = await retainedEditProposal(db, {
+      projectId: o.projectID,
+      userId: o.userID,
       edit,
       text: instructions,
     });
-    const service = createLearningService(database),
-      command = {
-        commandId: crypto.randomUUID(),
-        proposalId: proposal.id,
-        decision: "apply",
-        editDigest: learningEditDigest(edit),
-      };
-    await expect(service.decide(owned.userID, command)).rejects.toThrow("must settle");
-    await database.client`UPDATE kabiro.monitoring_incident SET state='insufficient-context',settled_at=now() WHERE id=${incident}`;
-    const applied = (await service.decide(owned.userID, command)) as {
+    const svc = createLearningService(db);
+    const cmd = applyCmd(proposal.id, edit);
+    await expect(svc.decide(o.userID, cmd)).rejects.toThrow("must settle");
+    await db.client`UPDATE kabiro.monitoring_incident SET state='insufficient-context',settled_at=now() WHERE id=${incident}`;
+    const applied = (await svc.decide(o.userID, cmd)) as {
       applicationId: string;
       revisionId: string;
     };
-    const [saved] =
-      await database.client`SELECT delegated_by,delegation,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`;
-    expect(saved).toMatchObject({
-      delegated_by: owned.userID,
+    expect(
+      (
+        await db.client`SELECT delegated_by,delegation,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`
+      )[0],
+    ).toMatchObject({
+      delegated_by: o.userID,
       delegation: "prepare-ticket",
       source_assignments: [],
       enabled: true,
@@ -861,19 +763,14 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
       policy_id: applied.revisionId,
       instructions: instructions.replace(before, after),
     });
-    await service.rollback(owned.userID, {
-      commandId: crypto.randomUUID(),
-      applicationId: applied.applicationId,
-      expectedRevisionId: applied.revisionId,
-    });
-    const [restored] =
-      await database.client`SELECT instructions,enabled,version FROM kabiro.monitoring_hook WHERE id=${hook}`;
-    expect(restored).toMatchObject({ instructions, enabled: true, version: "3" });
+    await undo(svc, o.userID, applied);
     expect(
-      await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id<>${owned.ticketID}`,
+      (
+        await db.client`SELECT instructions,enabled,version FROM kabiro.monitoring_hook WHERE id=${hook}`
+      )[0],
+    ).toMatchObject({ instructions, enabled: true, version: "3" });
+    expect(
+      await db.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id<>${o.ticketID}`,
     ).toHaveLength(0);
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
+  });
 }, 60_000);

@@ -1,27 +1,48 @@
+import { createHash, createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { runtimeAttempt } from "#db/schema";
-import { hashConnectorToken } from "#domain/runtime/identity";
 import {
+  and,
+  eq,
+  sql as expression,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+} from "drizzle-orm";
+import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withAdvisoryLock,
+} from "#db/client";
+import { runtimeAttempt } from "#db/schema";
+import {
+  hashConnectorToken,
+  runtimeConnectorTokens,
+  runtimeIdentity,
+} from "#domain/runtime/identity";
+import {
+  createPersistentSubstrateControl,
+  type NativeActor,
   nativeActor,
   nativeMetadata,
+  nativeRuntime,
+  nativeSnapshot,
+  type SubstrateCall,
   SubstrateRPCError,
+  substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
 import { workspaceAuthorityIn } from "../access/workspace";
+import type { CodingRuntimeShutdown } from "../agent/api";
 import { CommandError } from "../command-error";
+import { admitComputeIn } from "../usage/compute";
+import type { SubstrateSourceHandoff } from "../workspace/api";
+import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
-import {
-  type Binding,
-  type Database,
-  type LoadedBinding,
-  requirePauseContinuity,
-  requireResumeContinuity,
-  requireSubstrateActor,
-  type SubstrateExecContext,
-  substrateTemplateSHA256,
-} from "./substrate-exec-helpers";
 import {
   substrateBootstrapContinuationBlocked,
   substrateBootstrapRetentionIn,
@@ -31,8 +52,481 @@ import {
   substrateWorkspaceGrantIn,
 } from "./substrate-grant";
 import { substrateIsolatedGrantIn } from "./substrate-isolated-grant";
-import { actorRPCIn, actorRPCOrigin, observeActorRPCIn } from "./substrate-rpc-facts";
+import { substrateResourceReservation, substrateResources } from "./substrate-resources";
+import {
+  type ActorRPC,
+  actorRPCIn,
+  actorRPCOrigin,
+  observeActorRPCIn,
+} from "./substrate-rpc-facts";
 import { substrateVerificationGrantIn } from "./substrate-verification-grant";
+
+export type Database = ReturnType<typeof createDatabase>;
+
+const configurationSchema = z.strictObject({
+  deployment: z.enum(["owned-test", "fresh-workspaces"]),
+  database: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/),
+  projectID: z.uuid(),
+  workspaceID: z.uuid(),
+  generation: z.number().int().positive(),
+  connection: substrateConnection,
+  connectorURL: z.url().refine((value) => {
+    const url = new URL(value);
+    return (
+      url.protocol === "wss:" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      url.pathname === "/internal/runtime-connect"
+    );
+  }, "Native Connector requires an exact WSS Kabiro endpoint"),
+  atespace: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+    .optional(),
+  templateName: z
+    .string()
+    .regex(/^runtime(?:-[a-f0-9]{32})?$/)
+    .optional(),
+  atespaceUID: z.uuid(),
+  templateUID: z.uuid(),
+  templateVersion: z.string().regex(/^[1-9][0-9]*$/),
+  templateSHA256: z.string().regex(/^[a-f0-9]{64}$/),
+  profile: z.string().min(1).max(63),
+  runtime: nativeRuntime,
+  resources: substrateResources.optional(),
+  workerSelector: z.record(z.string(), z.string()).optional(),
+  egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)).optional(),
+  environment: z
+    .object({ version: z.number().int().nonnegative(), secretKey: z.string().nullable() })
+    .optional(),
+  declaredApps: z.array(z.string()).optional(),
+});
+export type SubstrateConfiguration = z.infer<typeof configurationSchema>;
+
+const verificationConfiguration = configurationSchema
+  .omit({ workspaceID: true })
+  .extend({ verificationID: z.uuid() });
+export type SubstrateVerificationConfiguration = z.infer<typeof verificationConfiguration>;
+
+const isolatedConfiguration = configurationSchema.omit({ workspaceID: true }).extend({
+  isolatedID: z.uuid(),
+  isolatedKind: z.enum(["staging", "publication"]),
+  promotionID: z.uuid().nullable(),
+  environment: z.object({
+    environment: z.enum(["development", "main-preview"]),
+    version: z.number().int().nonnegative(),
+    secretKey: z.string().nullable(),
+  }),
+});
+export type SubstrateIsolatedConfiguration = z.infer<typeof isolatedConfiguration>;
+
+export type SubstrateExecutionConfig =
+  | SubstrateConfiguration
+  | SubstrateVerificationConfiguration
+  | SubstrateIsolatedConfiguration;
+
+type RetainedIntent = SubstrateExecutionConfig & {
+  actorSelector: Record<string, string>;
+  sourceRestoreProtocol?: 2;
+};
+
+export type Binding = {
+  intent: SubstrateExecutionConfig & { actorSelector: Record<string, string> };
+  atespace: string;
+  actorName: string;
+  actorUID: string | null;
+  attemptedAt: string | null;
+  deleting: boolean;
+  deleted: boolean;
+  createRejected: boolean;
+  checkpoint: unknown;
+  observation: unknown;
+};
+
+export type LoadedBinding = Omit<Binding, "intent"> & {
+  intent: RetainedIntent;
+  stopping: boolean;
+};
+
+export type SubstrateExecContext = {
+  database: Database;
+  hub: RuntimeHub;
+  shutdownCoding: CodingRuntimeShutdown;
+  sources: SubstrateSourceHandoff | undefined;
+  config: SubstrateExecutionConfig;
+  call: SubstrateCall;
+  workspaceID: string | undefined;
+  verificationID: string | undefined;
+  isolated: SubstrateIsolatedConfiguration | undefined;
+  ownerID: string;
+  attemptID: string;
+  atespace: string;
+  templateName: string;
+  actorName: string;
+  ref: { atespace: string; name: string };
+  tokens: ReturnType<typeof runtimeConnectorTokens>;
+  retainedIntent: RetainedIntent;
+  egressRules: Array<{
+    tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } };
+  }>;
+};
+
+export function substrateActorSelector(secret: string, attemptID: string) {
+  return {
+    "kabiro.dev/binding": createHmac("sha256", secret)
+      .update(`substrate-create:${attemptID}`)
+      .digest("hex")
+      .slice(0, 48),
+  };
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
+  return value;
+}
+
+export function substrateTemplateSHA256(value: unknown) {
+  const {
+    metadata: _metadata,
+    status: _status,
+    ...spec
+  } = z.record(z.string(), z.unknown()).parse(value);
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(spec)))
+    .digest("hex");
+}
+
+export function createSubstrateExecContext(
+  database: Database,
+  hub: RuntimeHub,
+  secret: string,
+  input: SubstrateExecutionConfig,
+  shutdownCoding: CodingRuntimeShutdown,
+  rpc?: SubstrateCall,
+  sources?: SubstrateSourceHandoff,
+): SubstrateExecContext {
+  const config = z
+    .union([configurationSchema, verificationConfiguration, isolatedConfiguration])
+    .parse(input);
+  if (config.deployment === "owned-test" && !/^owned_[a-f0-9]{32}$/.test(config.database))
+    throw new Error("Owned native proof requires its explicitly owned database");
+  const call = rpc ?? createPersistentSubstrateControl(config.connection);
+  const workspaceID = "workspaceID" in config ? config.workspaceID : undefined;
+  const verificationID = "verificationID" in config ? config.verificationID : undefined;
+  const isolated = "isolatedID" in config ? config : undefined;
+  if ((verificationID || isolated) && sources)
+    throw new Error("Isolated execution cannot own canonical Source");
+  const ownerID = workspaceID ?? verificationID ?? isolated?.isolatedID;
+  if (!ownerID) throw new Error("Native execution owner is missing");
+  const attemptID = runtimeIdentity(ownerID, config.generation).attemptID;
+  const compactID = attemptID.replaceAll("-", "");
+  const atespace = config.atespace ?? `fa-${compactID}`;
+  const templateName =
+    config.templateName ?? (config.atespace ? `runtime-${compactID}` : "runtime");
+  const actorName = `runtime-${compactID}`;
+  const ref = { atespace, name: actorName };
+  const tokens = runtimeConnectorTokens(secret, attemptID, config.generation);
+  const retainedIntent: RetainedIntent = {
+    ...config,
+    actorSelector: config.workerSelector ?? substrateActorSelector(secret, attemptID),
+    ...(sources ? { sourceRestoreProtocol: 2 as const } : {}),
+  };
+  const endpoint = new URL(config.connectorURL);
+  const egressRules = [
+    {
+      tlsPassthrough: {
+        hostnames: [...new Set([endpoint.hostname, ...(config.egressHosts ?? [])])],
+        ports: { numbers: [Number(endpoint.port || 443)] },
+      },
+    },
+  ];
+  return {
+    database,
+    hub,
+    shutdownCoding,
+    sources,
+    config,
+    call,
+    workspaceID,
+    verificationID,
+    isolated,
+    ownerID,
+    attemptID,
+    atespace,
+    templateName,
+    actorName,
+    ref,
+    tokens,
+    retainedIntent,
+    egressRules,
+  };
+}
+
+function compatibleSandboxRuntime(
+  actual: z.infer<typeof nativeRuntime>,
+  expected: z.infer<typeof nativeRuntime>,
+) {
+  if (actual.sandboxClass !== expected.sandboxClass) return false;
+  const archOf = (rt: z.infer<typeof nativeRuntime>) =>
+    rt.version.attributes.find((attr) => attr.key === "architecture")?.value;
+  const actualArch = archOf(actual);
+  const expectedArch = archOf(expected);
+  return !actualArch || !expectedArch || actualArch === expectedArch;
+}
+
+export function requireSubstrateActor(
+  value: unknown,
+  binding: Pick<Binding, "atespace" | "actorName" | "actorUID" | "attemptedAt" | "intent">,
+): NativeActor {
+  const actor = nativeActor.parse(value);
+  if (
+    actor.metadata.atespace !== binding.atespace ||
+    actor.metadata.name !== binding.actorName ||
+    (binding.actorUID !== null && actor.metadata.uid !== binding.actorUID) ||
+    actor.actorTemplate.atespace !== binding.atespace ||
+    actor.actorTemplate.name !== (binding.intent.templateName ?? "runtime") ||
+    actor.sourceTag ||
+    !isDeepStrictEqual(actor.workerSelector?.matchLabels, binding.intent.actorSelector) ||
+    !binding.attemptedAt ||
+    Date.parse(actor.metadata.createTime) < Date.parse(binding.attemptedAt) - 30_000
+  )
+    throw new Error("Native Actor differs from its immutable create binding");
+  if (
+    (actor.status.state === "ACTOR_STATE_RUNNING" && !actor.status.workerAssignment) ||
+    (actor.status.workerAssignment &&
+      !compatibleSandboxRuntime(
+        actor.status.workerAssignment.sandboxRuntime,
+        binding.intent.runtime,
+      ))
+  )
+    throw new Error("Native Actor runtime/profile identity differs from its binding");
+  return actor;
+}
+
+function currentGenerationSnapshots(actor: NativeActor, missingMessage: string) {
+  const snapshots = (actor.status.snapshots ?? []).filter(
+    (s) =>
+      z.object({ generation: z.number() }).parse(s).generation ===
+      actor.status.lastAssignedGeneration,
+  );
+  if (snapshots.length !== 1) throw new Error(missingMessage);
+  return snapshots[0];
+}
+
+function snapshotMatchesBinding(
+  snapshot: {
+    uuid: string;
+    actorTemplateUid: string;
+    sandboxRuntime: z.infer<typeof nativeRuntime>;
+    durableSnapshot: { object: { snapshotUri: string } };
+  },
+  actor: NativeActor,
+  binding: Pick<Binding, "intent" | "atespace">,
+) {
+  const uri = new URL(snapshot.durableSnapshot.object.snapshotUri);
+  return (
+    snapshot.actorTemplateUid === binding.intent.templateUID &&
+    compatibleSandboxRuntime(snapshot.sandboxRuntime, binding.intent.runtime) &&
+    ["s3:", "gs:"].includes(uri.protocol) &&
+    !uri.search &&
+    !uri.hash &&
+    !uri.username &&
+    !uri.password &&
+    Boolean(uri.hostname) &&
+    uri.pathname.endsWith(
+      `/atespaces/${binding.atespace}/actors/${actor.metadata.uid}/snapshots/${snapshot.uuid}`,
+    )
+  );
+}
+
+type ExpectedSnapshot = {
+  uuid: string;
+  generation: number;
+  fidelity?: string;
+  durableSnapshot?: { object: { snapshotUri: string } };
+};
+
+export function requireDurableROOTFS(
+  actor: NativeActor,
+  binding: Pick<Binding, "intent" | "atespace" | "actorUID">,
+  expected?: ExpectedSnapshot,
+) {
+  if (actor.metadata.uid !== binding.actorUID || actor.status.state !== "ACTOR_STATE_SUSPENDED")
+    throw new Error("Original native Actor is not suspended");
+  return requireROOTFSSnapshot(actor, binding, expected);
+}
+
+function requireROOTFSSnapshot(
+  actor: NativeActor,
+  binding: Pick<Binding, "intent" | "atespace" | "actorUID">,
+  expected?: ExpectedSnapshot,
+) {
+  if (actor.metadata.uid !== binding.actorUID)
+    throw new Error("ROOTFS snapshot belongs to another native Actor");
+  const snapshot = nativeSnapshot.parse(
+    currentGenerationSnapshots(actor, "Current ROOTFS snapshot generation is unconfirmed"),
+  );
+  if (
+    !snapshotMatchesBinding(snapshot, actor, binding) ||
+    (expected &&
+      (expected.uuid !== snapshot.uuid ||
+        expected.generation !== snapshot.generation ||
+        (expected.fidelity !== undefined && expected.fidelity !== snapshot.fidelity) ||
+        (expected.durableSnapshot &&
+          expected.durableSnapshot.object.snapshotUri !==
+            snapshot.durableSnapshot.object.snapshotUri)))
+  )
+    throw new Error(
+      "Durable ROOTFS snapshot identity differs from the original Actor/template/runtime/generation",
+    );
+  return { actorUID: actor.metadata.uid, templateUID: binding.intent.templateUID, ...snapshot };
+}
+
+export function requireResumeContinuity(actor: NativeActor, saved: Binding, operation: ActorRPC) {
+  if (
+    !["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state) ||
+    !actor.status.workerAssignment ||
+    operation.action !== "resume" ||
+    !operation.attempted ||
+    operation.outcome ||
+    operation.actorUID !== saved.actorUID ||
+    operation.actorUID !== actor.metadata.uid ||
+    operation.originKey !== actorRPCOrigin(saved.checkpoint) ||
+    !isDeepStrictEqual(operation.originCheckpoint, saved.checkpoint) ||
+    BigInt(actor.metadata.version) <= BigInt(operation.nativeVersion)
+  )
+    throw new Error("Native Resume continuation differs from its original dispatched allocation");
+  if (saved.checkpoint === null) {
+    if (actor.status.lastAssignedGeneration || actor.status.snapshots?.length)
+      throw new Error("Initial native Resume acquired an unrecorded checkpoint");
+  } else {
+    requireROOTFSSnapshot(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+  }
+}
+
+const recordedPauseSnapshot = nativeSnapshot.extend({
+  durableSnapshot: nativeSnapshot.shape.durableSnapshot.extend({
+    state: z.enum(["SNAPSHOT_STORAGE_STATE_PENDING", "SNAPSHOT_STORAGE_STATE_COMPLETED"]),
+  }),
+});
+
+export type RecordedPauseSnapshot = z.infer<typeof recordedPauseSnapshot>;
+
+export function requireRecordedPause(actor: NativeActor, saved: Binding): RecordedPauseSnapshot {
+  // Pinned Substrate resumes a SUSPENDING workflow using this same persisted
+  // snapshot. PENDING permits that continuation, never Source handoff or Resume.
+  const progress = recordedPauseSnapshot.safeParse(
+    currentGenerationSnapshots(actor, "Recorded ROOTFS pause generation is unconfirmed"),
+  );
+  if (!progress.success)
+    throw new CommandError(
+      "unavailable",
+      "Recorded native pause identity is unconfirmed; no operation was repeated",
+    );
+  const snapshot = progress.data;
+  const previous = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint) : null;
+  if (
+    !snapshotMatchesBinding(snapshot, actor, saved) ||
+    snapshot.generation !== (previous?.generation ?? 0) + 1
+  )
+    throw new Error("Recorded ROOTFS pause identity/generation differs from its original binding");
+  return snapshot;
+}
+
+export function retainedPauseProgress(saved: Binding) {
+  const observed = nativeActor.safeParse(saved.observation);
+  const previous = saved.checkpoint ? nativeSnapshot.parse(saved.checkpoint) : null;
+  if (
+    !observed.success ||
+    observed.data.status.lastAssignedGeneration !== (previous?.generation ?? 0) + 1
+  )
+    return undefined;
+  return requireRecordedPause(observed.data, saved);
+}
+
+export function assertUnchangedPauseSnapshot(
+  retained: RecordedPauseSnapshot,
+  current: RecordedPauseSnapshot,
+) {
+  if (
+    retained.uuid !== current.uuid ||
+    retained.generation !== current.generation ||
+    retained.durableSnapshot.object.snapshotUri !== current.durableSnapshot.object.snapshotUri ||
+    (retained.durableSnapshot.state === "SNAPSHOT_STORAGE_STATE_COMPLETED" &&
+      current.durableSnapshot.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
+  )
+    throw new Error("Recorded native pause snapshot changed during continuation");
+}
+
+function requirePauseContinuity(actor: NativeActor, saved: Binding) {
+  const retained = retainedPauseProgress(saved);
+  const current =
+    retained !== undefined || actor.status.state === "ACTOR_STATE_SUSPENDING"
+      ? requireRecordedPause(actor, saved)
+      : undefined;
+  if (retained && current) assertUnchangedPauseSnapshot(retained, current);
+}
+
+export function noNewerWorkspaceAttempt(
+  db: ReturnType<typeof drizzleTransaction>,
+  workspaceColumn: AnyPgColumn = runtimeAttempt.workspaceId,
+) {
+  const newer = alias(runtimeAttempt, "newer");
+  return notExists(
+    db
+      .select({ id: newer.id })
+      .from(newer)
+      .where(
+        and(
+          eq(newer.workspaceId, workspaceColumn),
+          gt(newer.generation, runtimeAttempt.generation),
+        ),
+      ),
+  );
+}
+
+export async function insertAttemptIntentIn(
+  ctx: SubstrateExecContext,
+  tx: DatabaseTransaction,
+  fields: {
+    projectId: string;
+    revision: string;
+    userID: string;
+    workspaceId?: string;
+    changeId?: string | null;
+    verificationId?: string;
+    isolatedKind?: "verification" | "staging" | "publication";
+  },
+) {
+  await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
+  await drizzleTransaction(tx)
+    .insert(runtimeAttempt)
+    .values({
+      id: ctx.attemptID,
+      projectId: fields.projectId,
+      ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
+      ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
+      ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
+      ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
+      generation: ctx.config.generation,
+      revision: fields.revision,
+      state: "create-intended",
+      parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
+      createIntendedAt: expression`now()`,
+      createdBy: fields.userID,
+      atespace: ctx.atespace,
+      actorName: ctx.actorName,
+      bindingIntent: ctx.retainedIntent,
+    });
+}
 
 export async function egress(ctx: SubstrateExecContext) {
   let value: unknown;

@@ -4,7 +4,19 @@ import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrat
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { substrateFixture } from "../fixtures/substrate";
 
-async function fixture() {
+async function withRetentionFixture(
+  fn: (f: Awaited<ReturnType<typeof makeFixture>>) => Promise<void>,
+) {
+  const f = await makeFixture();
+  try {
+    await fn(f);
+  } finally {
+    await f.sources.close();
+    await f.dispose();
+  }
+}
+
+async function makeFixture() {
   const f = await substrateFixture();
   try {
     const actorUID = crypto.randomUUID();
@@ -17,11 +29,9 @@ async function fixture() {
             template: { attemptedAt: f.template.metadata.createTime, value: f.template },
           })}::text::jsonb)`;
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-          parent_connector_token_hash,create_intended_at,created_by,
-          atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
+          parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
         VALUES(${f.attemptID},${f.projectID},${f.workspaceID},1,${"a".repeat(40)},'create-intended',
-          ${hashConnectorToken(tokens.parent)},now(),${f.userID},
-          ${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},
+          ${hashConnectorToken(tokens.parent)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},
           ${JSON.stringify({
             sourceRestoreProtocol: 2,
             workspaceID: f.workspaceID,
@@ -30,9 +40,7 @@ async function fixture() {
             atespaceUID: f.space.metadata.uid,
             templateVersion: f.template.metadata.version,
             templateSHA256: f.config.templateSHA256,
-          })}::jsonb,
-          ${actorUID},now())`;
-      // Controlled already-admitted Actor Source, not an initial-import proof.
+          })}::jsonb,${actorUID},now())`;
       await f.admitActorSource(actorUID, sql);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
     });
@@ -46,27 +54,17 @@ async function fixture() {
           "X-Kabiro-Source-Protocol": "2",
         },
       });
-    return {
-      ...f,
-      actorUID,
-      sources,
-      request,
-      async dispose() {
-        await sources.close();
-        await f.dispose();
-      },
-    };
+    return { ...f, actorUID, sources, request };
   } catch (cause) {
     await f.dispose();
     throw cause;
   }
 }
 
-test("native cold wake grants the retained Actor without offering an old Source bundle or changing its owner", async () => {
-  const f = await fixture();
-  try {
+test("native cold wake grants the retained Actor without offering an old Source bundle or changing its owner", () =>
+  withRetentionFixture(async (f) => {
     const before = await f.sources.lease(f.workspaceID);
-    for (let observation = 0; observation < 2; observation++) {
+    for (let i = 0; i < 2; i++) {
       const response = await f.sources.restoreEndpoint(f.request(), f.attemptID);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
@@ -85,23 +83,17 @@ test("native cold wake grants the retained Actor without offering an old Source 
     expect(
       (
         await f.sources.restoreEndpoint(
-          new Request(download, {
-            headers: f.request().headers,
-          }),
+          new Request(download, { headers: f.request().headers }),
           f.attemptID,
         )
       ).status,
     ).toBe(409);
-  } finally {
-    await f.dispose();
-  }
-});
+  }));
 
 test.each(["actor", "generation", "token", "paused"] as const)(
   "retained Source rejects a foreign or unadmitted %s without changing files or ownership",
-  async (scenario) => {
-    const f = await fixture();
-    try {
+  (scenario) =>
+    withRetentionFixture(async (f) => {
       const before = await f.sources.lease(f.workspaceID);
       const request = f.request();
       if (scenario === "actor")
@@ -113,20 +105,13 @@ test.each(["actor", "generation", "token", "paused"] as const)(
           .client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
       expect((await f.sources.restoreEndpoint(request, f.attemptID)).status).toBe(403);
       expect(await f.sources.lease(f.workspaceID)).toEqual(before);
-    } finally {
-      await f.dispose();
-    }
-  },
+    }),
 );
 
-test("obsolete MEMORY Source-renewal headers cannot reactivate the removed handoff protocol", async () => {
-  const f = await fixture();
-  try {
+test("obsolete MEMORY Source-renewal headers cannot reactivate the removed handoff protocol", () =>
+  withRetentionFixture(async (f) => {
     const request = f.request();
     request.headers.set("X-Kabiro-Source-Continuation", "memory");
     request.headers.set("X-Kabiro-Source-Previous-Checkpoint", crypto.randomUUID());
     expect((await f.sources.restoreEndpoint(request, f.attemptID)).status).toBe(400);
-  } finally {
-    await f.dispose();
-  }
-});
+  }));

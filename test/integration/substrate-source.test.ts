@@ -10,99 +10,115 @@ import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrat
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { substrateFixture } from "../fixtures/substrate";
 
+type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;
+
+const uid = () => crypto.randomUUID();
+
+function createActorRpc(
+  f: SubFixture,
+  opts: { suspendFidelity?: string; effects?: string[] } = {},
+) {
+  let actor: ReturnType<typeof f.actor> | undefined;
+  const call = async (method: string) => {
+    if (method === "GetAtespace") return f.space;
+    if (method === "GetActorTemplate") return f.template;
+    if (method === "GetActor") {
+      if (!actor) throw new SubstrateRPCError("NotFound", "absent");
+      return structuredClone(actor);
+    }
+    opts.effects?.push(method);
+    if (method === "CreateActor") {
+      actor = await f.createdActor();
+      return structuredClone(actor);
+    }
+    if (method === "ResumeActor" && actor) {
+      actor.metadata.version = String(Number(actor.metadata.version) + 1);
+      actor.status = {
+        ...actor.status,
+        state: "ACTOR_STATE_RUNNING",
+        ...(actor.status.snapshots?.length ? { lastAssignedGeneration: 1 } : {}),
+        workerAssignment: { sandboxRuntime: f.config.runtime },
+      };
+      return { actor: structuredClone(actor) };
+    }
+    if (method === "SuspendActor" && actor && opts.suspendFidelity) {
+      const id = uid();
+      actor.metadata.version = String(Number(actor.metadata.version) + 1);
+      actor.status = {
+        state: "ACTOR_STATE_SUSPENDED",
+        lastAssignedGeneration: 1,
+        snapshots: [
+          {
+            uuid: id,
+            generation: 1,
+            owner: "SNAPSHOT_OWNER_ACTOR",
+            fidelity: opts.suspendFidelity,
+            actorTemplateUid: f.config.templateUID,
+            sandboxRuntime: f.config.runtime,
+            durableSnapshot: {
+              state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+              object: {
+                snapshotUri: `s3://owned/prefix/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${id}`,
+              },
+            },
+          },
+        ],
+      };
+      return { actor: structuredClone(actor) };
+    }
+    throw new Error(`Unexpected native effect ${method}`);
+  };
+  return { call, actor: () => actor };
+}
+
+async function seedReadyAttempt(f: SubFixture, actorUID: string, ticket = false) {
+  await f.database.client.begin(async (sql) => {
+    await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
+    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
+      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${ticket ? f.changeID : null},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
+    await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
+    if (ticket) {
+      await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.change_writer SET state='human',epoch=42,user_id=${f.userID} WHERE change_id=${f.changeID}`;
+    }
+  });
+}
+
 test.each(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"])(
   "native durable pause retains the sole Actor Source without a writer transfer (%s)",
   async (fidelity) => {
     const f = await substrateFixture();
-    let actor: ReturnType<typeof f.actor> | undefined;
     const effects: string[] = [];
-    const controller = await f.controller(
-      async (method) => {
-        if (method === "GetAtespace") return f.space;
-        if (method === "GetActorTemplate") return f.template;
-        if (method === "GetActor") {
-          if (!actor) throw new SubstrateRPCError("NotFound", "absent");
-          return structuredClone(actor);
-        }
-        effects.push(method);
-        if (method === "CreateActor") {
-          actor = await f.createdActor();
-          return structuredClone(actor);
-        }
-        if (method === "ResumeActor" && actor) {
-          actor.metadata.version = String(Number(actor.metadata.version) + 1);
-          actor.status = {
-            ...actor.status,
-            state: "ACTOR_STATE_RUNNING",
-            ...(actor.status.snapshots?.length ? { lastAssignedGeneration: 1 } : {}),
-            workerAssignment: { sandboxRuntime: f.config.runtime },
-          };
-          return { actor: structuredClone(actor) };
-        }
-        if (method === "SuspendActor" && actor) {
-          const uuid = crypto.randomUUID();
-          actor.metadata.version = String(Number(actor.metadata.version) + 1);
-          actor.status = {
-            state: "ACTOR_STATE_SUSPENDED",
-            lastAssignedGeneration: 1,
-            snapshots: [
-              {
-                uuid,
-                generation: 1,
-                owner: "SNAPSHOT_OWNER_ACTOR",
-                fidelity,
-                actorTemplateUid: f.config.templateUID,
-                sandboxRuntime: f.config.runtime,
-                durableSnapshot: {
-                  state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                  object: {
-                    snapshotUri: `s3://owned/prefix/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${uuid}`,
-                  },
-                },
-              },
-            ],
-          };
-          return { actor: structuredClone(actor) };
-        }
-        throw new Error(`Unexpected native effect ${method}`);
+    const { call } = createActorRpc(f, { suspendFidelity: fidelity, effects });
+    const controller = await f.controller(call, {
+      async attach(_workspaceID, actorUID, sql) {
+        const [current] = await sql<{ actorUID: string }[]>`
+          SELECT actor_uid AS "actorUID" FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`;
+        if (current) expect(current.actorUID).toBe(actorUID);
+        else await f.admitActorSource(actorUID, sql);
       },
-      {
-        async attach(_workspaceID, actorUID, sql) {
-          const [current] = await sql<{ actorUID: string }[]>`
-            SELECT actor_uid AS "actorUID" FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`;
-          if (current) expect(current.actorUID).toBe(actorUID);
-          else await f.admitActorSource(actorUID, sql);
-        },
-        async resume() {},
-        async freezeActor() {
-          throw new Error("ordinary Pause must not freeze/copy Source");
-        },
-        async makeIndependent() {
-          throw new Error("ordinary Pause must not transfer Source");
-        },
-        async requireIndependent() {
-          throw new Error("native Actor remains canonical");
-        },
+      async resume() {},
+      async freezeActor() {
+        throw new Error("ordinary Pause must not freeze/copy Source");
       },
-    );
+      async makeIndependent() {
+        throw new Error("ordinary Pause must not transfer Source");
+      },
+      async requireIndependent() {
+        throw new Error("native Actor remains canonical");
+      },
+    });
+    const readSource = () =>
+      f.database.client`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`;
     try {
       await controller.start(f.projectID, f.userID);
       f.hub.sourceConnected = () => true;
-      const before = [
-        ...(await f.database
-          .client`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
-      ];
+      const before = [...(await readSource())];
       await controller.pause(f.attemptID);
       expect((await controller.get(f.attemptID))?.state).toBe("paused");
-      expect([
-        ...(await f.database
-          .client`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
-      ]).toEqual(before);
+      expect([...(await readSource())]).toEqual(before);
       await controller.start(f.projectID, f.userID);
-      expect([
-        ...(await f.database
-          .client`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
-      ]).toEqual(before);
+      expect([...(await readSource())]).toEqual(before);
       expect(effects).toEqual(["CreateActor", "ResumeActor", "SuspendActor", "ResumeActor"]);
     } finally {
       await f.dispose();
@@ -113,41 +129,16 @@ test.each(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"])(
 
 test("final Stop hands off a confirmed Source export without ROOTFS and cannot reopen execution", async () => {
   const f = await substrateFixture();
-  let actor: ReturnType<typeof f.actor> | undefined;
+  const sql = f.database.client;
   const effects: string[] = [];
+  const rpc = createActorRpc(f, { effects });
   const source = createSubstrateSources(f.database, f.hub, memoryPrivateObjects());
-  const controller = await f.controller(
-    async (method) => {
-      if (method === "GetAtespace") return f.space;
-      if (method === "GetActorTemplate") return f.template;
-      if (method === "GetActor") {
-        if (!actor) throw new SubstrateRPCError("NotFound", "absent");
-        return structuredClone(actor);
-      }
-      effects.push(method);
-      if (method === "CreateActor") {
-        actor = await f.createdActor();
-        return structuredClone(actor);
-      }
-      if (method === "ResumeActor" && actor) {
-        actor.metadata.version = "2";
-        actor.status = {
-          state: "ACTOR_STATE_RUNNING",
-          workerAssignment: { sandboxRuntime: f.config.runtime },
-        };
-        return { actor: structuredClone(actor) };
-      }
-      throw new Error(`Unexpected native effect ${method}`);
+  const controller = await f.controller(rpc.call, {
+    ...source,
+    async attach(workspaceID, actorUID, tx) {
+      await tx`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${workspaceID},${actorUID})`;
     },
-    {
-      ...source,
-      async attach(workspaceID, actorUID, sql) {
-        // Controlled already-granted Source, independent of cold import proof.
-        await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid)
-        VALUES(${workspaceID},${actorUID})`;
-      },
-    },
-  );
+  });
   const bytes = new TextEncoder().encode("controlled complete Source export");
   const bundle = {
     version: 1,
@@ -157,62 +148,59 @@ test("final Stop hands off a confirmed Source export without ROOTFS and cannot r
   };
   try {
     await controller.start(f.projectID, f.userID);
-    const uid = actor?.metadata.uid;
-    if (!uid) throw new Error("Original native Actor is missing");
+    const actorUID = rpc.actor()?.metadata.uid;
+    if (!actorUID) throw new Error("Original native Actor is missing");
     f.hub.sourceConnected = () => true;
     const writerDrains: string[] = [];
     let denyWorkDrain = true;
-    f.hub.childOperation = async (_id, operation) => {
-      expect(operation["action"]).toBe("source-drain");
+    f.hub.childOperation = async (_id, op) => {
+      expect(op["action"]).toBe("source-drain");
       if (denyWorkDrain) throw new Error("owned Work writer barrier unavailable");
       writerDrains.push("work");
     };
-    f.hub.parentOperation = async (_id, operation) => {
-      expect(operation.action).toBe("source-drain");
-      expect(operation["data"]).toBe(operation.operationId);
+    f.hub.parentOperation = async (_id, op) => {
+      expect(op.action).toBe("source-drain");
+      expect(op["data"]).toBe(op.operationId);
       expect(writerDrains.at(-1)).toBe("work");
       writerDrains.push("control");
       return {};
     };
-    f.hub.request = async (_id, _channel, _request, path) => {
+    f.hub.request = async (_id, _channel, _req, path) => {
       expect(writerDrains.slice(-2)).toEqual(["work", "control"]);
       return path.endsWith("/checkpoint") ? Response.json(bundle) : new Response(bytes);
     };
-    await expect(source.freezeActor(f.workspaceID, f.attemptID, f.database.client)).rejects.toThrow(
+    await expect(source.freezeActor(f.workspaceID, f.attemptID, sql)).rejects.toThrow(
       "owned Work writer barrier unavailable",
     );
     expect(writerDrains).toEqual([]);
     expect(effects).toEqual(["CreateActor", "ResumeActor"]);
     denyWorkDrain = false;
-    await source.freezeActor(f.workspaceID, f.attemptID, f.database.client);
-    const transfer = async () =>
-      await f.database.client`UPDATE kabiro.substrate_source
-      SET owner='service',writable=true,writer_epoch=writer_epoch+1,service_base=checkpoint_id,checkpoint_id=NULL
-      WHERE workspace_id=${f.workspaceID}`;
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`;
-    const request = (role: "parent" | "child") =>
+    await source.freezeActor(f.workspaceID, f.attemptID, sql);
+    await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`;
+    const req = (role: "parent" | "child") =>
       new Request("https://kabiro.test/internal/runtime-connect", {
         headers: {
           "x-kabiro-runtime-attempt": f.attemptID,
           "x-kabiro-runtime-generation": "1",
-          "x-kabiro-runtime-actor-uid": uid,
+          "x-kabiro-runtime-actor-uid": actorUID,
           "x-kabiro-connector-role": role,
         },
       });
-    expect(await controller.authorizeConnector(request("parent"))).toBe(true);
-    expect(await controller.authorizeConnector(request("child"))).toBe(false);
-    await transfer();
-    expect(await controller.authorizeConnector(request("parent"))).toBe(false);
+    expect(await controller.authorizeConnector(req("parent"))).toBe(true);
+    expect(await controller.authorizeConnector(req("child"))).toBe(false);
+    await sql`UPDATE kabiro.substrate_source SET owner='service',writable=true,writer_epoch=writer_epoch+1,service_base=checkpoint_id,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+    expect(await controller.authorizeConnector(req("parent"))).toBe(false);
     expect(await source.lease(f.workspaceID)).toMatchObject({
-      actorUID: uid,
+      actorUID,
       owner: "service",
       writable: true,
       generation: 1,
     });
-    const [saved] = await f.database
-      .client`SELECT checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    expect(saved?.["checkpoint"]).toBeNull();
+    expect(
+      (await sql`SELECT checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`)[0]?.[
+        "checkpoint"
+      ],
+    ).toBeNull();
     expect(effects).toEqual(["CreateActor", "ResumeActor"]);
     await expect(controller.start(f.projectID, f.userID)).rejects.toThrow("retired");
     await expect(controller.pause(f.attemptID)).rejects.toThrow("stopping");
@@ -224,15 +212,16 @@ test("final Stop hands off a confirmed Source export without ROOTFS and cannot r
 
 test("native Ticket Source uses the Change writer fence, not storage ownership, and handoff cannot deadlock a save", async () => {
   const f = await substrateFixture("a".repeat(40), "ticket");
-  const actorUID = crypto.randomUUID();
+  const sql = f.database.client;
+  const actorUID = uid();
   const calls: { operation: string; epoch: string | null; body: Record<string, unknown> }[] = [];
   f.hub.sourceConnected = () => true;
-  f.hub.request = async (_attempt, channel, request, path) => {
+  f.hub.request = async (_attempt, channel, req, path) => {
     expect(channel).toBe("source");
     calls.push({
       operation: path.split("/").at(-1) ?? "",
-      epoch: request.headers.get("X-Kabiro-Writer-Epoch"),
-      body: await request.json(),
+      epoch: req.headers.get("X-Kabiro-Writer-Epoch"),
+      body: await req.json(),
     });
     return Response.json({ confirmed: true });
   };
@@ -241,21 +230,15 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
   const lifecycle = f.database.coordination();
   let held = false;
   try {
-    await f.database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-      await sql`UPDATE kabiro.change_writer SET state='human',epoch=42,user_id=${f.userID} WHERE change_id=${f.changeID}`;
-    });
+    await seedReadyAttempt(f, actorUID, true);
     await f.admitActorSource(actorUID);
-    const request = () =>
+    const req = () =>
       new Request("https://kabiro.test/source/write", {
         method: "POST",
         headers: { "X-Kabiro-Writer-Epoch": "999" },
         body: '{"path":"owned","content":"eA=="}',
       });
-    expect((await source.forward(f.workspaceID, f.userID, "write", request())).status).toBe(200);
+    expect((await source.forward(f.workspaceID, f.userID, "write", req())).status).toBe(200);
     expect(calls).toEqual([
       { operation: "fence", epoch: null, body: { writerEpoch: 42, writable: true } },
       { operation: "write", epoch: "42", body: { path: "owned", content: "eA==" } },
@@ -270,25 +253,22 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
     );
     await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = false;
-    await f.database
-      .client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
-    await expect(source.forward(f.workspaceID, f.userID, "write", request())).rejects.toThrow(
+    await sql`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
+    await expect(source.forward(f.workspaceID, f.userID, "write", req())).rejects.toThrow(
       "observation-only",
     );
     const count = calls.length;
-    expect((await source.forward(f.workspaceID, f.userID, "read", request())).status).toBe(200);
+    expect((await source.forward(f.workspaceID, f.userID, "read", req())).status).toBe(200);
     expect(calls).toHaveLength(count + 1);
-    await f.database
-      .client`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${crypto.randomUUID()} WHERE workspace_id=${f.workspaceID}`;
+    await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${uid()} WHERE workspace_id=${f.workspaceID}`;
     await expect(source.fenceChange(f.changeID, "45", true)).rejects.toThrow(
       "Source owner is frozen",
     );
-    await expect(source.forward(f.workspaceID, f.userID, "read", request())).rejects.toThrow(
+    await expect(source.forward(f.workspaceID, f.userID, "read", req())).rejects.toThrow(
       "frozen or unavailable",
     );
     expect([
-      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
-        to_regclass('kabiro.kabirobox_worker') AS worker`),
+      ...(await sql`SELECT to_regclass('kabiro.workspace_source') AS source, to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
   } finally {
     if (held)
@@ -301,7 +281,7 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
 
 test("native editor metadata queues brief contention under the existing exclusive lock but still refuses a long lifecycle operation", async () => {
   const f = await substrateFixture();
-  const actorUID = crypto.randomUUID();
+  const actorUID = uid();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let calls = 0;
@@ -325,22 +305,17 @@ test("native editor metadata queues brief contention under the existing exclusiv
   let held = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reads: Promise<Response>[] = [];
-  const request = () =>
+  const req = () =>
     new Request("https://kabiro.test/source/read", {
       method: "POST",
       body: '{"path":"package.json"}',
     });
   try {
-    await f.database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
-    });
+    await seedReadyAttempt(f, actorUID);
     await f.admitActorSource(actorUID);
-    reads.push(source.forward(f.workspaceID, f.userID, "read", request()));
+    reads.push(source.forward(f.workspaceID, f.userID, "read", req()));
     await entered.promise;
-    for (let i = 0; i < 3; i++)
-      reads.push(source.forward(f.workspaceID, f.userID, "read", request()));
+    for (let i = 0; i < 3; i++) reads.push(source.forward(f.workspaceID, f.userID, "read", req()));
     const completed = Promise.all(reads);
     timer = setTimeout(() => release.resolve(), 200);
     for (const response of await completed) expect(response.status).toBe(200);
@@ -348,7 +323,7 @@ test("native editor metadata queues brief contention under the existing exclusiv
     expect(maximumActive).toBe(1);
     await lifecycle`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = true;
-    await expect(source.forward(f.workspaceID, f.userID, "read", request())).rejects.toThrow(
+    await expect(source.forward(f.workspaceID, f.userID, "read", req())).rejects.toThrow(
       "Source owner is busy",
     );
     expect(calls).toBe(4);
@@ -372,26 +347,9 @@ test("native editor metadata queues brief contention under the existing exclusiv
 
 test("Source lease/confirmed generation survives lost upload reply, rejects stale transfer and retains the original writer until durable ROOTFS", async () => {
   const f = await substrateFixture();
-  let actor: ReturnType<typeof f.actor> | null = null;
-  const controller = await f.controller(async (method) => {
-    if (method === "GetAtespace") return f.space;
-    if (method === "GetActorTemplate") return f.template;
-    if (method === "GetActor") {
-      if (!actor) throw new SubstrateRPCError("NotFound", "absent");
-      return structuredClone(actor);
-    }
-    if (method === "CreateActor") {
-      actor = await f.createdActor();
-      return actor;
-    }
-    if (method === "ResumeActor" && actor) {
-      actor.status.state = "ACTOR_STATE_RUNNING";
-      actor.status.workerAssignment = { sandboxRuntime: f.config.runtime };
-      actor.metadata.version = "2";
-      return { actor };
-    }
-    throw new Error("Unexpected native fixture operation");
-  });
+  const sql = f.database.client;
+  const rpc = createActorRpc(f);
+  const controller = await f.controller(rpc.call);
   const bytes = new TextEncoder().encode("bounded immutable export protocol fixture");
   const bundle = {
     version: 1,
@@ -404,6 +362,7 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
   let checkpointFailure: string | undefined;
   let removed = 0;
   const drained: string[] = [];
+  const workDrained: string[] = [];
   const objects: PrivateObjects = {
     async put(key, data) {
       const old = stored.get(key);
@@ -427,30 +386,26 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
       throw new Error("not used");
     },
   };
-  f.hub.parentOperation = async (_id, operation) => {
-    expect(operation["data"]).toBe(operation.operationId);
-    expect(workDrained.at(-1)).toBe(operation.operationId);
-    drained.push(operation.operationId);
+  f.hub.parentOperation = async (_id, op) => {
+    expect(op["data"]).toBe(op.operationId);
+    expect(workDrained.at(-1)).toBe(op.operationId);
+    drained.push(op.operationId);
     return {};
   };
-  const workDrained: string[] = [];
-  f.hub.childOperation = async (_id, operation) => {
-    expect(operation["action"]).toBe("source-drain");
-    workDrained.push(operation["operationId"] ?? "");
+  f.hub.childOperation = async (_id, op) => {
+    expect(op["action"]).toBe("source-drain");
+    workDrained.push(op["operationId"] ?? "");
   };
   f.hub.sourceConnected = () => true;
-  f.hub.request = async (_attempt, channel, request, path) => {
+  f.hub.request = async (_attempt, channel, req, path) => {
     expect(channel).toBe("source");
-    const body = await request.json();
-    expect(body.writerEpoch).toBe(2);
-    if (path.endsWith("/checkpoint") && checkpointFailure)
+    expect((await req.json()).writerEpoch).toBe(2);
+    if (path.endsWith("/checkpoint") && checkpointFailure) {
       return Response.json(
         { error: "private error text must not be forwarded" },
-        {
-          status: 503,
-          headers: { "X-Kabiro-Source-Checkpoint-Failure": checkpointFailure },
-        },
+        { status: 503, headers: { "X-Kabiro-Source-Checkpoint-Failure": checkpointFailure } },
       );
+    }
     return path.endsWith("/checkpoint") ? Response.json(bundle) : new Response(bytes);
   };
   const source = createSubstrateSources(f.database, f.hub, objects);
@@ -458,43 +413,44 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
   let stateDirectory: string | undefined;
   try {
     await controller.start(f.projectID, f.userID);
-    const uid = (await controller.get(f.attemptID))?.native?.actorUID;
-    if (!uid) throw new Error("original Actor fixture UID missing");
-    await f.admitActorSource(uid);
+    const actorUID = (await controller.get(f.attemptID))?.native?.actorUID;
+    if (!actorUID) throw new Error("original Actor fixture UID missing");
+    await f.admitActorSource(actorUID);
     const token = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1).parent;
-    const request = (extra: Record<string, string> = {}) =>
+    const req = (extra: Record<string, string> = {}) =>
       new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
         headers: {
           authorization: `Bearer ${token}`,
-          "X-Kabiro-Runtime-Actor-UID": uid,
+          "X-Kabiro-Runtime-Actor-UID": actorUID,
           "X-Kabiro-Runtime-Generation": "1",
           ...extra,
         },
       });
-    // A granted Actor must never replay its initial import over later writes.
-    expect((await source.restoreEndpoint(request(), f.attemptID)).status).toBe(403);
-    expect(
-      (
-        await source.restoreEndpoint(
-          request({ "X-Kabiro-Runtime-Actor-UID": crypto.randomUUID() }),
-          f.attemptID,
-        )
-      ).status,
-    ).toBe(403);
-    expect(
-      (await source.restoreEndpoint(request({ "X-Kabiro-Runtime-Generation": "2" }), f.attemptID))
-        .status,
-    ).toBe(403);
-    checkpointFailure = "ownership-mode";
-    await expect(source.freezeActor(f.workspaceID, f.attemptID, f.database.client)).rejects.toThrow(
-      "Complete Source checkpoint is unavailable (HTTP 503; ownership-mode); original owner remains fenced",
-    );
-    checkpointFailure = "private-source-name-sensitive-capability";
-    await expect(source.freezeActor(f.workspaceID, f.attemptID, f.database.client)).rejects.toThrow(
-      "Complete Source checkpoint is unavailable (HTTP 503); original owner remains fenced",
-    );
+    for (const extra of [
+      {},
+      { "X-Kabiro-Runtime-Actor-UID": uid() },
+      { "X-Kabiro-Runtime-Generation": "2" },
+    ])
+      expect((await source.restoreEndpoint(req(extra), f.attemptID)).status).toBe(403);
+    for (const [failure, expected] of [
+      [
+        "ownership-mode",
+        "Complete Source checkpoint is unavailable (HTTP 503; ownership-mode); original owner remains fenced",
+      ],
+      [
+        "private-source-name-sensitive-capability",
+        "Complete Source checkpoint is unavailable (HTTP 503; original owner remains fenced)",
+      ],
+    ] as const) {
+      checkpointFailure = failure;
+      await expect(source.freezeActor(f.workspaceID, f.attemptID, sql)).rejects.toThrow(
+        failure === "ownership-mode"
+          ? expected
+          : "Complete Source checkpoint is unavailable (HTTP 503); original owner remains fenced",
+      );
+    }
     checkpointFailure = undefined;
-    await expect(source.freezeActor(f.workspaceID, f.attemptID, f.database.client)).rejects.toThrow(
+    await expect(source.freezeActor(f.workspaceID, f.attemptID, sql)).rejects.toThrow(
       "lost upload reply",
     );
     const frozen = await source.lease(f.workspaceID);
@@ -506,10 +462,7 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
       checkpoint: null,
     });
     if (!frozen?.checkpointID) throw new Error("Frozen Source checkpoint identity missing");
-    const move = async () =>
-      await f.database
-        .client`UPDATE kabiro.substrate_source SET owner='service',writer_epoch=3,writable=true,service_base=checkpoint_id,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
-    await source.freezeActor(f.workspaceID, f.attemptID, f.database.client);
+    await source.freezeActor(f.workspaceID, f.attemptID, sql);
     const confirmed = await source.lease(f.workspaceID);
     expect(confirmed).toMatchObject({
       owner: "actor",
@@ -517,23 +470,24 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
       writable: false,
       generation: 1,
     });
-    expect(confirmed?.checkpoint?.id).toBe(frozen?.checkpointID);
+    expect(confirmed?.checkpoint?.id).toBe(frozen.checkpointID);
     expect(new Set(drained).size).toBe(1);
     expect(stored.size).toBe(2);
     expect(removed).toBe(0);
-    await source.freezeActor(f.workspaceID, f.attemptID, f.database.client);
+    await source.freezeActor(f.workspaceID, f.attemptID, sql);
     expect(drained).toHaveLength(4);
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='pausing' WHERE id=${f.attemptID}`;
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET checkpoint=${JSON.stringify({ actorUID: uid, fidelity: "SNAPSHOT_FIDELITY_ROOTFS", generation: 1, durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_COMPLETED" } })}::text::jsonb,observation=${JSON.stringify({ status: { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 1 } })}::text::jsonb WHERE id=${f.attemptID}`;
-    await move();
-    const suspended = actor as ReturnType<typeof f.actor> | null;
+    await sql`UPDATE kabiro.runtime_attempt SET state='pausing' WHERE id=${f.attemptID}`;
+    await sql`UPDATE kabiro.runtime_attempt SET state='paused',
+      checkpoint=${JSON.stringify({ actorUID, fidelity: "SNAPSHOT_FIDELITY_ROOTFS", generation: 1, durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_COMPLETED" } })}::text::jsonb,
+      observation=${JSON.stringify({ status: { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 1 } })}::text::jsonb
+      WHERE id=${f.attemptID}`;
+    await sql`UPDATE kabiro.substrate_source SET owner='service',writer_epoch=3,writable=true,service_base=checkpoint_id,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+    const suspended = rpc.actor();
     if (!suspended) throw new Error("Owned Actor observation missing");
+    const snapUri = (id: string) =>
+      `s3://owned/prefix/atespaces/${f.atespace}/actors/${actorUID}/snapshots/${id}`;
     const snapshot = {
-      uuid: crypto.randomUUID(),
+      uuid: uid(),
       generation: 1,
       owner: "SNAPSHOT_OWNER_ACTOR",
       fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
@@ -541,15 +495,14 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
       sandboxRuntime: f.config.runtime,
       durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_COMPLETED", object: { snapshotUri: "" } },
     };
-    snapshot.durableSnapshot.object.snapshotUri = `s3://owned/prefix/atespaces/${f.atespace}/actors/${uid}/snapshots/${snapshot.uuid}`;
+    snapshot.durableSnapshot.object.snapshotUri = snapUri(snapshot.uuid);
     suspended.status = {
       state: "ACTOR_STATE_SUSPENDED",
       lastAssignedGeneration: 1,
       snapshots: [snapshot],
     };
     suspended.metadata.version = "3";
-    await f.database
-      .client`UPDATE kabiro.runtime_attempt SET checkpoint=${JSON.stringify({ actorUID: uid, templateUID: f.config.templateUID, ...snapshot })}::text::jsonb,observation=${JSON.stringify(suspended)}::text::jsonb WHERE id=${f.attemptID}`;
+    await sql`UPDATE kabiro.runtime_attempt SET checkpoint=${JSON.stringify({ actorUID, templateUID: f.config.templateUID, ...snapshot })}::text::jsonb,observation=${JSON.stringify(suspended)}::text::jsonb WHERE id=${f.attemptID}`;
     const pausedView = await controller.get(f.attemptID);
     expect(pausedView?.native).toMatchObject({
       sourceHandoff: "confirmed-same-node",
@@ -559,36 +512,34 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
     expect(
       runtimeAttemptSchema.parse(JSON.parse(JSON.stringify(pausedView))).native?.sourceHandoff,
     ).toBe("confirmed-same-node");
-    // Neither a pending snapshot nor a different UUID inherits confirmation.
     snapshot.durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_PENDING";
     suspended.metadata.version = "4";
     await expect(controller.get(f.attemptID)).rejects.toThrow();
     snapshot.durableSnapshot.state = "SNAPSHOT_STORAGE_STATE_COMPLETED";
     const originalSnapshot = snapshot.uuid;
-    snapshot.uuid = crypto.randomUUID();
-    snapshot.durableSnapshot.object.snapshotUri = `s3://owned/prefix/atespaces/${f.atespace}/actors/${uid}/snapshots/${snapshot.uuid}`;
+    snapshot.uuid = uid();
+    snapshot.durableSnapshot.object.snapshotUri = snapUri(snapshot.uuid);
     suspended.metadata.version = "5";
     await expect(controller.get(f.attemptID)).rejects.toThrow("snapshot identity differs");
     snapshot.uuid = originalSnapshot;
-    snapshot.durableSnapshot.object.snapshotUri = `s3://owned/prefix/atespaces/${f.atespace}/actors/${uid}/snapshots/${snapshot.uuid}`;
+    snapshot.durableSnapshot.object.snapshotUri = snapUri(snapshot.uuid);
     suspended.metadata.version = "6";
     expect(await source.lease(f.workspaceID)).toMatchObject({
       owner: "service",
       writerEpoch: 3,
       writable: true,
       generation: 1,
-      serviceBase: frozen?.checkpointID,
+      serviceBase: frozen.checkpointID,
     });
     const lifecycle = f.database.coordination();
     try {
       await lifecycle`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
-      // Status cannot start another Source process during an ownership change.
       expect(await source.available(f.workspaceID)).toBe(false);
     } finally {
       await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
       await lifecycle.end({ timeout: 1 });
     }
-    expect((await source.restoreEndpoint(request(), f.attemptID)).status).toBe(403);
+    expect((await source.restoreEndpoint(req(), f.attemptID)).status).toBe(403);
     expect(removed).toBe(0);
     await mkdir(".kabiro/test-results", { recursive: true });
     stateDirectory = await mkdtemp(resolve(".kabiro/test-results/source-publication-"));
@@ -606,8 +557,6 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
     }
     const base = join(stateDirectory, "workspace-source", f.workspaceID, frozen.checkpointID);
     await expect(publication.available(f.workspaceID)).rejects.toThrow();
-    // Failed extraction never publishes a canonical directory without its
-    // confirmation. Unknown older trees are preserved rather than adopted.
     await expect(lstat(base)).rejects.toThrow();
     await mkdir(join(base, "project"), { recursive: true });
     await writeFile(join(base, "project", "private.txt"), "retained private file", { mode: 0o600 });
@@ -618,7 +567,7 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
     if (!savedCheckpoint) throw new Error("Confirmed Source checkpoint missing");
     await writeFile(
       join(base, "confirmed.json"),
-      JSON.stringify({ ...savedCheckpoint, workspaceID: crypto.randomUUID() }),
+      JSON.stringify({ ...savedCheckpoint, workspaceID: uid() }),
       { mode: 0o600 },
     );
     await expect(publication.available(f.workspaceID)).rejects.toThrow(
@@ -642,17 +591,18 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
 
 test("native Ticket Source forwards Change writer epochs and handoff fences, never storage ownership as human authority", async () => {
   const f = await substrateFixture("a".repeat(40), "ticket");
-  const uid = crypto.randomUUID();
+  const sql = f.database.client;
+  const actorUID = uid();
   const calls: { operation: string; epoch: string | null; body: Record<string, unknown> }[] = [];
   let fenceConfirmed = true;
   f.hub.sourceConnected = () => true;
-  f.hub.request = async (_attempt, channel, request, path) => {
+  f.hub.request = async (_attempt, channel, req, path) => {
     expect(channel).toBe("source");
     const operation = path.split("/").at(-1) ?? "";
     calls.push({
       operation,
-      epoch: request.headers.get("X-Kabiro-Writer-Epoch"),
-      body: await request.json(),
+      epoch: req.headers.get("X-Kabiro-Writer-Epoch"),
+      body: await req.json(),
     });
     return Response.json(
       { confirmed: fenceConfirmed },
@@ -663,22 +613,15 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
   const source = createWorkspaceSourceController(f.database, f.hub, native);
   const lifecycle = f.database.coordination();
   try {
-    await f.database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${uid},now())`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-      await sql`UPDATE kabiro.change_writer SET state='human',epoch=42,user_id=${f.userID} WHERE change_id=${f.changeID}`;
-      await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid)
-        VALUES(${f.workspaceID},${uid})`;
-    });
-    const request = () =>
+    await seedReadyAttempt(f, actorUID, true);
+    await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${f.workspaceID},${actorUID})`;
+    const req = () =>
       new Request("https://kabiro.test/source", {
         method: "POST",
         headers: { "X-Kabiro-Writer-Epoch": "1" },
         body: JSON.stringify({ path: "owned.txt", content: "eA==" }),
       });
-    expect((await source.forward(f.workspaceID, f.userID, "write", request())).status).toBe(200);
+    expect((await source.forward(f.workspaceID, f.userID, "write", req())).status).toBe(200);
     expect(
       calls.map((c) => ({
         operation: c.operation,
@@ -704,17 +647,16 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
     } finally {
       await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     }
-    await f.database
-      .client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
     const count = calls.length;
-    await expect(source.forward(f.workspaceID, f.userID, "write", request())).rejects.toThrow(
+    await expect(source.forward(f.workspaceID, f.userID, "write", req())).rejects.toThrow(
       "observation-only",
     );
     expect(calls).toHaveLength(count);
-    expect((await source.forward(f.workspaceID, f.userID, "read", request())).status).toBe(200);
-    expect([
-      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source`),
-    ]).toEqual([{ source: null }]);
+    expect((await source.forward(f.workspaceID, f.userID, "read", req())).status).toBe(200);
+    expect([...(await sql`SELECT to_regclass('kabiro.workspace_source') AS source`)]).toEqual([
+      { source: null },
+    ]);
   } finally {
     await lifecycle.end({ timeout: 1 });
     await source.close();

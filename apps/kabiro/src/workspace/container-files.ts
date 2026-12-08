@@ -13,11 +13,14 @@ import { decodeUTF8Text, UTF8TextPageError } from "#domain/workspace/text-page";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/api";
+import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
-import { CHUNK_BYTES, FILE_OP_KIND, nativeFileSchema } from "./container-file-transfer-state";
-import { createContainerFileTransfers } from "./container-file-transfers";
+import {
+  CHUNK_BYTES,
+  createContainerFileTransfers,
+  FILE_OP_KIND,
+  nativeFileSchema,
+} from "./container-file-transfers";
 
 function validateContainerTextPage(
   result: z.infer<typeof nativeFileSchema>,

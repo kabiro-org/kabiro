@@ -6,8 +6,8 @@ import {
 } from "#domain/conversation/turn-observation";
 import {
   createMastraRuntime,
-  type KabiroMastraRuntime,
   getKabiroMastraRuntime,
+  type KabiroMastraRuntime,
 } from "../mastra/api";
 import { ProjectAgentOutputError } from "./structured-output";
 

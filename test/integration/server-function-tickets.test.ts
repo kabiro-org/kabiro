@@ -8,23 +8,30 @@ import {
 } from "../fixtures/server-functions";
 import { planningDesign } from "../fixtures/technical-planning";
 
+const uid = () => crypto.randomUUID();
+
 test("compiled Ticket and Project commands validate exact input, bind the actor and detach cancellation without replay", async () => {
-  const origin = "https://owned-tickets.test",
-    actor = crypto.randomUUID(),
-    ticket = crypto.randomUUID(),
-    revision = crypto.randomUUID(),
-    change = crypto.randomUUID();
+  const [origin, actor, ticket, revision, change] = [
+    "https://owned-tickets.test",
+    uid(),
+    uid(),
+    uid(),
+    uid(),
+  ];
   const effects: unknown[][] = [];
-  const admitted = Promise.withResolvers<void>(),
-    released = Promise.withResolvers<void>();
-  let maintenance = true,
-    authenticated = true,
-    allowed = true;
-  const authority = () => {
-    if (!allowed) throw new CommandError("not-found", "Ticket not found");
-  };
+  const [admitted, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let maintenance = true;
+  let authenticated = true;
+  let allowed = true;
+  const record =
+    <T extends unknown[], R>(tag: string, result: (...args: T) => R, check = true) =>
+    async (...args: T) => {
+      if (check && !allowed) throw new CommandError("not-found", "Ticket not found");
+      effects.push([tag, ...args]);
+      return result(...args);
+    };
   const input = {
-    commandId: crypto.randomUUID(),
+    commandId: uid(),
     expectedVersion: 1,
     expectedDocumentId: null,
     requirementRevisionId: null,
@@ -33,14 +40,14 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     requirement: { summary: "A partial manual document", acceptanceCriteria: [], nonGoals: [] },
   };
   const implementation = {
-    commandId: crypto.randomUUID(),
+    commandId: uid(),
     revisionId: revision,
     codingReasoning: "high" as const,
-    technicalDesignRevisionId: crypto.randomUUID(),
+    technicalDesignRevisionId: uid(),
   };
   const technicalInput = {
-    commandId: crypto.randomUUID(),
-    expectedRevisionId: crypto.randomUUID(),
+    commandId: uid(),
+    expectedRevisionId: uid(),
     content: planningDesign,
   };
   const project = {
@@ -59,38 +66,28 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     },
     services: {
       tickets: {
-        async detail(...args: Parameters<KabiroServices["tickets"]["detail"]>) {
-          authority();
-          effects.push(["detail", ...args]);
-          return { ticket: { id: ticket } };
-        },
-        async save(...args: Parameters<KabiroServices["tickets"]["save"]>) {
-          authority();
-          effects.push(["save", ...args]);
-          return { id: input.commandId, ticketVersion: 2, requirementRevisionId: null };
-        },
-        async saveTechnicalDesign(
-          ...args: Parameters<KabiroServices["tickets"]["saveTechnicalDesign"]>
-        ) {
-          authority();
-          effects.push(["save-technical-design", ...args]);
-          return { id: args[2].commandId };
-        },
-        async followUp(...args: Parameters<KabiroServices["tickets"]["followUp"]>) {
-          authority();
-          effects.push(["follow-up", ...args]);
-          return { ticketId: args[2].commandId };
-        },
-        async trash(...args: Parameters<KabiroServices["tickets"]["trash"]>) {
-          authority();
-          effects.push(["trash", ...args]);
-        },
-        async restore(...args: Parameters<KabiroServices["tickets"]["restore"]>) {
-          authority();
-          effects.push(["restore", ...args]);
-        },
+        detail: record("detail", () => ({ ticket: { id: ticket } })),
+        save: record("save", () => ({
+          id: input.commandId,
+          ticketVersion: 2,
+          requirementRevisionId: null,
+        })),
+        saveTechnicalDesign: record(
+          "save-technical-design",
+          (...args: Parameters<KabiroServices["tickets"]["saveTechnicalDesign"]>) => ({
+            id: args[2].commandId,
+          }),
+        ),
+        followUp: record(
+          "follow-up",
+          (...args: Parameters<KabiroServices["tickets"]["followUp"]>) => ({
+            ticketId: args[2].commandId,
+          }),
+        ),
+        trash: record("trash", () => undefined),
+        restore: record("restore", () => undefined),
         async implement(...args: Parameters<KabiroServices["tickets"]["implement"]>) {
-          authority();
+          if (!allowed) throw new CommandError("not-found", "Ticket not found");
           effects.push(["implement", ...args]);
           admitted.resolve();
           await released.promise;
@@ -98,14 +95,8 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
         },
       },
       projects: {
-        async list(...args: Parameters<KabiroServices["projects"]["list"]>) {
-          effects.push(["list-projects", ...args]);
-          return { projects: [] };
-        },
-        async register(...args: Parameters<KabiroServices["projects"]["register"]>) {
-          effects.push(["register", ...args]);
-          return { id: crypto.randomUUID(), ...project };
-        },
+        list: record("list-projects", () => ({ projects: [] }), false),
+        register: record("register", () => ({ id: uid(), ...project }), false),
       },
     } as unknown as KabiroServices,
   });
@@ -116,14 +107,7 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     ["saveTicketTechnicalDesign", [ticket, technicalInput]],
     [
       "createTicketFollowUp",
-      [
-        ticket,
-        {
-          commandId: crypto.randomUUID(),
-          expectedDocumentId: null,
-          requirementRevisionId: revision,
-        },
-      ],
+      [ticket, { commandId: uid(), expectedDocumentId: null, requirementRevisionId: revision }],
     ],
     ["trashTicket", [ticket]],
     ["restoreTicket", [ticket, 2]],
@@ -137,7 +121,7 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
   for (const [name, args] of [
     ["getTicketDetail", ["bad-id"]],
     ["saveTicketDocument", [ticket, { ...input, expectedVersion: 0 }]],
-    ["saveTicketDocument", [ticket, { ...input, createdBy: crypto.randomUUID() }]],
+    ["saveTicketDocument", [ticket, { ...input, createdBy: uid() }]],
     [
       "saveTicketTechnicalDesign",
       [
@@ -162,22 +146,21 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     ["restoreTicket", [ticket, -1]],
     ["implementTicket", [ticket, { ...implementation, codingReasoning: "low" }]],
     ["registerProject", [{ ...project, slug: "../bad" }]],
-  ] as Array<[string, unknown[]]>)
+  ] as Array<[string, unknown[]]>) {
     expect(await call(name, args)).toMatchObject({ ok: false, status: 400 });
+  }
   expect(effects).toEqual([]);
   allowed = false;
-  expect(await call("getTicketDetail", [ticket])).toMatchObject({ ok: false, status: 404 });
-  expect(await call("saveTicketDocument", [ticket, input])).toMatchObject({
-    ok: false,
-    status: 404,
-  });
-  expect(await call("saveTicketTechnicalDesign", [ticket, technicalInput])).toMatchObject({
-    ok: false,
-    status: 404,
-  });
+  for (const [name, args] of [
+    ["getTicketDetail", [ticket]],
+    ["saveTicketDocument", [ticket, input]],
+    ["saveTicketTechnicalDesign", [ticket, technicalInput]],
+  ] as Array<[string, unknown[]]>) {
+    expect(await call(name, args)).toMatchObject({ ok: false, status: 404 });
+  }
   allowed = true;
   expect(await call("getTicketDetail", [ticket])).toMatchObject({ ok: true });
-  for (const [name, args] of writes.filter(([name]) => name !== "implementTicket"))
+  for (const [name, args] of writes.filter(([n]) => n !== "implementTicket"))
     expect(await call(name, args)).toMatchObject({ ok: true });
   expect(await call("getProjects", [])).toMatchObject({ ok: true, value: { projects: [] } });
   expect(effects).toContainEqual(["save", actor, ticket, input]);
@@ -188,10 +171,11 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     "createRequirementRevision",
     "approveRequirementRevision",
     "startTicketChange",
-  ])
+  ]) {
     await expect(kabiroFunctionRequest(origin, removed, [])).rejects.toThrow(
       `Compiled Kabiro function is missing: ${removed}`,
     );
+  }
   const cancellation = new AbortController();
   const pending = endpoint(
     await kabiroFunctionRequest(

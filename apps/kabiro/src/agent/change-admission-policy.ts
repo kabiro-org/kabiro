@@ -1,57 +1,192 @@
 import { and, eq, notInArray, sql as query } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { alias } from "drizzle-orm/pg-core";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  change,
   changeCommitOperation,
   conversationContext,
   modelConnectionVersion,
+  ticket,
+  ticketConversation,
 } from "#db/schema";
-import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
+import {
+  agentTurnAuthorityInput,
+  agentTurnCommandInput,
+  changeAgentPromptInput,
+  changeAgentRepairInput,
+  changeAgentStartInput,
+} from "#domain/conversation/agent-turn";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { requireDeliveredPrerequisites } from "../change/api";
 import { CommandError } from "../command-error";
+import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import type { createSkillController } from "../skills/api";
 import { codingBudgetIn, createContractRates } from "../usage/api";
-import type {
-  AdmissionDatabase,
-  ChangeAgentInput,
-  ChangeContext,
-  DefaultModelResolver,
-} from "./change-admission-context";
+import type { createAgentTurnStore } from "./turn-store";
 
-async function readConnectionProviderIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  modelConnection: ModelConnectionReference | undefined,
-): Promise<string | undefined> {
-  if (!modelConnection) return undefined;
-  const [connection] = await db
-    .select({ provider: modelConnectionVersion.provider })
-    .from(modelConnectionVersion)
-    .where(
-      and(
-        eq(modelConnectionVersion.connectionId, modelConnection.connectionID),
-        eq(modelConnectionVersion.version, modelConnection.version),
-      ),
-    );
-  return connection?.provider;
+export type AdmissionDatabase = ReturnType<typeof createDatabase>;
+
+export type DefaultModelResolver =
+  | string
+  | ((
+      sql: DatabaseTransaction,
+      context: { projectID: string; userID: string; personal?: boolean },
+    ) => Promise<string>);
+
+export type ChangeAgentInput =
+  | {
+      kind: "change-start";
+      commandId: string;
+      codingReasoning?: CodingReasoning;
+      contextId?: string;
+    }
+  | {
+      kind: "change-prompt" | "change-repair";
+      commandId: string;
+      text: string;
+      contextId?: string;
+    };
+
+export type ChangeContext = {
+  projectID: string;
+  ticketID: string;
+  revisionID: string;
+  monitoringIncidentID: string | null;
+  title: string;
+  description: string;
+  canonicalContent: string;
+  technicalDesign: string | null;
+  conversationID: string | null;
+  conversationVersion: number | null;
+  mode: string | null;
+  sessionID: string | null;
+  sessionState: string | null;
+  stopPending: boolean | null;
+  contextID: string | null;
+  nativeConfirmed: boolean;
+};
+
+export function parseChangeAgentInput(input: ChangeAgentInput): void {
+  if (input.kind === "change-start") {
+    changeAgentStartInput.parse({
+      commandId: input.commandId,
+      codingReasoning: input.codingReasoning,
+    });
+  } else {
+    (input.kind === "change-repair" ? changeAgentRepairInput : changeAgentPromptInput).parse({
+      commandId: input.commandId,
+      text: input.text,
+    });
+  }
 }
 
-type AdmissionPolicyParams = {
-  database: AdmissionDatabase;
-  sql: DatabaseTransaction;
-  skills: ReturnType<typeof createSkillController>;
-  defaultModel: DefaultModelResolver;
-  resolveConnection?:
-    | ((sql: DatabaseTransaction) => Promise<ModelConnectionReference | undefined>)
-    | undefined;
-  changeID: string;
-  userID: string;
-  input: ChangeAgentInput;
-  current: ChangeContext;
-};
+export async function replayExistingCommandIn(
+  sql: DatabaseTransaction,
+  turns: ReturnType<typeof createAgentTurnStore>,
+  changeID: string,
+  userID: string,
+  input: ChangeAgentInput,
+) {
+  const previous = await turns.getByCommand(input.commandId, sql);
+  if (!previous) return null;
+  if (
+    previous.command.kind !== input.kind ||
+    !("changeId" in previous.command) ||
+    previous.command.changeId !== changeID ||
+    previous.command.createdBy !== userID
+  ) {
+    throw new CommandError(
+      "conflict",
+      "The Agent command identity was reused with different input",
+    );
+  }
+  const command = agentTurnCommandInput.parse({ ...previous.command, ...input });
+  if (input.kind === "change-start" && input.codingReasoning)
+    await projectDevelopmentAuthorityIn(sql, userID, command.projectId);
+  else await projectAuthorityIn(sql, userID, command.projectId);
+  return turns.admitIn(sql, command, previous.authority);
+}
+
+export async function loadLockedChangeContextIn(
+  sql: DatabaseTransaction,
+  changeID: string,
+  userID: string,
+): Promise<ChangeContext> {
+  // Acquire locks before reading the approved revision. A joined statement
+  // retains its pre-wait snapshot even after a concurrent writer commits.
+  const db = drizzleTransaction(sql);
+  const lockedChange = alias(change, "change");
+  const lockedTicket = alias(ticket, "ticket");
+  const locked = await db
+    .select({ id: lockedChange.id })
+    .from(lockedChange)
+    .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
+    .where(eq(lockedChange.id, changeID))
+    .for("update", { of: [lockedChange, lockedTicket] });
+  if (!locked[0])
+    throw new CommandError(
+      "conflict",
+      "Build requires an active Change and the latest approved Requirements",
+    );
+  const rows = await sql<ChangeContext[]>`
+    SELECT change.project_id AS "projectID", change.ticket_id AS "ticketID",
+      revision.id AS "revisionID", approval.monitoring_incident_id AS "monitoringIncidentID",ticket.title, ticket.description,
+      revision.canonical_content AS "canonicalContent", conversation.id AS "conversationID",
+      (SELECT json_build_object('sourceCommit',source_commit,'content',canonical_content::jsonb,'sources',citations)::text
+        FROM kabiro.technical_design_revision WHERE id=approval.technical_design_revision_id) AS "technicalDesign",
+      conversation.mode, conversation.version::float8 AS "conversationVersion",
+      CASE WHEN COALESCE(session.implementation_session_confirmed_at, session.native_session_confirmed_at) IS NOT NULL
+        THEN COALESCE(session.implementation_session_id, session.opencode_session_id) END AS "sessionID", session.state AS "sessionState",
+      session.stop_pending AS "stopPending",conversation.active_coding_context_id AS "contextID",
+      COALESCE(session.implementation_session_confirmed_at,session.native_session_confirmed_at) IS NOT NULL AS "nativeConfirmed"
+    FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+    JOIN kabiro.requirement_approval approval ON approval.id = change.requirement_approval_id
+    JOIN kabiro.requirement_revision revision ON revision.id = approval.requirement_revision_id
+    LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id = ticket.id
+    LEFT JOIN kabiro.change_agent_session session ON session.change_id = change.id
+    WHERE change.id = ${changeID}
+      AND (change.state IN ('branch-pending', 'starting', 'active') OR (
+        change.state='failed'
+        AND (session.change_id IS NULL OR (session.state IN ('failed','stopped') AND NOT session.stop_pending))
+        AND EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id=change.id::text AND state='succeeded')
+        AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
+      ))
+      AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
+      AND revision.id = (SELECT id FROM kabiro.requirement_revision WHERE ticket_id = ticket.id ORDER BY ordinal DESC LIMIT 1)
+  `;
+  if (!rows[0])
+    throw new CommandError(
+      "conflict",
+      "Build requires an active Change and the latest approved Requirements",
+    );
+  await ensureConversationIn(sql, rows[0].projectID, rows[0].ticketID, userID);
+  // Read again after acquiring the Ticket lock. A writer may have committed
+  // a new Conversation or version while the original joined query waited.
+  const [conversation] = await db
+    .select({
+      id: ticketConversation.id,
+      mode: ticketConversation.mode,
+      version: query<number>`${ticketConversation.version}::float8`,
+      contextID: ticketConversation.activeCodingContextId,
+    })
+    .from(ticketConversation)
+    .where(eq(ticketConversation.ticketId, rows[0].ticketID))
+    .for("update");
+  if (conversation && conversation.mode !== "build")
+    throw new CommandError("conflict", "Build mode is required");
+  return {
+    ...rows[0],
+    conversationID: conversation?.id ?? null,
+    conversationVersion: conversation?.version ?? null,
+    mode: conversation?.mode ?? null,
+    contextID: conversation?.contextID ?? null,
+  };
+}
 
 function validateCodingReasoning(
   input: ChangeAgentInput,
@@ -73,14 +208,21 @@ function validateCodingReasoning(
 }
 
 async function resolveModelConfigIn(
-  params: AdmissionPolicyParams,
+  database: AdmissionDatabase,
+  sql: DatabaseTransaction,
   db: ReturnType<typeof drizzleTransaction>,
+  defaultModel: DefaultModelResolver,
+  resolveConnection:
+    | ((sql: DatabaseTransaction) => Promise<ModelConnectionReference | undefined>)
+    | undefined,
+  userID: string,
+  input: ChangeAgentInput,
+  current: ChangeContext,
   firstTurn: { modelId: string; authority: unknown } | undefined,
   firstAuthority: ReturnType<typeof agentTurnAuthorityInput.parse> | undefined,
   monitoringIncidentID: string | null | undefined,
   budget: Awaited<ReturnType<typeof codingBudgetIn>>,
 ) {
-  const { database, sql, defaultModel, resolveConnection, userID, input, current } = params;
   const modelID =
     firstTurn?.modelId ??
     (typeof defaultModel === "string"
@@ -100,12 +242,22 @@ async function resolveModelConfigIn(
     : input.kind === "change-start" && input.codingReasoning
       ? input.codingReasoning
       : await codingReasoningIn(sql);
-  const needsConnectionProvider =
+  const needsProvider =
     (input.kind === "change-start" && Boolean(input.codingReasoning)) ||
     (budget.allowed && budget.effective.codingUSD !== null);
-  const connectionProvider = needsConnectionProvider
-    ? await readConnectionProviderIn(db, modelConnection)
-    : undefined;
+  const [connRow] =
+    needsProvider && modelConnection
+      ? await db
+          .select({ provider: modelConnectionVersion.provider })
+          .from(modelConnectionVersion)
+          .where(
+            and(
+              eq(modelConnectionVersion.connectionId, modelConnection.connectionID),
+              eq(modelConnectionVersion.version, modelConnection.version),
+            ),
+          )
+      : [];
+  const connectionProvider = connRow?.provider;
   validateCodingReasoning(input, firstTurn, codingReasoning, connectionProvider);
   if (budget.allowed && budget.effective.codingUSD !== null) {
     const rate = await createContractRates(database).get(
@@ -139,7 +291,7 @@ async function assertSessionReadyForAdmissionIn(
     throw new CommandError("conflict", "Change Agent has not been started");
   if (input.kind === "change-repair" && current.sessionState !== "committed")
     throw new CommandError("conflict", "Automatic repair is paused. Resume Build manually.");
-  const commits = await db
+  const [pendingCommit] = await db
     .select({ id: changeCommitOperation.id })
     .from(changeCommitOperation)
     .where(
@@ -148,15 +300,26 @@ async function assertSessionReadyForAdmissionIn(
         notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
       ),
     );
-  if (commits[0])
+  if (pendingCommit)
     throw new CommandError(
       "conflict",
       "Wait for the current commit operation before starting Build",
     );
 }
 
-export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
-  const { database, sql, skills, changeID, userID, input, current } = params;
+export async function resolveAdmissionPolicyIn(
+  database: AdmissionDatabase,
+  sql: DatabaseTransaction,
+  skills: ReturnType<typeof createSkillController>,
+  defaultModel: DefaultModelResolver,
+  resolveConnection:
+    | ((sql: DatabaseTransaction) => Promise<ModelConnectionReference | undefined>)
+    | undefined,
+  changeID: string,
+  userID: string,
+  input: ChangeAgentInput,
+  current: ChangeContext,
+) {
   const db = drizzleTransaction(sql);
   if ((input.contextId ?? null) !== current.contextID && input.kind !== "change-repair")
     throw new CommandError(
@@ -214,8 +377,14 @@ export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
       throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
   }
   const { modelID, modelConnection, codingReasoning } = await resolveModelConfigIn(
-    params,
+    database,
+    sql,
     db,
+    defaultModel,
+    resolveConnection,
+    userID,
+    input,
+    current,
     firstTurn,
     firstAuthority,
     monitoringIncidentID,

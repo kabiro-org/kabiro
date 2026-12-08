@@ -123,16 +123,7 @@ type BrowserEndpointAuth = NonNullable<Awaited<ReturnType<BrowserEndpointControl
 function parseFacadeToolCalls(params: unknown, hasDesktop: boolean) {
   const call = decodeBuildBrowserCall(params);
   const envelope = toolCallInput.safeParse(params);
-  if (!envelope.success) {
-    return {
-      call,
-      reviewCall: undefined,
-      feedbackCall: undefined,
-      attachmentCall: undefined,
-      verificationCall: undefined,
-      desktopCall: undefined,
-    };
-  }
+  if (!envelope.success) return { call };
   const input = { name: envelope.data.name, arguments: envelope.data.arguments };
   return {
     call,
@@ -194,81 +185,6 @@ export function createBuildBrowserEndpoint(
     ];
   }
 
-  async function dispatchFacadeCall(
-    parsed: ReturnType<typeof parseFacadeToolCalls>,
-    request: Request,
-    rpcID: string | number,
-    authorized: BrowserEndpointAuth,
-    authorize: (purpose: "browser" | "facade") => Promise<BrowserEndpointAuth | null>,
-    reply: (result: unknown) => Response,
-    fail: (code: number, message: string) => Response,
-  ) {
-    if (controller.callDesktop && parsed.desktopCall?.success) {
-      const browserAuthority = await authorize("browser");
-      if (!browserAuthority) return json({ error: "No active Build browser authority" }, 403);
-      const result = await controller.callDesktop(
-        browserAuthority.session,
-        browserAuthority.ownerToken,
-        parsed.desktopCall.data,
-        request.signal,
-      );
-      return reply(browserMcpResult(result));
-    }
-    if (verification && parsed.verificationCall?.success)
-      return reply(
-        await verification.call(
-          authorized.session.turnID,
-          authorized.ownerToken,
-          parsed.verificationCall.data,
-        ),
-      );
-    if (attachments && parsed.attachmentCall?.success)
-      return reply(
-        await attachments.call(
-          authorized.session.turnID,
-          authorized.ownerToken,
-          parsed.attachmentCall.data,
-        ),
-      );
-    if (!parsed.call && feedback && parsed.feedbackCall?.success)
-      return reply(
-        await feedback.call(
-          authorized.session.turnID,
-          authorized.ownerToken,
-          parsed.feedbackCall.data,
-        ),
-      );
-    if (!parsed.call && review && parsed.reviewCall?.success)
-      return reply(
-        await review.call(
-          authorized.session.turnID,
-          authorized.ownerToken,
-          parsed.reviewCall.data,
-          rpcID,
-        ),
-      );
-    if (!parsed.call) return fail(-32602, "Unsupported browser tool or arguments");
-    // A closed/uncertain browser never gains App authority just because
-    // this still-running turn may retain its source findings or report.
-    const browserAuthority = await authorize("browser");
-    if (!browserAuthority) return json({ error: "No active Build browser authority" }, 403);
-    const result = await controller.call(
-      browserAuthority.session,
-      browserAuthority.ownerToken,
-      parsed.call,
-      rpcID,
-      request.signal,
-    );
-    await review?.observeBrowser(
-      authorized.session.turnID,
-      authorized.ownerToken,
-      parsed.call,
-      rpcID,
-      result,
-    );
-    return reply(browserMcpResult(result));
-  }
-
   async function executeToolCall(
     request: Request,
     rpc: { id: string | number; params?: Record<string, unknown> | undefined },
@@ -278,16 +194,45 @@ export function createBuildBrowserEndpoint(
     fail: (code: number, message: string) => Response,
   ) {
     const parsed = parseFacadeToolCalls(rpc.params, Boolean(controller.callDesktop));
-    const supported =
-      Boolean(parsed.call) ||
-      Boolean(controller.callDesktop && parsed.desktopCall?.success) ||
-      Boolean(verification && parsed.verificationCall?.success) ||
-      Boolean(attachments && parsed.attachmentCall?.success) ||
-      Boolean(feedback && parsed.feedbackCall?.success) ||
-      Boolean(review && parsed.reviewCall?.success);
-    if (!supported) return fail(-32602, "Unsupported browser tool or arguments");
     try {
-      return await dispatchFacadeCall(parsed, request, rpc.id, authorized, authorize, reply, fail);
+      const { turnID } = authorized.session;
+      const { ownerToken } = authorized;
+      if (controller.callDesktop && parsed.desktopCall?.success) {
+        // A closed/uncertain browser never gains App authority just because
+        // this still-running turn may retain its source findings or report.
+        const browserAuth = await authorize("browser");
+        if (!browserAuth) return json({ error: "No active Build browser authority" }, 403);
+        return reply(
+          browserMcpResult(
+            await controller.callDesktop(
+              browserAuth.session,
+              browserAuth.ownerToken,
+              parsed.desktopCall.data,
+              request.signal,
+            ),
+          ),
+        );
+      }
+      if (verification && parsed.verificationCall?.success)
+        return reply(await verification.call(turnID, ownerToken, parsed.verificationCall.data));
+      if (attachments && parsed.attachmentCall?.success)
+        return reply(await attachments.call(turnID, ownerToken, parsed.attachmentCall.data));
+      if (!parsed.call && feedback && parsed.feedbackCall?.success)
+        return reply(await feedback.call(turnID, ownerToken, parsed.feedbackCall.data));
+      if (!parsed.call && review && parsed.reviewCall?.success)
+        return reply(await review.call(turnID, ownerToken, parsed.reviewCall.data, rpc.id));
+      if (!parsed.call) return fail(-32602, "Unsupported browser tool or arguments");
+      const browserAuth = await authorize("browser");
+      if (!browserAuth) return json({ error: "No active Build browser authority" }, 403);
+      const result = await controller.call(
+        browserAuth.session,
+        browserAuth.ownerToken,
+        parsed.call,
+        rpc.id,
+        request.signal,
+      );
+      await review?.observeBrowser(turnID, ownerToken, parsed.call, rpc.id, result);
+      return reply(browserMcpResult(result));
     } catch (cause) {
       return reply(formatToolCallError(cause));
     }

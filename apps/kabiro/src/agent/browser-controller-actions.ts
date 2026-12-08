@@ -7,10 +7,10 @@ import {
 } from "#domain/conversation/browser-tools";
 import { CommandError } from "../command-error";
 import type { BrowserExecutionAuthority } from "../runtime/api";
-import { confirmBrowserSessionActive } from "./browser-controller-cleanup";
 import { beginBrowserRecording } from "./browser-controller-media";
 import {
   type BrowserSessionContext,
+  confirmBrowserSessionActive,
   readBrowserSession,
   reopenBrowserSession,
   validateBrowserAuthorityIn,
@@ -54,24 +54,13 @@ export function createBrowserCallGuard() {
           "This turn reached its 128 browser-call limit. Continue in a new authorized turn.",
         );
       }
-      return {
-        record() {
-          calls.add(identity);
-        },
-      };
+      return { record: () => calls.add(identity) };
     },
-    requiresObservation(sessionID: string) {
-      return needsObservation.has(sessionID);
-    },
-    markNeedsObservation(sessionID: string) {
-      needsObservation.add(sessionID);
-    },
-    clearObservation(sessionID: string) {
-      needsObservation.delete(sessionID);
-    },
-    clearTurnOwner(turnID: string, ownerID: string) {
-      dispatchedCalls.delete(`${turnID}:${ownerID}`);
-    },
+    requiresObservation: (sessionID: string) => needsObservation.has(sessionID),
+    markNeedsObservation: (sessionID: string) => needsObservation.add(sessionID),
+    clearObservation: (sessionID: string) => needsObservation.delete(sessionID),
+    clearTurnOwner: (turnID: string, ownerID: string) =>
+      dispatchedCalls.delete(`${turnID}:${ownerID}`),
   };
 }
 
@@ -95,6 +84,21 @@ function executionAuthority(
   };
 }
 
+async function resolveLiveBrowserLease(
+  ctx: BrowserSessionContext,
+  session: BrowserSession,
+  ownerToken: string,
+): Promise<string> {
+  let expiresAt: string | undefined;
+  const admitted = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
+    expiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken);
+  });
+  if (!admitted || !expiresAt) {
+    throw new CommandError("conflict", "Browser requires live Build authority");
+  }
+  return expiresAt;
+}
+
 export async function dispatchBrowserOperation(
   ctx: BrowserSessionContext,
   session: BrowserSession,
@@ -104,27 +108,18 @@ export async function dispatchBrowserOperation(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  let expiresAt: string | undefined;
-  const admitted = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-    expiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken);
-  });
-  if (!admitted || !expiresAt) {
-    throw new CommandError("conflict", "Browser requires live Build authority");
-  }
+  let expiresAt = await resolveLiveBrowserLease(ctx, session, ownerToken);
   if (action === "browser-call" && call?.name === "browser_open") {
     await ctx.native.prepare(session, executionAuthority(ctx, session, ownerToken), signal);
     // Cold native allocation/image pulls are not part of a tool's short lease.
     // Obtain that lease only after the original Actor/control connection is ready.
-    const ready = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
-      expiresAt = await validateBrowserAuthorityIn(sql, session, ownerToken);
-    });
-    if (!ready) throw new CommandError("conflict", "Browser requires live Build authority");
+    expiresAt = await resolveLiveBrowserLease(ctx, session, ownerToken);
   }
   const payload = buildBrowserOperationPayload(session, action, expiresAt, call);
   return ctx.native.operation(session, payload, async (send) => {
     const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
       await validateBrowserAuthorityIn(sql, session, ownerToken);
-      if (Date.parse(expiresAt ?? "") - Date.now() < 1_000) {
+      if (Date.parse(expiresAt) - Date.now() < 1_000) {
         throw new CommandError(
           "conflict",
           "Browser dispatch lease expired while awaiting authority",

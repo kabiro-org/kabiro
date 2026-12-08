@@ -236,39 +236,30 @@ function buildProjectTools(input: ProjectResponseInput, bounded: BoundedLookup) 
         }),
       }
     : {};
-  const kabiroTools = input.kabiroTools
-    ? Object.fromEntries(
-        input.kabiroTools.map((tool) => [
-          tool.name,
-          createTool({
-            id: tool.name,
-            description: tool.description,
-            inputSchema: z.fromJSONSchema(
-              tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0],
+  const wrapSourceTools = (
+    list: readonly MCPSourceTool[],
+    keyFor: (tool: MCPSourceTool) => string,
+  ) =>
+    Object.fromEntries(
+      list.map((tool) => [
+        tool.name,
+        createTool({
+          id: tool.name,
+          description: tool.description,
+          inputSchema: z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]),
+          execute: (args) =>
+            bounded(`${keyFor(tool)}:${tool.name}:${JSON.stringify(args)}`, () =>
+              tool.run(args as Record<string, unknown>),
             ),
-            execute: (args) =>
-              bounded(
-                `${tool.name === "searchProject" ? "search" : "kabiro"}:${tool.name}:${JSON.stringify(args)}`,
-                () => tool.run(args as Record<string, unknown>),
-              ),
-          }),
-        ]),
+        }),
+      ]),
+    );
+  const kabiroTools = input.kabiroTools
+    ? wrapSourceTools(input.kabiroTools, (tool) =>
+        tool.name === "searchProject" ? "search" : "kabiro",
       )
     : { searchProject, readProject };
-  const mcpTools = Object.fromEntries(
-    (input.mcpTools ?? []).map((tool) => [
-      tool.name,
-      createTool({
-        id: tool.name,
-        description: tool.description,
-        inputSchema: z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]),
-        execute: (args) =>
-          bounded(`mcp:${tool.name}:${JSON.stringify(args)}`, () =>
-            tool.run(args as Record<string, unknown>),
-          ),
-      }),
-    ]),
-  );
+  const mcpTools = wrapSourceTools(input.mcpTools ?? [], () => "mcp");
   return { ...kabiroTools, ...codeTools, ...attachmentTools, ...mcpTools };
 }
 
@@ -407,13 +398,12 @@ function collectLoadedSkillsFromStep(
   return [...loaded];
 }
 
-async function loadSelectedSkillGuidance(params: {
-  input: ProjectResponseInput;
-  agent: Agent;
-  eligible: readonly SkillRevision[];
-  explicit: readonly SkillRevision[];
-}): Promise<string[]> {
-  const { input, agent, eligible, explicit } = params;
+async function loadSelectedSkillGuidance(
+  input: ProjectResponseInput,
+  agent: Agent,
+  eligible: readonly SkillRevision[],
+  explicit: readonly SkillRevision[],
+): Promise<string[]> {
   // The task already identifies this Skill. Resolve it with Mastra's native
   // API rather than spend model calls discovering and reading known guidance.
   const selected = eligible.filter(
@@ -439,17 +429,6 @@ async function loadSelectedSkillGuidance(params: {
   }
   if (selected.length) await input.skillsLoaded?.(selected.map((revision) => revision.id));
   return guidance;
-}
-
-async function resolveDurableStorage(input: ProjectResponseInput) {
-  if (!input.streamRuntime || !input.durableCheckpoints) return undefined;
-  return input.streamRuntime.runtime.getStorage().catch((cause) => {
-    console.warn(
-      "[kabiro] Mastra storage unavailable for durable Project Agent checkpoints; continuing with resumable stream only",
-      cause,
-    );
-    return undefined;
-  });
 }
 
 export async function generateProjectResponse(input: ProjectResponseInput) {
@@ -479,7 +458,16 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     (revision) => !revision.content.manualOnly || explicit.some((item) => item.id === revision.id),
   );
   const instructions = buildProjectInstructions(input, explicit);
-  const storage = await resolveDurableStorage(input);
+  const storage =
+    input.streamRuntime && input.durableCheckpoints
+      ? await input.streamRuntime.runtime.getStorage().catch((cause) => {
+          console.warn(
+            "[kabiro] Mastra storage unavailable for durable Project Agent checkpoints; continuing with resumable stream only",
+            cause,
+          );
+          return undefined;
+        })
+      : undefined;
   const agent = new Agent({
     id: "kabiro-project-agent",
     name: "Kabiro Project Agent",
@@ -529,7 +517,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
   let failed = true;
   try {
     progress("guidance");
-    const guidance = await loadSelectedSkillGuidance({ input, agent, eligible, explicit });
+    const guidance = await loadSelectedSkillGuidance(input, agent, eligible, explicit);
     progress("thinking");
     const maxSteps = input.technicalPlanning ? 30 : 20;
     const options = {

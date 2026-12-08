@@ -204,11 +204,7 @@ export async function admittedProjectContext(
     .limit(12);
 
   const openTickets = await db
-    .select({
-      id: ticket.id,
-      title: ticket.title,
-      state: ticket.state,
-    })
+    .select({ id: ticket.id, title: ticket.title, state: ticket.state })
     .from(ticket)
     .where(
       and(
@@ -221,58 +217,48 @@ export async function admittedProjectContext(
     .orderBy(desc(ticket.updatedAt))
     .limit(14);
 
-  const runningWorkers = activeChanges
-    .filter(
-      (row) =>
-        row.changeState === "branch-pending" ||
-        row.changeState === "starting" ||
-        row.changeState === "delivering" ||
-        (row.changeState === "active" &&
-          (row.turnState === "pending" ||
-            row.turnState === "dispatching" ||
-            row.turnState === "running")),
-    )
-    .slice(0, 8)
-    .map((row) => ({
-      ticketId: row.ticketId,
-      ref: shortTicketRef(row.ticketId),
-      title: row.title.slice(0, 120),
-      changeId: row.changeId,
-      changeState: row.changeState,
-      turnState: row.turnState ?? null,
-    }));
-
-  const needsYou = activeChanges
-    .filter(
-      (row) =>
-        row.reviewState === "passed" ||
-        row.changeState === "failed" ||
-        row.turnState === "failed" ||
-        row.turnState === "uncertain",
-    )
-    .slice(0, 8)
-    .map((row) => ({
-      ticketId: row.ticketId,
-      ref: shortTicketRef(row.ticketId),
-      title: row.title.slice(0, 120),
-      gate: row.reviewState === "passed" ? ("ready-for-review" as const) : ("blocked" as const),
-      summary: (row.failure ?? row.turnSummary)?.slice(0, 160) ?? null,
-    }));
-
-  const pulseTickets = openTickets.slice(0, 12).map((row) => ({
-    id: row.id,
-    ref: shortTicketRef(row.id),
-    title: row.title.slice(0, 120),
-    state: row.state,
-  }));
-
   return {
     project,
     relationships,
     projectPulse: {
-      runningWorkers,
-      needsYou,
-      openTickets: pulseTickets,
+      runningWorkers: activeChanges
+        .filter(
+          (row) =>
+            ["branch-pending", "starting", "delivering"].includes(row.changeState) ||
+            (row.changeState === "active" &&
+              ["pending", "dispatching", "running"].includes(row.turnState ?? "")),
+        )
+        .slice(0, 8)
+        .map((row) => ({
+          ticketId: row.ticketId,
+          ref: shortTicketRef(row.ticketId),
+          title: row.title.slice(0, 120),
+          changeId: row.changeId,
+          changeState: row.changeState,
+          turnState: row.turnState ?? null,
+        })),
+      needsYou: activeChanges
+        .filter(
+          (row) =>
+            row.reviewState === "passed" ||
+            row.changeState === "failed" ||
+            row.turnState === "failed" ||
+            row.turnState === "uncertain",
+        )
+        .slice(0, 8)
+        .map((row) => ({
+          ticketId: row.ticketId,
+          ref: shortTicketRef(row.ticketId),
+          title: row.title.slice(0, 120),
+          gate: row.reviewState === "passed" ? ("ready-for-review" as const) : ("blocked" as const),
+          summary: (row.failure ?? row.turnSummary)?.slice(0, 160) ?? null,
+        })),
+      openTickets: openTickets.slice(0, 12).map((row) => ({
+        id: row.id,
+        ref: shortTicketRef(row.id),
+        title: row.title.slice(0, 120),
+        state: row.state,
+      })),
     },
   };
 }

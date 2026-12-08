@@ -14,10 +14,31 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
+const uid = () => crypto.randomUUID();
+
+async function startCompiledServer(
+  services: Partial<KabiroServices>,
+  session: () => Promise<{ user: { id: string } } | null>,
+) {
+  let endpoint: Awaited<ReturnType<typeof compiledKabiroEndpoint>>;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 180,
+    fetch: (request) => endpoint(request),
+  });
+  endpoint = await compiledKabiroEndpoint({
+    origin: server.url.origin,
+    services: services as unknown as KabiroServices,
+    session,
+    maintenance: async () => false,
+    requireFresh: async () => {},
+  });
+  return server;
+}
+
 test("native CSRF accepts only the configured canonical origin across proxy Fetch Metadata", async () => {
-  const origin = "https://owned-canonical-kabiro.test",
-    actor = crypto.randomUUID(),
-    change = crypto.randomUUID();
+  const [origin, actor, change] = ["https://owned-canonical-kabiro.test", uid(), uid()];
   let reads = 0;
   const value = agentViewSchema.parse({
     state: "idle",
@@ -43,46 +64,35 @@ test("native CSRF accepts only the configured canonical origin across proxy Fetc
     requireFresh: async () => {},
   });
   for (const site of ["same-site", "cross-site"]) {
-    const response = await endpoint(
+    const res = await endpoint(
       await kabiroFunctionRequest(origin, "getAgentView", [change], { "sec-fetch-site": site }),
     );
-    expect(await decodeResponse(response)).toMatchObject({ ok: true });
+    expect(await decodeResponse(res)).toMatchObject({ ok: true });
   }
-  expect(
-    (
-      await endpoint(
-        await kabiroFunctionRequest(origin, "getAgentView", [change], {
-          origin: "https://foreign.test",
-          "sec-fetch-site": "cross-site",
-        }),
-      )
-    ).status,
-  ).toBe(403);
-  expect(
-    (
-      await endpoint(
-        await kabiroFunctionRequest(origin, "getAgentView", [change], {
-          "sec-fetch-site": "none",
-        }),
-      )
-    ).status,
-  ).toBe(403);
+  for (const headers of [
+    { origin: "https://foreign.test", "sec-fetch-site": "cross-site" },
+    { "sec-fetch-site": "none" },
+  ]) {
+    expect(
+      (await endpoint(await kabiroFunctionRequest(origin, "getAgentView", [change], headers)))
+        .status,
+    ).toBe(403);
+  }
   expect(reads).toBe(2);
 });
 
 test("compiled Project message streams admit once before provisional text and finish after the browser disconnects", async () => {
-  const actor = crypto.randomUUID(),
-    project = crypto.randomUUID(),
-    turn = crypto.randomUUID(),
-    command = crypto.randomUUID(),
-    release = Promise.withResolvers<void>(),
-    finished = Promise.withResolvers<void>(),
-    text = Promise.withResolvers<string>(),
-    admitted = Promise.withResolvers<void>();
-  let starts = 0,
-    authenticated = true;
+  const [actor, project, turn, command] = [uid(), uid(), uid(), uid()];
+  const [release, finished, text, admitted] = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<string>(),
+    Promise.withResolvers<void>(),
+  ];
+  let starts = 0;
+  let authenticated = true;
   const result: ConversationView = {
-    id: crypto.randomUUID(),
+    id: uid(),
     projectId: project,
     mode: "plan",
     version: 1,
@@ -93,31 +103,22 @@ test("compiled Project message streams admit once before provisional text and fi
     codingHistory: null,
     entries: [],
   };
+  const unused = async () => {
+    throw new Error("Not used");
+  };
   const conversations = createConversationService({
     access: {
-      async requireProject(userID, projectID) {
+      requireProject: async (userID, projectID) => {
         expect([userID, projectID]).toEqual([actor, project]);
       },
     },
     controller: {
-      async get() {
-        return result as Awaited<ReturnType<KabiroServices["conversations"]["get"]>> as never;
-      },
-      async newConversation() {
-        throw new Error("Not used");
-      },
-      async answer() {
-        throw new Error("Not used");
-      },
-      async confirmEpic() {
-        throw new Error("Not used");
-      },
-      async observe() {
-        throw new Error("Not used");
-      },
-      async stop() {
-        throw new Error("Not used");
-      },
+      get: async () => result as never,
+      newConversation: unused,
+      answer: unused,
+      confirmEpic: unused,
+      observe: unused,
+      stop: unused,
       async message(projectID, ticketID, message, userID, commandID, intent, observer, contextID) {
         expect([projectID, ticketID, message, userID, commandID, intent, contextID]).toEqual([
           project,
@@ -137,20 +138,9 @@ test("compiled Project message streams admit once before provisional text and fi
       },
     },
   });
-  let endpoint: Awaited<ReturnType<typeof compiledKabiroEndpoint>>;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 180,
-    fetch: (request) => endpoint(request),
-  });
-  endpoint = await compiledKabiroEndpoint({
-    origin: server.url.origin,
-    services: { conversations } as unknown as KabiroServices,
-    session: async () => (authenticated ? { user: { id: actor } } : null),
-    maintenance: async () => false,
-    requireFresh: async () => {},
-  });
+  const server = await startCompiledServer({ conversations }, async () =>
+    authenticated ? { user: { id: actor } } : null,
+  );
   const abort = new AbortController();
   const pending = streamConversation(
     async (signal) =>
@@ -206,16 +196,14 @@ test("compiled Project message streams admit once before provisional text and fi
 }, 15_000);
 
 test("compiled Coding observations recheck current sessions and membership, reconnect by reading and never invoke commands", async () => {
-  const actor = crypto.randomUUID(),
-    change = crypto.randomUUID(),
-    project = crypto.randomUUID();
-  let authenticated = true,
-    membership = true,
-    developer = true,
-    subscriptions = 0,
-    detached = 0,
-    commands = 0,
-    reads = 0;
+  const [actor, change, project] = [uid(), uid(), uid()];
+  let authenticated = true;
+  let membership = true;
+  let developer = true;
+  let subscriptions = 0;
+  let detached = 0;
+  let commands = 0;
+  let reads = 0;
   let notify = () => {};
   const snapshot = () =>
     agentViewSchema.parse({
@@ -250,9 +238,7 @@ test("compiled Coding observations recheck current sessions and membership, reco
         if (!membership) throw new CommandError("not-found", "Change not found");
         return project;
       },
-      async canDevelop() {
-        return developer;
-      },
+      canDevelop: async () => developer,
       requireDevelopment: unused,
     },
     controller: {
@@ -274,22 +260,14 @@ test("compiled Coding observations recheck current sessions and membership, reco
       },
     },
   });
-  let endpoint: Awaited<ReturnType<typeof compiledKabiroEndpoint>>;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 180,
-    fetch: (request) => endpoint(request),
-  });
-  endpoint = await compiledKabiroEndpoint({
-    origin: server.url.origin,
-    services: { agent } as unknown as KabiroServices,
-    session: async () => (authenticated ? { user: { id: actor } } : null),
-    maintenance: async () => false,
-    requireFresh: async () => {},
-  });
-  const first = new AbortController(),
-    second = new AbortController();
+  const server = await startCompiledServer({ agent }, async () =>
+    authenticated ? { user: { id: actor } } : null,
+  );
+  const [first, second] = [new AbortController(), new AbortController()];
+  const waitDetached = async (target: number) => {
+    for (let i = 0; i < 50 && detached !== target; i++) await Bun.sleep(10);
+    expect(detached).toBe(target);
+  };
   try {
     const open = async (signal: AbortSignal) =>
       serverCall(callKabiroFunction(server.url.origin, "getAgentActivity", [change], {}, signal));
@@ -300,22 +278,22 @@ test("compiled Coding observations recheck current sessions and membership, reco
     });
     first.abort();
     await reader.cancel().catch(() => {});
-    for (let i = 0; i < 50 && detached !== 1; i++) await Bun.sleep(10);
-    expect(detached).toBe(1);
+    await waitDetached(1);
     developer = false;
     const reconnected = (await open(second.signal)).getReader();
-    const replacement = await reconnected.read();
-    expect(JSON.stringify(replacement.value)).not.toContain("private/source.ts");
+    expect(JSON.stringify((await reconnected.read()).value)).not.toContain("private/source.ts");
     expect(subscriptions).toBe(2);
     authenticated = false;
     notify();
     await expect(reconnected.read()).rejects.toThrow();
-    for (let i = 0; i < 50 && detached !== 2; i++) await Bun.sleep(10);
-    expect(detached).toBe(2);
+    await waitDetached(2);
     authenticated = true;
     membership = false;
     expect(await callKabiroFunction(server.url.origin, "getAgentActivity", [change])).toMatchObject(
-      { ok: false, status: 404 },
+      {
+        ok: false,
+        status: 404,
+      },
     );
     expect(reads).toBe(2);
     expect(commands).toBe(0);

@@ -25,17 +25,19 @@ afterAll(async () => {
   await server?.dispose();
 }, 60_000);
 
-for (const phase of ["monitor", "recovery"] as const)
-  test.each([
-    "work",
-    "history",
-    "disconnected",
-    "not-ready",
-    "reset",
-    "healthy",
-    "Stop",
-    "owner",
-  ] as const)(
+const scenarios = [
+  "work",
+  "history",
+  "disconnected",
+  "not-ready",
+  "reset",
+  "healthy",
+  "Stop",
+  "owner",
+] as const;
+
+for (const phase of ["monitor", "recovery"] as const) {
+  test.each(scenarios)(
     `${phase} bounds continuous exact-execution observation loss: %s`,
     async (scenario) => {
       const isolated = await ownedTestDatabase(identity, crypto.randomUUID());
@@ -48,20 +50,18 @@ for (const phase of ["monitor", "recovery"] as const)
         if (previousURL === undefined) delete process.env["DATABASE_URL"];
         else process.env["DATABASE_URL"] = previousURL;
       }
+      const sql = database.client;
       const owned = await fixture(undefined, undefined, database);
       const controller = owned.controller();
       const originalRequest = owned.hub.request.bind(owned.hub);
       const originalConnected = owned.hub.connected.bind(owned.hub);
-      // Only async work started in this test's controller context sees virtual
-      // monotonic time. PostgreSQL leases and all other tests retain real clocks.
       const context = new AsyncLocalStorage<{ now: number }>();
       const realNow = performance.now.bind(performance);
       const clock = { now: realNow() };
       const time = spyOn(performance, "now").mockImplementation(
         () => context.getStore()?.now ?? realNow(),
       );
-      const commandID = crypto.randomUUID();
-      const replacementOwner = crypto.randomUUID();
+      const [commandID, replacementOwner] = [crypto.randomUUID(), crypto.randomUUID()];
       let observing = false;
       let reads = 0;
       let healthyReads = 0;
@@ -79,8 +79,7 @@ for (const phase of ["monitor", "recovery"] as const)
           raceApplied = true;
         }
         if (reads === 2 && scenario === "owner") {
-          await database.client`UPDATE kabiro.agent_turn SET owner_token=${replacementOwner}
-            WHERE command_id=${commandID}`;
+          await sql`UPDATE kabiro.agent_turn SET owner_token=${replacementOwner} WHERE command_id=${commandID}`;
           raceApplied = true;
         }
         throw new DOMException("Owned exact-execution observation unavailable", "TimeoutError");
@@ -94,9 +93,9 @@ for (const phase of ["monitor", "recovery"] as const)
         return originalConnected(attemptID);
       };
       owned.hub.request = async (...args) => {
-        const request = args[2];
-        const path = new URL(request.url).pathname;
-        if (observing && request.method === "GET") {
+        const req = args[2];
+        const path = new URL(req.url).pathname;
+        if (observing && req.method === "GET") {
           if (path === "/api/session/active") {
             if (scenario !== "history" && scenario !== "not-ready") await fault();
             return Response.json({ data: { [owned.sessionID]: { type: "running" } } });
@@ -112,17 +111,16 @@ for (const phase of ["monitor", "recovery"] as const)
         }
         return originalRequest(...args);
       };
-      const turn = async () => {
-        const [row] = await database.client<
-          { state: string; owner: string | null; summary: string | null; stopPending: boolean }[]
-        >`SELECT turn.state,turn.owner_token AS owner,turn.outcome_summary AS summary,
-            session.stop_pending AS "stopPending"
-          FROM kabiro.agent_turn turn JOIN kabiro.change_agent_session session
-            ON session.active_turn_id=turn.id WHERE turn.command_id=${commandID}`;
-        return row;
-      };
-      // Advance the disconnected/non-ready retry's existing sleep, without
-      // replacing timers globally or shortening the SQL ownership lease.
+      const turn = async () =>
+        (
+          await sql<
+            { state: string; owner: string | null; summary: string | null; stopPending: boolean }[]
+          >`
+            SELECT turn.state,turn.owner_token AS owner,turn.outcome_summary AS summary,
+              session.stop_pending AS "stopPending"
+            FROM kabiro.agent_turn turn JOIN kabiro.change_agent_session session
+              ON session.active_turn_id=turn.id WHERE turn.command_id=${commandID}`
+        )[0];
       const realSleep = Bun.sleep;
       const sleep = spyOn(Bun, "sleep").mockImplementation(async (duration) => {
         if (context.getStore() === clock && observing && duration === 1_000) {
@@ -146,26 +144,20 @@ for (const phase of ["monitor", "recovery"] as const)
         );
         await owned.requested;
         if (phase === "monitor") {
-          // Start observation loss only after real dispatch, not startup checks.
           observing = true;
           owned.release();
         } else {
           owned.release();
-          await eventually(
-            turn,
-            (row) => row?.state === "uncertain",
-            "Lost receipt was not retained",
-          );
+          await eventually(turn, (r) => r?.state === "uncertain", "Lost receipt was not retained");
           observing = true;
         }
         if (scenario === "not-ready")
-          await database.client`UPDATE kabiro.runtime_attempt SET state='starting'
-            WHERE id=${owned.attemptID}`;
+          await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${owned.attemptID}`;
         if (phase === "recovery") await context.run(clock, () => controller.recover());
         if (scenario === "healthy") {
           await eventually(
             () => Promise.resolve(healthyReads),
-            (count) => count >= 4,
+            (n) => n >= 4,
             "Healthy reads stopped",
           );
           expect((await turn())?.state).toBe("running");
@@ -183,14 +175,12 @@ for (const phase of ["monitor", "recovery"] as const)
               : { state: "running", owner: replacementOwner },
           );
         } else {
-          // Recovery starts from an already uncertain, ownerless lost receipt.
-          // Observe its bounded-loss settlement, not that earlier dispatch state.
           const settled = await eventually(
             turn,
-            (row) =>
-              row?.state === "uncertain" &&
-              row.owner === null &&
-              row.summary?.includes("could not be observed") === true,
+            (r) =>
+              r?.state === "uncertain" &&
+              r.owner === null &&
+              r.summary?.includes("could not be observed") === true,
             "Unobservable execution kept renewing as running",
             2_500,
           );
@@ -226,3 +216,4 @@ for (const phase of ["monitor", "recovery"] as const)
     },
     30_000,
   );
+}

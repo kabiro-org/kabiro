@@ -105,20 +105,15 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     }
   }
 
-  async function verifyTerminalCheckpoint(params: {
-    client: OpenCodeClient;
-    intent: AgentIntent;
-    checkpoint: TerminalCheckpoint;
-    work: ObservedWork;
-    messagesData: Awaited<ReturnType<typeof readOpenCodeInputMessages>>["data"];
-    sessionID: string;
-    turnID: string;
-    ownerToken: string;
-  }): Promise<
+  async function verifyTerminalCheckpoint(
+    ctx: StepContext,
+    checkpoint: TerminalCheckpoint,
+    work: ObservedWork,
+    messagesData: Awaited<ReturnType<typeof readOpenCodeInputMessages>>["data"],
+  ): Promise<
     { status: "continue" } | { status: "return" } | { status: "outcome"; outcome: TurnOutcome }
   > {
-    const { client, intent, checkpoint, work, messagesData, sessionID, turnID, ownerToken } =
-      params;
+    const { client, intent, sessionID, turnID, ownerToken } = ctx;
     let outcome = validateTerminalMessages(checkpoint, intent, messagesData);
     if (
       work.unknownShell ||
@@ -156,9 +151,27 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     outcome = validateTerminalMessages(checkpoint, intent, settledMessages.data);
     if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
       throw new Error("OpenCode work changed during the terminal history confirmation");
-    if (activity.isClosed()) return { status: "return" };
-    return { status: "outcome", outcome };
+    return activity.isClosed() ? { status: "return" } : { status: "outcome", outcome };
   }
+
+  const workingSessionWhere = (changeID: string, turnID: string, activeInboxID: string | null) =>
+    and(
+      eq(changeAgentSession.changeId, changeID),
+      eq(changeAgentSession.state, "working"),
+      eq(changeAgentSession.activeTurnId, turnID),
+      expression`${changeAgentSession.activeInboxId} = ${activeInboxID}::text`,
+    );
+
+  type StepContext = {
+    client: OpenCodeClient;
+    intent: AgentIntent;
+    changeID: string;
+    userID: string;
+    turnID: string;
+    ownerToken: string;
+    session: AgentRow;
+    sessionID: string;
+  };
 
   async function settleFailedTurn(
     changeID: string,
@@ -175,10 +188,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       .set({ state: "failed", lastError: summary, updatedAt: expression`now()` })
       .where(
         and(
-          eq(changeAgentSession.changeId, changeID),
-          eq(changeAgentSession.state, "working"),
-          eq(changeAgentSession.activeTurnId, turnID),
-          expression`${changeAgentSession.activeInboxId} = ${activeInboxID}::text`,
+          workingSessionWhere(changeID, turnID, activeInboxID),
           exists(
             database.db
               .select({ id: agentTurn.id })
@@ -189,28 +199,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       );
   }
 
-  async function settleSucceededTurn(params: {
-    changeID: string;
-    userID: string;
-    turnID: string;
-    ownerToken: string;
-    session: AgentRow;
-    sessionID: string;
-    intent: AgentIntent;
-    client: OpenCodeClient;
-    summaryText: string | undefined;
-  }) {
-    const {
-      changeID,
-      userID,
-      turnID,
-      ownerToken,
-      session,
-      sessionID,
-      intent,
-      client,
-      summaryText,
-    } = params;
+  async function settleSucceededTurn(ctx: StepContext, summaryText?: string) {
+    const { changeID, userID, turnID, ownerToken, session, sessionID, intent, client } = ctx;
     if (!(await confirmSettledOpenCodeInput(client, sessionID, intent.promptID)))
       throw new Error(
         "OpenCode reported a final answer but its execution tree or queued input is not settled",
@@ -257,14 +247,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
               lastError: null,
               updatedAt: expression`now()`,
             })
-            .where(
-              and(
-                eq(changeAgentSession.changeId, changeID),
-                eq(changeAgentSession.activeTurnId, turnID),
-                eq(changeAgentSession.state, "working"),
-                expression`${changeAgentSession.activeInboxId} = ${session.activeInboxID}::text`,
-              ),
-            );
+            .where(workingSessionWhere(changeID, turnID, session.activeInboxID));
         },
       );
       if (!settled)
@@ -283,19 +266,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       async (sql) => {
         const accepted = await drizzleTransaction(sql)
           .update(changeAgentSession)
-          .set({
-            state: "waiting",
-            activeInboxId: null,
-            updatedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(changeAgentSession.changeId, changeID),
-              eq(changeAgentSession.state, "working"),
-              eq(changeAgentSession.activeTurnId, turnID),
-              expression`${changeAgentSession.activeInboxId} = ${session.activeInboxID}::text`,
-            ),
-          )
+          .set({ state: "waiting", activeInboxId: null, updatedAt: expression`now()` })
+          .where(workingSessionWhere(changeID, turnID, session.activeInboxID))
           .returning({ id: changeAgentSession.changeId });
         if (!accepted[0])
           throw new CommandError("conflict", "Build outcome no longer owns this session");
@@ -347,57 +319,33 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     return { status: "observe", session, sessionID: session.sessionID };
   }
 
-  async function settleObservedOutcome(params: {
-    outcome: TurnOutcome;
-    changeID: string;
-    userID: string;
-    turnID: string;
-    ownerToken: string;
-    session: AgentRow;
-    sessionID: string;
-    intent: AgentIntent;
-    client: OpenCodeClient;
-  }): Promise<boolean> {
-    const { outcome, changeID, userID, turnID, ownerToken, session, sessionID, intent, client } =
-      params;
+  async function settleObservedOutcome(outcome: TurnOutcome, ctx: StepContext): Promise<boolean> {
     // History can observe a terminal outcome after the earlier log watermark.
     // Drain again before settlement so the last paid step cannot be missed.
     if (outcome.state === "failed" || outcome.state === "succeeded")
-      await usageJournal.drain(turnID, client, sessionID);
+      await usageJournal.drain(ctx.turnID, ctx.client, ctx.sessionID);
     if (outcome.state === "failed") {
-      await settleFailedTurn(changeID, turnID, ownerToken, session.activeInboxID, outcome.error);
+      await settleFailedTurn(
+        ctx.changeID,
+        ctx.turnID,
+        ctx.ownerToken,
+        ctx.session.activeInboxID,
+        outcome.error,
+      );
       return true;
     }
     if (outcome.state === "succeeded") {
-      await settleSucceededTurn({
-        changeID,
-        userID,
-        turnID,
-        ownerToken,
-        session,
-        sessionID,
-        intent,
-        client,
-        summaryText: undefined,
-      });
+      await settleSucceededTurn(ctx);
       return true;
     }
     return false;
   }
 
-  async function observeSessionStep(params: {
-    client: OpenCodeClient;
-    intent: AgentIntent;
-    changeID: string;
-    userID: string;
-    turnID: string;
-    ownerToken: string;
-    session: AgentRow;
-    sessionID: string;
-    state: { inactiveObservations: number; lastObservedAt: number };
-  }): Promise<"continue" | "return" | "sleep"> {
-    const { client, intent, changeID, userID, turnID, ownerToken, session, sessionID, state } =
-      params;
+  async function observeSessionStep(
+    ctx: StepContext,
+    state: { inactiveObservations: number; lastObservedAt: number },
+  ): Promise<"continue" | "return" | "sleep"> {
+    const { client, intent, turnID, ownerToken, session, sessionID } = ctx;
     // Sample before native work/history. Relay dispatch advances this
     // epoch under the same Turn lock used to persist the checkpoint.
     const terminalObservation = await admission.terminalObservation(intent);
@@ -439,35 +387,12 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     }
     let outcome: TurnOutcome = { state: "pending" };
     if (checkpoint) {
-      const verified = await verifyTerminalCheckpoint({
-        client,
-        intent,
-        checkpoint,
-        work,
-        messagesData: messages.data,
-        sessionID,
-        turnID,
-        ownerToken,
-      });
-      if (verified.status === "continue") return "continue";
-      if (verified.status === "return") return "return";
+      const verified = await verifyTerminalCheckpoint(ctx, checkpoint, work, messages.data);
+      if (verified.status !== "outcome") return verified.status;
       outcome = verified.outcome;
     }
     if (activity.isClosed()) return "return";
-    if (
-      await settleObservedOutcome({
-        outcome,
-        changeID,
-        userID,
-        turnID,
-        ownerToken,
-        session,
-        sessionID,
-        intent,
-        client,
-      })
-    )
-      return "return";
+    if (await settleObservedOutcome(outcome, ctx)) return "return";
     // A single active/history pair can straddle upstream promotion or
     // completion. A second inactive observation, one interval later,
     // cannot justify renewing a stranded turn indefinitely. Keep the
@@ -489,17 +414,31 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     );
   }
 
-  async function runMonitorLoop(params: {
-    client: OpenCodeClient;
-    intent: AgentIntent;
-    initialAttemptID: string;
-    changeID: string;
-    userID: string;
-    turnID: string;
-    ownerToken: string;
-    wake: ReturnType<typeof createActivityWake>;
-  }) {
-    const { client, intent, initialAttemptID, changeID, userID, turnID, ownerToken, wake } = params;
+  async function observeStepSafely(
+    ctx: StepContext,
+    state: { inactiveObservations: number; lastObservedAt: number },
+  ): Promise<"continue" | "return" | "sleep"> {
+    try {
+      return await observeSessionStep(ctx, state);
+    } catch (cause) {
+      // These are read-only observations of the recorded execution. Losing
+      // one response is not a lost prompt receipt and must not fence a live
+      // turn. Renewal and Stop checks still run before the next observation.
+      if (!isRecoverableObservationError(ctx.session.runtimeAttemptID, cause)) throw cause;
+      return "sleep";
+    }
+  }
+
+  async function runMonitorLoop(
+    client: OpenCodeClient,
+    intent: AgentIntent,
+    initialAttemptID: string,
+    changeID: string,
+    userID: string,
+    turnID: string,
+    ownerToken: string,
+    wake: ReturnType<typeof createActivityWake>,
+  ) {
     const state = { inactiveObservations: 0, lastObservedAt: performance.now() };
     while (!activity.isClosed()) {
       const revision = wake.revision();
@@ -511,44 +450,15 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       }
       const { session, sessionID } = check;
       if (session.runtimeAttemptID !== initialAttemptID) return;
-      const step = await observeSessionStepSafely({
-        client,
-        intent,
-        changeID,
-        userID,
-        turnID,
-        ownerToken,
-        session,
-        sessionID,
+      const step = await observeStepSafely(
+        { client, intent, changeID, userID, turnID, ownerToken, session, sessionID },
         state,
-      });
+      );
       if (step === "continue") continue;
       if (step === "return") return;
       if (state.inactiveObservations) await Bun.sleep(1_000);
       else await wake.wait(revision, 15_000);
       if (!activity.isClosed()) await Bun.sleep(100);
-    }
-  }
-
-  async function observeSessionStepSafely(params: {
-    client: OpenCodeClient;
-    intent: AgentIntent;
-    changeID: string;
-    userID: string;
-    turnID: string;
-    ownerToken: string;
-    session: AgentRow;
-    sessionID: string;
-    state: { inactiveObservations: number; lastObservedAt: number };
-  }): Promise<"continue" | "return" | "sleep"> {
-    try {
-      return await observeSessionStep(params);
-    } catch (cause) {
-      // These are read-only observations of the recorded execution. Losing
-      // one response is not a lost prompt receipt and must not fence a live
-      // turn. Renewal and Stop checks still run before the next observation.
-      if (!isRecoverableObservationError(params.session.runtimeAttemptID, cause)) throw cause;
-      return "sleep";
     }
   }
 
@@ -568,16 +478,16 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         // Token deltas update the panel, not durable usage/settlement reads.
         if (!type.endsWith(".delta") && type !== "session.tool.progress") wake.notify();
       });
-      await runMonitorLoop({
+      await runMonitorLoop(
         client,
         intent,
-        initialAttemptID: initial.runtimeAttemptID,
+        initial.runtimeAttemptID,
         changeID,
         userID,
         turnID,
         ownerToken,
         wake,
-      });
+      );
     } finally {
       detach?.();
       wake.dispose();

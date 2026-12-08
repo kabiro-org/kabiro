@@ -163,18 +163,15 @@ function buildCodeResearch(
 
 export async function assembleTurnTools(
   deps: ProjectTurnExecutionDeps,
-  params: {
-    owner: AgentTurnRecord;
-    token: string;
-    command: ProjectTurnCommand;
-    signal: AbortSignal;
-    authorizeExecution: () => Promise<void>;
-    technicalPlanning?: TechnicalPlanningBase;
-    state: TurnObservationState;
-  },
+  owner: AgentTurnRecord,
+  token: string,
+  command: ProjectTurnCommand,
+  signal: AbortSignal,
+  authorizeExecution: () => Promise<void>,
+  state: TurnObservationState,
+  technicalPlanning?: TechnicalPlanningBase,
 ) {
   const { database, access } = deps;
-  const { owner, token, command, signal, authorizeExecution, technicalPlanning, state } = params;
   const attachmentTools = createAttachmentTools(database);
 
   const observedSearch = (query: string, source?: "knowledge" | "ticket" | "epic") =>

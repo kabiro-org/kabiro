@@ -11,6 +11,7 @@ import { Icon } from "../icon";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/input";
 import { insertDictatedText, VoiceInputButton } from "../voice/client";
+import type { useAgentWorkbenchState } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import { formatDuration } from "./format";
 
@@ -30,22 +31,43 @@ export type AgentStudioChatTurn = {
     | undefined;
 };
 
+function ComparisonPane(props: {
+  title: string;
+  titleClass: string;
+  data: { outputText: string; durationMs: number; tokens: number | null };
+  divider?: boolean;
+}) {
+  return (
+    <div
+      class={`grid content-start gap-1.5 ${props.divider ? "border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0" : ""}`}
+    >
+      <div class="flex items-center justify-between gap-2 text-[11px]">
+        <span class={`font-semibold ${props.titleClass}`}>{props.title}</span>
+        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
+          {formatDuration(props.data.durationMs)}
+          {props.data.tokens !== null ? ` · ${props.data.tokens} tok` : ""}
+        </span>
+      </div>
+      <div
+        class={`${MARKDOWN_BODY_CLASS} text-xs`}
+        innerHTML={markdownHTML(props.data.outputText)}
+      />
+    </div>
+  );
+}
+
+const visibleTurnSteps = (turn: AgentStudioChatTurn) =>
+  (turn.steps ?? []).filter((s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1);
+
 export function AgentStudioChatPane(props: {
   agentName: string;
   hasModel: boolean;
-  replayHintVisible: boolean;
-  onDismissReplayHint: () => void;
-  turns: readonly AgentStudioChatTurn[];
   starterEvals: readonly ProjectAgentEvalView[];
-  chatInput: string;
-  onChatInputChange: (value: string) => void;
-  sending: boolean;
-  onSend: (event?: Event) => void;
-  onTryStarter: (prompt: string) => void;
+  wb: ReturnType<typeof useAgentWorkbenchState>;
   onOpenSettings?: (() => void) | undefined;
-  scrollRef: (el: HTMLDivElement) => void;
 }) {
   let chatTextarea: HTMLTextAreaElement | undefined;
+  const wb = () => props.wb;
   return (
     <div class="flex min-h-0 flex-1 flex-col">
       <Show when={!props.hasModel}>
@@ -63,23 +85,23 @@ export function AgentStudioChatPane(props: {
         </div>
       </Show>
 
-      <Show when={props.replayHintVisible}>
+      <Show when={wb().replayHintVisible()}>
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/55 px-5 py-1.5 text-xs text-ink">
           <span>{t("desktop.agentsTraceReplayBanner")}</span>
           <button
             type="button"
             class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
             aria-label="Dismiss replay notice"
-            onClick={() => props.onDismissReplayHint()}
+            onClick={() => wb().setReplayHintVisible(false)}
           >
             ×
           </button>
         </div>
       </Show>
 
-      <div ref={props.scrollRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+      <div ref={wb().setChatScrollRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         <Show
-          when={props.turns.length > 0}
+          when={wb().turns().length > 0}
           fallback={
             <div class="mx-auto flex max-w-sm flex-col items-center gap-3.5 py-16 text-center">
               <AgentOrb seed={slugifyAgentName(props.agentName)} size={48} />
@@ -98,7 +120,10 @@ export function AgentStudioChatPane(props: {
                       <button
                         type="button"
                         class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                        onClick={() => props.onTryStarter(sample.prompt)}
+                        onClick={() => {
+                          wb().setChatInput(sample.prompt);
+                          void wb().sendChat();
+                        }}
                       >
                         {sample.prompt}
                       </button>
@@ -110,7 +135,7 @@ export function AgentStudioChatPane(props: {
           }
         >
           <div class="mx-auto grid max-w-xl gap-3.5">
-            <For each={props.turns}>
+            <For each={wb().turns()}>
               {(turn) => (
                 <div
                   class={`grid gap-1.5 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
@@ -136,7 +161,7 @@ export function AgentStudioChatPane(props: {
                                 innerHTML={markdownHTML(turn.content)}
                               />
                             </Show>
-                            <Show when={!turn.content && !turn.error && props.sending}>
+                            <Show when={!turn.content && !turn.error && wb().sending()}>
                               <span class="text-xs text-ink-muted">
                                 {t("desktop.agentsChatSending")}
                               </span>
@@ -146,40 +171,17 @@ export function AgentStudioChatPane(props: {
                       >
                         {(cmp) => (
                           <div class="grid gap-3 sm:grid-cols-2">
-                            <div class="grid content-start gap-1.5 border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0">
-                              <div class="flex items-center justify-between gap-2 text-[11px]">
-                                <span class="font-semibold text-ink-muted">
-                                  {t("desktop.agentsChatComparePublished")}
-                                </span>
-                                <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-                                  {formatDuration(cmp().published.durationMs)}
-                                  {cmp().published.tokens !== null
-                                    ? ` · ${cmp().published.tokens} tok`
-                                    : ""}
-                                </span>
-                              </div>
-                              <div
-                                class={`${MARKDOWN_BODY_CLASS} text-xs`}
-                                innerHTML={markdownHTML(cmp().published.outputText)}
-                              />
-                            </div>
-                            <div class="grid content-start gap-1.5">
-                              <div class="flex items-center justify-between gap-2 text-[11px]">
-                                <span class="font-semibold text-river-deep">
-                                  {t("desktop.agentsChatCompareDraft")}
-                                </span>
-                                <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-                                  {formatDuration(cmp().draft.durationMs)}
-                                  {cmp().draft.tokens !== null
-                                    ? ` · ${cmp().draft.tokens} tok`
-                                    : ""}
-                                </span>
-                              </div>
-                              <div
-                                class={`${MARKDOWN_BODY_CLASS} text-xs`}
-                                innerHTML={markdownHTML(cmp().draft.outputText)}
-                              />
-                            </div>
+                            <ComparisonPane
+                              title={t("desktop.agentsChatComparePublished")}
+                              titleClass="text-ink-muted"
+                              data={cmp().published}
+                              divider
+                            />
+                            <ComparisonPane
+                              title={t("desktop.agentsChatCompareDraft")}
+                              titleClass="text-river-deep"
+                              data={cmp().draft}
+                            />
                           </div>
                         )}
                       </Show>
@@ -189,19 +191,9 @@ export function AgentStudioChatPane(props: {
                     </Show>
                   </div>
 
-                  <Show
-                    when={
-                      turn.steps &&
-                      turn.steps.filter((s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1)
-                        .length > 0
-                    }
-                  >
+                  <Show when={visibleTurnSteps(turn).length > 0}>
                     <div class="grid w-full max-w-[92%] gap-1">
-                      <For
-                        each={(turn.steps ?? []).filter(
-                          (s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1,
-                        )}
-                      >
+                      <For each={visibleTurnSteps(turn)}>
                         {(step) => (
                           <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-window/80 px-2.5 py-1.5 font-mono text-[11px]">
                             <span class="flex items-center gap-1.5 font-semibold text-ink">
@@ -246,40 +238,43 @@ export function AgentStudioChatPane(props: {
         </Show>
       </div>
 
-      <form class="border-t border-line-subtle bg-card px-4 py-3" onSubmit={(e) => props.onSend(e)}>
+      <form
+        class="border-t border-line-subtle bg-card px-4 py-3"
+        onSubmit={(e) => void wb().sendChat(e)}
+      >
         <div class="flex items-end gap-2">
           <Textarea
             ref={chatTextarea}
             rows={2}
             class="max-h-32 min-h-[42px] flex-1 resize-none rounded-md border border-line-subtle bg-window px-3 py-2 text-sm text-ink focus:border-line-accent focus:outline-none"
             placeholder={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
-            value={props.chatInput}
-            onValueChange={props.onChatInputChange}
+            value={wb().chatInput()}
+            onValueChange={wb().setChatInput}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                props.onSend();
+                void wb().sendChat();
               }
             }}
           />
           <VoiceInputButton
             compact
-            disabled={props.sending}
+            disabled={wb().sending()}
             onTranscript={(transcript) => {
               if (chatTextarea) {
                 insertDictatedText(chatTextarea, transcript);
-                props.onChatInputChange(chatTextarea.value);
+                wb().setChatInput(chatTextarea.value);
               }
             }}
           />
           <Button
             type="submit"
             class="primary-button h-[42px] px-4 text-xs"
-            disabled={props.sending || !props.chatInput.trim()}
+            disabled={wb().sending() || !wb().chatInput().trim()}
           >
             <Icon name="send" />
             <span>
-              {props.sending ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")}
+              {wb().sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")}
             </span>
           </Button>
         </div>

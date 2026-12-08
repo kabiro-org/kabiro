@@ -7,9 +7,9 @@ import {
   runtimeAttempt,
   verification as verificationModel,
 } from "#db/schema";
+import { parseSystemContract, SystemContractError } from "#domain/system-contract/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
-import { parseSystemContract, SystemContractError } from "#domain/system-contract/system-contract";
 import { reportFailure } from "../failure-log";
 import { readRepositoryFileAtRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
@@ -166,19 +166,14 @@ function collectHealthyApps(hub: RuntimeHub, attemptID: string) {
   );
 }
 
-function resolveObservedAttemptState(ready: boolean, failed: boolean, reconnecting: boolean) {
-  if (ready) return "ready" as const;
-  if (failed) return "failed" as const;
-  if (reconnecting) return "starting" as const;
-  return runtimeAttempt.state;
-}
-
-function classifyObservedPhase(phase: string): "ready" | "failed" | "reconnecting" | null {
-  if (phase === "ready") return "ready";
-  if (["failed", "cleanup-failed", "stopped"].includes(phase)) return "failed";
-  if (["disconnected", "reconnecting"].includes(phase)) return "reconnecting";
-  return null;
-}
+const OBSERVED_PHASE_KIND: Record<string, "ready" | "failed" | "reconnecting"> = {
+  ready: "ready",
+  failed: "failed",
+  "cleanup-failed": "failed",
+  stopped: "failed",
+  disconnected: "reconnecting",
+  reconnecting: "reconnecting",
+};
 
 function buildObservedAttemptUpdate(
   ready: boolean,
@@ -187,7 +182,13 @@ function buildObservedAttemptUpdate(
   failure: string | null,
 ) {
   return {
-    state: resolveObservedAttemptState(ready, kind === "failed", kind === "reconnecting"),
+    state: ready
+      ? ("ready" as const)
+      : kind === "failed"
+        ? ("failed" as const)
+        : kind === "reconnecting"
+          ? ("starting" as const)
+          : runtimeAttempt.state,
     readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
     appReadyAt: ready
       ? query`${JSON.stringify(healthy)}::jsonb || ${runtimeAttempt.appReadyAt}`
@@ -227,7 +228,7 @@ export function createStatusObserver(
     // A retained Source Parent can finish its recorded pause without a Child,
     // a new Build grant, or a fresh native Resume.
     if (phase === "source-ready") return native.recover();
-    const kind = classifyObservedPhase(phase);
+    const kind = OBSERVED_PHASE_KIND[phase];
     if (!kind) return;
     const reconnecting = kind === "reconnecting";
     if (reconnecting && hub.ready(attemptID)) return;

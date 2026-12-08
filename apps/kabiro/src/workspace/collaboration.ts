@@ -13,6 +13,8 @@ import { CommandError } from "../command-error";
 import {
   applyClientDocumentUpdate,
   applyIndexedDocumentEdits,
+  type CollaborationActor,
+  CollaborationPresenceRoom,
   documentRevision,
   encodeDocumentForPersistence,
   formatReadDocumentPayload,
@@ -32,7 +34,6 @@ import {
   validateSharedCursor,
   writeDiskDocument,
 } from "./collaboration-document";
-import { type CollaborationActor, CollaborationPresenceRoom } from "./collaboration-presence";
 import type { createWorkspaceSourceController } from "./source-controller";
 
 /** Yjs owns document merging and relative cursor positions. Kabiro owns identity, access and saved source. */

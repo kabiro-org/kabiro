@@ -11,57 +11,113 @@ import { createProjectAgentsController } from "../../apps/kabiro/src/project-age
 import { createSystemTopologyController } from "../../apps/kabiro/src/system-topology/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
-test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", async () => {
-  const host = await kabiroProcess();
-  const database = host.connect();
+const uid = () => crypto.randomUUID();
+const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
+const otlpTraces = (
+  resourceAttrs: Array<{ key: string; value: Record<string, unknown> }>,
+  spans: Array<Record<string, unknown>>,
+) =>
+  JSON.stringify({
+    resourceSpans: [{ resource: { attributes: resourceAttrs }, scopeSpans: [{ spans }] }],
+  });
+
+const pulumiPlan = (driftDetected: boolean, logs: string, detail?: string) => ({
+  status: "ok" as const,
+  executionMode: "kubernetes-pod" as const,
+  liveUrls: ["https://demo.example.com"],
+  logs,
+  plan: {
+    engine: "pulumi" as const,
+    refreshed: true,
+    driftDetected,
+    resources: [
+      {
+        urn: "urn:pulumi:staging::demo::kubernetes:apps/v1:Deployment::web",
+        type: "kubernetes:apps/v1:Deployment",
+        name: "web",
+        action: "update" as const,
+        ...(detail ? { detail } : {}),
+      },
+    ],
+    summary: { create: 0, update: 1, replace: 0, delete: 0 },
+    outputs: { url: "https://demo.example.com" },
+    urls: ["https://demo.example.com"],
+  },
+});
+
+async function withAgentsDb<T>(
+  prefix: string,
+  run: (ctx: {
+    db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+    ctrl: ReturnType<typeof createProjectAgentsController>;
+    mgr: string;
+    pid: string;
+    addUser: (
+      name: string,
+      role?: "developer" | "product-contributor",
+      manage?: boolean,
+    ) => Promise<string>;
+  }) => Promise<T>,
+) {
+  const host = await kabiroProcess(),
+    db = host.connect();
+  const mgr = uid(),
+    pid = uid();
+  const addUser = async (
+    name: string,
+    role?: "developer" | "product-contributor",
+    manage = false,
+  ) => {
+    const id = uid();
+    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},${name},${`${id}@agents.test`},true)`;
+    if (role)
+      await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${id},${role},${manage},${mgr})`;
+    return id;
+  };
   try {
-    const manager = crypto.randomUUID();
-    const contributor = crypto.randomUUID();
-    const outsider = crypto.randomUUID();
-    const projectID = crypto.randomUUID();
+    await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${mgr},'Project Manager',${`${mgr}@agents.test`},true)`;
+    await db.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
+      VALUES(${pid},${`${prefix}-${pid.slice(0, 8)}`},'Agents Studio Test',${`https://example.invalid/${prefix}.git`},'main','.kabiro/actor-template.json',${mgr},'the-harvesters')`;
+    await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${pid},${mgr},'developer',true,${mgr})`;
+    return await run({
+      db,
+      ctrl: createProjectAgentsController({ database: db }),
+      mgr,
+      pid,
+      addUser,
+    });
+  } finally {
+    await db.client.end();
+    await host.dispose();
+  }
+}
 
-    for (const [id, name] of [
-      [manager, "Project Manager"],
-      [contributor, "Product Contributor"],
-      [outsider, "Outsider"],
-    ] as const) {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${id},${name},${`${id}@agents.test`},true)`;
-    }
-    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-      VALUES(${projectID},${`agents-${projectID.slice(0, 8)}`},'Agents Studio Test','https://example.invalid/agents.git','main','.kabiro/actor-template.json',${manager},'the-harvesters')`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES
-        (${projectID},${manager},'developer',true,${manager}),
-        (${projectID},${contributor},'product-contributor',false,${manager})`;
+test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", async () => {
+  await withAgentsDb("agents", async ({ db, ctrl, mgr, pid, addUser }) => {
+    const contrib = await addUser("Product Contributor", "product-contributor", false);
+    const outsider = await addUser("Outsider");
+    await expect(ctrl.snapshot(outsider, pid)).rejects.toThrow(/Project not found/i);
 
-    const controller = createProjectAgentsController({ database });
-
-    // 1. Outsider is rejected (anti-enumeration 404)
-    await expect(controller.snapshot(outsider, projectID)).rejects.toThrow(/Project not found/i);
-
-    // 2. Contributor can create, edit, attach knowledge, and add evals
-    const created = await controller.createAgent(contributor, projectID, {
+    const created = await ctrl.createAgent(contrib, pid, {
       name: "Kunden-Support Agent",
       description: "Answers policy questions",
       instructions: "Always cite our return policy.",
       skills: [{ id: "sk-1", name: "Tone Guide", content: "Be concise and polite." }],
     });
     expect(created.slug).toBe("kunden-support-agent");
-    expect(created.skills).toHaveLength(1);
-    expect(created.revisions).toHaveLength(1);
+    expect([created.skills.length, created.revisions.length]).toEqual([1, 1]);
 
-    // Updating instructions and Mastra capabilities records a new prompt revision and persists JSONB
-    const revised = await controller.updateAgent(contributor, projectID, created.id, {
+    const voice = {
+      mode: "realtime" as const,
+      provider: "google-gemini-live" as const,
+      speaker: "Puck",
+      language: "de-DE",
+    };
+    const revised = await ctrl.updateAgent(contrib, pid, created.id, {
       instructions: "Always cite our return policy and escalate above 500 EUR.",
       capabilities: {
         tools: ["fuel-prices"],
-        voice: {
-          mode: "realtime",
-          provider: "google-gemini-live",
-          speaker: "Puck",
-          language: "de-DE",
-        },
+        voice,
         channels: [{ kind: "slack", enabled: true }],
         guardrails: { pii: ["iban"], promptInjection: true, customProcessors: ["pii-guardrail"] },
         scorers: ["adac-grounding"],
@@ -71,87 +127,64 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     });
     expect(revised.revisions).toHaveLength(2);
     expect(revised.revisions[1]?.version).toBe(2);
-    expect(revised.capabilities.voice).toMatchObject({
-      mode: "realtime",
-      provider: "google-gemini-live",
-      speaker: "Puck",
-      language: "de-DE",
-    });
+    expect(revised.capabilities.voice).toMatchObject(voice);
     expect(revised.capabilities.tools).toEqual(["fuel-prices"]);
     expect(revised.capabilities.guardrails.promptInjection).toBe(true);
 
-    // Unique slug disambiguation on duplicate name
-    const duplicate = await controller.createAgent(manager, projectID, {
-      name: "Kunden-Support Agent",
-    });
-    expect(duplicate.slug).toBe("kunden-support-agent-2");
+    const dup = await ctrl.createAgent(mgr, pid, { name: "Kunden-Support Agent" });
+    expect(dup.slug).toBe("kunden-support-agent-2");
 
-    // 3. Upload Markdown knowledge document via Kabiro converter
-    const withKnowledge = await controller.uploadKnowledge(contributor, projectID, created.id, {
+    const withKnow = await ctrl.uploadKnowledge(contrib, pid, created.id, {
       fileName: "refund-policy.md",
       mediaType: "text/markdown",
       base64: Buffer.from("# Refunds\n\nCustomers may return items within 30 days.\n").toString(
         "base64",
       ),
     });
-    expect(withKnowledge.knowledgeDocs).toHaveLength(1);
-    expect(withKnowledge.knowledgeDocs[0]?.content).toContain("30 days");
+    expect(withKnow.knowledgeDocs).toHaveLength(1);
+    expect(withKnow.knowledgeDocs[0]?.content).toContain("30 days");
 
-    // 4. Create eval case & verify snapshot reflects everything
-    const evalCase = await controller.createEval(contributor, projectID, created.id, {
+    const evalCase = await ctrl.createEval(contrib, pid, created.id, {
       name: "Refund window check",
       prompt: "How many days do I have for a refund?",
       expected: "Mentions 30 days",
     });
     expect(evalCase.lastStatus).toBe("pending");
-
-    const snap = await controller.snapshot(contributor, projectID);
-    expect(snap.agents).toHaveLength(2);
-    expect(snap.evals).toHaveLength(1);
-    expect(snap.canPublishToRepo).toBe(false);
-
-    // 5. Contributor cannot publish directly to Git repo
-    await expect(controller.publishToRepo(contributor, projectID, created.id)).rejects.toThrow(
+    const snap = await ctrl.snapshot(contrib, pid);
+    expect([snap.agents.length, snap.evals.length, snap.canPublishToRepo]).toEqual([2, 1, false]);
+    await expect(ctrl.publishToRepo(contrib, pid, created.id)).rejects.toThrow(
       /Developer or Project Manager/i,
     );
 
-    // 6. Delete knowledge doc, eval, and agent cleanly
-    const docId = withKnowledge.knowledgeDocs[0]?.id;
-    expect(docId).toBeDefined();
+    const docId = withKnow.knowledgeDocs[0]?.id;
     if (!docId) throw new Error("Expected knowledge document");
-    const afterRemoveDoc = await controller.deleteKnowledge(
-      contributor,
-      projectID,
-      created.id,
-      docId,
-    );
-    expect(afterRemoveDoc.knowledgeDocs).toHaveLength(0);
+    expect(
+      (await ctrl.deleteKnowledge(contrib, pid, created.id, docId)).knowledgeDocs,
+    ).toHaveLength(0);
+    await ctrl.deleteEval(contrib, pid, evalCase.id);
+    await ctrl.deleteAgent(mgr, pid, created.id);
+    await ctrl.deleteAgent(mgr, pid, dup.id);
+    const finalSnap = await ctrl.snapshot(mgr, pid);
+    expect([finalSnap.agents.length, finalSnap.evals.length]).toEqual([0, 0]);
 
-    await controller.deleteEval(contributor, projectID, evalCase.id);
-    await controller.deleteAgent(manager, projectID, created.id);
-    await controller.deleteAgent(manager, projectID, duplicate.id);
-
-    const finalSnap = await controller.snapshot(manager, projectID);
-    expect(finalSnap.agents).toHaveLength(0);
-    expect(finalSnap.evals).toHaveLength(0);
-
-    // 7. End-to-end OpenTelemetry OTLP/HTTP JSON intake via monitoring hook -> project_agent_run + monitoring_incident
-    const otelAgent = await controller.createAgent(manager, projectID, {
+    const otelAgent = await ctrl.createAgent(mgr, pid, {
       name: "Support Assistant",
       instructions: "Help customers.",
     });
     const woke: string[] = [];
-    const monitoring = createMonitoringController(
-      database,
+    const routes = createMonitoringRoutes(
+      createMonitoringController(db, "test-signing-key", "https://kabiro.test", (id) =>
+        woke.push(id),
+      ),
+    );
+    const savedHook = await createMonitoringController(
+      db,
       "test-signing-key",
       "https://kabiro.test",
-      (pid) => woke.push(pid),
-    );
-    const routes = createMonitoringRoutes(monitoring);
-    const hookId = crypto.randomUUID();
-    const savedHook = await monitoring.save(projectID, manager, {
-      commandId: crypto.randomUUID(),
-      id: hookId,
+      (id) => woke.push(id),
+    ).save(pid, mgr, {
+      commandId: uid(),
+      id: uid(),
       expectedVersion: 0,
       name: "Prod OTel",
       instructions: "Investigate prod errors.",
@@ -162,72 +195,49 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     });
     expect(savedHook.url).toBeTruthy();
 
-    const otlpResponse = await routes.intake(
+    const otlpRes = await routes.intake(
       new Request(`${savedHook.url}/v1/traces`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          resourceSpans: [
+        body: otlpTraces(
+          [attr("service.name", "adac-app"), attr("deployment.environment.name", "production")],
+          [
             {
-              resource: {
-                attributes: [
-                  { key: "service.name", value: { stringValue: "adac-app" } },
-                  { key: "deployment.environment.name", value: { stringValue: "production" } },
-                ],
-              },
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: "trace-prod-001",
-                      spanId: "span-1",
-                      name: "agent.support",
-                      startTimeUnixNano: "1700000000000000000",
-                      endTimeUnixNano: "1700000000850000000",
-                      attributes: [
-                        { key: "gen_ai.agent.name", value: { stringValue: "support-assistant" } },
-                        { key: "gen_ai.request.model", value: { stringValue: "gpt-6.1-sol" } },
-                        { key: "gen_ai.prompt.version", value: { stringValue: "v3" } },
-                        { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
-                        { key: "gen_ai.usage.output_tokens", value: { intValue: "45" } },
-                        { key: "feedback.score", value: { doubleValue: 0.95 } },
-                        {
-                          key: "gen_ai.prompt",
-                          value: { stringValue: "Refund for max@example.de?" },
-                        },
-                        { key: "gen_ai.completion", value: { stringValue: "Within 30 days." } },
-                      ],
-                    },
-                    {
-                      traceId: "trace-err-002",
-                      spanId: "span-2",
-                      name: "POST /api/pay",
-                      startTimeUnixNano: "1700000000000000000",
-                      endTimeUnixNano: "1700000000400000000",
-                      status: { code: 2, message: "Stripe timeout" },
-                      attributes: [{ key: "http.route", value: { stringValue: "/api/pay" } }],
-                    },
-                  ],
-                },
+              traceId: "trace-prod-001",
+              spanId: "span-1",
+              name: "agent.support",
+              startTimeUnixNano: "1700000000000000000",
+              endTimeUnixNano: "1700000000850000000",
+              attributes: [
+                attr("gen_ai.agent.name", "support-assistant"),
+                attr("gen_ai.request.model", "gpt-6.1-sol"),
+                attr("gen_ai.prompt.version", "v3"),
+                { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
+                { key: "gen_ai.usage.output_tokens", value: { intValue: "45" } },
+                { key: "feedback.score", value: { doubleValue: 0.95 } },
+                attr("gen_ai.prompt", "Refund for max@example.de?"),
+                attr("gen_ai.completion", "Within 30 days."),
               ],
             },
+            {
+              traceId: "trace-err-002",
+              spanId: "span-2",
+              name: "POST /api/pay",
+              startTimeUnixNano: "1700000000000000000",
+              endTimeUnixNano: "1700000000400000000",
+              status: { code: 2, message: "Stripe timeout" },
+              attributes: [attr("http.route", "/api/pay")],
+            },
           ],
-        }),
+        ),
       }),
     );
-    expect(otlpResponse?.status).toBe(200);
-    const otlpBody = (await otlpResponse?.json()) as {
-      tracesAccepted: number;
-      incidentsAccepted: number;
-    };
-    expect(otlpBody.tracesAccepted).toBe(1);
-    expect(otlpBody.incidentsAccepted).toBe(1);
-    expect(woke).toContain(projectID);
-
-    const afterOtelSnap = await controller.snapshot(manager, projectID);
-    expect(afterOtelSnap.hasMonitoringHook).toBe(true);
-    const prodRun = afterOtelSnap.runs.find((r) => r.traceId === "trace-prod-001");
-    expect(prodRun).toMatchObject({
+    expect(otlpRes?.status).toBe(200);
+    expect(await otlpRes?.json()).toMatchObject({ tracesAccepted: 1, incidentsAccepted: 1 });
+    expect(woke).toContain(pid);
+    const otelSnap = await ctrl.snapshot(mgr, pid);
+    expect(otelSnap.hasMonitoringHook).toBe(true);
+    expect(otelSnap.runs.find((r) => r.traceId === "trace-prod-001")).toMatchObject({
       agentId: otelAgent.id,
       source: "production",
       environment: "production",
@@ -238,70 +248,57 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       inputText: "Refund for [redacted-email]?",
     });
 
-    // 8. System Topology + Deploy Targets role boundaries (Contributor forbidden; Dev plans & applies staging; PM approves production)
-    const developerOnly = crypto.randomUUID();
-    await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${developerOnly},'Pure Developer',${`${developerOnly}@agents.test`},true)`;
-    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES(${projectID},${developerOnly},'developer',false,${manager})`;
+    const devOnly = await addUser("Pure Developer", "developer", false);
+    const topo = createSystemTopologyController({ database: db });
+    await expect(topo.snapshot(contrib, pid)).rejects.toThrow(/Developer or Project Manager/i);
+    expect(
+      (await topo.snapshot(devOnly, pid)).nodes.some((n) => n.id === "agent:support-assistant"),
+    ).toBe(true);
 
-    const topology = createSystemTopologyController({ database });
-    await expect(topology.snapshot(contributor, projectID)).rejects.toThrow(
-      /Developer or Project Manager/i,
-    );
-    const topoSnap = await topology.snapshot(developerOnly, projectID);
-    expect(topoSnap.nodes.some((n) => n.id === "agent:support-assistant")).toBe(true);
-
-    const deployTargets = createDeployTargetsController({ database });
-    await expect(deployTargets.list(contributor, projectID)).rejects.toThrow(
-      /Developer or Project Manager/i,
-    );
+    const targets = createDeployTargetsController({ database: db });
+    await expect(targets.list(contrib, pid)).rejects.toThrow(/Developer or Project Manager/i);
     await expect(
-      deployTargets.save(developerOnly, projectID, {
+      targets.save(devOnly, pid, {
         name: "Prod EU",
         provider: "kubernetes",
         environment: "production",
       }),
     ).rejects.toThrow(/Project Manager/i);
 
-    const prodTarget = await deployTargets.save(manager, projectID, {
+    const prodTarget = await targets.save(mgr, pid, {
       name: "Prod EU",
       provider: "kubernetes",
       environment: "production",
       runtimeSecrets: [{ name: "SLACK_BOT_TOKEN", value: "xoxb-secret-never-returned" }],
     });
-    expect(prodTarget.stateBackendMode).toBe("garage");
-    expect(prodTarget.secretKeys).toEqual(["SLACK_BOT_TOKEN"]);
-
-    const prodPlan = await deployTargets.plan(developerOnly, projectID, prodTarget.id);
+    expect(prodTarget).toMatchObject({
+      stateBackendMode: "garage",
+      secretKeys: ["SLACK_BOT_TOKEN"],
+    });
+    const prodPlan = await targets.plan(devOnly, pid, prodTarget.id);
     expect(prodPlan.state).toBe("plan_ready");
     expect(prodPlan.planHash).toBeTruthy();
-
-    // Synthesized dry-run preview MUST NOT be approvable or faked as a live deployment
     await expect(
-      deployTargets.approveAndApply(manager, projectID, prodPlan.id, prodPlan.planHash ?? ""),
+      targets.approveAndApply(mgr, pid, prodPlan.id, prodPlan.planHash ?? ""),
     ).rejects.toThrow(/dry-run preview/i);
 
-    // 9. Stage 3 isolated Pulumi runner: secret merge, PM-only production gate, real OTLP Bearer token, uncertain recovery & liveUrls
-    await database.client`UPDATE kabiro.project SET repository_url = 'http://forge.local/kabiro/demo.git' WHERE id = ${projectID}`;
+    await db.client`UPDATE kabiro.project SET repository_url='http://forge.local/kabiro/demo.git' WHERE id=${pid}`;
     const openBaoMem = new Map<
       string,
       { providerToken?: string | undefined; runtimeSecrets: Array<{ name: string; value: string }> }
     >();
-    let capturedOtelEndpoint: string | null = null;
-    let capturedOtelToken: string | null = null;
-    let applyMode: "uncertain" | "ok" = "uncertain";
-    const isolatedRunnerTargets = createDeployTargetsController({
-      database,
+    let otelUrl: string | null = null,
+      otelTok: string | null = null,
+      applyMode: "uncertain" | "ok" = "uncertain";
+    const iso = createDeployTargetsController({
+      database: db,
       kabiroOrigin: "https://kabiro.local",
       runtimeSecret: "test-signing-key",
       secrets: {
         configured: true,
-        async read(key) {
-          return openBaoMem.get(key);
-        },
-        async create(key, value) {
-          openBaoMem.set(key, value);
+        read: async (k) => openBaoMem.get(k),
+        create: async (k, v) => {
+          openBaoMem.set(k, v);
         },
       },
       runner: {
@@ -312,68 +309,23 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
             expect(req.otelEndpoint).toContain("/hooks/monitoring/");
             expect(req.otelEndpoint).toEndWith("/v1/traces");
             expect(req.otelToken).toBeTruthy();
-            capturedOtelEndpoint = req.otelEndpoint;
-            capturedOtelToken = req.otelToken;
-            return {
-              status: "ok",
-              executionMode: "kubernetes-pod",
-              liveUrls: ["https://demo.example.com"],
-              logs: "pulumi refresh + preview ok",
-              plan: {
-                engine: "pulumi",
-                refreshed: true,
-                driftDetected: true,
-                resources: [
-                  {
-                    urn: "urn:pulumi:staging::demo::kubernetes:apps/v1:Deployment::web",
-                    type: "kubernetes:apps/v1:Deployment",
-                    name: "web",
-                    action: "update",
-                    detail: "Changed: image",
-                  },
-                ],
-                summary: { create: 0, update: 1, replace: 0, delete: 0 },
-                outputs: { url: "https://demo.example.com" },
-                urls: ["https://demo.example.com"],
-              },
-            };
+            otelUrl = req.otelEndpoint;
+            otelTok = req.otelToken;
+            return pulumiPlan(true, "pulumi refresh + preview ok", "Changed: image");
           }
-          if (applyMode === "uncertain") {
+          if (applyMode === "uncertain")
             return {
               status: "uncertain",
               executionMode: "kubernetes-pod",
               error: "Runner timed out mid-apply. Refresh state before retrying.",
               logs: "last log line",
             };
-          }
-          return {
-            status: "ok",
-            executionMode: "kubernetes-pod",
-            liveUrls: ["https://demo.example.com"],
-            logs: "pulumi up succeeded",
-            plan: {
-              engine: "pulumi",
-              refreshed: true,
-              driftDetected: false,
-              resources: [
-                {
-                  urn: "urn:pulumi:staging::demo::kubernetes:apps/v1:Deployment::web",
-                  type: "kubernetes:apps/v1:Deployment",
-                  name: "web",
-                  action: "update",
-                },
-              ],
-              summary: { create: 0, update: 1, replace: 0, delete: 0 },
-              outputs: { url: "https://demo.example.com" },
-              urls: ["https://demo.example.com"],
-            },
-          };
+          return pulumiPlan(false, "pulumi up succeeded");
         },
       },
     });
 
-    // Editing runtimeSecrets preserves existing providerToken in OpenBao and removeSecretKeys deletes cleanly
-    const secretTarget = await isolatedRunnerTargets.save(manager, projectID, {
+    const secTarget = await iso.save(mgr, pid, {
       name: "Prod Live",
       provider: "hetzner",
       environment: "production",
@@ -384,8 +336,8 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       ],
       stackConfig: { region: "fsn1" },
     });
-    const updatedSecretTarget = await isolatedRunnerTargets.save(manager, projectID, {
-      id: secretTarget.id,
+    const updTarget = await iso.save(mgr, pid, {
+      id: secTarget.id,
       name: "Prod Live",
       provider: "hetzner",
       environment: "production",
@@ -393,191 +345,115 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       removeSecretKeys: ["DROP_KEY"],
       stackConfig: { region: "nbg1" },
     });
-    expect(updatedSecretTarget.hasProviderSecret).toBe(true);
-    expect(updatedSecretTarget.secretKeys).toEqual(["ADDED_KEY", "KEEP_KEY"]);
-    expect(updatedSecretTarget.stackConfig).toEqual({ region: "nbg1" });
-    const latestSecret = [...openBaoMem.values()].at(-1);
-    expect(latestSecret?.providerToken).toBe("hcloud-initial-token");
+    expect(updTarget).toMatchObject({
+      hasProviderSecret: true,
+      secretKeys: ["ADDED_KEY", "KEEP_KEY"],
+      stackConfig: { region: "nbg1" },
+    });
+    expect([...openBaoMem.values()].at(-1)?.providerToken).toBe("hcloud-initial-token");
 
-    // Developer cannot approve a real live production deploy; PM can
-    const liveProdPlan = await isolatedRunnerTargets.plan(
-      developerOnly,
-      projectID,
-      updatedSecretTarget.id,
-    );
+    const liveProdPlan = await iso.plan(devOnly, pid, updTarget.id);
     expect(liveProdPlan.plan?.engine).toBe("pulumi");
     await expect(
-      isolatedRunnerTargets.approveAndApply(
-        developerOnly,
-        projectID,
-        liveProdPlan.id,
-        liveProdPlan.planHash ?? "",
-      ),
+      iso.approveAndApply(devOnly, pid, liveProdPlan.id, liveProdPlan.planHash ?? ""),
     ).rejects.toThrow(/Project Manager approval/i);
 
-    const stagingTarget = await isolatedRunnerTargets.save(manager, projectID, {
+    const staging = await iso.save(mgr, pid, {
       name: "Staging EU",
       provider: "kubernetes",
       environment: "staging",
     });
-    const pulumiPlan = await isolatedRunnerTargets.plan(developerOnly, projectID, stagingTarget.id);
-    expect(pulumiPlan.executionMode).toBe("kubernetes-pod");
-    expect(pulumiPlan.plan?.engine).toBe("pulumi");
-    expect(pulumiPlan.plan?.driftDetected).toBe(true);
-    expect(pulumiPlan.logs).toContain("pulumi refresh + preview ok");
+    const pPlan = await iso.plan(devOnly, pid, staging.id);
+    expect(pPlan).toMatchObject({
+      executionMode: "kubernetes-pod",
+      plan: { engine: "pulumi", driftDetected: true },
+    });
+    expect(pPlan.logs).toContain("pulumi refresh + preview ok");
 
-    // Verify auto-wired OTLP Bearer token authenticates live traces and lights up System Studio topology
-    const otelEndpointUrl: string | null = capturedOtelEndpoint;
-    const otelBearerToken: string | null = capturedOtelToken;
-    expect(otelEndpointUrl).toBeTruthy();
-    expect(otelBearerToken).toBeTruthy();
-    if (!otelEndpointUrl || !otelBearerToken) {
-      throw new Error("Expected auto-wired OTLP endpoint and token");
-    }
-    const liveOtelRes = await routes.intake(
-      new Request(otelEndpointUrl, {
+    if (!otelUrl || !otelTok) throw new Error("Expected auto-wired OTLP endpoint and token");
+    const liveRes = await routes.intake(
+      new Request(otelUrl, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${otelBearerToken}`,
-        },
-        body: JSON.stringify({
-          resourceSpans: [
+        headers: { "content-type": "application/json", authorization: `Bearer ${otelTok}` },
+        body: otlpTraces(
+          [
+            attr("service.name", "checkout-api"),
+            attr("service.version", "2.1.0"),
+            attr("deployment.environment.name", "staging"),
+          ],
+          [
             {
-              resource: {
-                attributes: [
-                  { key: "service.name", value: { stringValue: "checkout-api" } },
-                  { key: "service.version", value: { stringValue: "2.1.0" } },
-                  { key: "deployment.environment.name", value: { stringValue: "staging" } },
-                ],
-              },
-              scopeSpans: [
-                {
-                  spans: [
-                    {
-                      traceId: "live-topo-1",
-                      spanId: "s-root",
-                      name: "GET /health",
-                      startTimeUnixNano: "1700000000000000000",
-                      endTimeUnixNano: "1700000000024000000",
-                      status: { code: 1 },
-                    },
-                    {
-                      traceId: "live-topo-1",
-                      spanId: "s-db",
-                      parentSpanId: "s-root",
-                      name: "SELECT 1",
-                      startTimeUnixNano: "1700000000002000000",
-                      endTimeUnixNano: "1700000000006000000",
-                      status: { code: 1 },
-                      attributes: [{ key: "db.system", value: { stringValue: "postgresql" } }],
-                    },
-                  ],
-                },
-              ],
+              traceId: "live-topo-1",
+              spanId: "s-root",
+              name: "GET /health",
+              startTimeUnixNano: "1700000000000000000",
+              endTimeUnixNano: "1700000000024000000",
+              status: { code: 1 },
+            },
+            {
+              traceId: "live-topo-1",
+              spanId: "s-db",
+              parentSpanId: "s-root",
+              name: "SELECT 1",
+              startTimeUnixNano: "1700000000002000000",
+              endTimeUnixNano: "1700000000006000000",
+              status: { code: 1 },
+              attributes: [attr("db.system", "postgresql")],
             },
           ],
-        }),
+        ),
       }),
     );
-    expect(liveOtelRes?.status).toBe(200);
-    const liveTopoSnap = await topology.snapshot(developerOnly, projectID);
-    expect(liveTopoSnap.nodes.find((n) => n.id === "service:checkout-api")).toMatchObject({
+    expect(liveRes?.status).toBe(200);
+    const liveTopo = await topo.snapshot(devOnly, pid);
+    expect(liveTopo.nodes.find((n) => n.id === "service:checkout-api")).toMatchObject({
       health: "healthy",
       version: "2.1.0",
       environment: "staging",
     });
     expect(
-      liveTopoSnap.edges.find(
+      liveTopo.edges.find(
         (e) => e.from === "service:checkout-api" && e.to === "datastore:postgres",
       ),
     ).toBeDefined();
 
-    // Developer can apply staging; uncertain apply MUST NOT mark target deployed
-    const uncertainApply = await isolatedRunnerTargets.approveAndApply(
-      developerOnly,
-      projectID,
-      pulumiPlan.id,
-      pulumiPlan.planHash ?? "",
-    );
-    expect(uncertainApply.promotion.state).toBe("uncertain");
-    expect(uncertainApply.target.lastReleaseVersion).toBeNull();
+    const uncApply = await iso.approveAndApply(devOnly, pid, pPlan.id, pPlan.planHash ?? "");
+    expect(uncApply.promotion.state).toBe("uncertain");
+    expect(uncApply.target.lastReleaseVersion).toBeNull();
 
-    // Reconcile re-plans cleanly, then second apply succeeds with real liveUrls
     applyMode = "ok";
-    const reconciledPlan = await isolatedRunnerTargets.reconcile(
-      developerOnly,
-      projectID,
-      uncertainApply.promotion.id,
-    );
-    expect(reconciledPlan.state).toBe("plan_ready");
-    const liveApply = await isolatedRunnerTargets.approveAndApply(
-      developerOnly,
-      projectID,
-      reconciledPlan.id,
-      reconciledPlan.planHash ?? "",
-    );
+    const recPlan = await iso.reconcile(devOnly, pid, uncApply.promotion.id);
+    expect(recPlan.state).toBe("plan_ready");
+    const liveApply = await iso.approveAndApply(devOnly, pid, recPlan.id, recPlan.planHash ?? "");
     expect(liveApply.promotion.state).toBe("succeeded");
     expect(liveApply.target.liveUrls).toEqual(["https://demo.example.com"]);
     expect(liveApply.promotion.logs).toContain("pulumi up succeeded");
 
-    // 10. Stage 4: OIDC connection check, live provider testConnection & persisted Drag-to-Arrange canvas layout
-    const awsTarget = await isolatedRunnerTargets.save(manager, projectID, {
+    const aws = await iso.save(mgr, pid, {
       name: "AWS Enterprise",
       provider: "aws",
       environment: "production",
       authMode: "oidc",
       oidcRoleArn: "arn:aws:iam::123456789012:role/kabiro-prod",
     });
-    const awsCheck = await isolatedRunnerTargets.testConnection(
-      developerOnly,
-      projectID,
-      awsTarget.id,
-    );
+    const awsCheck = await iso.testConnection(devOnly, pid, aws.id);
     expect(awsCheck.ok).toBe(true);
     expect(awsCheck.details.some((d) => d.includes("/api/deploy-oidc"))).toBe(true);
 
-    const savedLayout = await topology.saveLayout(developerOnly, projectID, {
-      "agent:support-assistant": { x: 310, y: 140 },
-    });
-    expect(savedLayout.saved).toBe(true);
-    const afterLayoutSnap = await topology.snapshot(developerOnly, projectID);
-    expect(afterLayoutSnap.nodePositions["agent:support-assistant"]).toEqual({ x: 310, y: 140 });
-    expect(afterLayoutSnap.workspaceOverlayPaths).toEqual([]);
-  } finally {
-    await database.client.end();
-  }
+    expect(
+      (await topo.saveLayout(devOnly, pid, { "agent:support-assistant": { x: 310, y: 140 } }))
+        .saved,
+    ).toBe(true);
+    const afterLayout = await topo.snapshot(devOnly, pid);
+    expect(afterLayout.nodePositions["agent:support-assistant"]).toEqual({ x: 310, y: 140 });
+    expect(afterLayout.workspaceOverlayPaths).toEqual([]);
+  });
 });
 
-async function setupCapabilityFixture() {
-  const host = await kabiroProcess();
-  const database = host.connect();
-  const userID = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
-  await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-    VALUES(${userID},'Capabilities Tester',${`${userID}@agents.test`},true)`;
-  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-    VALUES(${projectID},${`cap-${projectID.slice(0, 8)}`},'Capabilities Test','https://example.invalid/cap.git','main','.kabiro/actor-template.json',${userID},'the-harvesters')`;
-  await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-    VALUES(${projectID},${userID},'developer',true,${userID})`;
-  return {
-    controller: createProjectAgentsController({ database }),
-    userID,
-    projectID,
-    close: () => database.client.end(),
-  };
-}
-
-type CapabilityPersistenceCase = {
-  label: string;
-  input: Partial<ProjectAgentCapabilities>;
-  expected: Partial<ProjectAgentCapabilities>;
-};
-
-test.each<CapabilityPersistenceCase>([
-  {
-    label: "Dual Voice realtime (Google Gemini Live)",
-    input: {
+test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabilities>?]>([
+  [
+    "Dual Voice realtime (Google Gemini Live)",
+    {
       voice: {
         mode: "realtime",
         provider: "google-gemini-live",
@@ -586,19 +462,10 @@ test.each<CapabilityPersistenceCase>([
         language: "de-DE",
       },
     },
-    expected: {
-      voice: {
-        mode: "realtime",
-        provider: "google-gemini-live",
-        model: "gemini-2.5-flash-native-audio",
-        speaker: "Puck",
-        language: "de-DE",
-      },
-    },
-  },
-  {
-    label: "Dual Voice composite (Deepgram STT + ElevenLabs TTS)",
-    input: {
+  ],
+  [
+    "Dual Voice composite (Deepgram STT + ElevenLabs TTS)",
+    {
       voice: {
         mode: "composite",
         inputProvider: "deepgram",
@@ -607,24 +474,15 @@ test.each<CapabilityPersistenceCase>([
         language: "en-US",
       },
     },
-    expected: {
-      voice: {
-        mode: "composite",
-        inputProvider: "deepgram",
-        outputProvider: "elevenlabs",
-        speaker: "Rachel",
-        language: "en-US",
-      },
-    },
-  },
-  {
-    label: "Voice mode off normalizes to null",
-    input: { voice: { mode: "off", provider: "openai-realtime" } },
-    expected: { voice: null },
-  },
-  {
-    label: "Channels persist and deduplicate duplicate kinds",
-    input: {
+  ],
+  [
+    "Voice mode off normalizes to null",
+    { voice: { mode: "off", provider: "openai-realtime" } },
+    { voice: null },
+  ],
+  [
+    "Channels persist and deduplicate duplicate kinds",
+    {
       channels: [
         { kind: "web", enabled: true },
         { kind: "voice-ws", enabled: true },
@@ -634,7 +492,7 @@ test.each<CapabilityPersistenceCase>([
         { kind: "discord", enabled: true },
       ],
     },
-    expected: {
+    {
       channels: [
         { kind: "web", enabled: true },
         { kind: "voice-ws", enabled: true },
@@ -643,106 +501,72 @@ test.each<CapabilityPersistenceCase>([
         { kind: "discord", enabled: true },
       ],
     },
-  },
-  {
-    label: "Guardrails PII, promptInjection, and customProcessors persist deduplicated",
-    input: {
+  ],
+  [
+    "Guardrails PII, promptInjection, and customProcessors persist deduplicated",
+    {
       guardrails: {
         pii: ["iban", "email", "iban", "phone", "secrets"],
         promptInjection: true,
         customProcessors: ["pii-guardrail", "pii-guardrail", "tone-filter"],
       },
     },
-    expected: {
+    {
       guardrails: {
         pii: ["iban", "email", "phone", "secrets"],
         promptInjection: true,
         customProcessors: ["pii-guardrail", "tone-filter"],
       },
     },
-  },
-  {
-    label: "Scorers trim and deduplicate",
-    input: { scorers: [" adac-grounding ", "adac-grounding", "faithfulness"] },
-    expected: { scorers: ["adac-grounding", "faithfulness"] },
-  },
-  {
-    label: "Schedules persist cron, prompt, and enabled flags",
-    input: {
+  ],
+  [
+    "Scorers trim and deduplicate",
+    { scorers: [" adac-grounding ", "adac-grounding", "faithfulness"] },
+    { scorers: ["adac-grounding", "faithfulness"] },
+  ],
+  [
+    "Schedules persist cron, prompt, and enabled flags",
+    {
       schedules: [
         { id: "daily-audit", cron: "0 8 * * 1-5", prompt: "Summarize open alerts", enabled: true },
         { id: "weekly-sync", cron: "0 9 * * 1", prompt: "Audit stale docs", enabled: false },
       ],
     },
-    expected: {
-      schedules: [
-        { id: "daily-audit", cron: "0 8 * * 1-5", prompt: "Summarize open alerts", enabled: true },
-        { id: "weekly-sync", cron: "0 9 * * 1", prompt: "Audit stale docs", enabled: false },
-      ],
-    },
-  },
-  {
-    label: "A2A enabled persists cleanly",
-    input: { a2a: { enabled: true } },
-    expected: { a2a: { enabled: true } },
-  },
-  {
-    label: "A2A disabled persists cleanly",
-    input: { a2a: { enabled: false } },
-    expected: { a2a: { enabled: false } },
-  },
-])("Mastra capabilities persist and normalize: $label", async ({ input, expected }) => {
-  const fixture = await setupCapabilityFixture();
-  try {
-    const created = await fixture.controller.createAgent(fixture.userID, fixture.projectID, {
+  ],
+  ["A2A enabled persists cleanly", { a2a: { enabled: true } }],
+  ["A2A disabled persists cleanly", { a2a: { enabled: false } }],
+])("Mastra capabilities persist and normalize: %s", async (_label, input, expected = input) => {
+  await withAgentsDb("cap", async ({ ctrl, mgr, pid }) => {
+    const created = await ctrl.createAgent(mgr, pid, {
       name: "Capabilities Agent",
       instructions: "Test Mastra capability persistence.",
     });
-    const updated = await fixture.controller.updateAgent(
-      fixture.userID,
-      fixture.projectID,
-      created.id,
-      { capabilities: { ...DEFAULT_AGENT_CAPABILITIES, ...input } },
-    );
+    const updated = await ctrl.updateAgent(mgr, pid, created.id, {
+      capabilities: { ...DEFAULT_AGENT_CAPABILITIES, ...input },
+    });
     expect(updated.capabilities).toMatchObject(expected);
-
-    const snap = await fixture.controller.snapshot(fixture.userID, fixture.projectID);
-    const persisted = snap.agents.find((agent) => agent.id === created.id);
-    expect(persisted?.capabilities).toMatchObject(expected);
-  } finally {
-    await fixture.close();
-  }
+    expect(
+      (await ctrl.snapshot(mgr, pid)).agents.find((a) => a.id === created.id)?.capabilities,
+    ).toMatchObject(expected);
+  });
 });
 
-test.each<{ label: string; capabilities: Record<string, unknown> }>([
-  { label: "unsupported voice mode", capabilities: { voice: { mode: "telepathy" } } },
-  {
-    label: "unknown channel kind",
-    capabilities: { channels: [{ kind: "telegram", enabled: true }] },
-  },
-  {
-    label: "invalid PII rule",
-    capabilities: { guardrails: { pii: ["passport"], promptInjection: false } },
-  },
-  {
-    label: "non-boolean promptInjection flag",
-    capabilities: { guardrails: { pii: ["iban"], promptInjection: "yes" } },
-  },
-  { label: "empty scorer id", capabilities: { scorers: ["   "] } },
-  {
-    label: "more than 20 scorers",
-    capabilities: { scorers: Array.from({ length: 21 }, (_, idx) => `scorer-${idx}`) },
-  },
-  {
-    label: "schedule with blank cron",
-    capabilities: { schedules: [{ id: "s1", cron: "   ", prompt: "Run check", enabled: true }] },
-  },
-  {
-    label: "schedule with blank prompt",
-    capabilities: { schedules: [{ id: "s1", cron: "0 * * * *", prompt: " ", enabled: true }] },
-  },
-  { label: "non-boolean a2a enabled flag", capabilities: { a2a: { enabled: "true" } } },
-])("Mastra capabilities validation rejects $label", async ({ capabilities }) => {
-  const parsed = projectAgentUpdateInput.safeParse({ capabilities });
-  expect(parsed.success).toBe(false);
+test.each<[string, Record<string, unknown>]>([
+  ["unsupported voice mode", { voice: { mode: "telepathy" } }],
+  ["unknown channel kind", { channels: [{ kind: "telegram", enabled: true }] }],
+  ["invalid PII rule", { guardrails: { pii: ["passport"], promptInjection: false } }],
+  ["non-boolean promptInjection flag", { guardrails: { pii: ["iban"], promptInjection: "yes" } }],
+  ["empty scorer id", { scorers: ["   "] }],
+  ["more than 20 scorers", { scorers: Array.from({ length: 21 }, (_, i) => `scorer-${i}`) }],
+  [
+    "schedule with blank cron",
+    { schedules: [{ id: "s1", cron: "   ", prompt: "Run check", enabled: true }] },
+  ],
+  [
+    "schedule with blank prompt",
+    { schedules: [{ id: "s1", cron: "0 * * * *", prompt: " ", enabled: true }] },
+  ],
+  ["non-boolean a2a enabled flag", { a2a: { enabled: "true" } }],
+])("Mastra capabilities validation rejects %s", (_label, capabilities) => {
+  expect(projectAgentUpdateInput.safeParse({ capabilities }).success).toBe(false);
 });

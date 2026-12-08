@@ -5,17 +5,18 @@ import {
   eq,
   exists,
   gt,
+  isNotNull,
   isNull,
   ne,
   notExists,
   or,
   sql,
-  isNotNull,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
   epic,
   knowledgePage,
   projectMembership,
@@ -23,7 +24,6 @@ import {
   ticket,
   ticketDependency,
   ticketDocumentRevision,
-  accountAccess,
 } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import { createAccessController } from "../access/api";
@@ -81,6 +81,16 @@ export function researchQuery(value: string) {
   return value.normalize("NFKC").trim().slice(0, 500);
 }
 
+function activeTicketWhere(projectID: string, source?: Source) {
+  return and(
+    eq(ticket.projectId, projectID),
+    ne(ticket.state, "cancelled"),
+    isNull(ticket.trashedAt),
+    isNull(ticket.convertedToEpicId),
+    source ? sql<boolean>`${source}='ticket'` : undefined,
+  );
+}
+
 export async function searchResearch(
   database: Database,
   projectID: string,
@@ -104,13 +114,7 @@ export async function searchResearch(
   );
   const newerDocument = alias(ticketDocumentRevision, "newer_document");
   const newerRequirement = alias(requirementRevision, "newer_requirement");
-  const ticketScope = and(
-    eq(ticket.projectId, projectID),
-    ne(ticket.state, "cancelled"),
-    isNull(ticket.trashedAt),
-    isNull(ticket.convertedToEpicId),
-    source ? sql<boolean>`${source}='ticket'` : undefined,
-  );
+  const ticketScope = activeTicketWhere(projectID, source);
   const ticketVector = sql`kabiro.research_vector(${ticket.title},${ticket.description})`;
   const documentVector = sql`kabiro.research_vector(${ticketDocumentRevision.title},${ticketDocumentRevision.canonicalContent})`;
   const epicVector = sql`kabiro.research_vector(${epic.title},${epic.description})`;
@@ -330,12 +334,7 @@ export async function readResearch(
       .where(eq(requirementRevision.ticketId, ticket.id))
       .orderBy(desc(requirementRevision.ordinal))
       .limit(1);
-    const ticketScope = and(
-      eq(ticket.projectId, projectID),
-      ne(ticket.state, "cancelled"),
-      isNull(ticket.trashedAt),
-      isNull(ticket.convertedToEpicId),
-    );
+    const ticketScope = activeTicketWhere(projectID);
     const rows =
       source === "ticket"
         ? await db

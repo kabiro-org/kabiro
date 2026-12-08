@@ -8,13 +8,15 @@ import { CommandError } from "../command-error";
 import { substrateRuntimePrincipalIn, substrateWorkspaceGrantIn } from "../runtime/api";
 import type { PrivateObjects } from "../storage/objects";
 import { boundedSourceBody } from "./source-body";
-import { checkedBundle, objectKey, verifiedManifest } from "./substrate-source-checkpoints";
 import type { SourceHostManager } from "./substrate-source-host";
 import {
+  checkedBundle,
   classifySourceLease,
+  objectKey,
   readSourceLease,
   readSourceWriter,
   type SourceDatabase,
+  verifiedManifest,
   withSourceLock,
 } from "./substrate-source-state";
 import {

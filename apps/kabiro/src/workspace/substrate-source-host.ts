@@ -7,18 +7,16 @@ import type { RuntimeHub } from "../runtime/api";
 import type { PrivateObjects } from "../storage/objects";
 import { confirmInitialSourcePublication, materializeInitialSource } from "./source-initialization";
 import {
+  type ClassifiedSourceLease,
   checkedBundle,
   objectKey,
-  type SourceCheckpoint,
-  sourceCheckpoint,
-  verifiedManifest,
-} from "./substrate-source-checkpoints";
-import {
-  type ClassifiedSourceLease,
   readSourceWriter,
   type ServiceSourceLease,
+  type SourceCheckpoint,
   type SourceDatabase,
   type SourceSQL,
+  sourceCheckpoint,
+  verifiedManifest,
 } from "./substrate-source-state";
 
 type SourceHostProcess = {

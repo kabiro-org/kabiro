@@ -12,32 +12,49 @@ import { persistProjectOutput } from "../../apps/kabiro/src/project-agent/effect
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 
-test("fresh Coding retains history on the same Workspace and rejects old or unresolved execution targets", async () => {
+const uid = () => crypto.randomUUID();
+type Owned = Awaited<ReturnType<typeof fixture>>;
+
+async function withOwned<T>(run: (owned: Owned) => Promise<T>) {
   const owned = await fixture();
   try {
-    const conversationID = crypto.randomUUID();
+    return await run(owned);
+  } finally {
+    await owned.dispose();
+  }
+}
+
+const userEntry = (
+  body: string,
+  createdBy: string,
+  mode: "plan" | "build",
+  extra: { payload?: Record<string, unknown>; contextId?: string } = {},
+) => ({
+  kind: "user-message" as const,
+  actor: "user" as const,
+  mode,
+  body,
+  payload: extra.payload ?? {},
+  citations: [],
+  inReplyToEntryId: null,
+  requirementRevisionId: null,
+  createdBy,
+  ...(extra.contextId ? { contextId: extra.contextId } : {}),
+});
+
+test("fresh Coding retains history on the same Workspace and rejects old or unresolved execution targets", async () => {
+  await withOwned(async (owned) => {
+    const conversationID = uid(),
+      oldAsset = uid();
     await owned.database
       .client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
       VALUES(${conversationID},${owned.projectID},${owned.ticketID},'build',${owned.userID})`;
-    const oldAsset = crypto.randomUUID();
     await owned.database
-      .client`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,
-      sha256,byte_length,reserved_bytes,state,text_content,completed_at)
-      VALUES(${oldAsset},${owned.projectID},${owned.userID},'original.txt','text/plain',
-        ${"a".repeat(64)},1,1,'ready','Original conversation only',now())`;
+      .client`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,reserved_bytes,state,text_content,completed_at)
+      VALUES(${oldAsset},${owned.projectID},${owned.userID},'original.txt','text/plain',${"a".repeat(64)},1,1,'ready','Original conversation only',now())`;
     const oldFile = `Earlier conversation file: /api/attachments/${oldAsset}`;
     await owned.database.client.begin((sql) =>
-      appendConversationEntry(sql, conversationID, {
-        kind: "user-message",
-        actor: "user",
-        mode: "build",
-        body: oldFile,
-        payload: {},
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-        createdBy: owned.userID,
-      }),
+      appendConversationEntry(sql, conversationID, userEntry(oldFile, owned.userID, "build")),
     );
     const snapshot = {
       messages: [
@@ -48,7 +65,7 @@ test("fresh Coding retains history on the same Workspace and rejects old or unre
       turn: null,
     };
     const rotate = createCodingContexts(owned.database);
-    const commandID = crypto.randomUUID();
+    const commandID = uid();
     const contextID = await rotate(owned.changeID, owned.userID, commandID, null, snapshot);
     expect(await rotate(owned.changeID, owned.userID, commandID, null, snapshot)).toBe(contextID);
     await expect(
@@ -58,60 +75,62 @@ test("fresh Coding retains history on the same Workspace and rejects old or unre
       SELECT (SELECT count(*)::integer FROM kabiro.development_workspace WHERE change_id=${owned.changeID}) AS count,
         runtime_attempt_id AS "attemptID" FROM kabiro.change WHERE id=${owned.changeID}`;
     expect(workspace).toEqual({ count: 1, attemptID: owned.attemptID });
+
     const project = createProjectAgentController(owned.database);
-    const active = await project.get(owned.projectID, owned.ticketID, owned.userID);
+    const getView = (ctx?: string) =>
+      project.get(owned.projectID, owned.ticketID, owned.userID, ctx);
+    const active = await getView();
     expect(active && { ...active, entries: [...active.entries] }).toMatchObject({
       contextId: contextID,
       isActiveCoding: true,
       mode: "build",
       entries: [],
     });
-    const original = await project.get(owned.projectID, owned.ticketID, owned.userID, "original");
-    expect(original).toMatchObject({ isActiveCoding: false, codingHistory: snapshot });
-    expect((await project.get(owned.projectID, owned.ticketID, owned.userID))?.contextId).toBe(
-      contextID,
-    );
+    expect(await getView("original")).toMatchObject({
+      isActiveCoding: false,
+      codingHistory: snapshot,
+    });
+    expect((await getView())?.contextId).toBe(contextID);
+
     const admission = createChangeAdmission(owned.database, buildModelID);
     await expect(
       admission.admit(owned.changeID, owned.userID, {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         text: "Old draft",
       }),
     ).rejects.toThrow("active Coding conversation changed");
     const build = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-prompt",
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       text: "Continue from retained source",
       contextId: contextID,
     });
     const intent = await admission.intent(build.turn.id);
     const [attachmentContexts] = await owned.database.client<{ count: number }[]>`
-      SELECT count(*)::integer AS count FROM kabiro.agent_turn
-      WHERE id=${build.turn.id} AND attachment_contexts <> '{}'::jsonb`;
+      SELECT count(*)::integer AS count FROM kabiro.agent_turn WHERE id=${build.turn.id} AND attachment_contexts <> '{}'::jsonb`;
     expect(attachmentContexts?.count).toBe(0);
     expect(intent.bootstrap).toBe(true);
     expect(intent.sessionID).not.toBe(owned.sessionID);
     expect(build.turn.command.contextId).toBe(contextID);
-    await expect(
-      rotate(owned.changeID, owned.userID, crypto.randomUUID(), contextID, snapshot),
-    ).rejects.toThrow("Finish Coding");
+    await expect(rotate(owned.changeID, owned.userID, uid(), contextID, snapshot)).rejects.toThrow(
+      "Finish Coding",
+    );
 
-    // Separate read-only conversations do not seize the shared Coding boundary.
     const research = await project.newConversation(
       owned.projectID,
       owned.ticketID,
       owned.userID,
-      crypto.randomUUID(),
+      uid(),
     );
-    if (!research?.contextId) throw new Error("Owned research context missing");
+    const researchID = fixtureValue(research?.contextId, "research.contextId");
     const store = createAgentTurnStore(owned.database);
     const read = await store.admit(
       {
         kind: "project-message",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         conversationId: conversationID,
-        contextId: research.contextId,
+        contextId: researchID,
         projectId: owned.projectID,
         ticketId: owned.ticketID,
         createdBy: owned.userID,
@@ -119,18 +138,19 @@ test("fresh Coding retains history on the same Workspace and rejects old or unre
       },
       { mode: "plan", conversationVersion: 1, modelId: "controlled-project-model" },
       async (sql, record) => {
-        await appendConversationEntry(sql, conversationID, {
-          kind: "user-message",
-          actor: "user",
-          mode: "plan",
-          body: record.command.kind === "project-message" ? record.command.text : "",
-          payload: { turnId: record.id, commandId: record.commandId },
-          contextId: fixtureValue(research.contextId, "research.contextId"),
-          citations: [],
-          inReplyToEntryId: null,
-          requirementRevisionId: null,
-          createdBy: owned.userID,
-        });
+        await appendConversationEntry(
+          sql,
+          conversationID,
+          userEntry(
+            record.command.kind === "project-message" ? record.command.text : "",
+            owned.userID,
+            "plan",
+            {
+              payload: { turnId: record.id, commandId: record.commandId },
+              contextId: researchID,
+            },
+          ),
+        );
       },
     );
     const owner = await store.claimPending(read.turn.id);
@@ -143,80 +163,57 @@ test("fresh Coding retains history on the same Workspace and rejects old or unre
         citations: [],
       }),
     );
-    const readView = await project.get(
-      owned.projectID,
-      owned.ticketID,
-      owned.userID,
-      research.contextId,
-    );
-    expect(readView?.entries.map((entry) => entry.body)).toEqual([
+    expect((await getView(researchID))?.entries.map((e) => e.body)).toEqual([
       "Read the Project Wiki while Coding continues",
       "This separate conversation has no Coding authority.",
     ]);
-    expect(
-      (await project.get(owned.projectID, owned.ticketID, owned.userID, "original"))?.entries.map(
-        (entry) => entry.body,
-      ),
-    ).toEqual([oldFile]);
-    expect((await project.get(owned.projectID, owned.ticketID, owned.userID))?.contextId).toBe(
-      contextID,
-    );
+    expect((await getView("original"))?.entries.map((e) => e.body)).toEqual([oldFile]);
+    expect((await getView())?.contextId).toBe(contextID);
     expect(owned.requests()).toBe(0);
-  } finally {
-    await owned.dispose();
-  }
+  });
 });
 
 test("personal Project conversations cannot be selected through another person's Project scope", async () => {
-  const owned = await fixture();
-  const other = crypto.randomUUID();
-  try {
-    await owned.database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${other},'Other',${`${other}@kabiro.local`},true)`;
+  await withOwned(async (owned) => {
+    const other = uid();
     await owned.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${owned.projectID},${other},'developer',${owned.userID})`;
+      .client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${other},'Other',${`${other}@kabiro.local`},true)`;
+    await owned.database
+      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${other},'developer',${owned.userID})`;
     const project = createProjectAgentController(owned.database);
-    const commandID = crypto.randomUUID();
+    const commandID = uid();
     const personal = await project.newConversation(
       owned.projectID,
       undefined,
       owned.userID,
       commandID,
     );
+    const personalID = fixtureValue(personal?.contextId, "personal.contextId");
     expect(
       (await project.newConversation(owned.projectID, undefined, owned.userID, commandID))
         ?.contextId,
-    ).toBe(personal?.contextId);
-    await project.newConversation(owned.projectID, undefined, other, crypto.randomUUID());
-    await expect(
-      project.get(
-        owned.projectID,
-        undefined,
-        other,
-        fixtureValue(fixtureValue(personal, "personal").contextId, "personal!.contextId"),
-      ),
-    ).rejects.toThrow("Conversation not found");
+    ).toBe(personalID);
+    await project.newConversation(owned.projectID, undefined, other, uid());
+    await expect(project.get(owned.projectID, undefined, other, personalID)).rejects.toThrow(
+      "Conversation not found",
+    );
     expect(
       (await project.get(owned.projectID, undefined, other))?.contexts.some(
-        (context) => context.id === personal?.contextId,
+        (c) => c.id === personalID,
       ),
     ).toBe(false);
     expect(owned.requests()).toBe(0);
-  } finally {
-    await owned.dispose();
-  }
+  });
 });
 
 test("the first Build creates its shared conversation before parallel research can be admitted", async () => {
-  const owned = await fixture();
-  try {
+  await withOwned(async (owned) => {
     const build = await createChangeAdmission(owned.database, buildModelID).admit(
       owned.changeID,
       owned.userID,
       {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         text: "Keep Coding in this shared Workspace",
       },
     );
@@ -225,18 +222,17 @@ test("the first Build creates its shared conversation before parallel research c
     const coding = await store.claimPending(build.turn.id);
     if (!coding?.ownerToken) throw new Error("Owned Coding lease missing");
     await owned.writers.prepareAgent(owned.changeID, coding.id);
-    const project = createProjectAgentController(owned.database);
-    const context = await project.newConversation(
+    const context = await createProjectAgentController(owned.database).newConversation(
       owned.projectID,
       owned.ticketID,
       owned.userID,
-      crypto.randomUUID(),
+      uid(),
     );
     if (!context?.contextId) throw new Error("Owned research context missing");
     const read = await store.admit(
       {
         kind: "project-message",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         conversationId: context.id,
         contextId: context.contextId,
         projectId: owned.projectID,
@@ -257,19 +253,16 @@ test("the first Build creates its shared conversation before parallel research c
       ).toEqual([true, true]);
     expect((await owned.writers.status(owned.changeID, owned.userID)).actor?.kind).toBe("agent");
     expect(owned.requests()).toBe(0);
-  } finally {
-    await owned.dispose();
-  }
+  });
 });
 
 test("adding conversations cannot invalidate an already admitted unversioned Coding turn", async () => {
-  const owned = await fixture();
-  try {
+  await withOwned(async (owned) => {
     const store = createAgentTurnStore(owned.database);
     const admitted = await store.admit(
       {
         kind: "change-prompt",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         projectId: owned.projectID,
         ticketId: owned.ticketID,
         changeId: owned.changeID,
@@ -289,97 +282,65 @@ test("adding conversations cannot invalidate an already admitted unversioned Cod
     if (!owner?.ownerToken) throw new Error("Owned retained lease missing");
     const project = createProjectAgentController(owned.database);
     await expect(
-      project.newConversation(owned.projectID, owned.ticketID, owned.userID, crypto.randomUUID()),
+      project.newConversation(owned.projectID, owned.ticketID, owned.userID, uid()),
     ).rejects.toThrow("must settle");
     expect(await store.validateExecution(owner.id, owner.ownerToken)).toBe(true);
     expect((await store.get(owner.id))?.command.conversationId).toBeNull();
     expect(await project.get(owned.projectID, owned.ticketID, owned.userID)).toBeNull();
-  } finally {
-    await owned.dispose();
-  }
+  });
 });
 
 test("conversation_space isolates project, system, and agents studio conversations per user", async () => {
-  const owned = await fixture();
-  try {
-    const projectConv = await owned.database.client.begin((tx) =>
-      ensureConversationIn(tx, owned.projectID, undefined, owned.userID, "project"),
-    );
-    const systemConv = await owned.database.client.begin((tx) =>
-      ensureConversationIn(tx, owned.projectID, undefined, owned.userID, "system"),
-    );
-    const agentsConv = await owned.database.client.begin((tx) =>
-      ensureConversationIn(tx, owned.projectID, undefined, owned.userID, "agents"),
-    );
-
+  await withOwned(async (owned) => {
+    const ensure = (space: "project" | "system" | "agents") =>
+      owned.database.client.begin((tx) =>
+        ensureConversationIn(tx, owned.projectID, undefined, owned.userID, space),
+      );
+    const [projectConv, systemConv, agentsConv] = await Promise.all([
+      ensure("project"),
+      ensure("system"),
+      ensure("agents"),
+    ]);
     expect(new Set([projectConv.id, systemConv.id, agentsConv.id]).size).toBe(3);
-    expect(projectConv.space).toBe("project");
-    expect(systemConv.space).toBe("system");
-    expect(agentsConv.space).toBe("agents");
+    expect([projectConv.space, systemConv.space, agentsConv.space]).toEqual([
+      "project",
+      "system",
+      "agents",
+    ]);
 
     await owned.database.client.begin(async (tx) => {
-      await appendConversationEntry(tx, projectConv.id, {
-        kind: "user-message",
-        actor: "user",
-        mode: "plan",
-        body: "Main project message",
-        payload: {},
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-        createdBy: owned.userID,
-      });
-      await appendConversationEntry(tx, systemConv.id, {
-        kind: "user-message",
-        actor: "user",
-        mode: "plan",
-        body: "Why is orders-api slow?",
-        payload: {
-          studioFocus: {
-            studio: "system",
-            kind: "service",
-            id: "service:orders-api",
-            label: "orders-api",
+      await appendConversationEntry(
+        tx,
+        projectConv.id,
+        userEntry("Main project message", owned.userID, "plan"),
+      );
+      await appendConversationEntry(
+        tx,
+        systemConv.id,
+        userEntry("Why is orders-api slow?", owned.userID, "plan", {
+          payload: {
+            studioFocus: {
+              studio: "system",
+              kind: "service",
+              id: "service:orders-api",
+              label: "orders-api",
+            },
           },
-        },
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-        createdBy: owned.userID,
-      });
+        }),
+      );
     });
-
     const controller = createProjectAgentController(owned.database);
-    const mainView = await controller.get(
-      owned.projectID,
-      undefined,
-      owned.userID,
-      undefined,
-      "project",
-    );
-    const systemView = await controller.get(
-      owned.projectID,
-      undefined,
-      owned.userID,
-      undefined,
-      "system",
-    );
-    const agentsView = await controller.get(
-      owned.projectID,
-      undefined,
-      owned.userID,
-      undefined,
-      "agents",
-    );
-
-    expect(mainView?.entries.map((e) => e.body)).toEqual(["Main project message"]);
+    const getSpace = (space: "project" | "system" | "agents") =>
+      controller.get(owned.projectID, undefined, owned.userID, undefined, space);
+    expect((await getSpace("project"))?.entries.map((e) => e.body)).toEqual([
+      "Main project message",
+    ]);
+    const systemView = await getSpace("system");
     expect(systemView?.entries.map((e) => e.body)).toEqual(["Why is orders-api slow?"]);
     expect(systemView?.entries[0]?.payload["studioFocus"]).toMatchObject({
       studio: "system",
       label: "orders-api",
     });
-    expect(agentsView?.entries).toEqual([]);
-  } finally {
-    await owned.dispose();
-  }
+    expect((await getSpace("agents"))?.entries).toEqual([]);
+  });
 });

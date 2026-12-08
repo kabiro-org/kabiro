@@ -1,19 +1,21 @@
 import { For, Show } from "solid-js";
-import type {
-  ProjectAgentWorkflowRunResult,
-  ProjectAgentWorkflowStepState,
-  RepoWorkflowNode,
-  RepoWorkflowSummary,
-} from "#domain/project/agents";
+import type { RepoWorkflowNode, RepoWorkflowSummary } from "#domain/project/agents";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Button } from "../ui/button";
+import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
 import { CodeSnippetBlock } from "./code-snippet-block";
 import { nodeVisual } from "./workflow-graph-canvas";
-import { WorkflowRunPanel } from "./workflow-run-panel";
+import type { WorkflowTestRunnerState } from "./workflow-graph-view";
+
+const STEP_DOT_CLASS: Record<string, string> = {
+  ok: "bg-[var(--color-success)]",
+  suspended: "bg-[var(--color-warning)]",
+  error: "bg-[var(--color-danger)]",
+};
 
 export function WorkflowGraphHeader(props: {
   workflows: readonly RepoWorkflowSummary[];
@@ -226,6 +228,163 @@ function WorkflowNodeCodeInspector(props: {
   );
 }
 
+function WorkflowRunPanel(props: {
+  runner: WorkflowTestRunnerState;
+  onSelectNode: (nodeId: string) => void;
+}) {
+  const r = () => props.runner;
+  return (
+    <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto">
+      <Show when={r().replayHintVisible()}>
+        <div class="flex items-center justify-between gap-2 rounded-sm border border-line-subtle bg-accent/55 px-3 py-1.5 text-xs text-ink">
+          <span>{t("desktop.agentsWorkflowReplayBanner")}</span>
+          <button
+            type="button"
+            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+            aria-label="Dismiss replay notice"
+            onClick={() => r().setReplayHintVisible(false)}
+          >
+            ×
+          </button>
+        </div>
+      </Show>
+
+      <label class="grid gap-1.5">
+        <span class="text-xs font-medium text-ink-soft">
+          {t("desktop.agentsWorkflowRunInputLabel")}
+        </span>
+        <Textarea
+          rows={4}
+          class="w-full resize-y rounded-lg border border-line-subtle bg-card p-2.5 font-mono text-xs text-ink focus:border-line-accent focus:outline-none"
+          value={r().runInputJson()}
+          onValueChange={r().setRunInputJson}
+        />
+      </label>
+
+      <Show when={r().runError()}>
+        {(err) => (
+          <div
+            class="rounded-md border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-xs text-ink"
+            role="alert"
+          >
+            {err()}
+          </div>
+        )}
+      </Show>
+
+      <Show
+        when={r().runResult()?.status === "suspended" && r().runResult()?.suspendedNodeId}
+        fallback={
+          <div class="flex items-center justify-end">
+            <Button
+              type="button"
+              class="primary-button h-8 px-3.5 text-xs"
+              disabled={r().runningWorkflow()}
+              onClick={() => void r().execute()}
+            >
+              <Icon name="play" />
+              <span>
+                {r().runningWorkflow()
+                  ? t("desktop.agentsWorkflowRunRunning")
+                  : t("desktop.agentsWorkflowRunStart")}
+              </span>
+            </Button>
+          </div>
+        }
+      >
+        {(suspendedId) => {
+          const suspendedStep = () => r().runStepByNodeId().get(suspendedId());
+          return (
+            <div class="grid gap-2.5 rounded-xl border border-[color-mix(in_srgb,var(--color-warning)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_10%,transparent)] p-3.5">
+              <div class="grid gap-0.5">
+                <span class="text-xs font-semibold text-ink">
+                  ⏸ {t("desktop.agentsWorkflowRunWaitingApproval")} ·{" "}
+                  {suspendedStep()?.label ?? suspendedId()}
+                </span>
+                <Show when={suspendedStep()?.suspendReason}>
+                  {(reason) => <span class="text-xs text-ink-muted">{reason()}</span>}
+                </Show>
+              </div>
+              <Input
+                class="h-8 text-xs"
+                placeholder={t("desktop.agentsWorkflowRunNotePlaceholder")}
+                value={r().resumeNote()}
+                onValueChange={r().setResumeNote}
+              />
+              <div class="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  class="quiet-button h-7.5 px-2.5 text-xs text-danger"
+                  disabled={r().runningWorkflow()}
+                  onClick={() => void r().execute({ nodeId: suspendedId(), decision: "reject" })}
+                >
+                  {t("desktop.agentsWorkflowRunReject")}
+                </Button>
+                <Button
+                  type="button"
+                  class="primary-button h-7.5 px-3 text-xs"
+                  disabled={r().runningWorkflow()}
+                  onClick={() => void r().execute({ nodeId: suspendedId(), decision: "approve" })}
+                >
+                  <Icon name="check" />
+                  <span>{t("desktop.agentsWorkflowRunApprove")}</span>
+                </Button>
+              </div>
+            </div>
+          );
+        }}
+      </Show>
+
+      <Show when={r().runResult()}>
+        {(res) => (
+          <div class="grid gap-2 border-t border-line-subtle pt-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-ink">{t("desktop.agentsTraceWaterfallTitle")}</span>
+              <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+                {res().durationMs} ms
+              </span>
+            </div>
+            <div class="divide-y divide-line-subtle border-y border-line-subtle">
+              <For each={res().steps}>
+                {(step) => (
+                  <button
+                    type="button"
+                    class="flex w-full cursor-pointer items-start justify-between gap-2 border-0 bg-transparent px-1 py-2 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
+                    onClick={() => props.onSelectNode(step.nodeId)}
+                  >
+                    <div class="grid min-w-0 flex-1 gap-0.5">
+                      <div class="flex items-center gap-1.5">
+                        <span
+                          class={`size-1.5 flex-none rounded-full ${STEP_DOT_CLASS[step.status] ?? "bg-ink-faint"}`}
+                        />
+                        <span class="truncate text-xs font-medium text-ink">{step.label}</span>
+                      </div>
+                      <Show when={step.outputPreview}>
+                        {(preview) => (
+                          <span class="truncate pl-3 font-mono text-[10.5px] text-ink-muted">
+                            {preview()}
+                          </span>
+                        )}
+                      </Show>
+                    </div>
+                    <span class="flex-none font-mono text-[10.5px] tabular-nums text-ink-faint">
+                      {step.status === "skipped"
+                        ? t("desktop.agentsWorkflowRunSkipped")
+                        : step.durationMs !== undefined
+                          ? `${step.durationMs}ms`
+                          : "—"}
+                    </span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}
+
 export function WorkflowInspectorAside(props: {
   hasProject: boolean;
   inspectorTab: "code" | "run";
@@ -233,19 +392,7 @@ export function WorkflowInspectorAside(props: {
   workflow: RepoWorkflowSummary | undefined;
   activeNode: RepoWorkflowNode | undefined;
   nodeLabelById: ReadonlyMap<string, string>;
-  runInputJson: string;
-  onRunInputJsonChange: (val: string) => void;
-  replayHintVisible: boolean;
-  onDismissReplayHint: () => void;
-  runningWorkflow: boolean;
-  runError: string;
-  runResult: ProjectAgentWorkflowRunResult | null;
-  runStepByNodeId: Map<string, ProjectAgentWorkflowStepState>;
-  resumeNote: string;
-  onResumeNoteChange: (val: string) => void;
-  onResetRun: () => void;
-  onRun: () => void;
-  onResume: (nodeId: string, decision: "approve" | "reject") => void;
+  runner: WorkflowTestRunnerState;
   onSelectNode: (nodeId: string) => void;
   onEditStepWithAI: (input: { title: string; prompt: string }) => void;
   onOpenReferencedAgent?: ((agentId: string) => void) | undefined;
@@ -267,11 +414,14 @@ export function WorkflowInspectorAside(props: {
             ]}
             onChange={props.onInspectorTabChange}
           />
-          <Show when={props.inspectorTab === "run" && props.runResult}>
+          <Show when={props.inspectorTab === "run" && props.runner.runResult()}>
             <button
               type="button"
               class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
-              onClick={props.onResetRun}
+              onClick={() => {
+                props.runner.setRunResult(null);
+                props.runner.setRunError("");
+              }}
             >
               {t("desktop.agentsWorkflowRunReset")}
             </button>
@@ -281,23 +431,7 @@ export function WorkflowInspectorAside(props: {
 
       <Show
         when={props.inspectorTab === "code"}
-        fallback={
-          <WorkflowRunPanel
-            inputJson={props.runInputJson}
-            onInputJsonChange={props.onRunInputJsonChange}
-            replayHintVisible={props.replayHintVisible}
-            onDismissReplayHint={props.onDismissReplayHint}
-            running={props.runningWorkflow}
-            error={props.runError}
-            result={props.runResult}
-            stepByNodeId={props.runStepByNodeId}
-            resumeNote={props.resumeNote}
-            onResumeNoteChange={props.onResumeNoteChange}
-            onRun={props.onRun}
-            onResume={props.onResume}
-            onSelectNode={props.onSelectNode}
-          />
-        }
+        fallback={<WorkflowRunPanel runner={props.runner} onSelectNode={props.onSelectNode} />}
       >
         <WorkflowNodeCodeInspector
           workflow={props.workflow}

@@ -17,16 +17,32 @@ const COMPACTABLE_READ_TOOLS = new Set([
   "attachment_list",
 ]);
 
+const omittedReadFields = (tool: string, argumentsValue: unknown) => ({
+  sourceTextOmittedFromPrompt: true as const,
+  reread: { tool, arguments: argumentsValue },
+});
+
+const omittedNotice = (label: string, toolName: string, extra = "") =>
+  `[Earlier ${label} omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again${extra}]`;
+
 function compactReadCodeOutput(value: unknown, input: unknown) {
   const target = codeReadInput.safeParse(input);
-  if (!target.success) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  if (typeof (value as Record<string, unknown>)["body"] !== "string") return undefined;
+  if (
+    !target.success ||
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    typeof (value as Record<string, unknown>)["body"] !== "string"
+  )
+    return undefined;
   return {
     ...(value as Record<string, unknown>),
-    body: "[Earlier immutable source text omitted from this model request. The complete result remains cached for this turn. Call readCode with the same arguments to inspect it again; this marker is not source evidence.]",
-    sourceTextOmittedFromPrompt: true,
-    reread: { tool: "readCode", arguments: target.data },
+    body: omittedNotice(
+      "immutable source text",
+      "readCode",
+      "; this marker is not source evidence.",
+    ),
+    ...omittedReadFields("readCode", target.data),
   };
 }
 
@@ -36,25 +52,26 @@ function compactProjectReadOutput(toolName: string, value: unknown, input: unkno
   if (record && typeof record["body"] === "string") {
     return {
       ...record,
-      body: `[Earlier ${toolName} text omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again; this marker is not source evidence.]`,
-      sourceTextOmittedFromPrompt: true,
-      reread: { tool: toolName, arguments: input },
+      body: omittedNotice(`${toolName} text`, toolName, "; this marker is not source evidence."),
+      ...omittedReadFields(toolName, input),
     };
   }
   if (record && typeof record["content"] === "string" && record["content"].length > 400) {
     return {
       ...record,
-      content: `[Earlier ${toolName} content omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again; this marker is not source evidence.]`,
-      sourceTextOmittedFromPrompt: true,
-      reread: { tool: toolName, arguments: input },
+      content: omittedNotice(
+        `${toolName} content`,
+        toolName,
+        "; this marker is not source evidence.",
+      ),
+      ...omittedReadFields(toolName, input),
     };
   }
   if (Array.isArray(value) && value.length > 0) {
     return {
       omittedEntries: value.length,
-      note: `[Earlier ${toolName} listing omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again.]`,
-      sourceTextOmittedFromPrompt: true,
-      reread: { tool: toolName, arguments: input },
+      note: omittedNotice(`${toolName} listing`, toolName, "."),
+      ...omittedReadFields(toolName, input),
     };
   }
   return undefined;

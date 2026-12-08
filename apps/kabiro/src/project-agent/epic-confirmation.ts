@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation/epic-proposal";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -15,8 +14,9 @@ import {
   ticketDependency,
   ticketDocumentRevision,
 } from "#db/schema";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
+import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation/epic-proposal";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { lockConversation } from "../conversations/api";
@@ -44,16 +44,21 @@ type LockedTicketRow = {
   title: string;
 };
 
-async function checkEpicConfirmationReplay(params: {
+type EpicConfirmCtx = {
+  sql: DatabaseTransaction;
   db: EpicDrizzle;
-  commandId: string;
-  dedupeKey: string;
   projectID: string;
   entryID: string;
-  digest: string;
   userID: string;
-}): Promise<{ epicId: string; ticketIds: string[] } | null> {
-  const { db, commandId, dedupeKey, projectID, entryID, digest, userID } = params;
+  digest: string;
+  input: ConfirmInput;
+};
+
+async function checkEpicConfirmationReplay(
+  ctx: EpicConfirmCtx,
+  dedupeKey: string,
+): Promise<{ epicId: string; ticketIds: string[] } | null> {
+  const { db, projectID, entryID, digest, userID, input } = ctx;
   const [replay] = await db
     .select({
       id: auditEvent.id,
@@ -64,11 +69,11 @@ async function checkEpicConfirmationReplay(params: {
       payload: auditEvent.payload,
     })
     .from(auditEvent)
-    .where(or(eq(auditEvent.id, commandId), eq(auditEvent.dedupeKey, dedupeKey)));
+    .where(or(eq(auditEvent.id, input.commandId), eq(auditEvent.dedupeKey, dedupeKey)));
   if (!replay) return null;
   const payload = replay.payload;
   if (
-    replay.id !== commandId ||
+    replay.id !== input.commandId ||
     replay.kind !== "tickets.epic_confirmation" ||
     replay.scopeType !== "project" ||
     replay.scopeId !== projectID ||
@@ -84,14 +89,8 @@ async function checkEpicConfirmationReplay(params: {
   };
 }
 
-async function loadAndValidateProposalEntry(params: {
-  sql: DatabaseTransaction;
-  db: EpicDrizzle;
-  projectID: string;
-  entryID: string;
-  userID: string;
-}) {
-  const { sql, db, projectID, entryID, userID } = params;
+async function loadAndValidateProposalEntry(ctx: EpicConfirmCtx) {
+  const { sql, db, projectID, entryID, userID } = ctx;
   const [entry] = await db
     .select({
       payload: conversationEntry.payload,
@@ -149,14 +148,11 @@ async function loadAndValidateProposalEntry(params: {
   return entry;
 }
 
-async function lockAndValidateReusedTickets(params: {
-  sql: DatabaseTransaction;
-  db: EpicDrizzle;
-  projectID: string;
-  input: ConfirmInput;
-  originTicketID: string | null;
-}): Promise<{ existing: Map<string, LockedTicketRow>; reused: string[] }> {
-  const { sql, db, projectID, input, originTicketID } = params;
+async function lockAndValidateReusedTickets(
+  ctx: EpicConfirmCtx,
+  originTicketID: string | null,
+): Promise<{ existing: Map<string, LockedTicketRow>; reused: string[] }> {
+  const { sql, db, projectID, input } = ctx;
   const reused = input.proposal.members.flatMap((member) =>
     member.existingTicketId ? [member.existingTicketId] : [],
   );
@@ -195,29 +191,41 @@ async function lockAndValidateReusedTickets(params: {
   return { existing, reused };
 }
 
-async function resolveOriginTicketConversion(params: {
-  db: EpicDrizzle;
-  originTicketID: string | null;
-  entryPayload: Record<string, unknown>;
-  existing: ReadonlyMap<string, LockedTicketRow>;
-  reused: readonly string[];
-}): Promise<boolean> {
-  const { db, originTicketID, entryPayload, existing, reused } = params;
+async function resolveOriginTicketConversion(
+  db: EpicDrizzle,
+  originTicketID: string | null,
+  entryPayload: Record<string, unknown>,
+  existing: ReadonlyMap<string, LockedTicketRow>,
+  reused: readonly string[],
+): Promise<boolean> {
   if (!originTicketID) return false;
   const base = baseInput.safeParse(entryPayload["base"]);
   const origin = existing.get(originTicketID);
-  const [document] = await db
-    .select({ id: ticketDocumentRevision.id })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, originTicketID))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
-    .limit(1);
-  const [revision] = await db
-    .select({ id: requirementRevision.id })
-    .from(requirementRevision)
-    .where(eq(requirementRevision.ticketId, originTicketID))
-    .orderBy(desc(requirementRevision.ordinal))
-    .limit(1);
+  const [[document], [revision], [admitted], [relationships]] = await Promise.all([
+    db
+      .select({ id: ticketDocumentRevision.id })
+      .from(ticketDocumentRevision)
+      .where(eq(ticketDocumentRevision.ticketId, originTicketID))
+      .orderBy(desc(ticketDocumentRevision.ordinal))
+      .limit(1),
+    db
+      .select({ id: requirementRevision.id })
+      .from(requirementRevision)
+      .where(eq(requirementRevision.ticketId, originTicketID))
+      .orderBy(desc(requirementRevision.ordinal))
+      .limit(1),
+    db.select({ id: change.id }).from(change).where(eq(change.ticketId, originTicketID)),
+    db
+      .select({ ticketID: ticketDependency.ticketId })
+      .from(ticketDependency)
+      .where(
+        or(
+          eq(ticketDependency.ticketId, originTicketID),
+          eq(ticketDependency.prerequisiteId, originTicketID),
+        ),
+      )
+      .limit(1),
+  ]);
   if (
     !base.success ||
     base.data.id !== originTicketID ||
@@ -232,10 +240,6 @@ async function resolveOriginTicketConversion(params: {
       "conflict",
       "The originating Ticket changed. Clarify against its current text",
     );
-  const [admitted] = await db
-    .select({ id: change.id })
-    .from(change)
-    .where(eq(change.ticketId, originTicketID));
   const convertOrigin = !admitted;
   if (convertOrigin && reused.includes(originTicketID))
     throw new CommandError(
@@ -244,16 +248,6 @@ async function resolveOriginTicketConversion(params: {
     );
   if (!convertOrigin && !reused.includes(originTicketID))
     throw new CommandError("conflict", "Keep the implemented original as an existing member");
-  const [relationships] = await db
-    .select({ ticketID: ticketDependency.ticketId })
-    .from(ticketDependency)
-    .where(
-      or(
-        eq(ticketDependency.ticketId, originTicketID),
-        eq(ticketDependency.prerequisiteId, originTicketID),
-      ),
-    )
-    .limit(1);
   if (convertOrigin && (origin.epicID || relationships))
     throw new CommandError(
       "conflict",
@@ -262,16 +256,11 @@ async function resolveOriginTicketConversion(params: {
   return convertOrigin;
 }
 
-async function persistEpicMembersAndDependencies(params: {
-  db: EpicDrizzle;
-  projectID: string;
-  entryID: string;
-  epicID: string;
-  userID: string;
-  digest: string;
-  input: ConfirmInput;
-}): Promise<string[]> {
-  const { db, projectID, entryID, epicID, userID, digest, input } = params;
+async function persistEpicMembersAndDependencies(
+  ctx: EpicConfirmCtx,
+  epicID: string,
+): Promise<string[]> {
+  const { db, projectID, entryID, userID, digest, input } = ctx;
   const identities = new Map(
     input.proposal.members.map((member) => [
       member.key,
@@ -359,32 +348,19 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
       await sql`SELECT pg_advisory_xact_lock(hashtextextended('ticket-dependencies:' || ${projectID},0))`;
       await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`epic-confirmation:${entryID}`}, 0))`;
       const db = drizzleTransaction(sql);
+      const ctx: EpicConfirmCtx = { sql, db, projectID, entryID, userID, digest, input };
       const dedupeKey = `tickets.epic_confirmation:${entryID}`;
-      const replayed = await checkEpicConfirmationReplay({
-        db,
-        commandId: input.commandId,
-        dedupeKey,
-        projectID,
-        entryID,
-        digest,
-        userID,
-      });
+      const replayed = await checkEpicConfirmationReplay(ctx, dedupeKey);
       if (replayed) return replayed;
-      const entry = await loadAndValidateProposalEntry({ sql, db, projectID, entryID, userID });
-      const { existing, reused } = await lockAndValidateReusedTickets({
-        sql,
+      const entry = await loadAndValidateProposalEntry(ctx);
+      const { existing, reused } = await lockAndValidateReusedTickets(ctx, entry.ticketID);
+      const convertOrigin = await resolveOriginTicketConversion(
         db,
-        projectID,
-        input,
-        originTicketID: entry.ticketID,
-      });
-      const convertOrigin = await resolveOriginTicketConversion({
-        db,
-        originTicketID: entry.ticketID,
-        entryPayload: entry.payload,
+        entry.ticketID,
+        entry.payload,
         existing,
         reused,
-      });
+      );
       const epicID = proposalIdentity(entryID, "epic");
       await db.insert(epic).values({
         id: epicID,
@@ -393,15 +369,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         description: input.proposal.epic.description,
         createdBy: userID,
       });
-      const members = await persistEpicMembersAndDependencies({
-        db,
-        projectID,
-        entryID,
-        epicID,
-        userID,
-        digest,
-        input,
-      });
+      const members = await persistEpicMembersAndDependencies(ctx, epicID);
       if (convertOrigin && entry.ticketID) {
         await db
           .update(ticket)

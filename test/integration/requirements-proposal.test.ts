@@ -10,23 +10,39 @@ import {
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
-test("Requirements output stages a proposal; confirmation is atomic, exact and retry-safe", async () => {
-  const process = await kabiroProcess();
-  const db = process.connect();
+const uid = () => crypto.randomUUID();
+
+async function withReqDb<T>(
+  run: (ctx: {
+    db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+    owned: Awaited<ReturnType<typeof fixture>>;
+    documents: ReturnType<typeof createTicketDocumentController>;
+  }) => Promise<T>,
+) {
+  const host = await kabiroProcess();
+  const db = host.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
+    return await run({ db, owned, documents: createTicketDocumentController(db) });
+  } finally {
+    await db.client.end();
+    await host.dispose();
+  }
+}
+
+test("Requirements output stages a proposal; confirmation is atomic, exact and retry-safe", async () => {
+  await withReqDb(async ({ db, owned, documents }) => {
     const actorTemplatePath = "ops/native/project-actor.json";
-    await db.client`UPDATE kabiro.project SET actor_template_path=${actorTemplatePath}
-      WHERE id=${owned.projectID}`;
-    const ticketID = crypto.randomUUID();
-    const conversationID = crypto.randomUUID();
-    const commandID = crypto.randomUUID();
+    await db.client`UPDATE kabiro.project SET actor_template_path=${actorTemplatePath} WHERE id=${owned.projectID}`;
+    const ticketID = uid(),
+      conversationID = uid(),
+      commandID = uid();
     await db.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
       VALUES (${ticketID},${owned.projectID},'Original title','Human intent','ready',${owned.userID})`;
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
       VALUES (${conversationID},${owned.projectID},${ticketID},'plan',${owned.userID})`;
     const turn: AgentTurnRecord = {
-      id: crypto.randomUUID(),
+      id: uid(),
       commandId: commandID,
       state: "running",
       ownerToken: null,
@@ -76,7 +92,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
         project: { id: owned.projectID, defaultBranch: "main", actorTemplatePath },
         relationships: [],
       });
-      await expect(admittedTicketContext(sql, crypto.randomUUID(), ticketID)).rejects.toThrow(
+      await expect(admittedTicketContext(sql, uid(), ticketID)).rejects.toThrow(
         "Selected Ticket context unavailable",
       );
       await appendConversationEntry(sql, conversationID, {
@@ -91,9 +107,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
       });
       await persistProjectOutput(sql, turn, output);
     });
-    const [before] = await db.client<
-      Array<{ title: string; description: string; state: string; revisions: number }>
-    >`
+    const [before] = await db.client`
       SELECT title,description,state,(SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS revisions
       FROM kabiro.ticket WHERE id=${ticketID}`;
     expect(before).toEqual({
@@ -102,17 +116,17 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
       state: "ready",
       revisions: 0,
     });
-    const [proposal] = await db.client<Array<{ id: string }>>`
-      SELECT id FROM kabiro.conversation_entry WHERE conversation_id=${conversationID} AND kind='requirement'`;
+    const [proposal] = await db.client<
+      Array<{ id: string }>
+    >`SELECT id FROM kabiro.conversation_entry WHERE conversation_id=${conversationID} AND kind='requirement'`;
     if (!proposal) throw new Error("Missing staged proposal");
-    const documents = createTicketDocumentController(db);
+
     const input = {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: null,
       proposalEntryId: proposal.id,
-      ...output.ticket,
       title: "Human-edited intended outcome",
       description: "Human-reviewed proposal with a clarified description",
       requirement: output.requirement,
@@ -122,15 +136,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     await expect(
       documents.save(ticketID, owned.userID, { ...input, title: "Different replay" }),
     ).rejects.toThrow("another document");
-    const [accepted] = await db.client<
-      Array<{
-        title: string;
-        state: string;
-        revisions: number;
-        documents: number;
-        authorKind: string;
-      }>
-    >`
+    const [accepted] = await db.client`
       SELECT ticket.title,ticket.state,(SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS revisions,
         (SELECT count(*)::int FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID}) AS documents,document.author_kind AS "authorKind"
       FROM kabiro.ticket ticket JOIN kabiro.ticket_document_revision document ON document.ticket_id=ticket.id WHERE ticket.id=${ticketID}`;
@@ -146,11 +152,11 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
         "description"
       ],
     ).toBe(input.description);
-    // Description-only refinement must not create the same content-addressed requirement twice.
+
     const refinement = {
       ...input,
       proposalEntryId: undefined,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 2,
       expectedDocumentId: input.commandId,
       requirementRevisionId: input.commandId,
@@ -164,25 +170,26 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
       documentId: refinement.commandId,
       revisionId: input.commandId,
       version: 3,
+      description: "Human refinement",
     });
     expect(retained?.requirement).toContain("A specific outcome");
-    expect(retained?.description).toBe("Human refinement");
-    const [refined] = await db.client<Array<{ documents: number; requirements: number }>>`
+    const [refined] = await db.client`
       SELECT (SELECT count(*)::int FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID}) AS documents,
         (SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS requirements`;
     expect(refined).toEqual({ documents: 2, requirements: 1 });
     await expect(
       documents.save(ticketID, owned.userID, {
         ...input,
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
         expectedVersion: 2,
         expectedDocumentId: input.commandId,
         requirementRevisionId: input.commandId,
       }),
     ).rejects.toThrow("changed elsewhere");
+
     const changed = {
       ...refinement,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 3,
       expectedDocumentId: refinement.commandId,
       requirement: { ...output.requirement, summary: "Another scope" },
@@ -190,7 +197,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     await documents.save(ticketID, owned.userID, changed);
     const restored = {
       ...changed,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 4,
       expectedDocumentId: changed.commandId,
       requirementRevisionId: changed.commandId,
@@ -198,61 +205,54 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     };
     await documents.save(ticketID, owned.userID, restored);
     expect(
-      (await db.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`)
-        .length,
-    ).toBe(3);
-    const [counts] = await db.client<Array<{ changes: number; approvals: number }>>`
+      await db.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`,
+    ).toHaveLength(3);
+    const [counts] = await db.client`
       SELECT (SELECT count(*)::int FROM kabiro.change WHERE ticket_id=${ticketID}) AS changes,
         (SELECT count(*)::int FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}) AS approvals`;
     expect(counts).toEqual({ changes: 0, approvals: 0 });
-    // Clearing a criterion retains incomplete human work, never an implementable stale spec.
+
     const partial = {
       ...refinement,
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 5,
       expectedDocumentId: restored.commandId,
       requirementRevisionId: restored.commandId,
       requirement: { ...output.requirement, acceptanceCriteria: [] },
     };
     await documents.save(ticketID, owned.userID, partial);
-    const [incomplete] = await db.client<Array<{ revision: string | null }>>`
-      SELECT requirement_revision_id AS revision FROM kabiro.ticket_document_revision WHERE id=${partial.commandId}`;
-    expect(incomplete?.revision).toBeNull();
+    expect(
+      (
+        await db.client`SELECT requirement_revision_id AS revision FROM kabiro.ticket_document_revision WHERE id=${partial.commandId}`
+      )[0]?.["revision"],
+    ).toBeNull();
     const writes = await Promise.allSettled(
       ["Human A", "Human B"].map((title) =>
         documents.save(ticketID, owned.userID, {
           ...partial,
-          commandId: crypto.randomUUID(),
+          commandId: uid(),
           expectedVersion: 6,
           expectedDocumentId: partial.commandId,
           title,
         }),
       ),
     );
-    expect(writes.filter((value) => value.status === "fulfilled")).toHaveLength(1);
-    expect(writes.filter((value) => value.status === "rejected")).toHaveLength(1);
-    const stranger = crypto.randomUUID();
+    expect(writes.filter((v) => v.status === "fulfilled")).toHaveLength(1);
+    expect(writes.filter((v) => v.status === "rejected")).toHaveLength(1);
+    const stranger = uid();
     await db.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${stranger},'Stranger',${`stranger-${stranger}@example.invalid`},true)`;
     await expect(
-      documents.save(ticketID, stranger, { ...partial, commandId: crypto.randomUUID() }),
+      documents.save(ticketID, stranger, { ...partial, commandId: uid() }),
     ).rejects.toThrow("not found");
-  } finally {
-    await db.client.end();
-    await process.dispose();
-  }
+  });
 }, 60_000);
 
 test("preimplementation manual document saves retain partial intent and never invoke an Agent", async () => {
-  const process = await kabiroProcess();
-  const db = process.connect();
-  try {
-    const owned = await fixture(undefined, undefined, db);
-    const ticketID = crypto.randomUUID();
-    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
-      VALUES (${ticketID},${owned.projectID},'An idea',${owned.userID})`;
-    const documents = createTicketDocumentController(db);
+  await withReqDb(async ({ db, owned, documents }) => {
+    const ticketID = uid();
+    await db.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES (${ticketID},${owned.projectID},'An idea',${owned.userID})`;
     const input = {
-      commandId: crypto.randomUUID(),
+      commandId: uid(),
       expectedVersion: 1,
       expectedDocumentId: null,
       requirementRevisionId: null,
@@ -263,17 +263,12 @@ test("preimplementation manual document saves retain partial intent and never in
     await documents.save(ticketID, owned.userID, input);
     await documents.save(ticketID, owned.userID, input);
     await expect(
-      documents.save(ticketID, owned.userID, { ...input, commandId: crypto.randomUUID() }),
+      documents.save(ticketID, owned.userID, { ...input, commandId: uid() }),
     ).rejects.toThrow("changed elsewhere");
-    const [result] = await db.client<
-      Array<{ title: string; documents: number; requirements: number; turns: number }>
-    >`
+    const [result] = await db.client`
       SELECT title,(SELECT count(*)::int FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID}) AS documents,
         (SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS requirements,
         (SELECT count(*)::int FROM kabiro.agent_turn WHERE ticket_id=${ticketID}) AS turns FROM kabiro.ticket WHERE id=${ticketID}`;
     expect(result).toEqual({ title: input.title, documents: 1, requirements: 0, turns: 0 });
-  } finally {
-    await db.client.end();
-    await process.dispose();
-  }
+  });
 }, 60_000);

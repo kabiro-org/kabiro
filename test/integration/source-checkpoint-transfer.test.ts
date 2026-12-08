@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
@@ -15,9 +15,12 @@ const size = representative ? 195_235_328 : 2 * chunkBytes + 512;
 const objectDelayMS = process.env["KABIRO_SOURCE_TRANSFER_OBJECT_DELAY_MS"] === "10" ? 10 : 0;
 
 type Sample = { calls: number; bytes: number; ms: number };
-function sample(): Sample {
-  return { calls: 0, bytes: 0, ms: 0 };
-}
+const sample = (): Sample => ({ calls: 0, bytes: 0, ms: 0 });
+const record = (m: Sample, bytes: number, start: number) => {
+  m.calls++;
+  m.bytes += bytes;
+  m.ms += performance.now() - start;
+};
 
 test("Source checkpoint confirm/materialize measures serial verified transfer at 1 MiB chunks", async () => {
   await mkdir(evidence, { recursive: true });
@@ -46,10 +49,11 @@ test("Source checkpoint confirm/materialize measures serial verified transfer at
     "apps/kabiro/src/workspace/substrate-source.ts",
     "apps/kabiro/src/storage/objects.ts",
     "test/integration/source-checkpoint-transfer.test.ts",
-  ])
+  ]) {
     measurements.sources[path] = createHash("sha256")
       .update(await readFile(path))
       .digest("hex");
+  }
   let phase: "confirm" | "materialize" = "confirm";
   const phaseReads = { confirm: 0, materialize: 0 };
   let active = 0;
@@ -60,8 +64,6 @@ test("Source checkpoint confirm/materialize measures serial verified transfer at
   const output = await open(archive, "wx", 0o600);
   try {
     for (let offset = 0; offset < size; offset += chunkBytes) {
-      // Opaque transfer bytes, not a native metadata archive: deterministic,
-      // distinct full-size chunks and a realistic partial final chunk.
       const bytes = Buffer.alloc(Math.min(chunkBytes, size - offset));
       for (let i = 0; i < bytes.length; i += 4) bytes.writeUInt32LE((offset + i) >>> 0, i);
       whole.update(bytes);
@@ -72,12 +74,7 @@ test("Source checkpoint confirm/materialize measures serial verified transfer at
   } finally {
     await output.close();
   }
-  const bundle = {
-    version: 1,
-    bytes: size,
-    sha256: whole.digest("hex"),
-    chunks,
-  };
+  const bundle = { version: 1, bytes: size, sha256: whole.digest("hex"), chunks };
   measurements.bundleSHA256 = bundle.sha256;
   measurements.phases.fixtureMS = performance.now() - fixtureStart;
   const objectDirectory = join(directory, "objects");
@@ -93,12 +90,10 @@ test("Source checkpoint confirm/materialize measures serial verified transfer at
       if (!Number.isInteger(index) || index < 0 || index >= chunks.length)
         return new Response(null, { status: 400 });
       const file = Bun.file(archive).slice(index * chunkBytes, (index + 1) * chunkBytes);
-      if (corruptSourceChunk) {
-        const bytes = Buffer.from(await file.arrayBuffer());
-        bytes[0] = (bytes[0] ?? 0) ^ 1;
-        return new Response(bytes);
-      }
-      return new Response(file);
+      if (!corruptSourceChunk) return new Response(file);
+      const bytes = Buffer.from(await file.arrayBuffer());
+      bytes[0] = (bytes[0] ?? 0) ^ 1;
+      return new Response(bytes);
     },
   });
   const storageHTTP = Bun.serve({
@@ -114,12 +109,11 @@ test("Source checkpoint confirm/materialize measures serial verified transfer at
       if (request.method === "GET") {
         const file = Bun.file(path);
         const found = await file.exists();
-        const metric = found
-          ? measurements.operations.httpGet
-          : measurements.operations.httpGetMissing;
-        metric.calls++;
-        metric.bytes += found ? file.size : 0;
-        metric.ms += performance.now() - start;
+        record(
+          found ? measurements.operations.httpGet : measurements.operations.httpGetMissing,
+          found ? file.size : 0,
+          start,
+        );
         return found ? new Response(file) : new Response(null, { status: 404 });
       }
       if (request.method !== "PUT") return new Response(null, { status: 405 });
@@ -131,16 +125,11 @@ test("Source checkpoint confirm/materialize measures serial verified transfer at
       } finally {
         await file.close();
       }
-      const metric = measurements.operations.httpPut;
-      metric.calls++;
-      metric.bytes += bytes.length;
-      metric.ms += performance.now() - start;
+      record(measurements.operations.httpPut, bytes.length, start);
       return new Response(null, { status: 200 });
     },
   });
   const binary = join(directory, "measured-materialize");
-  // Stop at the existing process boundary, after validating the exact spooled
-  // bytes. This deliberately does NOT simulate successful metadata extraction.
   await writeFile(
     binary,
     `#!${process.execPath}
@@ -183,41 +172,43 @@ process.exit(17);
       process.env[key] = value;
     }
     const stored = createPrivateObjects();
+    const track = async <T>(fn: () => Promise<T>) => {
+      active++;
+      measurements.maximumObjectConcurrency = Math.max(
+        measurements.maximumObjectConcurrency,
+        active,
+      );
+      try {
+        return await fn();
+      } finally {
+        active--;
+      }
+    };
     const objects: PrivateObjects = {
       ...stored,
       async put(key, bytes, mediaType) {
         const start = performance.now();
-        active++;
-        measurements.maximumObjectConcurrency = Math.max(
-          measurements.maximumObjectConcurrency,
-          active,
-        );
-        try {
-          await stored.put(key, bytes, mediaType);
-        } finally {
-          active--;
-          measurements.operations.objectPut.calls++;
-          measurements.operations.objectPut.bytes += bytes.length;
-          measurements.operations.objectPut.ms += performance.now() - start;
-        }
+        await track(async () => {
+          try {
+            await stored.put(key, bytes, mediaType);
+          } finally {
+            record(measurements.operations.objectPut, bytes.length, start);
+          }
+        });
       },
       async read(key) {
         const start = performance.now();
-        active++;
-        measurements.maximumObjectConcurrency = Math.max(
-          measurements.maximumObjectConcurrency,
-          active,
-        );
-        try {
-          const bytes = await stored.read(key);
-          measurements.operations.objectRead.bytes += bytes.length;
-          if (key.includes("/chunk-")) phaseReads[phase]++;
-          return bytes;
-        } finally {
-          active--;
-          measurements.operations.objectRead.calls++;
-          measurements.operations.objectRead.ms += performance.now() - start;
-        }
+        return track(async () => {
+          let readBytes = 0;
+          try {
+            const bytes = await stored.read(key);
+            readBytes = bytes.length;
+            if (key.includes("/chunk-")) phaseReads[phase]++;
+            return bytes;
+          } finally {
+            record(measurements.operations.objectRead, readBytes, start);
+          }
+        });
       },
     };
     source = createSubstrateSources(f.database, f.hub, objects);
@@ -256,23 +247,17 @@ process.exit(17);
     relay = Bun.serve<RuntimeSocketData>({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(request, server) {
-        return server.upgrade(request, {
+      fetch(request, srv) {
+        return srv.upgrade(request, {
           data: { kind: "connector", role: "parent", attemptID: f.attemptID, generation: 1 },
         })
           ? undefined
           : new Response(null, { status: 400 });
       },
       websocket: {
-        open(socket) {
-          f.hub.open(socket);
-        },
-        message(socket, message) {
-          f.hub.message(socket, message);
-        },
-        close(socket) {
-          f.hub.close(socket);
-        },
+        open: (socket) => f.hub.open(socket),
+        message: (socket, message) => f.hub.message(socket, message),
+        close: (socket) => f.hub.close(socket),
       },
     });
     const connected = Promise.withResolvers<void>();
@@ -283,9 +268,8 @@ process.exit(17);
     connector.addEventListener("message", (event) => {
       const frame = JSON.parse(String(event.data));
       if (frame.type === "stream-close") requests.get(frame.streamId)?.abort();
-      if (frame.type !== "http-request") return;
+      if (frame.type !== "http-request" || !connector) return;
       const socket = connector;
-      if (!socket) return;
       const cancellation = new AbortController();
       requests.set(frame.streamId, cancellation);
       const transfer = (async () => {
@@ -341,12 +325,13 @@ process.exit(17);
         const start = performance.now();
         const response = await requestSource(_id, _channel, request, path);
         const bytes = await response.arrayBuffer();
-        const metric = path.endsWith("/checkpoint")
-          ? measurements.operations.sourceCheckpoint
-          : measurements.operations.sourceChunk;
-        metric.calls++;
-        metric.bytes += bytes.byteLength;
-        metric.ms += performance.now() - start;
+        record(
+          path.endsWith("/checkpoint")
+            ? measurements.operations.sourceCheckpoint
+            : measurements.operations.sourceChunk,
+          bytes.byteLength,
+          start,
+        );
         return new Response(bytes, { status: response.status });
       })();
       inFlightRequests.add(work);
@@ -390,7 +375,6 @@ process.exit(17);
       "Source metadata/materialization is unsupported or corrupt; old data retained",
     );
     measurements.phases.materializeMS = performance.now() - start;
-    const { readdir } = await import("node:fs/promises");
     const workspace = join(directory, "workspace-source", f.workspaceID);
     const staging = (await readdir(workspace)).find((name) => name.startsWith("staging-"));
     if (!staging) throw new Error("Owned archive staging is absent");

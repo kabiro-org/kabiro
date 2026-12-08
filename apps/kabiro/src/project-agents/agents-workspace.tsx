@@ -1,13 +1,13 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
 import {
   isAgentSyncedWithRepo,
   type ProjectAgentsStudioSnapshot,
   type ProjectAgentView,
   type RepoAgentSummary,
+  type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project/agents";
-import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import {
   createProjectAgent,
@@ -16,14 +16,16 @@ import {
 } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { observeKabiroRead } from "../zero/reads";
-import type { UnifiedAgentOption } from "./agent-studio-detail";
-import { CreateAgentDialog } from "./agents-workspace-catalog";
-import { AgentsWorkspaceSections } from "./agents-workspace-sections";
+import { errorText } from "./agent-detail-helpers";
+import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detail";
+import { AgentsCatalogHome, CreateAgentDialog } from "./agents-workspace-catalog";
 import {
   AgentsWorkspaceSidebar,
   type StudioSection,
   type UnifiedAgentEntry,
 } from "./agents-workspace-sidebar";
+import { ActivityCatalogView, ToolsAndMcpsCatalogView } from "./studio-catalog-views";
+import { WorkflowGraphView } from "./workflow-graph-view";
 
 export type AgentsStudioTarget = {
   kind: "agent" | "workflow";
@@ -46,24 +48,30 @@ export interface AgentsWorkspaceProps {
   onOpenIDE?: (() => void) | undefined;
 }
 
-function errorText(cause: unknown): string {
-  return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
+function findWorkflowMatch(
+  workflows: readonly RepoWorkflowSummary[],
+  identifier: string,
+): RepoWorkflowSummary | undefined {
+  const normalized = slugifyAgentName(identifier);
+  return workflows.find(
+    (wf) =>
+      wf.id === identifier ||
+      wf.name === identifier ||
+      slugifyAgentName(wf.id) === normalized ||
+      slugifyAgentName(wf.name) === normalized,
+  );
 }
 
 function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): UnifiedAgentEntry[] {
   if (!snap) return [];
-  const repoBySlug = new Map<string, RepoAgentSummary>();
-  for (const ra of snap.repoAgents) {
-    repoBySlug.set(slugifyAgentName(ra.id || ra.name), ra);
-  }
-
-  const entries: UnifiedAgentEntry[] = [];
+  const repoBySlug = new Map<string, RepoAgentSummary>(
+    snap.repoAgents.map((ra) => [slugifyAgentName(ra.id || ra.name), ra]),
+  );
   const matchedRepoSlugs = new Set<string>();
-
-  for (const agent of snap.agents) {
+  const entries: UnifiedAgentEntry[] = snap.agents.map((agent) => {
     const repoMatch = repoBySlug.get(agent.slug);
     if (repoMatch) matchedRepoSlugs.add(agent.slug);
-    entries.push({
+    return {
       key: `db:${agent.id}`,
       slug: agent.slug,
       name: agent.name,
@@ -75,8 +83,8 @@ function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): Unif
       evalCount: snap.evals.filter((e) => e.agentId === agent.id).length,
       agent,
       repoAgent: repoMatch,
-    });
-  }
+    };
+  });
 
   for (const ra of snap.repoAgents) {
     const slug = slugifyAgentName(ra.id || ra.name);
@@ -94,25 +102,10 @@ function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): Unif
       repoAgent: ra,
     });
   }
-
   return entries;
 }
 
-function findUnifiedAgentMatch(
-  entries: readonly UnifiedAgentEntry[],
-  identifier: string,
-): UnifiedAgentEntry | undefined {
-  const slug = slugifyAgentName(identifier);
-  return entries.find(
-    (entry) =>
-      entry.slug === slug ||
-      entry.agent?.id === identifier ||
-      entry.repoAgent?.id === identifier ||
-      entry.name === identifier,
-  );
-}
-
-function useWorkspaceController(props: AgentsWorkspaceProps) {
+export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [section, setSection] = createSignal<StudioSection>("agents");
   const [snapshot, setSnapshot] = createSignal<ProjectAgentsStudioSnapshot | undefined>(undefined);
   const [loading, setLoading] = createSignal(false);
@@ -136,11 +129,9 @@ function useWorkspaceController(props: AgentsWorkspaceProps) {
     setError("");
     try {
       const next = await serverCall(getProjectAgentsStudio({ data: [projectID] }));
-      if (props.projectID !== projectID) return;
-      setSnapshot(next);
+      if (props.projectID === projectID) setSnapshot(next);
     } catch (cause) {
-      if (props.projectID !== projectID) return;
-      setError(errorText(cause));
+      if (props.projectID === projectID) setError(errorText(cause));
     } finally {
       setLoading(false);
     }
@@ -164,60 +155,25 @@ function useWorkspaceController(props: AgentsWorkspaceProps) {
       props.projectID
         ? { projectId: props.projectID, scope: "agents", resourceId: props.projectID }
         : null,
-    async () => {
-      await refresh();
-    },
+    refresh,
   );
 
-  return {
-    section,
-    setSection,
-    snapshot,
-    loading,
-    error,
-    setError,
-    selectedAgentKey,
-    setSelectedAgentKey,
-    selectedWorkflowId,
-    setSelectedWorkflowId,
-    replayPrompt,
-    setReplayPrompt,
-    replayWorkflowInput,
-    setReplayWorkflowInput,
-    sidebarPinnedOpen,
-    setSidebarPinnedOpen,
-    createOpen,
-    setCreateOpen,
-    creating,
-    setCreating,
-    refresh,
-  };
-}
-
-export function AgentsWorkspace(props: AgentsWorkspaceProps) {
-  const ws = useWorkspaceController(props);
-
-  const unifiedAgents = createMemo(() => buildUnifiedAgents(ws.snapshot()));
+  const unifiedAgents = createMemo(() => buildUnifiedAgents(snapshot()));
   const switcherOptions = createMemo<UnifiedAgentOption[]>(() =>
-    unifiedAgents().map((entry) => ({
-      key: entry.key,
-      name: entry.name,
-      slug: entry.slug,
-      published: entry.published,
-    })),
+    unifiedAgents().map(({ key, name, slug, published }) => ({ key, name, slug, published })),
   );
   const selectedEntry = createMemo(() => {
-    const key = ws.selectedAgentKey();
+    const key = selectedAgentKey();
     return key ? unifiedAgents().find((entry) => entry.key === key) : undefined;
   });
   const isFocusMode = createMemo(
     () =>
-      (ws.section() === "agents" && Boolean(selectedEntry())) ||
-      (ws.section() === "workflows" && (ws.snapshot()?.repoWorkflows.length ?? 0) > 0),
+      (section() === "agents" && Boolean(selectedEntry())) ||
+      (section() === "workflows" && (snapshot()?.repoWorkflows.length ?? 0) > 0),
   );
-  const showSidebar = createMemo(() => !isFocusMode() || ws.sidebarPinnedOpen());
+  const showSidebar = createMemo(() => !isFocusMode() || sidebarPinnedOpen());
 
-  function openOrchestratorOrFallback(
+  function openOrchestrator(
     focus: StudioFocus,
     input: { title: string; prompt: string; autoSend?: boolean },
   ) {
@@ -237,9 +193,9 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     description: string;
     instructions: string;
   }): Promise<boolean> {
-    if (!input.name.trim() || ws.creating()) return false;
-    ws.setCreating(true);
-    ws.setError("");
+    if (!input.name.trim() || creating()) return false;
+    setCreating(true);
+    setError("");
     try {
       const created = await serverCall(
         createProjectAgent({
@@ -253,47 +209,48 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
           ],
         }),
       );
-      ws.setCreateOpen(false);
-      await ws.refresh();
-      ws.setSection("agents");
-      ws.setSelectedAgentKey(`db:${created.id}`);
+      setCreateOpen(false);
+      await refresh();
+      setSection("agents");
+      setSelectedAgentKey(`db:${created.id}`);
       return true;
     } catch (cause) {
-      ws.setError(errorText(cause));
+      setError(errorText(cause));
       return false;
     } finally {
-      ws.setCreating(false);
+      setCreating(false);
     }
   }
 
   function openAgentBySlugOrId(identifier: string) {
-    const match = findUnifiedAgentMatch(unifiedAgents(), identifier);
+    const slug = slugifyAgentName(identifier);
+    const match = unifiedAgents().find(
+      (entry) =>
+        entry.slug === slug ||
+        entry.agent?.id === identifier ||
+        entry.repoAgent?.id === identifier ||
+        entry.name === identifier,
+    );
     if (match) {
-      ws.setSection("agents");
-      ws.setSelectedAgentKey(match.key);
+      setSection("agents");
+      setSelectedAgentKey(match.key);
     }
   }
 
   let lastAppliedTargetKey = "";
   createEffect(
-    () => [props.initialTarget, ws.snapshot()] as const,
+    () => [props.initialTarget, snapshot()] as const,
     ([target, snap]) => {
       if (!target || !snap) return;
       const targetKey = `${target.kind}:${target.id}:${target.nonce ?? 0}`;
       if (targetKey === lastAppliedTargetKey) return;
       lastAppliedTargetKey = targetKey;
       if (target.kind === "workflow") {
-        const normalized = slugifyAgentName(target.id);
-        const match = snap.repoWorkflows.find(
-          (wf) =>
-            wf.id === target.id ||
-            wf.name === target.id ||
-            slugifyAgentName(wf.id) === normalized ||
-            slugifyAgentName(wf.name) === normalized,
+        setSelectedAgentKey(null);
+        setSelectedWorkflowId(
+          findWorkflowMatch(snap.repoWorkflows, target.id)?.id ?? snap.repoWorkflows[0]?.id,
         );
-        ws.setSelectedAgentKey(null);
-        ws.setSelectedWorkflowId(match?.id ?? snap.repoWorkflows[0]?.id);
-        ws.setSection("workflows");
+        setSection("workflows");
       } else {
         openAgentBySlugOrId(target.id);
       }
@@ -306,15 +263,15 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     const imported = await serverCall(
       importProjectRepoAgent({ data: [props.projectID, entry.repoAgent.id] }),
     );
-    await ws.refresh();
-    ws.setSelectedAgentKey(`db:${imported.id}`);
+    await refresh();
+    setSelectedAgentKey(`db:${imported.id}`);
     return imported;
   }
 
   const toolsAndMcpsCount = () =>
-    (ws.snapshot()?.repoTools.length ?? 0) + (ws.snapshot()?.mcpConnections.length ?? 0);
+    (snapshot()?.repoTools.length ?? 0) + (snapshot()?.mcpConnections.length ?? 0);
   const failedActivityCount = () => {
-    const snap = ws.snapshot();
+    const snap = snapshot();
     if (!snap) return 0;
     return (
       snap.evals.filter((e) => e.lastStatus === "fail").length +
@@ -333,27 +290,27 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     >
       <Show when={showSidebar()}>
         <AgentsWorkspaceSidebar
-          section={ws.section()}
+          section={section()}
           unifiedAgents={unifiedAgents()}
-          workflows={ws.snapshot()?.repoWorkflows ?? []}
-          selectedAgentKey={ws.selectedAgentKey()}
-          selectedWorkflowId={ws.selectedWorkflowId()}
+          workflows={snapshot()?.repoWorkflows ?? []}
+          selectedAgentKey={selectedAgentKey()}
+          selectedWorkflowId={selectedWorkflowId()}
           toolsAndMcpsCount={toolsAndMcpsCount()}
           failedActivityCount={failedActivityCount()}
           onSelectSection={(next) => {
-            ws.setSection(next);
-            ws.setSelectedAgentKey(null);
+            setSection(next);
+            setSelectedAgentKey(null);
           }}
           onSelectAgent={(key) => {
-            ws.setSection("agents");
-            ws.setSelectedAgentKey(key);
+            setSection("agents");
+            setSelectedAgentKey(key);
           }}
           onSelectWorkflow={(id) => {
-            ws.setSection("workflows");
-            ws.setSelectedAgentKey(null);
-            ws.setSelectedWorkflowId(id);
+            setSection("workflows");
+            setSelectedAgentKey(null);
+            setSelectedWorkflowId(id);
           }}
-          onOpenCreateAgent={() => ws.setCreateOpen(true)}
+          onOpenCreateAgent={() => setCreateOpen(true)}
           onBuildNewWorkflow={() =>
             props.onBuildWithOrchestrator({
               title: t("desktop.agentsWorkflowsBuildNew"),
@@ -364,7 +321,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       </Show>
 
       <div class="flex min-h-0 flex-col overflow-hidden">
-        <Show when={ws.error()}>
+        <Show when={error()}>
           {(msg) => (
             <div
               class="border-b border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-5 py-2 text-xs text-ink"
@@ -376,7 +333,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         </Show>
 
         <Show
-          when={ws.snapshot()}
+          when={snapshot()}
           fallback={
             <div class="flex flex-1 items-center justify-center text-sm text-ink-muted">
               {t("desktop.agentsLoading")}
@@ -384,47 +341,207 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
           }
         >
           {(snap) => (
-            <AgentsWorkspaceSections
-              projectID={props.projectID}
-              snap={snap()}
-              section={ws.section()}
-              unifiedAgents={unifiedAgents()}
-              switcherOptions={switcherOptions()}
-              selectedEntry={selectedEntry()}
-              selectedWorkflowId={ws.selectedWorkflowId()}
-              replayPrompt={ws.replayPrompt()}
-              replayWorkflowInput={ws.replayWorkflowInput()}
-              loading={ws.loading()}
-              creating={ws.creating()}
-              onRefresh={ws.refresh}
-              onOpenCreate={() => ws.setCreateOpen(true)}
-              onSelectAgentKey={ws.setSelectedAgentKey}
-              onSelectWorkflowId={ws.setSelectedWorkflowId}
-              onSelectSection={ws.setSection}
-              onClearReplayPrompt={() => ws.setReplayPrompt(undefined)}
-              onClearReplayWorkflow={() => ws.setReplayWorkflowInput(undefined)}
-              onSetReplayPrompt={ws.setReplayPrompt}
-              onSetReplayWorkflow={ws.setReplayWorkflowInput}
-              onToggleSidebar={() => ws.setSidebarPinnedOpen((v) => !v)}
-              onCollapseSidebar={() => ws.setSidebarPinnedOpen(false)}
-              onCreatePreset={(input) => void createAndOpenAgent(input)}
-              onEnsureMaterialized={ensureMaterialized}
-              onOpenAgentBySlugOrId={openAgentBySlugOrId}
-              onOpenOrchestrator={openOrchestratorOrFallback}
-              onOpenSystem={props.onOpenSystem}
-              onOpenSystemSignals={props.onOpenSystemSignals}
-              onOpenPreview={props.onOpenPreview}
-              onOpenSettings={props.onOpenSettings}
-              onOpenIDE={props.onOpenIDE}
-            />
+            <Switch>
+              <Match when={section() === "agents"}>
+                <Show
+                  when={selectedEntry()}
+                  fallback={
+                    <AgentsCatalogHome
+                      entries={unifiedAgents()}
+                      loading={loading()}
+                      creating={creating()}
+                      onRefresh={() => void refresh()}
+                      onOpenCreate={() => setCreateOpen(true)}
+                      onSelectAgent={setSelectedAgentKey}
+                      onCreatePreset={(input) => void createAndOpenAgent(input)}
+                    />
+                  }
+                >
+                  {(entry) => (
+                    <AgentStudioDetail
+                      projectID={props.projectID}
+                      agent={entry().agent}
+                      repoAgent={entry().repoAgent}
+                      allAgents={snap().agents}
+                      switcherOptions={switcherOptions()}
+                      activeOptionKey={entry().key}
+                      onSelectOption={setSelectedAgentKey}
+                      onEnsureMaterialized={() => ensureMaterialized(entry())}
+                      evals={snap().evals}
+                      runs={snap().runs}
+                      mcps={snap().mcpConnections}
+                      mastraRoots={snap().mastraRoots}
+                      repoTargetFolders={snap().repoTargetFolders}
+                      repoTools={snap().repoTools}
+                      repoWorkflows={snap().repoWorkflows}
+                      repoProcessors={snap().repoProcessors}
+                      repoScorers={snap().repoScorers}
+                      installedMastraPackages={snap().installedMastraPackages}
+                      configuredEnvKeys={snap().configuredEnvKeys}
+                      workspaceAwake={snap().workspaceAwake}
+                      defaultModelId={snap().defaultModelId}
+                      availableModels={snap().availableModels}
+                      canPublishToRepo={snap().canPublishToRepo}
+                      replayPrompt={replayPrompt()}
+                      onBack={() => {
+                        setSelectedAgentKey(null);
+                        setReplayPrompt(undefined);
+                        setSidebarPinnedOpen(false);
+                      }}
+                      onToggleSidebar={() => setSidebarPinnedOpen((v) => !v)}
+                      onChanged={refresh}
+                      onDeleted={async () => {
+                        setSelectedAgentKey(null);
+                        await refresh();
+                      }}
+                      onIntegrateWithAI={(input) =>
+                        openOrchestrator(
+                          {
+                            studio: "agents",
+                            kind: "agent",
+                            id: entry().slug,
+                            label: entry().name,
+                          },
+                          input,
+                        )
+                      }
+                      onBuildCodeTool={() =>
+                        openOrchestrator(
+                          {
+                            studio: "agents",
+                            kind: "agent",
+                            id: entry().slug,
+                            label: entry().name,
+                          },
+                          {
+                            title: `${t("desktop.agentsBuildCodeTool")} (${entry().name})`,
+                            prompt: t("desktop.agentsBuildCodeToolPrompt"),
+                          },
+                        )
+                      }
+                      onOpenSection={(targetSection) => {
+                        setSelectedAgentKey(null);
+                        setSection(targetSection);
+                      }}
+                      onOpenSystem={props.onOpenSystem}
+                      onOpenPreview={props.onOpenPreview}
+                      onOpenSettings={props.onOpenSettings}
+                    />
+                  )}
+                </Show>
+              </Match>
+
+              <Match when={section() === "workflows"}>
+                <WorkflowGraphView
+                  projectID={props.projectID}
+                  workflows={snap().repoWorkflows}
+                  selectedWorkflowId={selectedWorkflowId()}
+                  replayInput={replayWorkflowInput()}
+                  onSelectWorkflow={setSelectedWorkflowId}
+                  onWorkflowRunCompleted={refresh}
+                  onBackToStudio={() => {
+                    setSection("agents");
+                    setSelectedAgentKey(null);
+                    setReplayWorkflowInput(undefined);
+                    setSidebarPinnedOpen(false);
+                  }}
+                  onToggleSidebar={() => setSidebarPinnedOpen((v) => !v)}
+                  onBuildWorkflow={() =>
+                    openOrchestrator(
+                      {
+                        studio: "agents",
+                        kind: "workflow",
+                        id: "new-workflow",
+                        label: t("desktop.agentsWorkflowsBuildNew"),
+                      },
+                      {
+                        title: t("desktop.agentsWorkflowsBuildNew"),
+                        prompt: t("desktop.agentsWorkflowsBuildPrompt"),
+                      },
+                    )
+                  }
+                  onEditStepWithAI={(input) =>
+                    openOrchestrator(
+                      { studio: "agents", kind: "step", id: input.title, label: input.title },
+                      input,
+                    )
+                  }
+                  onOpenReferencedAgent={openAgentBySlugOrId}
+                  onOpenPreview={props.onOpenPreview}
+                  onOpenIDE={props.onOpenIDE}
+                />
+              </Match>
+
+              <Match when={section() === "tools"}>
+                <ToolsAndMcpsCatalogView
+                  tools={snap().repoTools}
+                  mcps={snap().mcpConnections}
+                  onBuildTool={() =>
+                    openOrchestrator(
+                      {
+                        studio: "agents",
+                        kind: "tool",
+                        id: "new-tool",
+                        label: t("desktop.agentsBuildCodeTool"),
+                      },
+                      {
+                        title: t("desktop.agentsBuildCodeTool"),
+                        prompt: t("desktop.agentsBuildCodeToolPrompt"),
+                      },
+                    )
+                  }
+                  onEditToolWithAI={(input) =>
+                    openOrchestrator(
+                      { studio: "agents", kind: "tool", id: input.title, label: input.title },
+                      input,
+                    )
+                  }
+                  onOpenSettings={props.onOpenSettings}
+                  onOpenIDE={props.onOpenIDE}
+                />
+              </Match>
+
+              <Match when={section() === "activity"}>
+                <ActivityCatalogView
+                  projectID={props.projectID}
+                  agents={snap().agents}
+                  evals={snap().evals}
+                  runs={snap().runs}
+                  hasMonitoringHook={snap().hasMonitoringHook}
+                  onSelectAgent={openAgentBySlugOrId}
+                  onReplayInChat={(agentID, prompt) => {
+                    setReplayPrompt({ id: crypto.randomUUID(), text: prompt });
+                    openAgentBySlugOrId(agentID);
+                  }}
+                  onReplayWorkflow={(workflowIdentifier, inputJson) => {
+                    const match = findWorkflowMatch(snap().repoWorkflows, workflowIdentifier);
+                    setSelectedWorkflowId(match?.id ?? snap().repoWorkflows[0]?.id);
+                    setReplayWorkflowInput({
+                      id: crypto.randomUUID(),
+                      inputJson: inputJson || "{}",
+                    });
+                    setSelectedAgentKey(null);
+                    setSection("workflows");
+                  }}
+                  onRefresh={refresh}
+                  onInvestigateWithAI={(input) =>
+                    openOrchestrator(
+                      { studio: "agents", kind: "trace", id: input.title, label: input.title },
+                      { ...input, autoSend: true },
+                    )
+                  }
+                  onOpenSettings={props.onOpenSystemSignals ?? props.onOpenSettings}
+                />
+              </Match>
+            </Switch>
           )}
         </Show>
       </div>
 
       <CreateAgentDialog
-        open={ws.createOpen()}
-        creating={ws.creating()}
-        onOpenChange={ws.setCreateOpen}
+        open={createOpen()}
+        creating={creating()}
+        onOpenChange={setCreateOpen}
         onSubmit={createAndOpenAgent}
       />
     </section>

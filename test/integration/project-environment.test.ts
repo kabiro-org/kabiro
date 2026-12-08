@@ -8,65 +8,81 @@ import type {
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
-test("environment writes persist intent, recover ambiguous outcomes, mask reads and enforce scope", async () => {
-  const process = await kabiroProcess();
-  const database = process.connect();
-  const projectID = crypto.randomUUID();
-  const manager = crypto.randomUUID();
-  const developer = crypto.randomUUID();
-  const contributor = crypto.randomUUID();
-  const outsider = crypto.randomUUID();
+const uid = () => crypto.randomUUID();
+type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
+
+async function withEnvDb<T>(
+  run: (ctx: {
+    database: Db;
+    projectID: string;
+    manager: string;
+    stored: Map<string, StoredEnvironment>;
+    addMember: (
+      role: "developer" | "product-contributor" | null,
+      manage?: boolean,
+    ) => Promise<string>;
+  }) => Promise<T>,
+) {
+  const host = await kabiroProcess();
+  const database = host.connect();
+  const projectID = uid(),
+    manager = uid();
   const stored = new Map<string, StoredEnvironment>();
-  let loseResponse = true;
-  let writes = 0;
-  const secrets: EnvironmentSecrets = {
-    configured: true,
-    async read(key) {
-      return stored.get(key);
-    },
-    async create(key, value) {
-      const [intent] = await database.client`SELECT id FROM kabiro.operation
-          WHERE kind='environments.write' AND idempotency_key=${`environments.write:${key}`}`;
-      expect(intent).toBeDefined();
-      writes += 1;
-      stored.set(key, value);
-      if (loseResponse) {
-        loseResponse = false;
-        throw new Error("Lost acknowledgement");
-      }
-    },
+  const addMember = async (role: "developer" | "product-contributor" | null, manage = false) => {
+    const id = uid();
+    await database.client`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${id}, 'Owned environment test', ${`${id}@environment.test`}, true)`;
+    if (role)
+      await database.client`INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
+        VALUES (${projectID}, ${id}, ${role}, ${manage}, ${manager})`;
+    return id;
   };
   try {
     await database.client.begin(async (sql) => {
-      for (const userID of [manager, developer, contributor, outsider])
-        await sql`INSERT INTO auth."user"(id, name, email, email_verified)
-          VALUES (${userID}, 'Owned environment test', ${`${userID}@environment.test`}, true)`;
+      await sql`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${manager}, 'Owned environment manager', ${`${manager}@environment.test`}, true)`;
       await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by)
-        VALUES (${projectID}, ${`environment-${projectID}`}, 'Owned environment', 'https://example.invalid/owned.git',
-          'main', '.kabiro/actor-template.json', ${manager})`;
-      for (const [userID, role] of [
-        [manager, "product-contributor"],
-        [developer, "developer"],
-        [contributor, "product-contributor"],
-      ])
-        await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
-          VALUES (${projectID}, ${fixtureValue(userID, "userID")}, ${fixtureValue(role, "role")}, ${userID === manager}, ${manager})`;
+        VALUES (${projectID}, ${`environment-${projectID}`}, 'Owned environment', 'https://example.invalid/owned.git', 'main', '.kabiro/actor-template.json', ${manager})`;
+      await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
+        VALUES (${projectID}, ${manager}, 'product-contributor', true, ${manager})`;
     });
+    return await run({ database, projectID, manager, stored, addMember });
+  } finally {
+    await database.client.end();
+    await host.dispose();
+  }
+}
+
+test("environment writes persist intent, recover ambiguous outcomes, mask reads and enforce scope", async () => {
+  await withEnvDb(async ({ database, projectID, manager, stored, addMember }) => {
+    const developer = await addMember("developer");
+    const contributor = await addMember("product-contributor");
+    const outsider = await addMember(null);
+    let loseResponse = true,
+      writes = 0;
+    const secrets: EnvironmentSecrets = {
+      configured: true,
+      read: async (k) => stored.get(k),
+      async create(key, value) {
+        const [intent] = await database.client`SELECT id FROM kabiro.operation
+          WHERE kind='environments.write' AND idempotency_key=${`environments.write:${key}`}`;
+        expect(intent).toBeDefined();
+        writes += 1;
+        stored.set(key, value);
+        if (loseResponse) {
+          loseResponse = false;
+          throw new Error("Lost acknowledgement");
+        }
+      },
+    };
     const controller = createEnvironmentController(
       database,
       secrets,
       "owned-environment-signing-key",
     );
     const input = {
-      commandID: crypto.randomUUID(),
+      commandID: uid(),
       version: 0,
       variables: [
-        {
-          name: "API_KEY",
-          value: "secret-runtime-value",
-          runtime: true,
-          verification: false,
-        },
+        { name: "API_KEY", value: "secret-runtime-value", runtime: true, verification: false },
       ],
     };
     await expect(controller.save(projectID, developer, "development", input)).rejects.toThrow(
@@ -77,8 +93,7 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
       "Developer",
     );
     const result = await controller.save(projectID, manager, "development", input);
-    expect(result.version).toBe(1);
-    expect(result.pending).toBe(false);
+    expect(result).toMatchObject({ version: 1, pending: false });
     expect(result).not.toHaveProperty("preparation");
     expect(JSON.stringify(result)).not.toContain("secret-");
     expect(writes).toBe(1);
@@ -87,37 +102,31 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
     expect((await controller.get(projectID, developer, "development")).canManage).toBe(false);
     expect((await controller.get(projectID, manager, "main-preview")).variables).toEqual([]);
     const rows = await database.client`SELECT row_to_json(row) AS value FROM kabiro.operation row
-        WHERE kind='environments.write' AND scope_type='project_environment' AND scope_id LIKE ${`${projectID}:%`}`;
+      WHERE kind='environments.write' AND scope_type='project_environment' AND scope_id LIKE ${`${projectID}:%`}`;
     expect(JSON.stringify(rows)).not.toContain("secret-runtime-value");
+
     const next = {
       ...input,
-      commandID: crypto.randomUUID(),
+      commandID: uid(),
       version: 1,
-      variables: input.variables.map(({ value: _value, ...metadata }) => metadata),
+      variables: input.variables.map(({ value: _v, ...meta }) => meta),
     };
     const concurrent = await Promise.allSettled([
       controller.save(projectID, manager, "development", next),
-      controller.save(projectID, manager, "development", {
-        ...next,
-        commandID: crypto.randomUUID(),
-      }),
+      controller.save(projectID, manager, "development", { ...next, commandID: uid() }),
     ]);
-    expect(concurrent.filter((item) => item.status === "fulfilled")).toHaveLength(1);
+    expect(concurrent.filter((i) => i.status === "fulfilled")).toHaveLength(1);
     expect((await controller.get(projectID, manager, "development")).version).toBe(2);
     expect([...stored.values()].at(-1)?.bundle.variables[0]?.value).toBe("secret-runtime-value");
-    const [winner] = await database.client<
-      Array<{ commandID: string }>
-    >`SELECT id AS "commandID" FROM kabiro.operation
-      WHERE kind='environments.write' AND scope_type='project_environment'
-        AND scope_id=${`${projectID}:development`}
+    const [winner] = await database.client<Array<{ commandID: string }>>`
+      SELECT id AS "commandID" FROM kabiro.operation
+      WHERE kind='environments.write' AND scope_type='project_environment' AND scope_id=${`${projectID}:development`}
         AND (payload->>'baseVersion')::bigint=1 AND state='committed'`;
     if (!winner) throw new Error("Concurrent winner missing");
-    await database.client`UPDATE kabiro.operation
-      SET state='write-intended', active_key=${`environments.write:${projectID}:development`}, completed_at=NULL
+
+    await database.client`UPDATE kabiro.operation SET state='write-intended', active_key=${`environments.write:${projectID}:development`}, completed_at=NULL
       WHERE id=${winner.commandID} AND kind='environments.write'`;
-    await database.client`UPDATE kabiro.project_environment
-      SET version=1, updated_at=now()
-      WHERE project_id=${projectID} AND environment='development'`;
+    await database.client`UPDATE kabiro.project_environment SET version=1, updated_at=now() WHERE project_id=${projectID} AND environment='development'`;
     const recovered = createEnvironmentController(
       database,
       secrets,
@@ -125,8 +134,9 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
     );
     await recovered.recover();
     expect((await recovered.get(projectID, manager, "development")).version).toBe(2);
-    const blocked = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+
+    const blocked = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
     const delayed = createEnvironmentController(
       database,
       {
@@ -139,7 +149,7 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
       },
       "owned-environment-signing-key",
     );
-    const delayedInput = { ...next, version: 2, commandID: crypto.randomUUID() };
+    const delayedInput = { ...next, version: 2, commandID: uid() };
     const saving = delayed.save(projectID, manager, "development", delayedInput).then(
       () => "saved",
       () => "discarded",
@@ -161,37 +171,33 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
     await expect(controller.save(projectID, manager, "development", delayedInput)).rejects.toThrow(
       "changed",
     );
+
     for (const revoked of ["management", "account"] as const) {
-      const commandID = crypto.randomUUID();
+      const commandID = uid();
       const secretKey = `projects/${projectID}/development/${commandID}`;
       const previous = fixtureValue(
         stored.get(`projects/${projectID}/development/${winner.commandID}`),
-        `stored.get(\`projects/\${projectID}/development/\${winner.commandID}\`)`,
+        "winner secret",
       );
       stored.set(secretKey, { ...previous, commandID });
-      await database.client`INSERT INTO kabiro.operation(
-          id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by
-        )
-        SELECT ${commandID},kind,scope_type,scope_id,${`environments.write:${secretKey}`},
-          ${`environments.write:${projectID}:development`},'write-intended',
-          jsonb_set(jsonb_set(payload,'{baseVersion}','2'::jsonb),'{secretKey}',to_jsonb(${secretKey}::text)),
-          created_by
+      await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
+        SELECT ${commandID},kind,scope_type,scope_id,${`environments.write:${secretKey}`},${`environments.write:${projectID}:development`},'write-intended',
+          jsonb_set(jsonb_set(payload,'{baseVersion}','2'::jsonb),'{secretKey}',to_jsonb(${secretKey}::text)),created_by
         FROM kabiro.operation WHERE id=${winner.commandID} AND kind='environments.write'`;
       if (revoked === "management")
-        await database.client`UPDATE kabiro.project_membership SET manage_project=false
-          WHERE project_id=${projectID} AND user_id=${manager}`;
+        await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${projectID} AND user_id=${manager}`;
       else
         await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${manager}`;
       await recovered.recover();
-      const [environment] = await database.client<Array<{ version: number }>>`
-        SELECT version FROM kabiro.project_environment
-        WHERE project_id=${projectID} AND environment='development'`;
-      expect(Number(environment?.version)).toBe(2);
-      const [intent] = await database.client<Array<{ state: string }>>`
-        SELECT state FROM kabiro.operation WHERE id=${commandID} AND kind='environments.write'`;
+      const [env] = await database.client<
+        Array<{ version: number }>
+      >`SELECT version FROM kabiro.project_environment WHERE project_id=${projectID} AND environment='development'`;
+      expect(Number(env?.version)).toBe(2);
+      const [intent] = await database.client<
+        Array<{ state: string }>
+      >`SELECT state FROM kabiro.operation WHERE id=${commandID} AND kind='environments.write'`;
       expect(intent?.state).toBe("discarded");
-      await database.client`UPDATE kabiro.project_membership SET manage_project=true
-        WHERE project_id=${projectID} AND user_id=${manager}`;
+      await database.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${projectID} AND user_id=${manager}`;
       await database.client`UPDATE kabiro.account_access SET disabled_at=NULL WHERE user_id=${manager}`;
     }
     const unavailable = createEnvironmentController(
@@ -200,58 +206,36 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
       "owned-environment-signing-key",
     );
     await expect(
-      unavailable.save(projectID, manager, "main-preview", {
-        ...input,
-        commandID: crypto.randomUUID(),
-      }),
+      unavailable.save(projectID, manager, "main-preview", { ...input, commandID: uid() }),
     ).rejects.toThrow("not configured");
-  } finally {
-    await database.client.end();
-    await process.dispose();
-  }
+  });
 }, 60_000);
 
 test("environment retries preserve exact versions and manifests, and settlement rolls back on the locked transaction", async () => {
-  const process = await kabiroProcess();
-  const database = process.connect();
-  const projectID = crypto.randomUUID();
-  const manager = crypto.randomUUID();
-  const stored = new Map<string, StoredEnvironment>();
-  const writes: string[] = [];
-  let unconfirmed = false;
-  const secrets: EnvironmentSecrets = {
-    configured: true,
-    async read(key) {
-      return stored.get(key);
-    },
-    async create(key, value) {
-      const [intent] = await database.client<
-        Array<{ state: string; manifest: unknown; secretKey: string }>
-      >`SELECT state, payload->'manifest' AS manifest, payload->>'secretKey' AS "secretKey"
-        FROM kabiro.operation
-        WHERE id=${value.commandID} AND kind='environments.write'`;
-      expect(intent?.state).toBe("write-intended");
-      expect(intent?.secretKey).toBe(key);
-      expect(intent?.manifest).toEqual(environmentMetadata(value.bundle));
-      expect(typeof intent?.manifest).toBe("object");
-      writes.push(key);
-      if (unconfirmed) throw new Error("Write outcome unknown");
-      stored.set(key, value);
-    },
-  };
-  try {
-    await database.client.begin(async (sql) => {
-      await sql`INSERT INTO auth."user"(id, name, email, email_verified)
-        VALUES (${manager}, 'Owned retry manager', ${`${manager}@environment.test`}, true)`;
-      await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by)
-        VALUES (${projectID}, ${`environment-${projectID}`}, 'Owned retry environment',
-          'https://example.invalid/owned.git', 'main', '.kabiro/actor-template.json', ${manager})`;
-      await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
-        VALUES (${projectID}, ${manager}, 'product-contributor', true, ${manager})`;
-    });
+  await withEnvDb(async ({ database, projectID, manager, stored }) => {
+    const writes: string[] = [];
+    let unconfirmed = false;
+    const secrets: EnvironmentSecrets = {
+      configured: true,
+      read: async (k) => stored.get(k),
+      async create(key, value) {
+        const [intent] = await database.client<
+          Array<{ state: string; manifest: unknown; secretKey: string }>
+        >`
+          SELECT state, payload->'manifest' AS manifest, payload->>'secretKey' AS "secretKey"
+          FROM kabiro.operation WHERE id=${value.commandID} AND kind='environments.write'`;
+        expect(intent?.state).toBe("write-intended");
+        expect(intent?.secretKey).toBe(key);
+        expect(intent?.manifest).toEqual(environmentMetadata(value.bundle));
+        expect(typeof intent?.manifest).toBe("object");
+        writes.push(key);
+        if (unconfirmed) throw new Error("Write outcome unknown");
+        stored.set(key, value);
+      },
+    };
     const controller = createEnvironmentController(database, secrets, "owned-retry-signing-key");
     const initial = {
-      commandID: crypto.randomUUID(),
+      commandID: uid(),
       version: 0,
       variables: [
         {
@@ -272,17 +256,16 @@ test("environment retries preserve exact versions and manifests, and settlement 
     const originalKey = `projects/${projectID}/development/${initial.commandID}`;
     const original = fixtureValue(stored.get(originalKey), "original stored environment");
     const version = 2_147_483_640;
-    await database.client`UPDATE kabiro.project_environment
-      SET version=${version}, updated_at=now()
-      WHERE project_id=${projectID} AND environment='development'`;
+    await database.client`UPDATE kabiro.project_environment SET version=${version}, updated_at=now() WHERE project_id=${projectID} AND environment='development'`;
     const active = await controller.get(projectID, manager, "development");
     expect(active.version).toBe(version);
     expect(active).not.toHaveProperty("preparation");
     expect(active.variables).toEqual(environmentMetadata(original.bundle).variables);
+
     const next = {
-      commandID: crypto.randomUUID(),
+      commandID: uid(),
       version,
-      variables: initial.variables.map(({ value: _value, ...metadata }) => metadata),
+      variables: initial.variables.map(({ value: _v, ...meta }) => meta),
     };
     await expect(
       controller.save(projectID, manager, "development", { ...next, version: version - 1 }),
@@ -293,8 +276,7 @@ test("environment retries preserve exact versions and manifests, and settlement 
       "unconfirmed",
     );
     const pending = await controller.get(projectID, manager, "development");
-    expect(pending.version).toBe(version);
-    expect(pending.pendingCommandID).toBe(next.commandID);
+    expect(pending).toMatchObject({ version, pendingCommandID: next.commandID });
     expect(pending).not.toHaveProperty("preparation");
     expect((await controller.get(projectID, manager, "main-preview")).pending).toBe(false);
     await controller.recover();
@@ -302,27 +284,21 @@ test("environment retries preserve exact versions and manifests, and settlement 
     await expect(
       controller.save(projectID, manager, "development", {
         ...next,
-        variables: next.variables.map((variable) => ({ ...variable, verification: false })),
+        variables: next.variables.map((v) => ({ ...v, verification: false })),
       }),
     ).rejects.toThrow("changed");
     await expect(
-      controller.save(projectID, manager, "development", {
-        ...next,
-        commandID: crypto.randomUUID(),
-      }),
+      controller.save(projectID, manager, "development", { ...next, commandID: uid() }),
     ).rejects.toThrow("changed");
     await expect(
       controller.discard(projectID, manager, "main-preview", next.commandID),
     ).rejects.toThrow("changed");
     expect(writes).toHaveLength(2);
 
-    await database.client`CREATE FUNCTION kabiro.reject_environment_commit() RETURNS trigger
-      LANGUAGE plpgsql AS $$ BEGIN
-        IF NEW.kind = 'environments.write' AND NEW.state = 'committed' THEN RAISE EXCEPTION 'owned settlement rollback'; END IF;
-        RETURN NEW;
-      END $$`;
-    await database.client`CREATE TRIGGER owned_environment_commit_failure
-      BEFORE UPDATE ON kabiro.operation
+    await database.client`CREATE FUNCTION kabiro.reject_environment_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF NEW.kind = 'environments.write' AND NEW.state = 'committed' THEN RAISE EXCEPTION 'owned settlement rollback'; END IF;
+      RETURN NEW; END $$`;
+    await database.client`CREATE TRIGGER owned_environment_commit_failure BEFORE UPDATE ON kabiro.operation
       FOR EACH ROW EXECUTE FUNCTION kabiro.reject_environment_commit()`;
     unconfirmed = false;
     const replay = {
@@ -342,41 +318,36 @@ test("environment retries preserve exact versions and manifests, and settlement 
     expect(stored.get(nextKey)?.bundle).toEqual(original.bundle);
     const [unchanged] = await database.client<
       Array<{ version: number; secretKey: string; manifest: unknown }>
-    >`SELECT version, secret_key AS "secretKey", manifest
-      FROM kabiro.project_environment
-      WHERE project_id=${projectID} AND environment='development'`;
+    >`
+      SELECT version, secret_key AS "secretKey", manifest FROM kabiro.project_environment WHERE project_id=${projectID} AND environment='development'`;
     expect(Number(unchanged?.version)).toBe(version);
     expect(unchanged?.secretKey).toBe(originalKey);
     expect(environmentManifest.parse(unchanged?.manifest)).toEqual(
       environmentMetadata(original.bundle),
     );
-    const [intent] = await database.client<
-      Array<{ state: string; committedAt: Date | null }>
-    >`SELECT state, completed_at AS "committedAt" FROM kabiro.operation
-      WHERE id=${next.commandID} AND kind='environments.write'`;
+    const [intent] = await database.client<Array<{ state: string; committedAt: Date | null }>>`
+      SELECT state, completed_at AS "committedAt" FROM kabiro.operation WHERE id=${next.commandID} AND kind='environments.write'`;
     expect(intent).toEqual({ state: "write-intended", committedAt: null });
     await database.client`DROP TRIGGER owned_environment_commit_failure ON kabiro.operation`;
     await database.client`DROP FUNCTION kabiro.reject_environment_commit()`;
     await controller.recover();
+
     const result = await controller.get(projectID, manager, "development");
-    expect(result.version).toBe(version + 1);
-    expect(result.pending).toBe(false);
+    expect(result).toMatchObject({
+      version: version + 1,
+      pending: false,
+      variables: active.variables,
+    });
     expect(result).not.toHaveProperty("preparation");
-    expect(result.variables).toEqual(active.variables);
     expect(JSON.stringify(result)).not.toContain("protected-");
     expect((await controller.save(projectID, manager, "development", replay)).version).toBe(
       version + 1,
     );
     expect(writes).toHaveLength(3);
     expect(stored.get(originalKey)).toEqual(original);
-    const [committed] = await database.client<
-      Array<{ state: string; committedAt: Date | null }>
-    >`SELECT state, completed_at AS "committedAt" FROM kabiro.operation
-      WHERE id=${next.commandID} AND kind='environments.write'`;
+    const [committed] = await database.client<Array<{ state: string; committedAt: Date | null }>>`
+      SELECT state, completed_at AS "committedAt" FROM kabiro.operation WHERE id=${next.commandID} AND kind='environments.write'`;
     expect(committed?.state).toBe("committed");
     expect(committed?.committedAt).not.toBeNull();
-  } finally {
-    await database.client.end();
-    await process.dispose();
-  }
+  });
 }, 60_000);

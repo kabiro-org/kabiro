@@ -16,232 +16,259 @@ import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace
 import { fixtureValue } from "../fixtures/value";
 import { guardWriterCoordination } from "../fixtures/writer-coordination";
 
-test("Agent writer claim shares rollback and increments the native epoch without losing its retained fence", async () => {
+type OwnedFixture = Awaited<ReturnType<typeof fixture>>;
+type WriterOptions = Parameters<typeof createChangeWriterController>[0];
+
+const uid = () => crypto.randomUUID();
+
+async function withOwned<T>(fn: (owned: OwnedFixture) => Promise<T>) {
   const owned = await fixture();
   try {
-    await owned.database.client`UPDATE kabiro.change_writer SET epoch=9007199254740993,
-      fence_required=true,fence_attempt_id=${owned.attemptID},
-      updated_at='2026-11-20 00:00:00.000123+00' WHERE change_id=${owned.changeID}`;
-    const read = () => owned.database.client`SELECT state,epoch::text,turn_id,fence_required,
-      fence_attempt_id,updated_at::text FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
-    const before = await read();
-    const turnID = crypto.randomUUID();
-    await expect(
-      owned.database.client.begin(async (sql) => {
-        await claimAgentWriterIn(sql, owned.changeID, turnID, owned.userID);
-        const [writer] = await sql`SELECT state,epoch::text,turn_id,fence_required,fence_attempt_id
-        FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
-        expect(writer).toMatchObject({
-          state: "agent-preparing",
-          epoch: "9007199254740994",
-          turn_id: turnID,
-          fence_required: true,
-          fence_attempt_id: owned.attemptID,
-        });
-        throw new Error("Owned writer rollback");
-      }),
-    ).rejects.toThrow("Owned writer rollback");
-    expect(await read()).toEqual(before);
-    expect(owned.requests()).toBe(0);
+    return await fn(owned);
   } finally {
     await owned.dispose();
   }
-}, 30_000);
+}
+
+async function withIsolatedOwned<T>(fn: (owned: OwnedFixture) => Promise<T>) {
+  const processFixture = await kabiroProcess();
+  const owned = await fixture(undefined, undefined, processFixture.connect());
+  try {
+    return await fn(owned);
+  } finally {
+    try {
+      await owned.dispose();
+    } finally {
+      await processFixture.dispose();
+    }
+  }
+}
+
+function writerOpts(
+  owned: OwnedFixture,
+  overrides: {
+    [K in keyof Omit<WriterOptions, "database" | "agentUsername">]?:
+      | Omit<WriterOptions, "database" | "agentUsername">[K]
+      | undefined;
+  } = {},
+): WriterOptions {
+  const opts: WriterOptions = {
+    database: owned.database,
+    agentUsername: "owned-control",
+    stopDeadlineMs: 1,
+    runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
+    stopAgent: async () => {},
+    protect: async () => {},
+  };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete opts[key as keyof WriterOptions];
+    else (opts as Record<string, unknown>)[key] = value;
+  }
+  return opts;
+}
+
+test(
+  "Agent writer claim shares rollback and increments the native epoch without losing its retained fence",
+  () =>
+    withOwned(async (owned) => {
+      const sql = owned.database.client;
+      await sql`UPDATE kabiro.change_writer SET epoch=9007199254740993,
+      fence_required=true,fence_attempt_id=${owned.attemptID},
+      updated_at='2026-11-20 00:00:00.000123+00' WHERE change_id=${owned.changeID}`;
+      const read =
+        () => sql`SELECT state,epoch::text,turn_id,fence_required,fence_attempt_id,updated_at::text
+      FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+      const before = await read();
+      const turnID = uid();
+      await expect(
+        sql.begin(async (tx) => {
+          await claimAgentWriterIn(tx, owned.changeID, turnID, owned.userID);
+          const [writer] = await tx`SELECT state,epoch::text,turn_id,fence_required,fence_attempt_id
+          FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+          expect(writer).toMatchObject({
+            state: "agent-preparing",
+            epoch: "9007199254740994",
+            turn_id: turnID,
+            fence_required: true,
+            fence_attempt_id: owned.attemptID,
+          });
+          throw new Error("Owned writer rollback");
+        }),
+      ).rejects.toThrow("Owned writer rollback");
+      expect(await read()).toEqual(before);
+      expect(owned.requests()).toBe(0);
+    }),
+  30_000,
+);
 
 test.each(["continue", "stop"] as const)(
   "an admitted Build waits for previous writer teardown before %s without a new command",
-  async (action) => {
-    const processFixture = await kabiroProcess();
-    const owned = await fixture(undefined, undefined, processFixture.connect());
-    const admission = createChangeAdmission(owned.database, buildModelID);
-    const turns = createAgentTurnStore(owned.database);
-    let stopped = false;
-    let stopCalls = 0;
-    let starts = 0;
-    const grants: string[][] = [];
-    const writers = createChangeWriterController({
-      database: owned.database,
-      agentUsername: "owned-control",
-      stopDeadlineMs: 1,
-      runtime: {
-        stop: async () => {
-          stopCalls++;
-          await owned.database
-            .client`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${owned.attemptID} AND state='ready'`;
-        },
-        get: async () => ({ state: stopped ? "stopped" : "stopping" }),
-      },
-      stopAgent: async () => {},
-      // Controlled Source peer for this writer/dispatch composition fixture.
-      fenceSource: async () => {},
-      protect: async (_changeID, writers) => {
-        grants.push([...writers]);
-      },
-    });
-    const replacementID = runtimeIdentity(owned.workspaceID, 2).attemptID;
-    const controller = createAgentController(
-      owned.database,
-      owned.hub,
-      {
-        startPersisted: async () => {
-          starts++;
-          expect(
-            await recordUncreatedWorkspaceAttempt(owned.database, {
-              workspaceID: owned.workspaceID,
-              generation: 2,
-              createdBy: owned.userID,
-              parentHash: "b".repeat(64),
-              childHash: "c".repeat(64),
-              connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
-            }),
-          ).toBe(replacementID);
-          await owned.database
-            .client`UPDATE kabiro.change SET runtime_attempt_id=${replacementID} WHERE id=${owned.changeID}`;
-          return null;
-        },
-      },
-      undefined,
-      writers,
-    );
-    try {
-      const first = await admission.admit(owned.changeID, owned.userID, {
-        kind: "change-start",
-        commandId: crypto.randomUUID(),
-      });
-      await owned.writers.prepareAgent(owned.changeID, first.turn.id);
-      const claimed = await turns.claimPending(first.turn.id);
-      if (!claimed?.ownerToken) throw Error("Owned predecessor lease missing");
-      await owned.database
-        .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${first.turn.id}`;
-      expect(
-        await turns.failPending(first.turn.id, claimed.ownerToken, "Owned known failure"),
-      ).toBe(true);
-      await owned.database
-        .client`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id},last_error='Owned known failure' WHERE change_id=${owned.changeID}`;
-      const commandID = crypto.randomUUID();
-      await controller.prompt(
-        owned.changeID,
-        "Continue the retained source",
-        owned.userID,
-        commandID,
+  (action) =>
+    withIsolatedOwned(async (owned) => {
+      const sql = owned.database.client;
+      const admission = createChangeAdmission(owned.database, buildModelID);
+      const turns = createAgentTurnStore(owned.database);
+      let stopped = false;
+      let stopCalls = 0;
+      let starts = 0;
+      const grants: string[][] = [];
+      const writers = createChangeWriterController(
+        writerOpts(owned, {
+          runtime: {
+            stop: async () => {
+              stopCalls++;
+              await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${owned.attemptID} AND state='ready'`;
+            },
+            get: async () => ({ state: stopped ? "stopped" : "stopping" }),
+          },
+          fenceSource: async () => {},
+          protect: async (_changeID, w) => {
+            grants.push([...w]);
+          },
+        }),
       );
-      const pending = await eventually(
-        async () => {
-          const [turn] = await owned.database.client<
-            { id: string; state: string; owner: string | null }[]
-          >`
-          SELECT id,state,owner_token AS owner FROM kabiro.agent_turn WHERE command_id=${commandID}`;
-          return turn;
+      const replacementID = runtimeIdentity(owned.workspaceID, 2).attemptID;
+      const controller = createAgentController(
+        owned.database,
+        owned.hub,
+        {
+          startPersisted: async () => {
+            starts++;
+            expect(
+              await recordUncreatedWorkspaceAttempt(owned.database, {
+                workspaceID: owned.workspaceID,
+                generation: 2,
+                createdBy: owned.userID,
+                parentHash: "b".repeat(64),
+                childHash: "c".repeat(64),
+                connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
+              }),
+            ).toBe(replacementID);
+            await sql`UPDATE kabiro.change SET runtime_attempt_id=${replacementID} WHERE id=${owned.changeID}`;
+            return null;
+          },
         },
-        (turn) => stopCalls > 0 && !!turn && turn.owner === null,
-        "Writer handoff did not release its bounded observation",
+        undefined,
+        writers,
       );
-      expect(pending?.state).toBe("pending");
-      expect(await controller.get(owned.changeID, undefined, false)).toMatchObject({
-        state: "starting",
-        lastError: null,
-      });
-      expect(owned.requests()).toBe(0);
-      expect(starts).toBe(0);
-      expect(grants.at(-1)).toEqual([]);
-      await controller.dispatchReadyPending();
-      expect(owned.requests()).toBe(0);
-      expect(stopCalls).toBe(1);
-      if (action === "stop") await controller.stop(owned.changeID);
-      stopped = true;
-      await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
-      owned.acceptResponse();
-      owned.release();
-      await controller.dispatchReadyPending();
-      if (action === "stop") {
-        expect((await owned.turn(commandID))?.state).toBe("stopped");
+      try {
+        const first = await admission.admit(owned.changeID, owned.userID, {
+          kind: "change-start",
+          commandId: uid(),
+        });
+        await owned.writers.prepareAgent(owned.changeID, first.turn.id);
+        const claimed = await turns.claimPending(first.turn.id);
+        if (!claimed?.ownerToken) throw Error("Owned predecessor lease missing");
+        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${first.turn.id}`;
+        expect(
+          await turns.failPending(first.turn.id, claimed.ownerToken, "Owned known failure"),
+        ).toBe(true);
+        await sql`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id},last_error='Owned known failure' WHERE change_id=${owned.changeID}`;
+        const commandID = uid();
+        await controller.prompt(
+          owned.changeID,
+          "Continue the retained source",
+          owned.userID,
+          commandID,
+        );
+        const pending = await eventually(
+          async () =>
+            (
+              await sql<{ id: string; state: string; owner: string | null }[]>`
+                SELECT id,state,owner_token AS owner FROM kabiro.agent_turn WHERE command_id=${commandID}`
+            )[0],
+          (turn) => stopCalls > 0 && !!turn && turn.owner === null,
+          "Writer handoff did not release its bounded observation",
+        );
+        expect(pending?.state).toBe("pending");
+        expect(await controller.get(owned.changeID, undefined, false)).toMatchObject({
+          state: "starting",
+          lastError: null,
+        });
         expect(owned.requests()).toBe(0);
         expect(starts).toBe(0);
-        return;
-      }
-      await eventually(
-        async () => owned.requests(),
-        (count) => count === 1,
-        "Confirmed teardown did not continue the same admitted Build",
-      );
-      expect((await owned.turn(commandID))?.id).toBe(pending?.id);
-      expect(starts).toBe(1);
-      expect(grants.at(-1)).toEqual(["owned-control"]);
-      await controller.dispatchReadyPending();
-      expect(owned.requests()).toBe(1);
-    } finally {
-      owned.release();
-      await controller.shutdown();
-      try {
-        await owned.dispose();
+        expect(grants.at(-1)).toEqual([]);
+        await controller.dispatchReadyPending();
+        expect(owned.requests()).toBe(0);
+        expect(stopCalls).toBe(1);
+        if (action === "stop") await controller.stop(owned.changeID);
+        stopped = true;
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
+        owned.acceptResponse();
+        owned.release();
+        await controller.dispatchReadyPending();
+        if (action === "stop") {
+          expect((await owned.turn(commandID))?.state).toBe("stopped");
+          expect(owned.requests()).toBe(0);
+          expect(starts).toBe(0);
+          return;
+        }
+        await eventually(
+          async () => owned.requests(),
+          (count) => count === 1,
+          "Confirmed teardown did not continue the same admitted Build",
+        );
+        expect((await owned.turn(commandID))?.id).toBe(pending?.id);
+        expect(starts).toBe(1);
+        expect(grants.at(-1)).toEqual(["owned-control"]);
+        await controller.dispatchReadyPending();
+        expect(owned.requests()).toBe(1);
       } finally {
-        await processFixture.dispose();
+        owned.release();
+        await controller.shutdown();
       }
-    }
-  },
+    }),
   30_000,
 );
 
 test.each(["active", "failed"] as const)(
   "retrying an assigned startup failure on a %s Change fences its old Sandbox before granting a new Agent writer",
-  async (changeState) => {
-    const processFixture = await kabiroProcess();
-    const owned = await fixture(undefined, undefined, processFixture.connect());
-    const turns = createAgentTurnStore(owned.database);
-    const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
-    const grants: string[][] = [];
-    const stops: string[] = [];
-    let stopped = false;
-    const options = {
-      database: owned.database,
-      agentUsername: "owned-control",
-      stopDeadlineMs: 1,
-      runtime: {
-        stop: async (attemptID: string) => {
-          stops.push(attemptID);
+  (changeState) =>
+    withIsolatedOwned(async (owned) => {
+      const sql = owned.database.client;
+      const turns = createAgentTurnStore(owned.database);
+      const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
+      const grants: string[][] = [];
+      const stops: string[] = [];
+      let stopped = false;
+      const options = writerOpts(owned, {
+        runtime: {
+          stop: async (attemptID) => {
+            stops.push(attemptID);
+          },
+          get: async () => ({ state: stopped ? "stopped" : "stopping" }),
         },
-        get: async () => ({ state: stopped ? "stopped" : "stopping" }),
-      },
-      stopAgent: async () => {},
-      protect: async (_changeID: string, writers: readonly string[]) => {
-        grants.push([...writers]);
-      },
-    };
-    try {
+        protect: async (_changeID, w) => {
+          grants.push([...w]);
+        },
+      });
       const first = await admission.admit(owned.changeID, owned.userID, {
         kind: "change-start",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
       });
       await createChangeWriterController(options).prepareAgent(owned.changeID, first.turn.id);
       const claimed = await turns.claimPending(first.turn.id);
       if (!claimed?.ownerToken) throw new Error("Owned startup turn lease missing");
-      await owned.database.client`UPDATE kabiro.change_agent_turn_intent
-      SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${first.turn.id}`;
+      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${first.turn.id}`;
       expect(
         await turns.failPending(first.turn.id, claimed.ownerToken, "Owned Sandbox startup failed"),
       ).toBe(true);
-      await owned.database.client`UPDATE kabiro.change_agent_session SET state='failed',
-      active_turn_id=${first.turn.id},last_error='Owned Sandbox startup failed'
-      WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id},last_error='Owned Sandbox startup failed' WHERE change_id=${owned.changeID}`;
       if (changeState === "failed") {
-        await owned.database.client`INSERT INTO kabiro.operation(
+        await sql`INSERT INTO kabiro.operation(
           id,kind,scope_type,scope_id,idempotency_key,state,payload,result,completed_at)
-          SELECT ${crypto.randomUUID()},'delivery.branch_create','change',id::text,
+          SELECT ${uid()},'delivery.branch_create','change',id::text,
             'delivery.branch_create:change:'||id::text||':create-branch','succeeded',
             jsonb_build_object(
               'changeId',id::text,'repositoryOwner','owned','repositoryName','retry',
               'branchName',branch_name,'startSha',base_sha,'attemptCount',1,'leaseGeneration',0,'reconcileAfter',NULL),
-            jsonb_build_object('observedHeadSha',base_sha),now()
-          FROM kabiro.change WHERE id=${owned.changeID}`;
-        await owned.database
-          .client`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
-        await owned.database
-          .client`UPDATE kabiro.change SET state='failed' WHERE id=${owned.changeID}`;
+            jsonb_build_object('observedHeadSha',base_sha),now() FROM kabiro.change WHERE id=${owned.changeID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
+        await sql`UPDATE kabiro.change SET state='failed' WHERE id=${owned.changeID}`;
       }
       const retry = await admission.admit(owned.changeID, owned.userID, {
         kind: "change-start",
-        commandId: crypto.randomUUID(),
+        commandId: uid(),
       });
       const controller = createChangeWriterController(options);
       expect(await controller.prepareAgent(owned.changeID, retry.turn.id)).toBe(false);
@@ -255,234 +282,223 @@ test.each(["active", "failed"] as const)(
       expect(grants.at(-1)).toEqual(["owned-control"]);
       expect(stops.every((id) => id === owned.attemptID)).toBe(true);
       expect((await controller.view(owned.changeID, owned.userID)).state).toBe("agent");
-    } finally {
-      await owned.dispose();
-      await processFixture.dispose();
-    }
-  },
+    }),
   30_000,
 );
 
-test("an uncertain predecessor cannot be replaced even when its Session reports failure", async () => {
-  const processFixture = await kabiroProcess();
-  const owned = await fixture(undefined, undefined, processFixture.connect());
-  const turns = createAgentTurnStore(owned.database);
-  const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
-  try {
-    const first = await admission.admit(owned.changeID, owned.userID, {
-      kind: "change-start",
-      commandId: crypto.randomUUID(),
-    });
-    await owned.writers.prepareAgent(owned.changeID, first.turn.id);
-    const claimed = await turns.claimPending(first.turn.id);
-    if (!claimed?.ownerToken) throw new Error("Owned turn lease missing");
-    expect(await turns.beginDispatch(first.turn.id, claimed.ownerToken)).not.toBeNull();
-    expect(
-      await turns.settle(first.turn.id, claimed.ownerToken, "uncertain", "Owned ambiguous outcome"),
-    ).toBe(true);
-    await owned.database.client`UPDATE kabiro.change_agent_session SET state='failed',
-      active_turn_id=${first.turn.id} WHERE change_id=${owned.changeID}`;
-    await expect(
-      admission.admit(owned.changeID, owned.userID, {
+test(
+  "an uncertain predecessor cannot be replaced even when its Session reports failure",
+  () =>
+    withIsolatedOwned(async (owned) => {
+      const turns = createAgentTurnStore(owned.database);
+      const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
+      const first = await admission.admit(owned.changeID, owned.userID, {
         kind: "change-start",
-        commandId: crypto.randomUUID(),
-      }),
-    ).rejects.toThrow();
-    expect((await turns.get(first.turn.id))?.state).toBe("uncertain");
-    const [writer] = await owned.database.client`SELECT turn_id FROM kabiro.change_writer
-      WHERE change_id=${owned.changeID}`;
-    expect(writer?.["turn_id"]).toBe(first.turn.id);
-  } finally {
-    await owned.dispose();
-    await processFixture.dispose();
-  }
-}, 30_000);
-
-test("observing settled work never takes editing; explicit takeover retains its fences and rejects stale completion", async () => {
-  const processFixture = await kabiroProcess();
-  const owned = await fixture(undefined, undefined, processFixture.connect());
-  let stopping = 0;
-  let failProtection = true;
-  const options = {
-    database: owned.database,
-    agentUsername: "owned-control",
-    runtime: {
-      stop: async () => {
-        stopping++;
-      },
-      get: async () => ({ state: "stopped" }),
-    },
-    stopAgent: async () => {
-      throw new Error("Completed work needs no Agent Stop");
-    },
-    protect: async () => {
-      if (failProtection) throw new Error("Owned protection response lost");
-    },
-  };
-  try {
-    const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
-    const turns = createAgentTurnStore(owned.database);
-    const complete = async (id: string) => {
-      const claimed = await turns.claimPending(id);
+        commandId: uid(),
+      });
+      await owned.writers.prepareAgent(owned.changeID, first.turn.id);
+      const claimed = await turns.claimPending(first.turn.id);
       if (!claimed?.ownerToken) throw new Error("Owned turn lease missing");
-      expect(await turns.beginDispatch(id, claimed.ownerToken)).not.toBeNull();
-      expect(await turns.markRunning(id, claimed.ownerToken, async () => {})).toBe(true);
-      expect(await turns.settle(id, claimed.ownerToken, "completed", "Owned completed work")).toBe(
-        true,
-      );
-    };
-    const first = await admission.admit(owned.changeID, owned.userID, {
-      kind: "change-prompt",
-      commandId: crypto.randomUUID(),
-      text: "First work",
-    });
-    failProtection = false;
-    const controller = createChangeWriterController(options);
-    await controller.prepareAgent(owned.changeID, first.turn.id);
-    const initialEpoch = String((await controller.view(owned.changeID, owned.userID)).epoch);
-    await complete(first.turn.id);
-    failProtection = true;
-    const observed = await controller.view(owned.changeID, owned.userID);
-    expect(observed).toMatchObject({ state: "agent", canWrite: false });
-    expect(String(observed.epoch)).toBe(initialEpoch);
-    expect(stopping).toBe(0);
-    const decisions = await owned.database.client`SELECT id AS command_id FROM kabiro.audit_event
-      WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${owned.changeID}`;
-    expect(decisions).toHaveLength(0);
-    await expect(
-      controller.takeOver(
-        owned.changeID,
-        owned.userID,
-        crypto.randomUUID(),
-        undefined,
-        undefined,
-        observed.epoch,
-      ),
-    ).rejects.toThrow("protection response lost");
-    const pending = await controller.view(owned.changeID, owned.userID);
-    expect(pending.state).toBe("handoff");
-    expect(pending.canWrite).toBe(false);
-    expect(stopping).toBe(0);
-    failProtection = false;
-    const recovered = createChangeWriterController(options);
-    expect(
-      (
-        await recovered.takeOver(
-          owned.changeID,
-          owned.userID,
-          fixtureValue(pending.commandID, "pending.commandID"),
-        )
-      ).canWrite,
-    ).toBe(true);
-    expect(stopping).toBe(1);
-    const second = await admission.admit(owned.changeID, owned.userID, {
-      kind: "change-prompt",
-      commandId: crypto.randomUUID(),
-      text: "Next work",
-    });
-    await recovered.prepareAgent(owned.changeID, second.turn.id);
-    const stopsBeforeStale = stopping;
-    expect(
-      (await recovered.takeOver(owned.changeID, owned.userID, crypto.randomUUID(), initialEpoch))
-        .state,
-    ).toBe("agent");
-    expect(stopping).toBe(stopsBeforeStale);
-    await complete(second.turn.id);
-    // A newer settled epoch must not recursively reacquire its own operation lock.
-    const guarded = guardWriterCoordination(owned.database.coordination);
-    const guardedController = createChangeWriterController({
-      ...options,
-      database: { ...owned.database, coordination: guarded.coordination },
-    });
-    // Negative control: hold the actual PostgreSQL lock, then reject re-entry
-    // before a second connection can wait on it and strand fixture cleanup.
-    const key = `change-writer-operation:${owned.changeID}`;
-    const outer = guarded.coordination();
-    try {
-      await outer`SELECT pg_advisory_lock(hashtextextended(${key}, 0))`;
+      expect(await turns.beginDispatch(first.turn.id, claimed.ownerToken)).not.toBeNull();
+      expect(
+        await turns.settle(
+          first.turn.id,
+          claimed.ownerToken,
+          "uncertain",
+          "Owned ambiguous outcome",
+        ),
+      ).toBe(true);
+      await owned.database
+        .client`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id} WHERE change_id=${owned.changeID}`;
       await expect(
-        guardedController.takeOver(owned.changeID, owned.userID, crypto.randomUUID(), initialEpoch),
-      ).rejects.toThrow("Reentrant writer coordination lock");
-      expect(guarded.heldKeys).toEqual([key]);
-    } finally {
-      try {
-        await outer`SELECT pg_advisory_unlock(hashtextextended(${key}, 0))`;
-      } finally {
-        await outer.end({ timeout: 1 });
-      }
-    }
-    const beforeStale = guarded.acquisitions;
-    const stale = guardedController.takeOver(
-      owned.changeID,
-      owned.userID,
-      crypto.randomUUID(),
-      initialEpoch,
-    );
-    // Await the operation itself, including unlock/close, without orphaning a race loser.
-    expect((await stale).state).toBe("agent");
-    expect(guarded.acquisitions).toBe(beforeStale + 1);
-    expect(guarded.heldKeys).toEqual([]);
-    const latest = await recovered.view(owned.changeID, owned.userID);
-    expect(latest).toMatchObject({ state: "agent", canWrite: false });
-    expect(stopping).toBe(stopsBeforeStale);
-    expect(
-      (
-        await recovered.takeOver(
+        admission.admit(owned.changeID, owned.userID, { kind: "change-start", commandId: uid() }),
+      ).rejects.toThrow();
+      expect((await turns.get(first.turn.id))?.state).toBe("uncertain");
+      expect(
+        (
+          await owned.database
+            .client`SELECT turn_id FROM kabiro.change_writer WHERE change_id=${owned.changeID}`
+        )[0]?.["turn_id"],
+      ).toBe(first.turn.id);
+    }),
+  30_000,
+);
+
+test(
+  "observing settled work never takes editing; explicit takeover retains its fences and rejects stale completion",
+  () =>
+    withIsolatedOwned(async (owned) => {
+      let stopping = 0;
+      let failProtection = true;
+      const options = writerOpts(owned, {
+        runtime: {
+          stop: async () => {
+            stopping++;
+          },
+          get: async () => ({ state: "stopped" }),
+        },
+        stopAgent: async () => {
+          throw new Error("Completed work needs no Agent Stop");
+        },
+        protect: async () => {
+          if (failProtection) throw new Error("Owned protection response lost");
+        },
+      });
+      const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
+      const turns = createAgentTurnStore(owned.database);
+      const complete = async (id: string) => {
+        const claimed = await turns.claimPending(id);
+        if (!claimed?.ownerToken) throw new Error("Owned turn lease missing");
+        expect(await turns.beginDispatch(id, claimed.ownerToken)).not.toBeNull();
+        expect(await turns.markRunning(id, claimed.ownerToken, async () => {})).toBe(true);
+        expect(
+          await turns.settle(id, claimed.ownerToken, "completed", "Owned completed work"),
+        ).toBe(true);
+      };
+      const first = await admission.admit(owned.changeID, owned.userID, {
+        kind: "change-prompt",
+        commandId: uid(),
+        text: "First work",
+      });
+      failProtection = false;
+      const controller = createChangeWriterController(options);
+      await controller.prepareAgent(owned.changeID, first.turn.id);
+      const initialEpoch = String((await controller.view(owned.changeID, owned.userID)).epoch);
+      await complete(first.turn.id);
+      failProtection = true;
+      const observed = await controller.view(owned.changeID, owned.userID);
+      expect(observed).toMatchObject({ state: "agent", canWrite: false });
+      expect(String(observed.epoch)).toBe(initialEpoch);
+      expect(stopping).toBe(0);
+      expect(
+        await owned.database.client`SELECT id AS command_id FROM kabiro.audit_event
+        WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${owned.changeID}`,
+      ).toHaveLength(0);
+      await expect(
+        controller.takeOver(
           owned.changeID,
           owned.userID,
-          crypto.randomUUID(),
+          uid(),
           undefined,
           undefined,
-          latest.epoch,
-        )
-      ).canWrite,
-    ).toBe(true);
-    expect(stopping).toBe(stopsBeforeStale + 1);
-  } finally {
-    await owned.dispose();
-    await processFixture.dispose();
-  }
-}, 30_000);
+          observed.epoch,
+        ),
+      ).rejects.toThrow("protection response lost");
+      const pending = await controller.view(owned.changeID, owned.userID);
+      expect(pending).toMatchObject({ state: "handoff", canWrite: false });
+      expect(stopping).toBe(0);
+      failProtection = false;
+      const recovered = createChangeWriterController(options);
+      expect(
+        (
+          await recovered.takeOver(
+            owned.changeID,
+            owned.userID,
+            fixtureValue(pending.commandID, "pending.commandID"),
+          )
+        ).canWrite,
+      ).toBe(true);
+      expect(stopping).toBe(1);
+      const second = await admission.admit(owned.changeID, owned.userID, {
+        kind: "change-prompt",
+        commandId: uid(),
+        text: "Next work",
+      });
+      await recovered.prepareAgent(owned.changeID, second.turn.id);
+      const stopsBeforeStale = stopping;
+      expect(
+        (await recovered.takeOver(owned.changeID, owned.userID, uid(), initialEpoch)).state,
+      ).toBe("agent");
+      expect(stopping).toBe(stopsBeforeStale);
+      await complete(second.turn.id);
+      const guarded = guardWriterCoordination(owned.database.coordination);
+      const guardedController = createChangeWriterController({
+        ...options,
+        database: { ...owned.database, coordination: guarded.coordination },
+      });
+      const key = `change-writer-operation:${owned.changeID}`;
+      const outer = guarded.coordination();
+      try {
+        await outer`SELECT pg_advisory_lock(hashtextextended(${key}, 0))`;
+        await expect(
+          guardedController.takeOver(owned.changeID, owned.userID, uid(), initialEpoch),
+        ).rejects.toThrow("Reentrant writer coordination lock");
+        expect(guarded.heldKeys).toEqual([key]);
+      } finally {
+        try {
+          await outer`SELECT pg_advisory_unlock(hashtextextended(${key}, 0))`;
+        } finally {
+          await outer.end({ timeout: 1 });
+        }
+      }
+      const beforeStale = guarded.acquisitions;
+      expect(
+        (await guardedController.takeOver(owned.changeID, owned.userID, uid(), initialEpoch)).state,
+      ).toBe("agent");
+      expect(guarded.acquisitions).toBe(beforeStale + 1);
+      expect(guarded.heldKeys).toEqual([]);
+      const latest = await recovered.view(owned.changeID, owned.userID);
+      expect(latest).toMatchObject({ state: "agent", canWrite: false });
+      expect(stopping).toBe(stopsBeforeStale);
+      expect(
+        (
+          await recovered.takeOver(
+            owned.changeID,
+            owned.userID,
+            uid(),
+            undefined,
+            undefined,
+            latest.epoch,
+          )
+        ).canWrite,
+      ).toBe(true);
+      expect(stopping).toBe(stopsBeforeStale + 1);
+    }),
+  30_000,
+);
 
 test.each(["confirmed", "source-pending", "native-running", "generic-paused"] as const)(
   "Ticket writer accepts only independently confirmed native paused compute: %s",
-  async (observation) => {
-    const owned = await fixture();
-    const native: NonNullable<RuntimeAttemptView["native"]> = {
-      engine: "substrate",
-      actorUID: crypto.randomUUID(),
-      state: observation === "native-running" ? "ACTOR_STATE_RUNNING" : "ACTOR_STATE_SUSPENDED",
-      coldRestart: true,
-      portable: false,
-      sourceHandoff: observation === "source-pending" ? "pending" : "confirmed-same-node",
-    };
-    const grants: string[][] = [];
-    let stops = 0;
-    const controller = createChangeWriterController({
-      database: owned.database,
-      agentUsername: "owned-control",
-      stopDeadlineMs: 0,
-      runtime: {
-        async stop() {
-          stops++;
-        },
-        async get() {
-          return { state: "paused", ...(observation === "generic-paused" ? {} : { native }) };
-        },
-      },
-      async stopAgent() {
-        throw new Error("Settled Session must not be stopped again");
-      },
-      async protect(_changeID, writers) {
-        grants.push([...writers]);
-      },
-    });
-    try {
-      const commandID = crypto.randomUUID();
+  (observation) =>
+    withOwned(async (owned) => {
+      const native: NonNullable<RuntimeAttemptView["native"]> = {
+        engine: "substrate",
+        actorUID: uid(),
+        state: observation === "native-running" ? "ACTOR_STATE_RUNNING" : "ACTOR_STATE_SUSPENDED",
+        coldRestart: true,
+        portable: false,
+        sourceHandoff: observation === "source-pending" ? "pending" : "confirmed-same-node",
+      };
+      const grants: string[][] = [];
+      let stops = 0;
+      const controller = createChangeWriterController(
+        writerOpts(owned, {
+          stopDeadlineMs: 0,
+          runtime: {
+            stop: async () => {
+              stops++;
+            },
+            get: async () => ({
+              state: "paused",
+              ...(observation === "generic-paused" ? {} : { native }),
+            }),
+          },
+          stopAgent: async () => {
+            throw new Error("Settled Session must not be stopped again");
+          },
+          protect: async (_changeID, w) => {
+            grants.push([...w]);
+          },
+        }),
+      );
+      const commandID = uid();
       if (observation === "confirmed") {
-        const human = await controller.takeOver(owned.changeID, owned.userID, commandID);
-        expect(human).toMatchObject({ state: "human", canWrite: true, stopPending: false });
-        const turnID = crypto.randomUUID();
+        expect(await controller.takeOver(owned.changeID, owned.userID, commandID)).toMatchObject({
+          state: "human",
+          canWrite: true,
+          stopPending: false,
+        });
+        const turnID = uid();
         await owned.database.client.begin((sql) =>
           claimAgentWriterIn(sql, owned.changeID, turnID, owned.userID),
         );
@@ -502,264 +518,240 @@ test.each(["confirmed", "source-pending", "native-running", "generic-paused"] as
       expect(stops).toBeGreaterThan(0);
       expect(owned.requests()).toBe(0);
       expect(owned.interrupts()).toBe(0);
-    } finally {
-      await owned.dispose();
-    }
-  },
+    }),
   60_000,
 );
 
-test("native paused compute settles an assigned Agent Stop cleanly during takeover", async () => {
-  const owned = await fixture();
-  const admission = createChangeAdmission(owned.database, buildModelID);
-  const stop = createChangeAgentStop(owned.database, owned.hub);
-  let stopCompute = 0;
-  const controller = createChangeWriterController({
-    database: owned.database,
-    agentUsername: "owned-control",
-    stopDeadlineMs: 0,
-    runtime: {
-      async stop() {
-        stopCompute++;
-      },
-      async get() {
-        return {
-          state: "paused",
-          native: {
-            engine: "substrate",
-            state: "ACTOR_STATE_SUSPENDED",
-            coldRestart: true,
-            portable: false,
-            sourceHandoff: "confirmed-same-node",
+test(
+  "native paused compute settles an assigned Agent Stop cleanly during takeover",
+  () =>
+    withOwned(async (owned) => {
+      const admission = createChangeAdmission(owned.database, buildModelID);
+      const stop = createChangeAgentStop(owned.database, owned.hub);
+      let stopCompute = 0;
+      const controller = createChangeWriterController(
+        writerOpts(owned, {
+          stopDeadlineMs: 0,
+          runtime: {
+            stop: async () => {
+              stopCompute++;
+            },
+            get: async () => ({
+              state: "paused",
+              native: {
+                engine: "substrate",
+                state: "ACTOR_STATE_SUSPENDED",
+                coldRestart: true,
+                portable: false,
+                sourceHandoff: "confirmed-same-node",
+              },
+            }),
           },
-        };
-      },
-    },
-    async stopAgent(changeID) {
-      await stop.persist(changeID);
-      expect(await stop.confirm(changeID)).toBe(true);
-    },
-    async protect() {},
-  });
-  try {
-    const admitted = await admission.admit(owned.changeID, owned.userID, {
-      kind: "change-prompt",
-      commandId: crypto.randomUUID(),
-      text: "Assigned input settles cleanly on paused takeover",
-    });
-    await owned.database
-      .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
-    await owned.database
-      .client`UPDATE kabiro.change_agent_session SET state='working',active_turn_id=${admitted.turn.id} WHERE change_id=${owned.changeID}`;
-    await owned.database
-      .client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
-    const commandID = crypto.randomUUID();
-    const view = await controller.takeOver(owned.changeID, owned.userID, commandID);
-    expect(view).toMatchObject({
-      state: "human",
-      canWrite: true,
-      stopPending: false,
-    });
-    expect(stopCompute).toBe(1);
-    expect(owned.requests()).toBe(0);
-    expect(owned.interrupts()).toBe(0);
-    expect(owned.commitCalls).toEqual([]);
-  } finally {
-    await owned.dispose();
-  }
-}, 60_000);
+          stopAgent: async (changeID) => {
+            await stop.persist(changeID);
+            expect(await stop.confirm(changeID)).toBe(true);
+          },
+        }),
+      );
+      const admitted = await admission.admit(owned.changeID, owned.userID, {
+        kind: "change-prompt",
+        commandId: uid(),
+        text: "Assigned input settles cleanly on paused takeover",
+      });
+      const sql = owned.database.client;
+      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
+      await sql`UPDATE kabiro.change_agent_session SET state='working',active_turn_id=${admitted.turn.id} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
+      expect(await controller.takeOver(owned.changeID, owned.userID, uid())).toMatchObject({
+        state: "human",
+        canWrite: true,
+        stopPending: false,
+      });
+      expect(stopCompute).toBe(1);
+      expect(owned.requests()).toBe(0);
+      expect(owned.interrupts()).toBe(0);
+      expect(owned.commitCalls).toEqual([]);
+    }),
+  60_000,
+);
 
-test("failed bootstrap takeover tears down exact compute before confirming an unsubmitted Agent Stop", async () => {
-  const processFixture = await kabiroProcess();
-  const owned = await fixture(undefined, undefined, processFixture.connect());
-  const stop = createChangeAgentStop(owned.database, owned.hub);
-  const events: string[] = [];
-  try {
-    await owned.database
-      .client`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
-    await owned.database.client`UPDATE kabiro.change_agent_session SET state='failed',
-      native_session_confirmed_at=NULL,implementation_session_confirmed_at=NULL
-      WHERE change_id=${owned.changeID}`;
-    const writers = createChangeWriterController({
-      database: owned.database,
-      agentUsername: "owned-control",
-      runtime: {
-        async stop(attemptID) {
-          expect(attemptID).toBe(owned.attemptID);
-          events.push("compute-stopped");
-          await owned.database.client`UPDATE kabiro.runtime_attempt SET state='stopped'
-            WHERE id=${attemptID}`;
-        },
-        async get(attemptID) {
-          const [row] = await owned.database.client<{ state: string }[]>`
-            SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-          return row ?? null;
-        },
-      },
-      async stopAgent(changeID) {
-        await stop.persist(changeID);
-        events.push((await stop.confirm(changeID)) ? "agent-stop-confirmed" : "agent-stop-pending");
-      },
-      async fenceSource() {
-        events.push("source-fenced");
-      },
-      async protect(_changeID, writers) {
-        events.push(writers.length ? "human-protected" : "branch-fenced");
-      },
-    });
-    const view = await writers.takeOver(owned.changeID, owned.userID, crypto.randomUUID());
-    expect(view).toMatchObject({ state: "human", canWrite: true });
-    expect(events.indexOf("source-fenced")).toBeLessThan(events.indexOf("compute-stopped"));
-    expect(events.indexOf("branch-fenced")).toBeLessThan(events.indexOf("compute-stopped"));
-    expect(events.indexOf("compute-stopped")).toBeLessThan(events.indexOf("agent-stop-confirmed"));
-    expect(events.indexOf("agent-stop-confirmed")).toBeLessThan(events.indexOf("human-protected"));
-    expect(owned.requests()).toBe(0);
-    expect(owned.interrupts()).toBe(0);
-    const [session] = await owned.database.client<{ stop_pending: boolean }[]>`
-      SELECT stop_pending FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
-    expect(session?.stop_pending).toBe(false);
-  } finally {
-    await owned.dispose();
-    await processFixture.dispose();
-  }
-}, 60_000);
+test(
+  "failed bootstrap takeover tears down exact compute before confirming an unsubmitted Agent Stop",
+  () =>
+    withIsolatedOwned(async (owned) => {
+      const sql = owned.database.client;
+      const stop = createChangeAgentStop(owned.database, owned.hub);
+      const events: string[] = [];
+      await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
+      await sql`UPDATE kabiro.change_agent_session SET state='failed',native_session_confirmed_at=NULL,implementation_session_confirmed_at=NULL WHERE change_id=${owned.changeID}`;
+      const writers = createChangeWriterController(
+        writerOpts(owned, {
+          stopDeadlineMs: undefined,
+          runtime: {
+            stop: async (attemptID) => {
+              expect(attemptID).toBe(owned.attemptID);
+              events.push("compute-stopped");
+              await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
+            },
+            get: async (attemptID) =>
+              (
+                await sql<
+                  { state: string }[]
+                >`SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`
+              )[0] ?? null,
+          },
+          stopAgent: async (changeID) => {
+            await stop.persist(changeID);
+            events.push(
+              (await stop.confirm(changeID)) ? "agent-stop-confirmed" : "agent-stop-pending",
+            );
+          },
+          fenceSource: async () => {
+            events.push("source-fenced");
+          },
+          protect: async (_changeID, w) => {
+            events.push(w.length ? "human-protected" : "branch-fenced");
+          },
+        }),
+      );
+      expect(await writers.takeOver(owned.changeID, owned.userID, uid())).toMatchObject({
+        state: "human",
+        canWrite: true,
+      });
+      expect(events.indexOf("source-fenced")).toBeLessThan(events.indexOf("compute-stopped"));
+      expect(events.indexOf("branch-fenced")).toBeLessThan(events.indexOf("compute-stopped"));
+      expect(events.indexOf("compute-stopped")).toBeLessThan(
+        events.indexOf("agent-stop-confirmed"),
+      );
+      expect(events.indexOf("agent-stop-confirmed")).toBeLessThan(
+        events.indexOf("human-protected"),
+      );
+      expect(owned.requests()).toBe(0);
+      expect(owned.interrupts()).toBe(0);
+      expect(
+        (
+          await sql<
+            { stop_pending: boolean }[]
+          >`SELECT stop_pending FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`
+        )[0]?.stop_pending,
+      ).toBe(false);
+    }),
+  60_000,
+);
 
-test("Ticket writer fences saves, requires settled Stop and compute teardown, and retains handoff across restart", async () => {
-  const processFixture = await kabiroProcess();
-  const owned = await fixture(undefined, undefined, processFixture.connect());
-  let stopped = false;
-  let stopConfirmed = false;
-  let stopping = 0;
-  const branches: string[][] = [];
-  const options = {
-    database: owned.database,
-    agentUsername: "owned-control",
-    stopDeadlineMs: 1,
-    runtime: {
-      stop: async () => {
-        stopping++;
-      },
-      get: async () => ({ state: stopped ? "stopped" : "stopping" }),
-    },
-    stopAgent: async () => {
-      await owned.database
-        .client`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=${!stopConfirmed} WHERE change_id=${owned.changeID}`;
-    },
-    protect: async (_changeID: string, writers: readonly string[]) => {
-      branches.push([...writers]);
-    },
-  };
-  let controller = createChangeWriterController(options);
-  const commandID = crypto.randomUUID();
-  try {
-    const [workspace] = await owned.database.client<
-      { id: string }[]
-    >`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`;
-    if (!workspace) throw new Error("Owned workspace missing");
-    await expect(
-      owned.database.client.begin((sql) =>
-        workspaceWriteAuthorityIn(sql, workspace.id, owned.userID),
-      ),
-    ).rejects.toThrow("observation-only");
-    await owned.database
-      .client`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
-    await expect(controller.takeOver(owned.changeID, owned.userID, commandID)).rejects.toThrow(
-      "confirmed Agent Stop",
-    );
-    expect(stopping).toBe(0);
-    expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
-      state: "handoff",
-      canWrite: false,
-    });
-    controller = createChangeWriterController(options);
-    await expect(
-      controller.takeOver(owned.changeID, owned.userID, crypto.randomUUID()),
-    ).rejects.toThrow("already in progress");
-    stopConfirmed = true;
-    await expect(controller.takeOver(owned.changeID, owned.userID, commandID)).rejects.toThrow(
-      "compute has stopped",
-    );
-    expect(stopping).toBe(1);
-    stopped = true;
-    await owned.database
-      .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
-    expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
-      state: "human",
-      canWrite: true,
-    });
-    await owned.database.client.begin((sql) =>
-      workspaceWriteAuthorityIn(sql, workspace.id, owned.userID),
-    );
-    const turnID = crypto.randomUUID();
-    await owned.database.client.begin((sql) =>
-      claimAgentWriterIn(sql, owned.changeID, turnID, owned.userID),
-    );
-    await expect(
-      owned.database.client.begin((sql) =>
-        workspaceWriteAuthorityIn(sql, workspace.id, owned.userID),
-      ),
-    ).rejects.toThrow("observation-only");
-    stopped = false;
-    expect(await controller.prepareAgent(owned.changeID, turnID)).toBe(false);
-    expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
-      state: "agent-preparing",
-      canWrite: false,
-    });
-    stopped = true;
-    await controller.prepareAgent(owned.changeID, turnID);
-    expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
-      state: "agent",
-      canWrite: false,
-    });
-    expect(branches.at(-1)).toEqual(["owned-control"]);
-  } finally {
-    await owned.dispose();
-    await processFixture.dispose();
-  }
-}, 30_000);
+test(
+  "Ticket writer fences saves, requires settled Stop and compute teardown, and retains handoff across restart",
+  () =>
+    withIsolatedOwned(async (owned) => {
+      const sql = owned.database.client;
+      let stopped = false;
+      let stopConfirmed = false;
+      let stopping = 0;
+      const branches: string[][] = [];
+      const options = writerOpts(owned, {
+        runtime: {
+          stop: async () => {
+            stopping++;
+          },
+          get: async () => ({ state: stopped ? "stopped" : "stopping" }),
+        },
+        stopAgent: async () => {
+          await sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=${!stopConfirmed} WHERE change_id=${owned.changeID}`;
+        },
+        protect: async (_changeID, w) => {
+          branches.push([...w]);
+        },
+      });
+      let controller = createChangeWriterController(options);
+      const commandID = uid();
+      const [workspace] = await sql<
+        { id: string }[]
+      >`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`;
+      if (!workspace) throw new Error("Owned workspace missing");
+      const checkWrite = () =>
+        sql.begin((tx) => workspaceWriteAuthorityIn(tx, workspace.id, owned.userID));
+      await expect(checkWrite()).rejects.toThrow("observation-only");
+      await sql`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
+      await expect(controller.takeOver(owned.changeID, owned.userID, commandID)).rejects.toThrow(
+        "confirmed Agent Stop",
+      );
+      expect(stopping).toBe(0);
+      expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
+        state: "handoff",
+        canWrite: false,
+      });
+      controller = createChangeWriterController(options);
+      await expect(controller.takeOver(owned.changeID, owned.userID, uid())).rejects.toThrow(
+        "already in progress",
+      );
+      stopConfirmed = true;
+      await expect(controller.takeOver(owned.changeID, owned.userID, commandID)).rejects.toThrow(
+        "compute has stopped",
+      );
+      expect(stopping).toBe(1);
+      stopped = true;
+      await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
+      expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
+        state: "human",
+        canWrite: true,
+      });
+      await checkWrite();
+      const turnID = uid();
+      await sql.begin((tx) => claimAgentWriterIn(tx, owned.changeID, turnID, owned.userID));
+      await expect(checkWrite()).rejects.toThrow("observation-only");
+      stopped = false;
+      expect(await controller.prepareAgent(owned.changeID, turnID)).toBe(false);
+      expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
+        state: "agent-preparing",
+        canWrite: false,
+      });
+      stopped = true;
+      await controller.prepareAgent(owned.changeID, turnID);
+      expect(await controller.view(owned.changeID, owned.userID)).toMatchObject({
+        state: "agent",
+        canWrite: false,
+      });
+      expect(branches.at(-1)).toEqual(["owned-control"]);
+    }),
+  30_000,
+);
 
 test.each(["source", "branch", "compute"] as const)(
   "an interrupted editing release resumes its exact intent after %s recovery without another command",
-  async (failure) => {
-    const processFixture = await kabiroProcess();
-    const owned = await fixture(undefined, undefined, processFixture.connect());
-    let releasing = false;
-    let unavailable = true;
-    let stopCalls = 0;
-    const fences: string[] = [];
-    const interrupt = (stage: string) => {
-      if (releasing && unavailable && failure === stage)
-        throw new Error(`Owned ${stage} observation unavailable`);
-    };
-    const options = {
-      database: owned.database,
-      agentUsername: "owned-control",
-      stopDeadlineMs: 1,
-      runtime: {
-        stop: async () => {
-          interrupt("compute");
-          stopCalls++;
+  (failure) =>
+    withIsolatedOwned(async (owned) => {
+      const sql = owned.database.client;
+      let releasing = false;
+      let unavailable = true;
+      let stopCalls = 0;
+      const fences: string[] = [];
+      const interrupt = (stage: string) => {
+        if (releasing && unavailable && failure === stage)
+          throw new Error(`Owned ${stage} observation unavailable`);
+      };
+      const options = writerOpts(owned, {
+        runtime: {
+          stop: async () => {
+            interrupt("compute");
+            stopCalls++;
+          },
+          get: async () => ({ state: "stopped" }),
         },
-        get: async () => ({ state: "stopped" }),
-      },
-      stopAgent: async () => {},
-      fenceSource: async (_changeID: string, epoch: string, writable: boolean) => {
-        expect(writable).toBe(false);
-        interrupt("source");
-        fences.push(epoch);
-      },
-      protect: async (_changeID: string, writers: readonly string[]) => {
-        interrupt("branch");
-        if (releasing) expect(writers).toEqual([]);
-      },
-    };
-    try {
-      await owned.database.client`UPDATE kabiro.change_agent_session SET state='committed'
-        WHERE change_id=${owned.changeID}`;
+        fenceSource: async (_changeID, epoch, writable) => {
+          expect(writable).toBe(false);
+          interrupt("source");
+          fences.push(epoch);
+        },
+        protect: async (_changeID, w) => {
+          interrupt("branch");
+          if (releasing) expect(w).toEqual([]);
+        },
+      });
+      await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
       const controller = createChangeWriterController(options);
-      const human = await controller.takeOver(owned.changeID, owned.userID, crypto.randomUUID());
+      const human = await controller.takeOver(owned.changeID, owned.userID, uid());
       releasing = true;
-      const commandID = crypto.randomUUID();
+      const commandID = uid();
       await expect(
         controller.release(owned.changeID, owned.userID, commandID, human.epoch),
       ).rejects.toThrow(`Owned ${failure} observation unavailable`);
@@ -771,11 +763,11 @@ test.each(["source", "branch", "compute"] as const)(
       });
       unavailable = false;
       const recovered = createChangeWriterController(options);
-      const stopsBeforeObservation = stopCalls;
-      const fencesBeforeObservation = fences.length;
-      await expect(recovered.view(owned.changeID, crypto.randomUUID())).rejects.toThrow();
-      expect(stopCalls).toBe(stopsBeforeObservation);
-      expect(fences).toHaveLength(fencesBeforeObservation);
+      const stopsBefore = stopCalls;
+      const fencesBefore = fences.length;
+      await expect(recovered.view(owned.changeID, uid())).rejects.toThrow();
+      expect(stopCalls).toBe(stopsBefore);
+      expect(fences).toHaveLength(fencesBefore);
       expect(await recovered.view(owned.changeID, owned.userID)).toMatchObject({
         state: "unassigned",
         canWrite: false,
@@ -787,82 +779,73 @@ test.each(["source", "branch", "compute"] as const)(
       ).toMatchObject({ state: "unassigned", canWrite: false });
       expect(stopCalls).toBe(stopped);
       expect(fences.at(-1)).toBe(String(human.epoch + 1));
-      const [decisions] = await owned.database.client<{ count: number }[]>`
+      const [decisions] = await sql<{ count: number }[]>`
         SELECT count(*)::integer AS count FROM kabiro.audit_event
         WHERE kind='access.change_editing_decision' AND id=${commandID}
           AND payload->>'kind'='release' AND (payload->>'fromEpoch')::bigint=${human.epoch}`;
       expect(decisions?.count).toBe(1);
-    } finally {
-      await owned.dispose();
-      await processFixture.dispose();
-    }
-  },
+    }),
   30_000,
 );
 
-test("duplicate takeover commands cannot stop newly acquired compute, and Agent preparation waits for teardown", async () => {
-  const processFixture = await kabiroProcess();
-  const owned = await fixture(undefined, undefined, processFixture.connect());
-  let stopping = 0;
-  let state = "ready";
-  const stopEntered = Promise.withResolvers<void>();
-  const releaseStop = Promise.withResolvers<void>();
-  const sourceFences: string[] = [];
-  const options = {
-    database: owned.database,
-    agentUsername: "owned-control",
-    stopDeadlineMs: 1_000,
-    runtime: {
-      stop: async () => {
-        stopping++;
-        stopEntered.resolve();
-        await releaseStop.promise;
-        state = "stopped";
-      },
-      get: async () => ({ state }),
-    },
-    stopAgent: async () => {},
-    protect: async () => {},
-    fenceSource: async (_changeID: string, epoch: string) => {
-      sourceFences.push(epoch);
-    },
-  };
-  try {
-    await owned.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
-    const controller = createChangeWriterController(options);
-    const commandID = crypto.randomUUID();
-    const first = controller.takeOver(owned.changeID, owned.userID, commandID);
-    await stopEntered.promise;
-    const duplicate = createChangeWriterController(options).takeOver(
-      owned.changeID,
-      owned.userID,
-      commandID,
-    );
-    releaseStop.resolve();
-    expect((await first).canWrite).toBe(true);
-    state = "ready";
-    expect((await duplicate).canWrite).toBe(true);
-    expect(stopping).toBe(1);
-    const turnID = crypto.randomUUID();
-    await owned.database.client.begin((sql) =>
-      claimAgentWriterIn(sql, owned.changeID, turnID, owned.userID),
-    );
-    let observations = 0;
-    const waiting = createChangeWriterController({
-      ...options,
-      runtime: {
-        stop: async () => {},
-        get: async () => ({ state: ++observations > 2 ? "stopped" : "stopping" }),
-      },
-    });
-    await waiting.prepareAgent(owned.changeID, turnID);
-    expect(observations).toBeGreaterThan(2);
-    expect((await waiting.view(owned.changeID, owned.userID)).state).toBe("agent");
-    expect(sourceFences.length).toBe(2);
-  } finally {
-    releaseStop.resolve();
-    await owned.dispose();
-    await processFixture.dispose();
-  }
-}, 30_000);
+test(
+  "duplicate takeover commands cannot stop newly acquired compute, and Agent preparation waits for teardown",
+  () =>
+    withIsolatedOwned(async (owned) => {
+      const sql = owned.database.client;
+      let stopping = 0;
+      let state = "ready";
+      const stopEntered = Promise.withResolvers<void>();
+      const releaseStop = Promise.withResolvers<void>();
+      const sourceFences: string[] = [];
+      const options = writerOpts(owned, {
+        stopDeadlineMs: 1_000,
+        runtime: {
+          stop: async () => {
+            stopping++;
+            stopEntered.resolve();
+            await releaseStop.promise;
+            state = "stopped";
+          },
+          get: async () => ({ state }),
+        },
+        fenceSource: async (_changeID, epoch) => {
+          sourceFences.push(epoch);
+        },
+      });
+      try {
+        await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
+        const controller = createChangeWriterController(options);
+        const commandID = uid();
+        const first = controller.takeOver(owned.changeID, owned.userID, commandID);
+        await stopEntered.promise;
+        const duplicate = createChangeWriterController(options).takeOver(
+          owned.changeID,
+          owned.userID,
+          commandID,
+        );
+        releaseStop.resolve();
+        expect((await first).canWrite).toBe(true);
+        state = "ready";
+        expect((await duplicate).canWrite).toBe(true);
+        expect(stopping).toBe(1);
+        const turnID = uid();
+        await sql.begin((tx) => claimAgentWriterIn(tx, owned.changeID, turnID, owned.userID));
+        let observations = 0;
+        const waiting = createChangeWriterController({
+          ...options,
+          runtime: {
+            stop: async () => {},
+            get: async () => ({ state: ++observations > 2 ? "stopped" : "stopping" }),
+          },
+        });
+        await waiting.prepareAgent(owned.changeID, turnID);
+        expect(observations).toBeGreaterThan(2);
+        expect((await waiting.view(owned.changeID, owned.userID)).state).toBe("agent");
+        expect(sourceFences.length).toBe(2);
+      } finally {
+        releaseStop.resolve();
+      }
+    }),
+  30_000,
+);

@@ -311,20 +311,14 @@ async function executeReviewDiffTool(
   };
 }
 
-export async function executeReviewSourceTool(
+export function executeReviewSourceTool(
   scope: ReviewScope,
   call: ReviewSourceCall,
   inventory: ReviewInventories,
   reader: ReviewSourceReader,
 ): Promise<ReviewSourceOutput> {
-  switch (call.name) {
-    case "review_files":
-      return executeReviewFilesTool(scope, call, inventory, reader);
-    case "review_search":
-      return executeReviewSearchTool(scope, call, inventory, reader);
-    case "review_read":
-      return executeReviewReadTool(scope, call, inventory, reader);
-    case "review_diff":
-      return executeReviewDiffTool(scope, call, inventory, reader);
-  }
+  if (call.name === "review_files") return executeReviewFilesTool(scope, call, inventory, reader);
+  if (call.name === "review_search") return executeReviewSearchTool(scope, call, inventory, reader);
+  if (call.name === "review_read") return executeReviewReadTool(scope, call, inventory, reader);
+  return executeReviewDiffTool(scope, call, inventory, reader);
 }

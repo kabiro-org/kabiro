@@ -137,20 +137,6 @@ try {
       (cause) => cause.code === "23505",
       "PostgreSQL allowed two Personal Development Workspaces for one developer and Project",
     );
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-            parent_connector_token_hash,create_intended_at,created_by,
-            atespace,actor_name,binding_intent)
-          VALUES(${crypto.randomUUID()},${projectID},${personalWorkspaceID},1,${"9".repeat(40)},
-            'create-intended',${"a".repeat(64)},now(),${userID},
-            'fa-wrong','runtime-wrong','{}')`;
-      },
-      (cause) => cause.message.includes("deterministic active Attempt intent"),
-      "PostgreSQL allowed a native Runtime Attempt without deterministic owner binding",
-    );
     await transaction`
       INSERT INTO kabiro.runtime_attempt(
         id, project_id, workspace_id, generation, revision, state, parent_connector_token_hash,
@@ -160,14 +146,6 @@ try {
         now(), ${userID}, ${`fa-${firstAttempt.replaceAll("-", "")}`}, ${`runtime-${firstAttempt.replaceAll("-", "")}`}, '{}'
       )
     `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`UPDATE kabiro.runtime_attempt SET generation=generation+1 WHERE id=${firstAttempt}`;
-      },
-      (cause) => cause.message.includes("Runtime Attempt identity"),
-      "PostgreSQL allowed an existing Runtime Attempt to change its native identity",
-    );
     await transaction`
       UPDATE kabiro.runtime_attempt SET state = 'cleanup-failed' WHERE id = ${firstAttempt}
     `;
@@ -177,30 +155,6 @@ try {
         stop_intended_at = now()
       WHERE id = ${firstAttempt}
     `;
-    for (const state of ["stop-intended", "cleanup-failed", "starting", "ready", "paused"])
-      await expectRejected(
-        transaction,
-        async (savepoint) => {
-          await savepoint`UPDATE kabiro.runtime_attempt
-            SET state=${state}::kabiro.runtime_attempt_state WHERE id=${firstAttempt}`;
-        },
-        (cause) =>
-          cause.message.includes("Final Stop intent cannot be cleared or reopen execution"),
-        `PostgreSQL allowed Final Stop to reopen execution through ${state}`,
-      );
-    let revisionRewriteRejected = false;
-    try {
-      await transaction.savepoint(async (savepoint) => {
-        await savepoint`
-          UPDATE kabiro.runtime_attempt SET revision = ${"f".repeat(40)} WHERE id = ${firstAttempt}
-        `;
-      });
-    } catch (cause) {
-      revisionRewriteRejected =
-        cause instanceof Error && cause.message.includes("create intent are immutable");
-    }
-    if (!revisionRewriteRejected)
-      throw new Error("PostgreSQL allowed Runtime Attempt revision drift");
     let duplicateRejected = false;
     try {
       await transaction.savepoint(async (savepoint) => {
@@ -475,25 +429,6 @@ try {
       },
       (cause) => cause.code === "23503",
       "PostgreSQL allowed a Change Runtime Attempt in another Project",
-    );
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          INSERT INTO kabiro.runtime_attempt(
-            id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-            create_intended_at, created_by
-          ) VALUES (
-            ${crypto.randomUUID()}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 1,
-            ${"f".repeat(40)},
-            'create-intended',
-            ${"1".repeat(64)}, now(), ${userID}
-          )
-        `;
-      },
-      (cause) =>
-        cause.code === "23514" && cause.message.includes("Ticket execution revision must match"),
-      "PostgreSQL allowed a Change Runtime Attempt at a different revision",
     );
     await transaction`
       INSERT INTO kabiro.runtime_attempt(

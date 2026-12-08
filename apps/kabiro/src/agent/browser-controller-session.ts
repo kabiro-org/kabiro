@@ -1,10 +1,10 @@
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, buildBrowserSession, changeAgentTurnIntent, runtimeAttempt } from "#db/schema";
+import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import {
   type BrowserAuthorizationPurpose,
   type BrowserControllerDatabase,
@@ -15,6 +15,7 @@ import {
   classifyBrowserSession,
   isLiveBrowserPhase,
   isSessionUsableForPurpose,
+  LIVE_BROWSER_STATES,
   matchesBearer,
   ownerIdentity,
   sessionCapability,
@@ -48,6 +49,26 @@ const intendedSessionDefaults = {
   outcomeSummary: query<null>`NULL::text`.as("outcome_summary"),
   inspectionContext: query<null>`NULL::jsonb`.as("inspection_context"),
 };
+
+export async function confirmBrowserSessionActive(
+  database: BrowserControllerDatabase,
+  sessionID: string,
+  inspection: Record<string, unknown>,
+) {
+  await database.db
+    .update(buildBrowserSession)
+    .set({
+      state: "active",
+      createConfirmedAt: query`COALESCE(${buildBrowserSession.createConfirmedAt}, now())`,
+      inspectionContext: inspection,
+    })
+    .where(
+      and(
+        eq(buildBrowserSession.id, sessionID),
+        inArray(buildBrowserSession.state, LIVE_BROWSER_STATES),
+      ),
+    );
+}
 
 export async function readBrowserSession(
   database: BrowserControllerDatabase,
@@ -98,6 +119,19 @@ export async function validateBrowserAuthorityIn(
   return new Date(Date.now() + remaining).toISOString();
 }
 
+async function requireLiveBrowserSession(
+  database: BrowserControllerDatabase,
+  allowed: boolean,
+  id: string,
+  conflictMessage: string,
+): Promise<BrowserSession> {
+  const session = allowed ? await readBrowserSession(database, id) : undefined;
+  if (!session || !isLiveBrowserPhase(classifyBrowserSession(session))) {
+    throw new CommandError("conflict", conflictMessage);
+  }
+  return session;
+}
+
 export async function prepareBrowserSession(
   ctx: BrowserSessionContext,
   turnID: string,
@@ -144,10 +178,12 @@ export async function prepareBrowserSession(
         ],
       });
   });
-  const session = allowed ? await readBrowserSession(ctx.database, id) : undefined;
-  if (!session || !isLiveBrowserPhase(classifyBrowserSession(session))) {
-    throw new CommandError("conflict", "Browser requires the current admitted Build execution");
-  }
+  const session = await requireLiveBrowserSession(
+    ctx.database,
+    allowed,
+    id,
+    "Browser requires the current admitted Build execution",
+  );
   const [binding] = await ctx.database.db
     .select({ intent: runtimeAttempt.bindingIntent })
     .from(runtimeAttempt)
@@ -290,12 +326,10 @@ export async function reopenBrowserSession(
       )
       .onConflictDoNothing();
   });
-  const next = allowed ? await readBrowserSession(ctx.database, id) : undefined;
-  if (!next || !isLiveBrowserPhase(classifyBrowserSession(next))) {
-    throw new CommandError(
-      "conflict",
-      "A fresh browser requires confirmed cleanup and current Build authority",
-    );
-  }
-  return next;
+  return requireLiveBrowserSession(
+    ctx.database,
+    allowed,
+    id,
+    "A fresh browser requires confirmed cleanup and current Build authority",
+  );
 }

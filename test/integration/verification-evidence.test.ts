@@ -9,10 +9,50 @@ import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { verificationReceipt } from "../fixtures/verification";
 
+type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
+type ForgeClient = ReturnType<typeof createForgejoClient>;
+
+const uid = () => crypto.randomUUID();
+
+async function seedRunningVerificationPR(f: ReviewFixture, keyPrefix: string) {
+  const sql = f.database.client;
+  await sql`UPDATE kabiro.verification SET state='running',completed_at=NULL WHERE id=${f.verificationID}`;
+  await sql`INSERT INTO kabiro.operation(
+    id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
+    SELECT ${uid()},'delivery.pull_request','change',id::text,${`delivery.pull_request:${keyPrefix}-`}||id,NULL,'succeeded',
+      jsonb_build_object(
+        'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
+        'baseBranch','main','headBranch',branch_name,'commitSha',${f.commit}::text,
+        'firstHeadSha',${f.commit}::text,'title','Owned diagnostics','body',''
+      ),
+      jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),created_by,now()
+    FROM kabiro.change WHERE id=${f.changeID}`;
+}
+
+function makeDelivery(
+  f: ReviewFixture,
+  client: unknown,
+  onPrompt: (changeID: string, text: string, userID: string, commandId: string) => Promise<void>,
+) {
+  return createDeliveryController(
+    f.database,
+    {
+      startVerification: async () => null,
+      startStagingReplacement: async () => null,
+      pause: async () => {
+        throw new Error("Verification handoff must not pause Coding compute");
+      },
+      stop: async () => null,
+    },
+    { prompt: onPrompt },
+    async () => {},
+    { owner: "owned", client: client as ForgeClient },
+  );
+}
+
 test("competing reconcilers use one saved diagnosis and one admitted correction", async () => {
   const f = await candidateReviewFixture();
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const packets: string[] = [];
   let secondRun: Promise<void> | undefined;
   const first: VerificationDiagnosis = {
@@ -24,59 +64,32 @@ test("competing reconcilers use one saved diagnosis and one admitted correction"
   };
   const later = { ...first, summary: "Later native attempt must not change the admitted packet" };
   const make = (diagnose: () => Promise<VerificationDiagnosis>) =>
-    createDeliveryController(
-      f.database,
+    makeDelivery(
+      f,
       {
-        startVerification: async () => null,
-        startStagingReplacement: async () => null,
-        pause: async () => {
-          throw new Error("Verification handoff must not pause Coding compute");
-        },
-        stop: async () => null,
+        getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
+        listActionRuns: async () => [
+          {
+            id: 1,
+            workflowID: "kabiro-verification.yml",
+            event: "pull_request",
+            status: "failure",
+            url: "https://forge.invalid/owned/review/actions/runs/1",
+          },
+        ],
+        diagnoseVerification: diagnose,
       },
-      {
-        prompt: async (changeID, text, userID, commandId) => {
-          await createChangeAdmission(f.database, buildModelID).admit(changeID, userID, {
-            kind: "change-repair",
-            commandId,
-            text,
-          });
-          packets.push(text);
-        },
-      },
-      async () => {},
-      {
-        owner: "owned",
-        client: {
-          getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
-          listActionRuns: async () => [
-            {
-              id: 1,
-              workflowID: "kabiro-verification.yml",
-              event: "pull_request",
-              status: "failure",
-              url: "https://forge.invalid/owned/review/actions/runs/1",
-            },
-          ],
-          diagnoseVerification: diagnose,
-        } as unknown as ReturnType<typeof createForgejoClient>,
+      async (changeID, text, userID, commandId) => {
+        await createChangeAdmission(f.database, buildModelID).admit(changeID, userID, {
+          kind: "change-repair",
+          commandId,
+          text,
+        });
+        packets.push(text);
       },
     );
   try {
-    await f.database
-      .client`UPDATE kabiro.verification SET state='running',completed_at=NULL WHERE id=${f.verificationID}`;
-    await f.database.client`INSERT INTO kabiro.operation(
-      id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-      SELECT ${crypto.randomUUID()},'delivery.pull_request','change',id::text,
-        'delivery.pull_request:owned-concurrent-'||id,NULL,'succeeded',
-        jsonb_build_object(
-          'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
-          'baseBranch','main','headBranch',branch_name,'commitSha',${f.commit}::text,
-          'firstHeadSha',${f.commit}::text,'title','Owned concurrent diagnostics','body',''
-        ),
-        jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),
-        created_by,now()
-      FROM kabiro.change WHERE id=${f.changeID}`;
+    await seedRunningVerificationPR(f, "owned-concurrent");
     secondRun = make(async () => {
       entered.resolve();
       await release.promise;
@@ -90,9 +103,10 @@ test("competing reconcilers use one saved diagnosis and one admitted correction"
     expect(packets[1]).toBe(packets[0]);
     expect(packets[0]).toContain(first.summary);
     expect(packets[0]).not.toContain(later.summary);
-    const turns = await f.database
-      .client`SELECT id FROM kabiro.agent_turn WHERE command_id=${f.verificationID}`;
-    expect(turns).toHaveLength(1);
+    expect(
+      await f.database
+        .client`SELECT id FROM kabiro.agent_turn WHERE command_id=${f.verificationID}`,
+    ).toHaveLength(1);
   } finally {
     release.resolve();
     await secondRun;
@@ -110,7 +124,7 @@ test("independent review cannot acquire implementation Verification tools", asyn
         reads++;
         return { output: "must not be read", nextOffset: null };
       },
-    } as unknown as ReturnType<typeof createForgejoClient>);
+    } as unknown as ForgeClient);
     expect(await tools.tools(turn.id)).toEqual([]);
     await expect(
       tools.call(turn.id, turn.ownerToken, {
@@ -149,70 +163,45 @@ test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavaila
             ]
           : [],
     };
-    const forge = {
-      observeVerification: async () => verificationReceipt(f.commit),
-      listFiles: async () => [{ path: "src/app.ts", sha: f.commit }],
-      getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
-      listActionRuns: async () => [
-        {
-          id: 1,
-          workflowID: "kabiro-verification.yml",
-          event: "pull_request",
-          status: observedStatus,
-          url: "https://forge.invalid/owned/review/actions/runs/1",
-        },
-      ],
-      diagnoseVerification: async () => {
-        reads++;
-        return diagnosis;
-      },
-    } as unknown as ReturnType<typeof createForgejoClient>;
-    const controller = createDeliveryController(
-      f.database,
+    const controller = makeDelivery(
+      f,
       {
-        startVerification: async () => null,
-        startStagingReplacement: async () => null,
-        pause: async () => {
-          throw new Error("Verification handoff must not pause Coding compute");
-        },
-        stop: async () => null,
-      },
-      {
-        prompt: async (changeID, text, userID, commandId) => {
-          const admitted = await createChangeAdmission(f.database, buildModelID).admit(
-            changeID,
-            userID,
-            {
-              kind: "change-repair",
-              commandId,
-              text,
-            },
-          );
-          if (!admitted.replayed) corrections.push(text);
-          if (lost) {
-            lost = false;
-            throw new Error("Owned lost repair acknowledgement");
-          }
+        observeVerification: async () => verificationReceipt(f.commit),
+        listFiles: async () => [{ path: "src/app.ts", sha: f.commit }],
+        getPullRequest: async () => ({ number: 1, headSha: f.commit, merged: false }),
+        listActionRuns: async () => [
+          {
+            id: 1,
+            workflowID: "kabiro-verification.yml",
+            event: "pull_request",
+            status: observedStatus,
+            url: "https://forge.invalid/owned/review/actions/runs/1",
+          },
+        ],
+        diagnoseVerification: async () => {
+          reads++;
+          return diagnosis;
         },
       },
-      async () => {},
-      { client: forge, owner: "owned" },
+      async (changeID, text, userID, commandId) => {
+        const admitted = await createChangeAdmission(f.database, buildModelID).admit(
+          changeID,
+          userID,
+          {
+            kind: "change-repair",
+            commandId,
+            text,
+          },
+        );
+        if (!admitted.replayed) corrections.push(text);
+        if (lost) {
+          lost = false;
+          throw new Error("Owned lost repair acknowledgement");
+        }
+      },
     );
     try {
-      await f.database
-        .client`UPDATE kabiro.verification SET state='running',completed_at=NULL WHERE id=${f.verificationID}`;
-      await f.database.client`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
-        SELECT ${crypto.randomUUID()},'delivery.pull_request','change',id::text,
-          'delivery.pull_request:owned-diagnostics-'||id,NULL,'succeeded',
-          jsonb_build_object(
-            'changeId',id::text,'repositoryOwner','owned','repositoryName','review',
-            'baseBranch','main','headBranch',branch_name,'commitSha',${f.commit}::text,
-            'firstHeadSha',${f.commit}::text,'title','Owned diagnostics','body',''
-          ),
-          jsonb_build_object('number',1,'url','https://forge.invalid/owned/review/pulls/1'),
-          created_by,now()
-        FROM kabiro.change WHERE id=${f.changeID}`;
+      await seedRunningVerificationPR(f, "owned-diagnostics");
       await controller.reconcile(f.changeID);
       const [saved] = await f.database.client<{ diagnosis: VerificationDiagnosis }[]>`
         SELECT diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`;
@@ -222,20 +211,19 @@ test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavaila
         expect(corrections[0]).toContain("Expected 200, received 500");
         expect(corrections[0]).toContain(f.commit);
         expect(corrections[0]).toContain("kabiro_browser_verification_read");
-        // Recovery must use the frozen evidence, even if live diagnostics changed.
         diagnosis.summary = "Later mutable observation must not replace the request";
       }
       await controller.reconcile(f.changeID);
       expect(reads).toBe(1);
       expect(corrections).toHaveLength(kind === "check-failed" ? 1 : 0);
-      const view = await controller.get(f.changeID);
-      expect(view?.["verificationFailureKind"]).toBe(kind);
+      expect((await controller.get(f.changeID))?.["verificationFailureKind"]).toBe(kind);
       if (kind === "execution-failed") {
         observedStatus = "success";
         await controller.reconcile(f.changeID);
-        const recovered = await controller.get(f.changeID);
-        expect(recovered?.["verificationState"]).toBe("succeeded");
-        expect(recovered?.["verificationFailureKind"]).toBeNull();
+        expect(await controller.get(f.changeID)).toMatchObject({
+          verificationState: "succeeded",
+          verificationFailureKind: null,
+        });
         expect(corrections).toEqual([]);
         const [history] = await f.database.client<{ diagnosis: VerificationDiagnosis }[]>`
           SELECT diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`;
@@ -253,7 +241,7 @@ test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavaila
 
 test("Verification output is bound to the correction, exact failed job/attempt and current authority", async () => {
   const f = await fixture();
-  const verificationID = crypto.randomUUID();
+  const verificationID = uid();
   const diagnosis = {
     kind: "check-failed",
     summary: "Validation test failed.",
@@ -276,7 +264,7 @@ test("Verification output is bound to the correction, exact failed job/attempt a
       await duringRead?.();
       return { output: "Expected 200, received 500", nextOffset: null };
     },
-  } as unknown as ReturnType<typeof createForgejoClient>;
+  } as unknown as ForgeClient;
   try {
     await f.database
       .client`UPDATE kabiro.project SET repository_url='https://forge.invalid/owned/app.git' WHERE id=${f.projectID}`;
@@ -292,37 +280,26 @@ test("Verification output is bound to the correction, exact failed job/attempt a
         text: "Fix the observed validation test.",
       },
     );
-    const turns = createAgentTurnStore(f.database);
-    const turn = await turns.claimPending(admitted.turn.id);
+    const turn = await createAgentTurnStore(f.database).claimPending(admitted.turn.id);
     if (!turn?.ownerToken) throw new Error("Missing owned correction lease");
     await f.writers.prepareAgent(f.changeID, turn.id);
     const tools = createVerificationTools(f.database, forge);
-    expect((await tools.tools(turn.id)).map((item) => item.name)).toEqual(["verification_read"]);
+    expect((await tools.tools(turn.id)).map((i) => i.name)).toEqual(["verification_read"]);
     const call = {
       name: "verification_read",
-      arguments: {
-        verificationId: verificationID,
-        jobId: 8,
-        attempt: 2,
-        step: 1,
-        offset: 0,
-      },
+      arguments: { verificationId: verificationID, jobId: 8, attempt: 2, step: 1, offset: 0 },
     };
     expect(JSON.stringify(await tools.call(turn.id, turn.ownerToken, call))).toContain(
       "Expected 200",
     );
-    for (const changed of [
-      { verificationId: crypto.randomUUID() },
-      { jobId: 9 },
-      { attempt: 1 },
-      { step: 0 },
-    ])
+    for (const changed of [{ verificationId: uid() }, { jobId: 9 }, { attempt: 1 }, { step: 0 }]) {
       await expect(
         tools.call(turn.id, turn.ownerToken, {
           ...call,
           arguments: { ...call.arguments, ...changed },
         }),
       ).rejects.toMatchObject({ code: "forbidden" });
+    }
     expect(reads).toBe(1);
     duringRead = async () => {
       await f.database

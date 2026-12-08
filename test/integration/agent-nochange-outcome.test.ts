@@ -9,18 +9,20 @@ import {
   type PostgresIdentity,
 } from "../fixtures/postgres-server";
 
+type Owned = Awaited<ReturnType<typeof fixture>>;
+
 let databaseURL: string;
 let disposeDatabase: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
   const supplied = process.env["KABIRO_TEST_POSTGRES"];
   if (supplied) {
-    const database = await ownedTestDatabase(
+    const db = await ownedTestDatabase(
       JSON.parse(supplied) as PostgresIdentity,
       crypto.randomUUID(),
     );
-    databaseURL = database.url;
-    disposeDatabase = database.dispose;
+    databaseURL = db.url;
+    disposeDatabase = db.dispose;
   } else {
     const server = await ownedPostgresServer();
     databaseURL = server.identity.url;
@@ -43,48 +45,53 @@ async function ownedBuild(connections = 3) {
   }
 }
 
+async function runEarlierSubmission(owned: Owned, controller: ReturnType<Owned["controller"]>) {
+  const earlier = await controller.prompt(
+    owned.changeID,
+    "Implement the approved change",
+    owned.userID,
+    crypto.randomUUID(),
+  );
+  await owned.requested;
+  owned.finish("Implemented the approved change and ran its checks.");
+  owned.release();
+  const submitted = await eventually(
+    () => controller.get(owned.changeID),
+    (view) => view.state === "committed",
+    "Earlier submission did not settle",
+  );
+  await owned.nextInput();
+  return { turnID: earlier.turn?.id, summary: submitted.turn?.summary };
+}
+
+const noChangeDiagnostic = (previousSubmission: boolean) =>
+  "This turn changed no files, so there is nothing new to submit." +
+  (previousSubmission ? " The earlier submission is unchanged." : "");
+
 for (const previousSubmission of [false, true]) {
+  const suffix = previousSubmission ? "an earlier submission" : "no earlier submission";
+
   test.each(["before Session read", "during native history read"] as const)(
-    `no-change projection captures one outcome with ${previousSubmission ? "an earlier submission" : "no earlier submission"}: %s`,
+    `no-change projection captures one outcome with ${suffix}: %s`,
     async (boundary) => {
-      // One pooled connection also catches a snapshot held across native history:
-      // the real commit settlement must acquire it before that read may return.
       const owned = await ownedBuild(1);
       const controller = owned.controller();
-      const prepareEntered = Promise.withResolvers<void>();
-      const prepareResult = Promise.withResolvers<void>();
+      const [prepareEntered, prepareResult] = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
       const originalClient = owned.database.client;
       const originalUnsafe = originalClient.unsafe;
       const originalRequest = owned.hub.request.bind(owned.hub);
       const originalOperation = owned.hub.parentOperation.bind(owned.hub);
       let armed = false;
       let injected = false;
-      let earlierTurnID: string | undefined;
-      let earlierSummary: string | null | undefined;
       try {
-        if (previousSubmission) {
-          const earlier = await controller.prompt(
-            owned.changeID,
-            "Implement the approved change",
-            owned.userID,
-            crypto.randomUUID(),
-          );
-          earlierTurnID = earlier.turn?.id;
-          await owned.requested;
-          owned.finish("Implemented the approved change and ran its checks.");
-          owned.release();
-          earlierSummary = (
-            await eventually(
-              () => controller.get(owned.changeID),
-              (view) => view.state === "committed",
-              "Earlier submission did not settle",
-            )
-          ).turn?.summary;
-          await owned.nextInput();
-        }
-        owned.hub.parentOperation = async (attempt, operation, beforeSend) => {
-          if (operation.action !== "git-prepare-commit")
-            return originalOperation(attempt, operation, beforeSend);
+        const earlier = previousSubmission
+          ? await runEarlierSubmission(owned, controller)
+          : undefined;
+        owned.hub.parentOperation = async (attempt, op, beforeSend) => {
+          if (op.action !== "git-prepare-commit") return originalOperation(attempt, op, beforeSend);
           await beforeSend?.(() => {});
           prepareEntered.resolve();
           await prepareResult.promise;
@@ -108,16 +115,15 @@ for (const previousSubmission of [false, true]) {
         expect(pending.commitOperation?.state).toBe("commit-intended");
         const terminal = await owned.turn(commandID);
 
-        async function settleBetweenReads() {
+        const settleBetweenReads = async () => {
           armed = false;
           injected = true;
           prepareResult.resolve();
-          // Join the already running candidate owner, not a retry or a new Turn.
           await controller.shutdown();
           const [settled] = await originalClient<{ state: string }[]>`
             SELECT state FROM kabiro.change_commit_operation WHERE id=${accepted.turn?.id ?? ""}`;
           expect(settled?.state).toBe("failed");
-        }
+        };
         originalClient.unsafe = new Proxy(originalUnsafe, {
           apply(target, receiver, args) {
             const result = Reflect.apply(target, receiver, args);
@@ -131,13 +137,11 @@ for (const previousSubmission of [false, true]) {
               !query.includes('"kabiro"."agent_turn"."input"')
             )
               return result;
-            // Interleave at the real Drizzle driver boundary after the history
-            // read finishes, before the getter opens its Session snapshot.
             return new Proxy(result, {
-              get(target, property, receiver) {
-                if (property !== "values") return Reflect.get(target, property, receiver);
+              get(t, prop, rec) {
+                if (prop !== "values") return Reflect.get(t, prop, rec);
                 return async () => {
-                  const rows = await target.values();
+                  const rows = await t.values();
                   await settleBetweenReads();
                   return rows;
                 };
@@ -158,9 +162,7 @@ for (const previousSubmission of [false, true]) {
         armed = true;
         const captured = await controller.get(owned.changeID);
         expect(injected).toBe(true);
-        const diagnostic =
-          "This turn changed no files, so there is nothing new to submit." +
-          (previousSubmission ? " The earlier submission is unchanged." : "");
+        const diagnostic = noChangeDiagnostic(previousSubmission);
         expect({
           state: captured.state,
           summary: captured.turn?.summary,
@@ -185,9 +187,9 @@ for (const previousSubmission of [false, true]) {
         expect((await controller.get(owned.changeID, undefined, false)).turn?.summary).toBe(
           diagnostic,
         );
-        if (earlierTurnID)
-          expect((await controller.get(owned.changeID, earlierTurnID, false)).turn?.summary).toBe(
-            earlierSummary ?? null,
+        if (earlier?.turnID)
+          expect((await controller.get(owned.changeID, earlier.turnID, false)).turn?.summary).toBe(
+            earlier.summary ?? null,
           );
         expect(owned.requests()).toBe(previousSubmission ? 2 : 1);
         expect(owned.interrupts()).toBe(0);
@@ -207,52 +209,34 @@ for (const previousSubmission of [false, true]) {
     },
   );
 
-  test(`a native read-only turn reports no submission with ${previousSubmission ? "an earlier submission" : "no earlier submission"}`, async () => {
+  test(`a native read-only turn reports no submission with ${suffix}`, async () => {
     const owned = await ownedBuild();
+    const sql = owned.database.client;
     const controller = owned.controller();
-    const prepareEntered = Promise.withResolvers<void>();
-    const prepareResult = Promise.withResolvers<void>();
+    const [prepareEntered, prepareResult] = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
     const actions: string[] = [];
-    let earlierTurnID: string | undefined;
-    let earlierSummary: string | null | undefined;
     try {
-      if (previousSubmission) {
-        const earlier = await controller.prompt(
-          owned.changeID,
-          "Implement the approved change",
-          owned.userID,
-          crypto.randomUUID(),
-        );
-        earlierTurnID = earlier.turn?.id;
-        await owned.requested;
-        owned.finish("Implemented the approved change and ran its checks.");
-        owned.release();
-        const submitted = await eventually(
-          () => controller.get(owned.changeID),
-          (view) => view.state === "committed",
-          "Earlier submission did not settle",
-        );
-        earlierSummary = submitted.turn?.summary;
-        await owned.nextInput();
-      }
-      const retained = await owned.database.client`
-        SELECT row_to_json(operation) AS operation FROM kabiro.change_commit_operation operation
-        WHERE operation.change_id=${owned.changeID} ORDER BY operation.sequence`;
-      const retainedTurns = await owned.database.client`
-        SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn
-        WHERE turn.change_id=${owned.changeID} ORDER BY turn.id`;
+      const earlier = previousSubmission
+        ? await runEarlierSubmission(owned, controller)
+        : undefined;
+      const retained =
+        await sql`SELECT row_to_json(operation) AS operation FROM kabiro.change_commit_operation operation WHERE operation.change_id=${owned.changeID} ORDER BY operation.sequence`;
+      const retainedTurns =
+        await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} ORDER BY turn.id`;
       expect(retained).toHaveLength(previousSubmission ? 1 : 0);
       const parentOperation = owned.hub.parentOperation.bind(owned.hub);
-      owned.hub.parentOperation = async (attempt, operation, beforeSend) => {
-        if (operation.action !== "git-prepare-commit")
-          return parentOperation(attempt, operation, beforeSend);
+      owned.hub.parentOperation = async (attempt, op, beforeSend) => {
+        if (op.action !== "git-prepare-commit") return parentOperation(attempt, op, beforeSend);
         let sent = !beforeSend;
         await beforeSend?.(() => {
           sent = true;
         });
         if (!sent) throw new Error("Owned commit frame was not admitted");
         expect(attempt).toBe(owned.attemptID);
-        actions.push(operation.action);
+        actions.push(op.action);
         prepareEntered.resolve();
         await prepareResult.promise;
         throw new RuntimeParentOperationError(
@@ -276,9 +260,8 @@ for (const previousSubmission of [false, true]) {
       expect(pending.commitOperation?.state).toBe("commit-intended");
       const prematureSummary = pending.turn?.summary;
       const terminal = await owned.turn(commandID);
-      const writer = await owned.database.client`
-        SELECT row_to_json(writer) AS writer FROM kabiro.change_writer writer
-        WHERE writer.change_id=${owned.changeID}`;
+      const writer =
+        await sql`SELECT row_to_json(writer) AS writer FROM kabiro.change_writer writer WHERE writer.change_id=${owned.changeID}`;
       prepareResult.resolve();
       const view = await eventually(
         () => controller.get(owned.changeID),
@@ -286,23 +269,21 @@ for (const previousSubmission of [false, true]) {
         "Read-only turn did not settle its empty commit result",
       );
       await controller.shutdown();
-      const diagnostic =
-        "This turn changed no files, so there is nothing new to submit." +
-        (previousSubmission ? " The earlier submission is unchanged." : "");
+      const diagnostic = noChangeDiagnostic(previousSubmission);
       expect(view.state).toBe("waiting");
       const stored = await owned.turn(commandID);
-      expect({
-        lastError: view.lastError,
-        summary: view.turn?.summary,
-      }).toEqual({ lastError: diagnostic, summary: diagnostic });
+      expect({ lastError: view.lastError, summary: view.turn?.summary }).toEqual({
+        lastError: diagnostic,
+        summary: diagnostic,
+      });
       expect(stored).toEqual(terminal);
       expect(stored?.summary).toBe(prematureSummary ?? null);
       expect((await controller.get(owned.changeID, undefined, false)).turn?.summary).toBe(
         diagnostic,
       );
-      if (earlierTurnID)
-        expect((await controller.get(owned.changeID, earlierTurnID)).turn?.summary).toBe(
-          earlierSummary ?? null,
+      if (earlier?.turnID)
+        expect((await controller.get(owned.changeID, earlier.turnID)).turn?.summary).toBe(
+          earlier.summary ?? null,
         );
       expect(view.turn).toMatchObject({
         id: accepted.turn?.id,
@@ -311,34 +292,25 @@ for (const previousSubmission of [false, true]) {
       });
       expect(prematureSummary).not.toContain("Changed source is submitted");
       expect(prematureSummary).not.toContain("ready for Verification");
-      const [operation] = await owned.database.client`
-        SELECT state,commit_sha AS sha,last_error AS error FROM kabiro.change_commit_operation
-        WHERE id=${accepted.turn?.id ?? ""}`;
-      expect(operation).toEqual({ state: "failed", sha: null, error: diagnostic });
       expect(
-        await owned.database.client`
-          SELECT row_to_json(operation) AS operation FROM kabiro.change_commit_operation operation
-          WHERE operation.change_id=${owned.changeID} AND operation.id<>${accepted.turn?.id ?? ""}
-          ORDER BY operation.sequence`,
+        (
+          await sql`SELECT state,commit_sha AS sha,last_error AS error FROM kabiro.change_commit_operation WHERE id=${accepted.turn?.id ?? ""}`
+        )[0],
+      ).toEqual({ state: "failed", sha: null, error: diagnostic });
+      expect(
+        await sql`SELECT row_to_json(operation) AS operation FROM kabiro.change_commit_operation operation WHERE operation.change_id=${owned.changeID} AND operation.id<>${accepted.turn?.id ?? ""} ORDER BY operation.sequence`,
       ).toEqual(retained);
       expect(
-        await owned.database.client`
-          SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn
-          WHERE turn.change_id=${owned.changeID} AND turn.id<>${accepted.turn?.id ?? ""}
-          ORDER BY turn.id`,
+        await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} AND turn.id<>${accepted.turn?.id ?? ""} ORDER BY turn.id`,
       ).toEqual(retainedTurns);
       expect(
-        await owned.database.client`
-          SELECT row_to_json(writer) AS writer FROM kabiro.change_writer writer
-          WHERE writer.change_id=${owned.changeID}`,
+        await sql`SELECT row_to_json(writer) AS writer FROM kabiro.change_writer writer WHERE writer.change_id=${owned.changeID}`,
       ).toEqual(writer);
       expect(
-        await owned.database.client`
-          SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
+        await sql`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,
       ).toHaveLength(0);
       expect(
-        await owned.database.client`
-          SELECT id FROM kabiro.candidate_review WHERE change_id=${owned.changeID}`,
+        await sql`SELECT id FROM kabiro.candidate_review WHERE change_id=${owned.changeID}`,
       ).toHaveLength(0);
       expect(actions).toEqual(["git-prepare-commit"]);
       expect(owned.requests()).toBe(previousSubmission ? 2 : 1);

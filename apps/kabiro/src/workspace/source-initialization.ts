@@ -30,6 +30,7 @@ import {
 } from "../runtime/api";
 
 export { type InitialSourceSeed, initialSourceSeed };
+
 type Database = ReturnType<typeof createDatabase>;
 
 // Filesystem publication is an external fact. Commit it before exposing a

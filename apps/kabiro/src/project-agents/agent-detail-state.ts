@@ -4,8 +4,6 @@ import {
   normalizeProjectAgentCapabilities,
   type ProjectAgentCapabilities,
   type ProjectAgentSkill,
-  type ProjectAgentView,
-  type RepoAgentSummary,
 } from "#domain/project/agents";
 import {
   deleteProjectAgent,
@@ -16,7 +14,7 @@ import {
   uploadProjectAgentKnowledge,
 } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
-import { errorText, fileToBase64 } from "./agent-detail-helpers";
+import { errorText, fileToBase64, runGuardedAction } from "./agent-detail-helpers";
 import type { AgentStudioDetailProps } from "./agent-studio-detail";
 
 export type PersistOverrides = {
@@ -29,37 +27,9 @@ export type PersistOverrides = {
   capabilities?: ProjectAgentCapabilities;
 };
 
-function resolveInitialModel(
-  agent: ProjectAgentView | undefined,
-  repoAgent: RepoAgentSummary | undefined,
-): string {
-  if (agent) return agent.modelId ?? "";
-  const rm = repoAgent?.model;
-  if (!rm) return "";
-  return rm.includes("/") ? rm.split("/").slice(1).join("/") : rm;
-}
-
-function resolveInitialTemp(
-  agent: ProjectAgentView | undefined,
-  repoAgent: RepoAgentSummary | undefined,
-): string {
-  if (agent?.temperature !== null && agent?.temperature !== undefined) {
-    return String(agent.temperature);
-  }
-  if (repoAgent?.temperature !== null && repoAgent?.temperature !== undefined) {
-    return String(repoAgent.temperature);
-  }
-  return "";
-}
-
-function parseTemperature(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? Math.min(2, Math.max(0, n)) : null;
-}
-
 function readInitialDraftValues(props: AgentStudioDetailProps) {
+  const temp = props.agent?.temperature ?? props.repoAgent?.temperature;
+  const rm = props.repoAgent?.model;
   return {
     name: props.agent?.name ?? props.repoAgent?.name ?? "Agent",
     description: props.agent?.description ?? props.repoAgent?.description ?? "",
@@ -68,8 +38,14 @@ function readInitialDraftValues(props: AgentStudioDetailProps) {
       props.repoAgent?.instructions ??
       props.repoAgent?.instructionsPreview ??
       "",
-    modelId: resolveInitialModel(props.agent, props.repoAgent),
-    temperature: resolveInitialTemp(props.agent, props.repoAgent),
+    modelId: props.agent
+      ? (props.agent.modelId ?? "")
+      : rm
+        ? rm.includes("/")
+          ? rm.split("/").slice(1).join("/")
+          : rm
+        : "",
+    temperature: temp !== null && temp !== undefined ? String(temp) : "",
     memoryEnabled: props.agent?.memoryEnabled ?? true,
     mcpIds: props.agent?.mcpConnectionIds ?? [],
     subAgentIds: props.agent?.subAgentIds ?? [],
@@ -83,7 +59,7 @@ function readInitialDraftValues(props: AgentStudioDetailProps) {
   };
 }
 
-function createDraftSignals(props: AgentStudioDetailProps) {
+export function useAgentDraftState(props: AgentStudioDetailProps) {
   const init = readInitialDraftValues(props);
   const [name, setName] = createSignal(init.name);
   const [description, setDescription] = createSignal(init.description);
@@ -103,17 +79,21 @@ function createDraftSignals(props: AgentStudioDetailProps) {
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [diffVersion, setDiffVersion] = createSignal<number | null>(null);
 
+  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSyncedKey = "";
+  let pendingSaves = 0;
+
+  onCleanup(() => {
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+  });
+
   function syncFromProps() {
     const next = readInitialDraftValues(props);
     setName(next.name);
     setDescription(next.description);
     setInstructions(next.instructions);
     setModelId(next.modelId);
-    setTemperature(
-      props.agent?.temperature !== null && props.agent?.temperature !== undefined
-        ? String(props.agent.temperature)
-        : "",
-    );
+    setTemperature(next.temperature);
     setMemoryEnabled(next.memoryEnabled);
     setMcpIds(next.mcpIds);
     setSubAgentIds(next.subAgentIds);
@@ -122,6 +102,77 @@ function createDraftSignals(props: AgentStudioDetailProps) {
     setLastPrUrl(next.lastPrUrl);
     setLastBranch(next.lastBranch);
     setSelectedMastraRoot(next.mastraRoot);
+  }
+
+  createEffect(
+    () => `${props.activeOptionKey}:${props.agent?.updatedAt ?? "repo"}`,
+    () => {
+      const switchedAgent = props.activeOptionKey !== lastSyncedKey;
+      lastSyncedKey = props.activeOptionKey;
+      if (switchedAgent) {
+        if (autosaveTimer) clearTimeout(autosaveTimer);
+        setSaveState("idle");
+        setError("");
+        setHistoryOpen(false);
+        setDiffVersion(null);
+      }
+      if (switchedAgent || (saveState() !== "saving" && !autosaveTimer)) syncFromProps();
+    },
+  );
+
+  async function persistNow(recordRevision = false, overrides?: PersistOverrides) {
+    if (autosaveTimer) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = undefined;
+    }
+    pendingSaves += 1;
+    setSaveState("saving");
+    setError("");
+    try {
+      const target = props.agent ?? (await props.onEnsureMaterialized());
+      await serverCall(
+        updateProjectAgent({
+          data: [
+            props.projectID,
+            target.id,
+            {
+              name: name().trim() || target.name,
+              description: description().trim(),
+              instructions: overrides?.instructions ?? instructions(),
+              modelId:
+                overrides?.modelId !== undefined ? overrides.modelId : modelId().trim() || null,
+              temperature: (() => {
+                const n = Number(temperature().trim());
+                return temperature().trim() && Number.isFinite(n)
+                  ? Math.min(2, Math.max(0, n))
+                  : null;
+              })(),
+              memoryEnabled: overrides?.memoryEnabled ?? memoryEnabled(),
+              mcpConnectionIds: overrides?.mcpConnectionIds ?? mcpIds(),
+              subAgentIds: overrides?.subAgentIds ?? subAgentIds(),
+              skills: overrides?.skills ?? skills(),
+              capabilities: overrides?.capabilities ?? capabilities(),
+              recordRevision,
+            },
+          ],
+        }),
+      );
+      if (pendingSaves === 1) {
+        await props.onChanged();
+        if (!autosaveTimer) setSaveState("saved");
+      }
+    } catch (cause) {
+      if (pendingSaves === 1 && !autosaveTimer) setSaveState("idle");
+      setError(errorText(cause));
+    } finally {
+      pendingSaves = Math.max(0, pendingSaves - 1);
+    }
+  }
+
+  function scheduleAutosave() {
+    setSaveState("saving");
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => void persistNow(false), 800);
   }
 
   return {
@@ -160,87 +211,6 @@ function createDraftSignals(props: AgentStudioDetailProps) {
     diffVersion,
     setDiffVersion,
     syncFromProps,
-  };
-}
-
-export function useAgentDraftState(props: AgentStudioDetailProps) {
-  const s = createDraftSignals(props);
-  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastSyncedKey = "";
-  let pendingSaves = 0;
-
-  onCleanup(() => {
-    if (autosaveTimer) clearTimeout(autosaveTimer);
-  });
-
-  createEffect(
-    () => `${props.activeOptionKey}:${props.agent?.updatedAt ?? "repo"}`,
-    () => {
-      const switchedAgent = props.activeOptionKey !== lastSyncedKey;
-      lastSyncedKey = props.activeOptionKey;
-      if (switchedAgent) {
-        if (autosaveTimer) clearTimeout(autosaveTimer);
-        s.setSaveState("idle");
-        s.setError("");
-        s.setHistoryOpen(false);
-        s.setDiffVersion(null);
-      }
-      if (switchedAgent || (s.saveState() !== "saving" && !autosaveTimer)) s.syncFromProps();
-    },
-  );
-
-  async function persistNow(recordRevision = false, overrides?: PersistOverrides) {
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = undefined;
-    }
-    pendingSaves += 1;
-    s.setSaveState("saving");
-    s.setError("");
-    try {
-      const target = props.agent ?? (await props.onEnsureMaterialized());
-      await serverCall(
-        updateProjectAgent({
-          data: [
-            props.projectID,
-            target.id,
-            {
-              name: s.name().trim() || target.name,
-              description: s.description().trim(),
-              instructions: overrides?.instructions ?? s.instructions(),
-              modelId:
-                overrides?.modelId !== undefined ? overrides.modelId : s.modelId().trim() || null,
-              temperature: parseTemperature(s.temperature()),
-              memoryEnabled: overrides?.memoryEnabled ?? s.memoryEnabled(),
-              mcpConnectionIds: overrides?.mcpConnectionIds ?? s.mcpIds(),
-              subAgentIds: overrides?.subAgentIds ?? s.subAgentIds(),
-              skills: overrides?.skills ?? s.skills(),
-              capabilities: overrides?.capabilities ?? s.capabilities(),
-              recordRevision,
-            },
-          ],
-        }),
-      );
-      if (pendingSaves === 1) {
-        await props.onChanged();
-        if (!autosaveTimer) s.setSaveState("saved");
-      }
-    } catch (cause) {
-      if (pendingSaves === 1 && !autosaveTimer) s.setSaveState("idle");
-      s.setError(errorText(cause));
-    } finally {
-      pendingSaves = Math.max(0, pendingSaves - 1);
-    }
-  }
-
-  function scheduleAutosave() {
-    s.setSaveState("saving");
-    if (autosaveTimer) clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(() => void persistNow(false), 800);
-  }
-
-  return {
-    ...s,
     persistNow,
     scheduleAutosave,
     flushPendingAutosave: async () => {
@@ -256,102 +226,81 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
   const [syncingRepo, setSyncingRepo] = createSignal(false);
   const [uploading, setUploading] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
-
-  async function handleFileUpload(file: File | undefined) {
-    if (!file || uploading()) return;
-    setUploading(true);
-    draft.setError("");
-    try {
-      const target = props.agent ?? (await props.onEnsureMaterialized());
-      const base64 = await fileToBase64(file);
-      await serverCall(
-        uploadProjectAgentKnowledge({
-          data: [
-            props.projectID,
-            target.id,
-            { fileName: file.name, mediaType: file.type || "application/octet-stream", base64 },
-          ],
-        }),
-      );
-      await props.onChanged();
-    } catch (cause) {
-      draft.setError(errorText(cause));
-    } finally {
-      setUploading(false);
-    }
-  }
-
-  async function removeKnowledge(docID: string) {
-    if (!props.agent) return;
-    draft.setError("");
-    try {
-      await serverCall(
-        deleteProjectAgentKnowledge({ data: [props.projectID, props.agent.id, docID] }),
-      );
-      await props.onChanged();
-    } catch (cause) {
-      draft.setError(errorText(cause));
-    }
-  }
-
-  async function publishFastPath() {
-    if (publishing()) return;
-    setPublishing(true);
-    draft.setError("");
-    try {
-      const target = props.agent ?? (await props.onEnsureMaterialized());
-      await draft.flushPendingAutosave();
-      const result = await serverCall(
-        publishProjectAgentToRepo({
-          data: [props.projectID, target.id, draft.selectedMastraRoot()],
-        }),
-      );
-      draft.setLastPrUrl(result.prUrl);
-      draft.setLastBranch(result.branch);
-      await props.onChanged();
-    } catch (cause) {
-      draft.setError(errorText(cause));
-    } finally {
-      setPublishing(false);
-    }
-  }
-
-  async function syncFromRepo() {
-    if (!props.agent || syncingRepo()) return;
-    setSyncingRepo(true);
-    draft.setError("");
-    try {
-      await serverCall(syncProjectAgentFromRepo({ data: [props.projectID, props.agent.id] }));
-      await props.onChanged();
-    } catch (cause) {
-      draft.setError(errorText(cause));
-    } finally {
-      setSyncingRepo(false);
-    }
-  }
-
-  async function handleDelete() {
-    if (!props.agent || deleting()) return;
-    setDeleting(true);
-    draft.setError("");
-    try {
-      await serverCall(deleteProjectAgent({ data: [props.projectID, props.agent.id] }));
-      await props.onDeleted();
-    } catch (cause) {
-      draft.setError(errorText(cause));
-      setDeleting(false);
-    }
-  }
+  const ensureTarget = () => props.agent ?? props.onEnsureMaterialized();
 
   return {
     publishing,
     syncingRepo,
     uploading,
     deleting,
-    handleFileUpload,
-    removeKnowledge,
-    publishFastPath,
-    syncFromRepo,
-    handleDelete,
+    handleFileUpload: (file: File | undefined) =>
+      file
+        ? runGuardedAction(uploading, setUploading, draft.setError, async () => {
+            const target = await ensureTarget();
+            await serverCall(
+              uploadProjectAgentKnowledge({
+                data: [
+                  props.projectID,
+                  target.id,
+                  {
+                    fileName: file.name,
+                    mediaType: file.type || "application/octet-stream",
+                    base64: await fileToBase64(file),
+                  },
+                ],
+              }),
+            );
+            await props.onChanged();
+          })
+        : Promise.resolve(),
+    async removeKnowledge(docID: string) {
+      if (!props.agent) return;
+      draft.setError("");
+      try {
+        await serverCall(
+          deleteProjectAgentKnowledge({ data: [props.projectID, props.agent.id, docID] }),
+        );
+        await props.onChanged();
+      } catch (cause) {
+        draft.setError(errorText(cause));
+      }
+    },
+    publishFastPath: () =>
+      runGuardedAction(publishing, setPublishing, draft.setError, async () => {
+        const target = await ensureTarget();
+        await draft.flushPendingAutosave();
+        const result = await serverCall(
+          publishProjectAgentToRepo({
+            data: [props.projectID, target.id, draft.selectedMastraRoot()],
+          }),
+        );
+        draft.setLastPrUrl(result.prUrl);
+        draft.setLastBranch(result.branch);
+        await props.onChanged();
+      }),
+    syncFromRepo: () =>
+      props.agent
+        ? runGuardedAction(syncingRepo, setSyncingRepo, draft.setError, async () => {
+            await serverCall(
+              syncProjectAgentFromRepo({ data: [props.projectID, props.agent?.id ?? ""] }),
+            );
+            await props.onChanged();
+          })
+        : Promise.resolve(),
+    handleDelete: () =>
+      props.agent
+        ? runGuardedAction(
+            deleting,
+            setDeleting,
+            draft.setError,
+            async () => {
+              await serverCall(
+                deleteProjectAgent({ data: [props.projectID, props.agent?.id ?? ""] }),
+              );
+              await props.onDeleted();
+            },
+            false,
+          )
+        : Promise.resolve(),
   };
 }

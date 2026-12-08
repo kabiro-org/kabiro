@@ -9,9 +9,15 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
+const promptReq = (body: BodyInit = "{}") =>
+  new Request("http://opencode.runtime/api/session/owned/prompt", { method: "POST", body });
+const interruptReq = () =>
+  new Request("http://opencode.runtime/api/session/owned/interrupt", { method: "POST" });
+
 async function forwarding(databaseConnections?: number) {
   const owned = await fixture();
   const database = databaseConnections ? owned.connect(databaseConnections) : owned.database;
+  const sql = database.client;
   const { turn } = await createChangeAdmission(database, buildModelID).admit(
     owned.changeID,
     owned.userID,
@@ -22,12 +28,14 @@ async function forwarding(databaseConnections?: number) {
   const claimed = await store.claimPending(turn.id);
   if (!claimed?.ownerToken) throw new Error("Owned forwarding claim required");
   await store.beginDispatch(turn.id, claimed.ownerToken);
-  await database.client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID}
-    WHERE turn_id = ${turn.id}`;
-  await database.client`UPDATE kabiro.change_agent_session SET state = 'starting', active_turn_id = ${turn.id}
-    WHERE change_id = ${owned.changeID}`;
+  await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
+  await sql`UPDATE kabiro.change_agent_session SET state = 'starting', active_turn_id = ${turn.id} WHERE change_id = ${owned.changeID}`;
   const frames: Array<{ type: string; streamId: string; method: string }> = [];
   const hub = new RuntimeHub(async () => {});
+  const send204 = (streamId: string) => {
+    hub.message(child, JSON.stringify({ type: "http-response", streamId, status: 204 }));
+    hub.message(child, JSON.stringify({ type: "stream-end", streamId }));
+  };
   const child = {
     data: { kind: "connector", role: "child", attemptID: owned.attemptID, generation: 1 },
     close() {},
@@ -35,13 +43,7 @@ async function forwarding(databaseConnections?: number) {
       const frame = JSON.parse(raw) as (typeof frames)[number];
       frames.push(frame);
       if (databaseConnections !== 1 && frame.type === "http-request")
-        queueMicrotask(() => {
-          hub.message(
-            child,
-            JSON.stringify({ type: "http-response", streamId: frame.streamId, status: 204 }),
-          );
-          hub.message(child, JSON.stringify({ type: "stream-end", streamId: frame.streamId }));
-        });
+        queueMicrotask(() => send204(frame.streamId));
       return 1;
     },
   } as unknown as ServerWebSocket<RuntimeSocketData>;
@@ -49,6 +51,7 @@ async function forwarding(databaseConnections?: number) {
   return {
     owned,
     database,
+    sql,
     turn,
     ownerToken: claimed.ownerToken,
     hub,
@@ -61,13 +64,13 @@ async function forwarding(databaseConnections?: number) {
       claimed.ownerToken,
     ),
     respond() {
-      const frame = frames.find((frame) => frame.type === "http-request");
+      const frame = frames.find((f) => f.type === "http-request");
       if (!frame) throw new Error("Owned HTTP frame required");
-      hub.message(
-        child,
-        JSON.stringify({ type: "http-response", streamId: frame.streamId, status: 204 }),
-      );
-      hub.message(child, JSON.stringify({ type: "stream-end", streamId: frame.streamId }));
+      send204(frame.streamId);
+    },
+    async waitFrame() {
+      for (let i = 0; !frames.length && i < 50; i++) await Bun.sleep(10);
+      expect(frames[0]?.type).toBe("http-request");
     },
     async dispose() {
       hub.revoke(owned.attemptID);
@@ -77,19 +80,32 @@ async function forwarding(databaseConnections?: number) {
   };
 }
 
+async function stopTransport(scope: Awaited<ReturnType<typeof forwarding>>) {
+  await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
+  const [current] = await scope.sql<Array<{ stopID: string }>>`
+    UPDATE kabiro.change_agent_session SET stop_dispatched = true
+    WHERE change_id = ${scope.owned.changeID} RETURNING stop_id AS "stopID"`;
+  if (!current) throw new Error("Owned dispatched Stop required");
+  return createStopTransport(scope.database, scope.hub, {
+    changeID: scope.owned.changeID,
+    stopID: current.stopID,
+    attemptID: scope.owned.attemptID,
+    sessionID: scope.owned.sessionID,
+  });
+}
+
 test("Stop rejects a prompt whose body finishes buffering after revocation", async () => {
   const scope = await forwarding();
   const body = Promise.withResolvers<void>();
-  const request = new Request("http://opencode.runtime/api/session/owned/prompt", {
-    method: "POST",
-    body: new ReadableStream({
+  const request = promptReq(
+    new ReadableStream({
       async start(controller) {
         await body.promise;
         controller.enqueue(new TextEncoder().encode("{}"));
         controller.close();
       },
     }),
-  });
+  );
   const result = scope.transport(request, "/api/session/owned/prompt").then(
     () => "sent",
     () => "rejected",
@@ -98,7 +114,7 @@ test("Stop rejects a prompt whose body finishes buffering after revocation", asy
     await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
     body.resolve();
     expect(await result).toBe("rejected");
-    expect(scope.frames.some((frame) => frame.type === "http-request")).toBe(false);
+    expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
     expect((await scope.owned.turn(scope.turn.commandId))?.state).toBe("stopped");
   } finally {
     body.resolve();
@@ -109,17 +125,9 @@ test("Stop rejects a prompt whose body finishes buffering after revocation", asy
 
 test("a forwarded prompt releases the only SQL connection before upstream admission responds", async () => {
   const scope = await forwarding(1);
-  const response = scope.transport(
-    new Request("http://opencode.runtime/api/session/owned/prompt", {
-      method: "POST",
-      body: "{}",
-    }),
-    "/api/session/owned/prompt",
-  );
+  const response = scope.transport(promptReq(), "/api/session/owned/prompt");
   try {
-    for (let observation = 0; !scope.frames.length && observation < 50; observation += 1)
-      await Bun.sleep(10);
-    expect(scope.frames[0]?.type).toBe("http-request");
+    await scope.waitFrame();
     const stopping = createChangeAgentStop(scope.database, scope.owned.hub).persist(
       scope.owned.changeID,
     );
@@ -136,38 +144,16 @@ test("a forwarded prompt releases the only SQL connection before upstream admiss
   }
 });
 
-async function stopTransport(scope: Awaited<ReturnType<typeof forwarding>>) {
-  await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
-  const rows = await scope.database.client<Array<{ stopID: string }>>`
-    UPDATE kabiro.change_agent_session SET stop_dispatched = true
-    WHERE change_id = ${scope.owned.changeID} RETURNING stop_id AS "stopID"`;
-  const current = rows[0];
-  if (!current) throw new Error("Owned dispatched Stop required");
-  return createStopTransport(scope.database, scope.hub, {
-    changeID: scope.owned.changeID,
-    stopID: current.stopID,
-    attemptID: scope.owned.attemptID,
-    sessionID: scope.owned.sessionID,
-  });
-}
-
 test("a forwarded Stop releases the only SQL connection before its response", async () => {
   const scope = await forwarding(1);
   let response: Promise<Response> | undefined;
   try {
     const transport = await stopTransport(scope);
-    response = transport(
-      new Request("http://opencode.runtime/api/session/owned/interrupt", {
-        method: "POST",
-      }),
-      "/api/session/owned/interrupt",
-    );
-    for (let observation = 0; !scope.frames.length && observation < 50; observation += 1)
-      await Bun.sleep(10);
-    expect(scope.frames[0]?.type).toBe("http-request");
+    response = transport(interruptReq(), "/api/session/owned/interrupt");
+    await scope.waitFrame();
     expect(
       await Promise.race([
-        scope.database.client`SELECT 1`.then(() => "released"),
+        scope.sql`SELECT 1`.then(() => "released"),
         Bun.sleep(500).then(() => "hung"),
       ]),
     ).toBe("released");
@@ -190,33 +176,21 @@ test.each([
   const scope = await forwarding();
   try {
     const transport = await stopTransport(scope);
+    const { sql, owned } = scope;
     if (boundary === "Stop identity")
-      await scope.database
-        .client`UPDATE kabiro.change_agent_session SET stop_id = ${crypto.randomUUID()}
-          WHERE change_id = ${scope.owned.changeID}`;
+      await sql`UPDATE kabiro.change_agent_session SET stop_id = ${crypto.randomUUID()} WHERE change_id = ${owned.changeID}`;
     if (boundary === "confirmation")
-      await scope.database
-        .client`UPDATE kabiro.change_agent_session SET stop_pending = false, stop_dispatched = false
-          WHERE change_id = ${scope.owned.changeID}`;
+      await sql`UPDATE kabiro.change_agent_session SET stop_pending = false, stop_dispatched = false WHERE change_id = ${owned.changeID}`;
     if (boundary === "Session")
-      await scope.database
-        .client`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_other'
-          WHERE change_id = ${scope.owned.changeID}`;
+      await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_other' WHERE change_id = ${owned.changeID}`;
     if (boundary === "current runtime")
-      await scope.database.client`UPDATE kabiro.change SET runtime_attempt_id = NULL
-          WHERE id = ${scope.owned.changeID}`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
     if (boundary === "runtime state")
-      await scope.database.client`UPDATE kabiro.runtime_attempt SET state = 'starting'
-          WHERE id = ${scope.owned.attemptID}`;
-    await expect(
-      transport(
-        new Request("http://opencode.runtime/api/session/owned/interrupt", {
-          method: "POST",
-        }),
-        "/api/session/owned/interrupt",
-      ),
-    ).rejects.toThrow("Stop authority changed before dispatch");
-    expect(scope.frames.some((frame) => frame.type === "http-request")).toBe(false);
+      await sql`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
+    await expect(transport(interruptReq(), "/api/session/owned/interrupt")).rejects.toThrow(
+      "Stop authority changed before dispatch",
+    );
+    expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
   } finally {
     await scope.dispose();
   }
@@ -226,27 +200,26 @@ test.each(["before", "after"] as const)(
   "a lease expiring %s the final runtime query cannot forward a frame",
   async (phase) => {
     const scope = await forwarding();
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const database = {
       ...scope.database,
-      client: new Proxy(scope.database.client, {
+      client: new Proxy(scope.sql, {
         get(target, property, receiver) {
           if (property !== "begin") return Reflect.get(target, property, receiver);
           return (callback: (sql: DatabaseTransaction) => Promise<unknown>) =>
-            target.begin((sql) =>
+            target.begin((tx) =>
               callback(
-                new Proxy(sql, {
-                  apply(target, receiver, args) {
+                new Proxy(tx, {
+                  apply(fn, self, args) {
                     const parts = args[0] as TemplateStringsArray;
                     if (!parts.join("").includes("SELECT intent.turn_id AS id"))
-                      return Reflect.apply(target, receiver, args);
+                      return Reflect.apply(fn, self, args);
                     return (async () => {
-                      const result =
-                        phase === "after" ? await Reflect.apply(target, receiver, args) : undefined;
+                      const res =
+                        phase === "after" ? await Reflect.apply(fn, self, args) : undefined;
                       entered.resolve();
                       await release.promise;
-                      return phase === "after" ? result : Reflect.apply(target, receiver, args);
+                      return phase === "after" ? res : Reflect.apply(fn, self, args);
                     })();
                   },
                 }),
@@ -257,34 +230,27 @@ test.each(["before", "after"] as const)(
     };
     let result: Promise<string> | undefined;
     try {
-      await scope.database.client`UPDATE kabiro.agent_turn
-      SET owner_expires_at = clock_timestamp() + interval '500 milliseconds' WHERE id = ${scope.turn.id}`;
+      await scope.sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() + interval '500 milliseconds' WHERE id = ${scope.turn.id}`;
       result = createChangeAgentTransport(
         database,
         scope.hub,
         scope.owned.attemptID,
         scope.turn.id,
         scope.ownerToken,
-      )(
-        new Request("http://opencode.runtime/api/session/owned/prompt", {
-          method: "POST",
-          body: "{}",
-        }),
-        "/api/session/owned/prompt",
-      ).then(
+      )(promptReq(), "/api/session/owned/prompt").then(
         () => "sent",
         () => "rejected",
       );
       await entered.promise;
       for (;;) {
-        const rows = await scope.database.client<Array<{ expired: boolean }>>`
-        SELECT owner_expires_at <= clock_timestamp() AS expired FROM kabiro.agent_turn WHERE id = ${scope.turn.id}`;
-        if (rows[0]?.expired) break;
+        const [row] = await scope.sql<Array<{ expired: boolean }>>`
+          SELECT owner_expires_at <= clock_timestamp() AS expired FROM kabiro.agent_turn WHERE id = ${scope.turn.id}`;
+        if (row?.expired) break;
         await Bun.sleep(10);
       }
       release.resolve();
       expect(await result).toBe("rejected");
-      expect(scope.frames.some((frame) => frame.type === "http-request")).toBe(false);
+      expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
     } finally {
       release.resolve();
       await result;
@@ -298,25 +264,17 @@ test.each(["lease", "runtime", "turn"] as const)(
   async (boundary) => {
     const scope = await forwarding();
     try {
+      const { sql, owned, turn } = scope;
       if (boundary === "lease")
-        await scope.database
-          .client`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${scope.turn.id}`;
+        await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
       if (boundary === "runtime")
-        await scope.database
-          .client`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${scope.owned.changeID}`;
+        await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       if (boundary === "turn")
-        await scope.database
-          .client`UPDATE kabiro.change_agent_session SET active_turn_id = NULL WHERE change_id = ${scope.owned.changeID}`;
-      await expect(
-        scope.transport(
-          new Request("http://opencode.runtime/api/session/owned/prompt", {
-            method: "POST",
-            body: "{}",
-          }),
-          "/api/session/owned/prompt",
-        ),
-      ).rejects.toThrow("authority changed");
-      expect(scope.frames.some((frame) => frame.type === "http-request")).toBe(false);
+        await sql`UPDATE kabiro.change_agent_session SET active_turn_id = NULL WHERE change_id = ${owned.changeID}`;
+      await expect(scope.transport(promptReq(), "/api/session/owned/prompt")).rejects.toThrow(
+        "authority changed",
+      );
+      expect(scope.frames.some((f) => f.type === "http-request")).toBe(false);
     } finally {
       await scope.dispose();
     }

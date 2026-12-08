@@ -3,18 +3,18 @@ import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
 import { type SourceStartupConfiguration, sourceStartupConfiguration } from "./source-startup";
-import { fenceSourceWriter, forwardSourceRequest } from "./substrate-source-access";
-import { sourceCheckpointObjects } from "./substrate-source-checkpoints";
 import { createSourceHostManager } from "./substrate-source-host";
 import { handleSourceRestoreEndpoint } from "./substrate-source-restore";
 import {
   classifySourceLease,
+  isFrozenLease,
   isLiveServiceLease,
   readSourceLease,
   readSourceWriter,
   type SourceDatabase,
   type SourceSQL,
   type SubstrateSourceLeaseRow,
+  sourceCheckpointObjects,
   withSourceLock,
 } from "./substrate-source-state";
 import {
@@ -34,6 +34,9 @@ export type SubstrateSourceHandoff = Pick<
 > &
   Partial<Pick<ReturnType<typeof createSubstrateSources>, "startupConfiguration">>;
 
+const READ_OPERATIONS = new Set(["stat", "list", "read", "search", "events"]);
+const WRITE_OPERATIONS = new Set(["write", "mkdir", "rename", "delete"]);
+
 // Source ownership has its own short lock. Native Resume waits for bootstrap,
 // which must be able to import Source without waiting on that Runtime lock.
 export function createSubstrateSources(
@@ -48,7 +51,7 @@ export function createSubstrateSources(
 
   return {
     lease,
-    async startupConfiguration(
+    startupConfiguration(
       workspaceID: string,
       actorTemplatePath: string,
       sql: SourceSQL,
@@ -94,8 +97,6 @@ export function createSubstrateSources(
       revoke = callback;
     },
     async available(workspaceID: string) {
-      // Source remains readable while native compute is starting. Process
-      // materialization never occupies the application connection pool.
       const locked = await withTryAdvisoryLock(database, `source:${workspaceID}`, async (sql) => {
         const row = await lease(workspaceID, sql);
         if (row) {
@@ -109,18 +110,16 @@ export function createSubstrateSources(
       });
       return locked.acquired ? locked.value : false;
     },
-    async attach(workspaceID: string, actorUID: string, sql: SourceSQL) {
+    attach(workspaceID: string, actorUID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {
         const row = await lease(workspaceID, sql);
         if (!row) throw new CommandError("unavailable", "Independent Source was not admitted");
         const state = classifySourceLease(row);
         if (state.owner === "actor" && state.actorUID === actorUID) return;
-        // Native allocation is not Source import or permission to execute.
-        // Leave the saved tree live until this exact recipient requests it.
         await requireSourceRecipient(state, actorUID, sql);
       });
     },
-    async freezeActor(workspaceID: string, attemptID: string, sql: SourceSQL) {
+    freezeActor(workspaceID: string, attemptID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {
         const row = await lease(workspaceID, sql);
         const current = row ? classifySourceLease(row) : null;
@@ -148,7 +147,7 @@ export function createSubstrateSources(
         await confirmSourceCheckpoint(frozen, attemptID, hosts, objects, sql);
       });
     },
-    async makeIndependent(workspaceID: string, sql: SourceSQL) {
+    makeIndependent(workspaceID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {
         const row = await lease(workspaceID, sql);
         if (!row) throw new Error("Source owner is missing");
@@ -165,7 +164,7 @@ export function createSubstrateSources(
         await hosts.ensureService(current, sql);
       });
     },
-    async requireIndependent(workspaceID: string, actorUID: string, sql: SourceSQL) {
+    requireIndependent(workspaceID: string, actorUID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {
         const row = await lease(workspaceID, sql);
         const state = row ? classifySourceLease(row) : null;
@@ -179,12 +178,10 @@ export function createSubstrateSources(
             "unavailable",
             "Workspace Stop requires confirmed independent Source; the original Actor was retained",
           );
-        // A durable ROOTFS is not the independent editable checkout. Confirm its
-        // retained materialization and live Source service before deleting it.
         await hosts.ensureService(state, sql);
       });
     },
-    async resume(workspaceID: string, attemptID: string, sql: SourceSQL) {
+    resume(workspaceID: string, attemptID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {
         const current = await lease(workspaceID, sql);
         if (!current) throw new Error("Source owner is missing");
@@ -192,10 +189,6 @@ export function createSubstrateSources(
         if (state.phase === "actor-live") return;
         if (state.phase === "actor-freezing" || state.phase === "actor-frozen")
           throw new CommandError("unavailable", "Finish the recorded Source pause before resuming");
-        // Only first import or an explicit post-deletion successor consumes
-        // independent Source. Ordinary retained-Actor Resume returned above.
-        // Publish an unopened seed before freezing: checkpoint/chunk requests
-        // must all use its confirmed lease, not re-confirm a stale first read.
         if (state.phase === "seed-pending") await hosts.ensureService(state, sql);
         await confirmSourceCheckpoint(
           await freezeSourceLease(workspaceID, "service", sql),
@@ -206,16 +199,49 @@ export function createSubstrateSources(
         );
       });
     },
-    forward(
+    async forward(
       workspaceID: string,
       attemptID: string | null,
       operation: string,
       request: Request,
       sql: SourceSQL,
     ) {
-      return forwardSourceRequest(hub, hosts, workspaceID, attemptID, operation, request, sql);
+      const row = await readSourceLease(workspaceID, sql);
+      const state = row ? classifySourceLease(row) : null;
+      if (
+        !state ||
+        state.phase === "actor-freezing" ||
+        state.phase === "actor-frozen" ||
+        ((state.phase === "service-freezing" || state.phase === "service-frozen") &&
+          !READ_OPERATIONS.has(operation)) ||
+        (state.phase === "actor-live" && (!attemptID || !hub.sourceConnected(attemptID)))
+      )
+        throw new CommandError(
+          "unavailable",
+          "Current Source writer is frozen or unavailable; keep the editor buffer",
+        );
+      if (WRITE_OPERATIONS.has(operation)) {
+        const role = await readSourceWriter(state, sql);
+        if (!role.writable || request.headers.get("X-Kabiro-Writer-Epoch") !== String(role.epoch))
+          throw new CommandError("conflict", "Source writer changed; keep the editor buffer");
+        const fence = await hosts.request(
+          workspaceID,
+          attemptID,
+          state,
+          "fence",
+          new Request("http://source.internal/", {
+            method: "POST",
+            body: JSON.stringify({ writerEpoch: role.epoch, writable: true }),
+            signal: request.signal,
+          }),
+          sql,
+        );
+        if (!fence.ok || (await fence.json()).confirmed !== true)
+          throw new CommandError("unavailable", "Source writing fence is unconfirmed");
+      }
+      return hosts.request(workspaceID, attemptID, state, operation, request, sql);
     },
-    fence(
+    async fence(
       workspaceID: string,
       attemptID: string,
       epoch: string,
@@ -223,16 +249,42 @@ export function createSubstrateSources(
       sql: SourceSQL,
       requireLiveRole = false,
     ) {
-      return fenceSourceWriter(
-        hub,
-        hosts,
+      const row = await readSourceLease(workspaceID, sql);
+      if (!row) {
+        if (requireLiveRole)
+          throw new CommandError("unavailable", "Current Source role is unavailable");
+        return;
+      }
+      const state = classifySourceLease(row);
+      if (
+        requireLiveRole &&
+        (state.phase !== "actor-live" || !hub.ready(attemptID) || !hub.sourceConnected(attemptID))
+      )
+        throw new CommandError("unavailable", "Current Source role cannot be confirmed");
+      if (!state.writable) {
+        if (!writable && isFrozenLease(state)) return;
+        throw new CommandError(
+          "unavailable",
+          "Source owner is frozen; writing fence is unconfirmed",
+        );
+      }
+      const response = await hosts.request(
         workspaceID,
         attemptID,
-        epoch,
-        writable,
+        state,
+        "fence",
+        new Request("http://source.internal/", {
+          method: "POST",
+          body: JSON.stringify({ writerEpoch: Number(epoch), writable }),
+          signal: AbortSignal.timeout(10_000),
+        }),
         sql,
-        requireLiveRole,
       );
+      if (!response.ok || (await response.json()).confirmed !== true)
+        throw new CommandError(
+          "unavailable",
+          "Source writing fence is unconfirmed. Existing buffers are preserved.",
+        );
     },
     restoreEndpoint(request: Request, attemptID: string) {
       return handleSourceRestoreEndpoint(
@@ -241,8 +293,6 @@ export function createSubstrateSources(
         attemptID,
       );
     },
-    close() {
-      return hosts.close();
-    },
+    close: () => hosts.close(),
   };
 }

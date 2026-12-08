@@ -38,6 +38,27 @@ export function createAgentService(options: {
     await access.requireChange(userID, changeID);
     return navigation(userID, changeID, await controller.get(changeID, undefined, history, true));
   }
+  async function sendPrompt(
+    userID: string,
+    changeID: string,
+    input: z.output<typeof changeAgentPromptInput>,
+    requireDeveloper: boolean,
+  ) {
+    const projectID = await access.requireChange(userID, changeID);
+    if (requireDeveloper) await access.requireDevelopment(userID, projectID);
+    return navigation(
+      userID,
+      changeID,
+      await controller.prompt(
+        changeID,
+        input.text,
+        userID,
+        input.commandId,
+        false,
+        input.contextId,
+      ),
+    );
+  }
   return {
     get,
     async activity(
@@ -100,40 +121,12 @@ export function createAgentService(options: {
         ),
       };
     },
-    async prompt(userID: string, changeID: string, input: z.output<typeof changeAgentPromptInput>) {
-      const projectID = await access.requireChange(userID, changeID);
-      await access.requireDevelopment(userID, projectID);
-      return navigation(
-        userID,
-        changeID,
-        await controller.prompt(
-          changeID,
-          input.text,
-          userID,
-          input.commandId,
-          false,
-          input.contextId,
-        ),
-      );
-    },
-    async requestChanges(
+    prompt: (userID: string, changeID: string, input: z.output<typeof changeAgentPromptInput>) =>
+      sendPrompt(userID, changeID, input, true),
+    requestChanges: (
       userID: string,
       changeID: string,
       input: z.output<typeof changeAgentPromptInput>,
-    ) {
-      await access.requireChange(userID, changeID);
-      return navigation(
-        userID,
-        changeID,
-        await controller.prompt(
-          changeID,
-          input.text,
-          userID,
-          input.commandId,
-          false,
-          input.contextId,
-        ),
-      );
-    },
+    ) => sendPrompt(userID, changeID, input, false),
   };
 }

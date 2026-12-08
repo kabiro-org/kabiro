@@ -14,72 +14,13 @@ import {
 } from "../conversations/api";
 import { saveTechnicalDesignIn } from "../technical-design/api";
 
-async function broadcastNeedsReplyIfTicket(
-  transaction: DatabaseTransaction,
+async function resolveProposedTicket(
+  db: ReturnType<typeof drizzleTransaction>,
+  output: ProjectAgentOutput,
+  current: NonNullable<Awaited<ReturnType<typeof lockConversation>>>,
   projectId: string,
-  ticketId: string | null,
-  entryId: string,
-  prompt: string,
-  broadcastPhraser?: BroadcastPhraser,
+  inputPayload: Record<string, unknown> | undefined,
 ) {
-  if (!ticketId) return;
-  await broadcastWorkerGateIn(
-    transaction,
-    {
-      projectId,
-      ticketId,
-      gate: "needs-reply",
-      gateKey: `needs-reply:${ticketId}:${entryId}`,
-      summary: prompt,
-    },
-    broadcastPhraser,
-  );
-}
-
-async function persistTechnicalDesignOutput(params: {
-  transaction: DatabaseTransaction;
-  turn: AgentTurnRecord;
-  current: NonNullable<Awaited<ReturnType<typeof lockConversation>>>;
-  output: Extract<ProjectAgentOutput, { kind: "technical-design" }>;
-  technical?: { base: TechnicalPlanningBase; renders: (string | null)[] } | undefined;
-}) {
-  const { transaction, turn, current, output, technical } = params;
-  const { command } = turn;
-  if (!technical || !command.ticketId || current.mode !== "plan")
-    throw new Error("Technical designs require an admitted Technical Planning task.");
-  await saveTechnicalDesignIn(transaction, {
-    id: turn.id,
-    ticketID: command.ticketId,
-    userID: command.createdBy,
-    base: technical.base,
-    content: output.design,
-    citations: output.citations,
-    renders: technical.renders,
-    turnID: turn.id,
-  });
-  await appendConversationEntry(transaction, current.id, {
-    kind: "agent-message",
-    actor: "project-agent",
-    mode: "plan",
-    body: technical.renders.some((render) => render === null)
-      ? `${output.message}\n\nAn optional architecture diagram could not be rendered. Its source is retained in the Technical design.`
-      : output.message,
-    payload: { visibility: "developer", technicalDesignRevisionId: turn.id },
-    citations: output.citations,
-    inReplyToEntryId: null,
-    requirementRevisionId: null,
-    ...(command.contextId ? { contextId: command.contextId } : {}),
-  });
-}
-
-async function resolveProposedTicket(params: {
-  db: ReturnType<typeof drizzleTransaction>;
-  output: ProjectAgentOutput;
-  current: NonNullable<Awaited<ReturnType<typeof lockConversation>>>;
-  projectId: string;
-  inputPayload: Record<string, unknown> | undefined;
-}) {
-  const { db, output, current, projectId, inputPayload } = params;
   if (output.kind !== "requirement") return null;
   const proposedTicket = output.ticket;
   if (!current.ticketId) return proposedTicket;
@@ -106,21 +47,17 @@ async function resolveProposedTicket(params: {
     : proposedTicket;
 }
 
-function buildStandardEntryPayload(params: {
-  output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>;
-  ticketId: string | null;
-  proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null;
-  inputPayload: Record<string, unknown> | undefined;
-  developerOnly: boolean;
-  fullPlanningSource?: string | undefined;
-}): Record<string, unknown> {
-  const { output, ticketId, proposedTicket, inputPayload, developerOnly, fullPlanningSource } =
-    params;
-  const visibility = developerOnly ? { visibility: "developer" } : {};
-  if (output.kind === "question") {
+function buildStandardPayload(
+  output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>,
+  ticketId: string | null,
+  proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null,
+  inputPayload: Record<string, unknown> | undefined,
+  visibility: Record<string, string>,
+  fullPlanningSource?: string,
+): Record<string, unknown> {
+  if (output.kind === "question")
     return { message: output.message, question: output.question, ...visibility };
-  }
-  if (output.kind === "requirement") {
+  if (output.kind === "requirement")
     return {
       ticketId,
       ticket: proposedTicket ?? output.ticket,
@@ -129,7 +66,6 @@ function buildStandardEntryPayload(params: {
       ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
       ...visibility,
     };
-  }
   return visibility;
 }
 
@@ -157,10 +93,49 @@ export async function persistProjectOutput(
     );
   if (output.kind === "requirement" && current.mode !== "plan")
     throw new Error("Requirement proposals need Plan mode");
+
+  const appendAgentEntry = (
+    kind: "agent-message" | "question" | "requirement",
+    body: string,
+    payload: Record<string, unknown>,
+    mode: "plan" | "build" = current.mode,
+  ) =>
+    appendConversationEntry(transaction, current.id, {
+      kind,
+      actor: "project-agent",
+      mode: mode as "plan",
+      body,
+      payload,
+      citations: output.citations,
+      inReplyToEntryId: null,
+      requirementRevisionId: null,
+      ...(command.contextId ? { contextId: command.contextId } : {}),
+    });
+
   if (output.kind === "technical-design") {
-    await persistTechnicalDesignOutput({ transaction, turn, current, output, technical });
+    if (!technical || !command.ticketId || current.mode !== "plan")
+      throw new Error("Technical designs require an admitted Technical Planning task.");
+    await saveTechnicalDesignIn(transaction, {
+      id: turn.id,
+      ticketID: command.ticketId,
+      userID: command.createdBy,
+      base: technical.base,
+      content: output.design,
+      citations: output.citations,
+      renders: technical.renders,
+      turnID: turn.id,
+    });
+    await appendAgentEntry(
+      "agent-message",
+      technical.renders.some((render) => render === null)
+        ? `${output.message}\n\nAn optional architecture diagram could not be rendered. Its source is retained in the Technical design.`
+        : output.message,
+      { visibility: "developer", technicalDesignRevisionId: turn.id },
+      "plan",
+    );
     return;
   }
+
   const db = drizzleTransaction(transaction);
   const [input] = await db
     .select({ payload: conversationEntry.payload })
@@ -173,64 +148,55 @@ export async function persistProjectOutput(
     )
     .orderBy(desc(conversationEntry.ordinal))
     .limit(1);
-  const contextPatch = command.contextId ? { contextId: command.contextId } : {};
+  const visibility = developerOnly ? { visibility: "developer" } : {};
+
   if (output.kind === "epic") {
     if (current.mode !== "plan") throw new Error("Epic proposals require planning authority");
-    await appendConversationEntry(transaction, current.id, {
-      kind: "requirement",
-      actor: "project-agent",
-      mode: current.mode,
-      body: output.message,
-      payload: {
-        epicProposal: output.proposal,
-        base: input?.payload["ticketContext"] ?? null,
-        ...(developerOnly ? { visibility: "developer" } : {}),
-      },
-      citations: output.citations,
-      inReplyToEntryId: null,
-      requirementRevisionId: null,
-      ...contextPatch,
+    await appendAgentEntry("requirement", output.message, {
+      epicProposal: output.proposal,
+      base: input?.payload["ticketContext"] ?? null,
+      ...visibility,
     });
     return;
   }
+
+  const broadcastNeedsReply = (entryId: string, prompt: string) =>
+    current.ticketId
+      ? broadcastWorkerGateIn(
+          transaction,
+          {
+            projectId: command.projectId,
+            ticketId: current.ticketId,
+            gate: "needs-reply",
+            gateKey: `needs-reply:${current.ticketId}:${entryId}`,
+            summary: prompt,
+          },
+          broadcastPhraser,
+        )
+      : undefined;
+
   if (output.kind === "round") {
     const question = output.questions[0];
     if (!question) throw new Error("An Interview Round needs a question");
-    const created = await appendConversationEntry(transaction, current.id, {
-      kind: "question",
-      actor: "project-agent",
-      mode: current.mode,
-      body: question.prompt,
-      payload: {
-        ...(developerOnly ? { visibility: "developer" } : {}),
-        message: output.message,
-        question,
-        roundId: command.commandId,
-        roundQuestions: output.questions,
-        roundIndex: 0,
-      },
-      citations: output.citations,
-      inReplyToEntryId: null,
-      requirementRevisionId: null,
-      ...contextPatch,
+    const created = await appendAgentEntry("question", question.prompt, {
+      ...visibility,
+      message: output.message,
+      question,
+      roundId: command.commandId,
+      roundQuestions: output.questions,
+      roundIndex: 0,
     });
-    await broadcastNeedsReplyIfTicket(
-      transaction,
-      command.projectId,
-      current.ticketId,
-      created.id,
-      question.prompt,
-      broadcastPhraser,
-    );
+    await broadcastNeedsReply(created.id, question.prompt);
     return;
   }
-  const proposedTicket = await resolveProposedTicket({
+
+  const proposedTicket = await resolveProposedTicket(
     db,
     output,
     current,
-    projectId: command.projectId,
-    inputPayload: input?.payload,
-  });
+    command.projectId,
+    input?.payload,
+  );
   // A model response is a proposal, never authority to replace an authored document.
   const entryKind =
     output.kind === "question"
@@ -238,32 +204,17 @@ export async function persistProjectOutput(
       : output.kind === "requirement"
         ? "requirement"
         : "agent-message";
-  const created = await appendConversationEntry(transaction, current.id, {
-    kind: entryKind,
-    actor: "project-agent",
-    mode: current.mode,
-    body: output.kind === "question" ? output.question.prompt : output.message,
-    payload: buildStandardEntryPayload({
+  const created = await appendAgentEntry(
+    entryKind,
+    output.kind === "question" ? output.question.prompt : output.message,
+    buildStandardPayload(
       output,
-      ticketId: current.ticketId,
-      proposedTicket,
-      inputPayload: input?.payload,
-      developerOnly,
-      fullPlanningSource,
-    }),
-    citations: output.citations,
-    inReplyToEntryId: null,
-    requirementRevisionId: null,
-    ...contextPatch,
-  });
-  if (output.kind === "question") {
-    await broadcastNeedsReplyIfTicket(
-      transaction,
-      command.projectId,
       current.ticketId,
-      created.id,
-      output.question.prompt,
-      broadcastPhraser,
-    );
-  }
+      proposedTicket,
+      input?.payload,
+      visibility,
+      fullPlanningSource,
+    ),
+  );
+  if (output.kind === "question") await broadcastNeedsReply(created.id, output.question.prompt);
 }

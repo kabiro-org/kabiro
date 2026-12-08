@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql as query, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
@@ -10,6 +10,7 @@ import {
   project,
   runtimeAttempt,
 } from "#db/schema";
+import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import { personalGitStatus } from "#domain/workspace/git-status";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
@@ -20,7 +21,6 @@ import {
   RuntimeParentOperationError,
   runtimeSourceCapability,
 } from "../runtime/api";
-import { substrateKabiroURL } from "#domain/runtime/endpoints";
 
 export { personalGitStatus };
 
@@ -244,6 +244,29 @@ export function createPersonalGit(
     };
   }
 
+  const gitCommandWhere = (id: string, ...extra: SQL[]) =>
+    and(eq(operation.id, id), eq(operation.kind, PERSONAL_GIT_KIND), ...extra);
+
+  async function readGitOperation(
+    workspaceID: string,
+    userID: string,
+    payload: Readonly<Record<string, unknown>>,
+    fallback: string,
+    saved?: Source,
+  ) {
+    const current = saved ?? (await source(workspaceID, userID));
+    try {
+      const result = await invoke(current, crypto.randomUUID(), payload, workspaceID, userID);
+      return { saved: current, data: JSON.parse(result.data ?? "null") as unknown };
+    } catch (cause) {
+      if (cause instanceof CommandError) throw cause;
+      throw new CommandError(
+        "unavailable",
+        cause instanceof RuntimeParentOperationError ? cause.message : fallback,
+      );
+    }
+  }
+
   async function recordOrLoadGitCommand(
     db: ReturnType<typeof drizzleTransaction>,
     workspaceID: string,
@@ -288,7 +311,7 @@ export function createPersonalGit(
         failure: operation.error,
       })
       .from(operation)
-      .where(and(eq(operation.id, input.commandID), eq(operation.kind, PERSONAL_GIT_KIND)));
+      .where(gitCommandWhere(input.commandID));
     if (
       !record ||
       record.workspaceID !== workspaceID ||
@@ -326,7 +349,7 @@ export function createPersonalGit(
           completedAt: query`now()`,
           updatedAt: query`now()`,
         })
-        .where(and(eq(operation.id, input.commandID), eq(operation.kind, PERSONAL_GIT_KIND)));
+        .where(gitCommandWhere(input.commandID));
       return enrichStatus(parsed, saved);
     } catch (cause) {
       const known = cause instanceof RuntimeParentOperationError || cause instanceof CommandError;
@@ -341,7 +364,7 @@ export function createPersonalGit(
           completedAt: known ? new Date() : null,
           updatedAt: query`now()`,
         })
-        .where(and(eq(operation.id, input.commandID), eq(operation.kind, PERSONAL_GIT_KIND)));
+        .where(gitCommandWhere(input.commandID));
       throw new CommandError(known ? "conflict" : "unavailable", failure);
     }
   }
@@ -349,25 +372,13 @@ export function createPersonalGit(
   return {
     async read(workspaceID: string, userID: string, path?: string) {
       if (path !== undefined) return this.diff(workspaceID, userID, path);
-      const saved = await source(workspaceID, userID);
-      try {
-        const result = await invoke(
-          saved,
-          crypto.randomUUID(),
-          { action: "status" },
-          workspaceID,
-          userID,
-        );
-        return enrichStatus(JSON.parse(result.data ?? "null"), saved);
-      } catch (cause) {
-        if (cause instanceof CommandError) throw cause;
-        throw new CommandError(
-          "unavailable",
-          cause instanceof RuntimeParentOperationError
-            ? cause.message
-            : "Git is unavailable. Reopen your Workspace and refresh Git status",
-        );
-      }
+      const { saved, data } = await readGitOperation(
+        workspaceID,
+        userID,
+        { action: "status" },
+        "Git is unavailable. Reopen your Workspace and refresh Git status",
+      );
+      return enrichStatus(data, saved);
     },
 
     async diff(
@@ -376,50 +387,28 @@ export function createPersonalGit(
       path: string,
       scope?: "working" | "staged" | "unstaged" | "base",
     ) {
-      const saved = await source(workspaceID, userID);
-      try {
-        const result = await invoke(
-          saved,
-          crypto.randomUUID(),
-          { action: "diff", path, ...(scope ? { scope } : {}) },
-          workspaceID,
-          userID,
-        );
-        return z
-          .strictObject({ diff: z.string().max(256 * 1024) })
-          .parse(JSON.parse(result.data ?? "null"));
-      } catch (cause) {
-        if (cause instanceof CommandError) throw cause;
-        throw new CommandError(
-          "unavailable",
-          cause instanceof RuntimeParentOperationError ? cause.message : "Git diff is unavailable",
-        );
-      }
+      const { data } = await readGitOperation(
+        workspaceID,
+        userID,
+        { action: "diff", path, ...(scope ? { scope } : {}) },
+        "Git diff is unavailable",
+      );
+      return z.strictObject({ diff: z.string().max(256 * 1024) }).parse(data);
     },
 
     async show(workspaceID: string, userID: string, path: string, ref?: string) {
       const saved = await source(workspaceID, userID);
       const resolvedRef = ref === "BASE" && saved.baseSha ? saved.baseSha : (ref ?? "HEAD");
-      try {
-        const result = await invoke(
-          saved,
-          crypto.randomUUID(),
-          { action: "show", path, ref: resolvedRef },
-          workspaceID,
-          userID,
-        );
-        return z
-          .strictObject({ content: z.string().max(256 * 1024), exists: z.boolean() })
-          .parse(JSON.parse(result.data ?? "null"));
-      } catch (cause) {
-        if (cause instanceof CommandError) throw cause;
-        throw new CommandError(
-          "unavailable",
-          cause instanceof RuntimeParentOperationError
-            ? cause.message
-            : "Git file content is unavailable",
-        );
-      }
+      const { data } = await readGitOperation(
+        workspaceID,
+        userID,
+        { action: "show", path, ref: resolvedRef },
+        "Git file content is unavailable",
+        saved,
+      );
+      return z
+        .strictObject({ content: z.string().max(256 * 1024), exists: z.boolean() })
+        .parse(data);
     },
 
     async mutate(workspaceID: string, userID: string, action: string, raw: unknown) {
@@ -454,13 +443,7 @@ export function createPersonalGit(
             payload: query`${operation.payload} || jsonb_build_object('attemptedAt', now())`,
             updatedAt: query`now()`,
           })
-          .where(
-            and(
-              eq(operation.id, input.commandID),
-              eq(operation.kind, PERSONAL_GIT_KIND),
-              eq(operation.state, "intended"),
-            ),
-          );
+          .where(gitCommandWhere(input.commandID, eq(operation.state, "intended")));
         return executeGitMutationAttempt(db, workspaceID, userID, action, input, saved);
       });
     },

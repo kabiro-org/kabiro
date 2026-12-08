@@ -37,6 +37,12 @@ export type SessionArchiveCheckpoint = Omit<
   "throughMessageID"
 >;
 
+async function requirePinnedOpenCodeVersion(client: Client, errorMessage: string) {
+  const info = await client.server.info({ signal: AbortSignal.timeout(5_000) });
+  if (info.version !== upstream.openCode.version) throw new Error(errorMessage);
+  return info.version;
+}
+
 // Native JSON remains the import format. Chunking keeps large tool results and
 // inline media in private object storage, never in the product database.
 export async function saveNativeSessionArchive(
@@ -45,9 +51,10 @@ export async function saveNativeSessionArchive(
   checkpoint: SessionArchiveCheckpoint,
   source: Record<string, unknown>,
 ) {
-  const producer = await client.server.info({ signal: AbortSignal.timeout(5_000) });
-  if (producer.version !== upstream.openCode.version)
-    throw new Error("Session archive requires the pinned OpenCode producer");
+  const producerVersion = await requirePinnedOpenCodeVersion(
+    client,
+    "Session archive requires the pinned OpenCode producer",
+  );
   const native = await client.session.export(
     // Native sanitized exports replace conversation/tool text and are unsuitable
     // for recovery. This payload is private; never expose it in diagnostics.
@@ -91,7 +98,7 @@ export async function saveNativeSessionArchive(
   }
   const manifest = manifestSchema.parse({
     version: 1,
-    producer: { name: "opencode", version: producer.version },
+    producer: { name: "opencode", version: producerVersion },
     checkpoint: {
       turnID: checkpoint.turnID,
       runtimeAttemptID: checkpoint.runtimeAttemptID,
@@ -155,15 +162,15 @@ export async function readNativeSessionArchive(
 // must own a fresh runtime and reconcile all uncertain product effects first.
 // Import neither prompts nor restores credentials, environment or permissions.
 export async function importNativeSessionArchive(client: Client, native: SessionTransferData) {
-  const version = await client.server.info({ signal: AbortSignal.timeout(5_000) });
-  if (version.version !== upstream.openCode.version)
-    throw new Error("Session import requires the pinned OpenCode build");
-  const info = { ...native.info };
-  delete info.permissions;
-  delete info.metadata;
-  delete info.revert;
-  delete info.parentID;
-  delete info.fork;
+  await requirePinnedOpenCodeVersion(client, "Session import requires the pinned OpenCode build");
+  const {
+    permissions: _p,
+    metadata: _m,
+    revert: _r,
+    parentID: _pid,
+    fork: _f,
+    ...info
+  } = native.info;
   const { location } = await readOpenCodeWorkspace(client);
   return client.session.import(
     { info: { ...info, location }, messages: native.messages, location },

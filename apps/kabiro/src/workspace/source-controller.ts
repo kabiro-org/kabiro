@@ -11,6 +11,11 @@ import {
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import type { WorkspaceSourceState } from "#domain/workspace/source";
+import {
+  initialSourceRoleIn,
+  retainedSourcePreparationIn,
+  type SourceRoleFence,
+} from "../access/api";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { createAgentTurnStore } from "../agent/api";
@@ -18,11 +23,6 @@ import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { boundedSourceBody } from "./source-body";
 import { admitInitialSource } from "./source-initialization";
-import {
-  initialSourceRoleIn,
-  retainedSourcePreparationIn,
-  type SourceRoleFence,
-} from "../access/api";
 import type { createSubstrateSources } from "./substrate-source";
 
 type Database = ReturnType<typeof createDatabase>;

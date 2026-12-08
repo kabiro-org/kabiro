@@ -15,6 +15,44 @@ export function errorText(cause: unknown): string {
   return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 }
 
+export function toggleListItem<T>(items: readonly T[], value: T): T[] {
+  return items.includes(value) ? items.filter((item) => item !== value) : [...items, value];
+}
+
+export function totalRunTokens(
+  inputTokens: number | null,
+  outputTokens: number | null,
+): number | undefined {
+  return inputTokens !== null || outputTokens !== null
+    ? (inputTokens ?? 0) + (outputTokens ?? 0)
+    : undefined;
+}
+
+export function newChatThreadId(): string {
+  return `thread-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+export async function runGuardedAction(
+  busy: () => boolean,
+  setBusy: (value: boolean) => void,
+  setError: (message: string) => void,
+  action: () => Promise<void>,
+  resetBusyOnSuccess = true,
+): Promise<void> {
+  if (busy()) return;
+  setBusy(true);
+  setError("");
+  let succeeded = false;
+  try {
+    await action();
+    succeeded = true;
+  } catch (cause) {
+    setError(errorText(cause));
+  } finally {
+    if (!succeeded || resetBusyOnSuccess) setBusy(false);
+  }
+}
+
 export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -79,19 +117,18 @@ export function hydrateThreadTurns(
   const filtered = runs.filter((r) => (r.threadId ?? "default") === tid);
   const hydrated: AgentStudioChatTurn[] = [];
   for (const run of filtered) {
-    hydrated.push({ id: `${run.id}-u`, role: "user", content: run.inputText });
-    hydrated.push({
-      id: `${run.id}-a`,
-      role: "assistant",
-      content: run.outputText,
-      durationMs: run.durationMs,
-      tokens:
-        run.inputTokens !== null || run.outputTokens !== null
-          ? (run.inputTokens ?? 0) + (run.outputTokens ?? 0)
-          : undefined,
-      steps: run.steps,
-      error: run.errorMessage ?? undefined,
-    });
+    hydrated.push(
+      { id: `${run.id}-u`, role: "user", content: run.inputText },
+      {
+        id: `${run.id}-a`,
+        role: "assistant",
+        content: run.outputText,
+        durationMs: run.durationMs,
+        tokens: totalRunTokens(run.inputTokens, run.outputTokens),
+        steps: run.steps,
+        error: run.errorMessage ?? undefined,
+      },
+    );
   }
   return hydrated;
 }
@@ -165,33 +202,7 @@ type SsePayload =
   | { type: "done"; run: ProjectAgentRunView }
   | { type: "error"; message: string };
 
-function parseSseFrame(frame: string): SsePayload | null {
-  const dataLines = frame
-    .split("\n")
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim());
-  if (dataLines.length === 0) return null;
-  try {
-    return JSON.parse(dataLines.join("\n")) as SsePayload;
-  } catch {
-    return null;
-  }
-}
-
-async function extractChatResponseError(response: Response): Promise<string> {
-  const failure = await response.json().catch(() => null);
-  if (
-    failure &&
-    typeof failure === "object" &&
-    "error" in failure &&
-    typeof failure.error === "string"
-  ) {
-    return failure.error;
-  }
-  return `Chat failed (${response.status}).`;
-}
-
-function dispatchSseFrame(
+function handleSseFrame(
   frame: string,
   handlers: {
     onDelta: (text: string) => void;
@@ -199,8 +210,17 @@ function dispatchSseFrame(
     onDone: (run: ProjectAgentRunView) => void;
   },
 ): string | null {
-  const payload = parseSseFrame(frame);
-  if (!payload) return null;
+  const dataLines = frame
+    .split("\n")
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim());
+  if (!dataLines.length) return null;
+  let payload: SsePayload;
+  try {
+    payload = JSON.parse(dataLines.join("\n")) as SsePayload;
+  } catch {
+    return null;
+  }
   if (payload.type === "delta") handlers.onDelta(payload.text);
   else if (payload.type === "step") handlers.onStep(payload.step);
   else if (payload.type === "done") handlers.onDone(payload.run);
@@ -231,7 +251,15 @@ export async function streamAgentChatTurn(input: {
     },
   );
   if (!response.ok || !response.body) {
-    throw new Error(await extractChatResponseError(response));
+    const failure = await response.json().catch(() => null);
+    throw new Error(
+      failure &&
+        typeof failure === "object" &&
+        "error" in failure &&
+        typeof failure.error === "string"
+        ? failure.error
+        : `Chat failed (${response.status}).`,
+    );
   }
 
   const reader = response.body.getReader();
@@ -248,9 +276,7 @@ export async function streamAgentChatTurn(input: {
       const frame = buffer.slice(0, boundary).trim();
       buffer = buffer.slice(boundary + 2);
       boundary = buffer.indexOf("\n\n");
-      if (!frame) continue;
-      const err = dispatchSseFrame(frame, input);
-      if (err) streamError = err;
+      if (frame) streamError = handleSseFrame(frame, input) ?? streamError;
     }
   }
 

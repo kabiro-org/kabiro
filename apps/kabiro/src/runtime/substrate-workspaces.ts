@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withAdvisoryLock,
+} from "#db/client";
 import { project as projectModel, runtimeAttempt, substrateProvision } from "#db/schema";
 import {
   createPersistentSubstrateControl,
@@ -23,16 +28,16 @@ import {
 import { substrateWorkspaceGrantIn } from "./substrate-grant";
 import {
   buildBoundSubstrateBase,
+  declaredAppName,
   provisionAndPrepareBoundResources,
   verifyRetainedWorkspaceResources,
-  withSubstrateAdvisoryLock,
 } from "./substrate-provisioning-shared";
 import {
   classifyWorkspaceProvisionPhase,
+  prepareWorkspaceProvisionPlan,
   resolveWorkspaceTarget,
   type WorkspaceProvision,
-} from "./substrate-workspace-phase";
-import { prepareWorkspaceProvisionPlan } from "./substrate-workspace-plan";
+} from "./substrate-workspace-plan";
 
 export {
   configuredSubstrateInstallation,
@@ -61,7 +66,6 @@ export function createSubstrateWorkspaces(
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
 ) {
   const config = substrateWorkspaceConfiguration(input);
-  const desiredConfiguration = config;
   if (config.deployment === "owned-test" && !/^owned_[a-f0-9]{32}$/.test(config.database))
     throw new Error("Owned native proof requires its explicitly owned database");
   const editor = editorCall ?? createPersistentSubstrateControl(config.connection);
@@ -109,9 +113,7 @@ export function createSubstrateWorkspaces(
       declaredApps:
         systemContract === null
           ? []
-          : systemContract.apps.map((app) =>
-              app.id === systemContract.primaryApp ? "app" : `app-${app.id}`,
-            ),
+          : systemContract.apps.map((app) => declaredAppName(app.id, systemContract.primaryApp)),
     };
     return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor, sources);
   }
@@ -138,11 +140,9 @@ export function createSubstrateWorkspaces(
         .where(
           and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.projectId, config.projectID)),
         );
-      if (!attempt) return undefined;
-      return execution(
-        attempt.workspaceID,
-        await saved(attempt.workspaceID, attempt.generation, sql),
-      );
+      return attempt
+        ? execution(attempt.workspaceID, await saved(attempt.workspaceID, attempt.generation, sql))
+        : undefined;
     },
     async recover() {
       const attempts = await database.db
@@ -162,8 +162,6 @@ export function createSubstrateWorkspaces(
         try {
           await (await this.forAttempt(attempt.id))?.recover();
         } catch (cause) {
-          // A revoked writer, Stop or superseded generation fences this
-          // Workspace, not recovery of later Workspaces in the same Project.
           if (!(cause instanceof CommandError)) throw cause;
         }
       }
@@ -182,94 +180,89 @@ export function createSubstrateWorkspaces(
         selectedWorkspaceID,
         sources,
       );
-      const row = await withSubstrateAdvisoryLock(
-        database,
-        `runtime:${workspaceID}`,
-        async (sql) => {
-          const phase = await classifyWorkspaceProvisionPhase({
-            database,
-            sql,
-            desiredConfiguration,
-            editor,
-            sources,
-            workspaceID,
-            userID,
-            changeID,
-            recordStart,
-            loadSaved: (id, gen, conn) => saved(id, gen, conn),
-          });
-          if (phase.phase === "reuse-confirmed") {
-            await sql.begin((tx) =>
-              substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true),
-            );
-            const [project] = await drizzleTransaction(sql)
-              .select({ repository: projectModel.repositoryUrl })
-              .from(projectModel)
-              .where(eq(projectModel.id, phase.config.projectID));
-            if (project?.repository !== phase.provision.intent.repositoryURL)
-              throw new Error(
-                "Native Workspace repository differs from its original provisioning intent",
-              );
-            await verifyRetainedWorkspaceResources(
-              editor,
-              phase.atespace,
-              phase.config.editorPrincipal,
-              phase.provision.intent.templateSHA256,
-              phase.provision,
-              {
-                sharedAtespace: Boolean(phase.config.atespace),
-                ...(phase.provision.template?.metadata.name
-                  ? { templateName: phase.provision.template.metadata.name }
-                  : {}),
-              },
-            );
-            return phase.provision;
-          }
-          const plan = await prepareWorkspaceProvisionPlan({
-            database,
-            sql,
-            secret,
-            phase,
-            workspaceID,
-            userID,
-            changeID,
-            readConfiguration,
-            sources,
-            recordStart,
-          });
-          const persisted = await saved(workspaceID, phase.generation, sql);
-          if (!isDeepStrictEqual(persisted.intent, plan.intent))
-            throw new Error("Native Workspace inputs differ from immutable provisioning intent");
-          if (persisted.atespaceRejected || persisted.policyRejected || persisted.templateRejected)
+      const row = await withAdvisoryLock(database, `runtime:${workspaceID}`, async (sql) => {
+        const phase = await classifyWorkspaceProvisionPhase({
+          database,
+          sql,
+          desiredConfiguration: config,
+          editor,
+          sources,
+          workspaceID,
+          userID,
+          changeID,
+          recordStart,
+          loadSaved: (id, gen, conn) => saved(id, gen, conn),
+        });
+        if (phase.phase === "reuse-confirmed") {
+          await sql.begin((tx) =>
+            substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true),
+          );
+          const [project] = await drizzleTransaction(sql)
+            .select({ repository: projectModel.repositoryUrl })
+            .from(projectModel)
+            .where(eq(projectModel.id, phase.config.projectID));
+          if (project?.repository !== phase.provision.intent.repositoryURL)
             throw new Error(
-              "Native provisioning Create was rejected; foreign resources are never adopted",
+              "Native Workspace repository differs from its original provisioning intent",
             );
-          const provisionIdentity = and(
+          await verifyRetainedWorkspaceResources(
+            editor,
+            phase.atespace,
+            phase.config.editorPrincipal,
+            phase.provision.intent.templateSHA256,
+            phase.provision,
+            {
+              sharedAtespace: Boolean(phase.config.atespace),
+              ...(phase.provision.template?.metadata.name
+                ? { templateName: phase.provision.template.metadata.name }
+                : {}),
+            },
+          );
+          return phase.provision;
+        }
+        const plan = await prepareWorkspaceProvisionPlan({
+          database,
+          sql,
+          secret,
+          phase,
+          workspaceID,
+          userID,
+          changeID,
+          readConfiguration,
+          sources,
+          recordStart,
+        });
+        const persisted = await saved(workspaceID, phase.generation, sql);
+        if (!isDeepStrictEqual(persisted.intent, plan.intent))
+          throw new Error("Native Workspace inputs differ from immutable provisioning intent");
+        if (persisted.atespaceRejected || persisted.policyRejected || persisted.templateRejected)
+          throw new Error(
+            "Native provisioning Create was rejected; foreign resources are never adopted",
+          );
+        return provisionAndPrepareBoundResources(sql, {
+          label: "Workspace",
+          atespace: phase.atespace,
+          ...(phase.config.atespace ? { sharedAtespace: true } : {}),
+          editorPrincipal: phase.config.editorPrincipal,
+          template: plan.template,
+          templateSHA256: plan.intent.templateSHA256,
+          identity: and(
             eq(substrateProvision.ownerId, workspaceID),
             eq(substrateProvision.kind, "workspace"),
             eq(substrateProvision.generation, phase.generation),
-          );
-          return provisionAndPrepareBoundResources(sql, {
-            label: "Workspace",
-            atespace: phase.atespace,
-            ...(phase.config.atespace ? { sharedAtespace: true } : {}),
-            editorPrincipal: phase.config.editorPrincipal,
-            template: plan.template,
-            templateSHA256: plan.intent.templateSHA256,
-            identity: provisionIdentity,
-            editor,
-            owner,
-            authorize: () =>
-              sql.begin((tx) =>
-                substrateWorkspaceGrantIn(database, tx, workspaceID, userID, Boolean(changeID)),
-              ),
-            read: () => saved(workspaceID, phase.generation, sql),
-            attemptID: phase.attemptID,
-            repository: plan.repository,
-            revision: plan.revision,
-          });
-        },
-      );
+          ),
+          editor,
+          owner,
+          authorize: () =>
+            sql.begin((tx) =>
+              substrateWorkspaceGrantIn(database, tx, workspaceID, userID, Boolean(changeID)),
+            ),
+          read: () => saved(workspaceID, phase.generation, sql),
+          attemptID: phase.attemptID,
+          repository: plan.repository,
+          revision: plan.revision,
+        });
+      });
       return execution(workspaceID, row).start(userID);
     },
   };

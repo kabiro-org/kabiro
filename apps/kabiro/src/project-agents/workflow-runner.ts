@@ -57,23 +57,30 @@ function parseWorkflowPayload(inputJson: string): Record<string, unknown> {
   }
 }
 
+function setStepState(
+  state: WorkflowExecutionState,
+  node: WorkflowNode,
+  fields: Omit<ProjectAgentWorkflowStepState, "nodeId" | "label" | "kind">,
+) {
+  state.stepMap.set(node.id, { nodeId: node.id, label: node.label, kind: node.kind, ...fields });
+}
+
 function enqueueNextNodes(node: WorkflowNode, skippedIds: ReadonlySet<string>, queue: string[]) {
-  for (const nextId of node.nextIds) {
-    if (!skippedIds.has(nextId)) queue.push(nextId);
-  }
+  for (const nextId of node.nextIds) if (!skippedIds.has(nextId)) queue.push(nextId);
 }
 
 function selectBranchTarget(
   node: WorkflowNode,
   payload: Record<string, unknown>,
 ): string | undefined {
-  for (const nextId of node.nextIds) {
-    if (evaluateWorkflowBranchLabel(node.edgeLabels?.[nextId], payload) === true) return nextId;
-  }
   return (
     node.nextIds.find(
+      (id) => evaluateWorkflowBranchLabel(node.edgeLabels?.[id], payload) === true,
+    ) ??
+    node.nextIds.find(
       (id) => evaluateWorkflowBranchLabel(node.edgeLabels?.[id], payload) === null,
-    ) ?? node.nextIds[0]
+    ) ??
+    node.nextIds[0]
   );
 }
 
@@ -84,27 +91,18 @@ function runBranchNode(
   stepStart: number,
 ): NodeOutcome {
   const chosenId = selectBranchTarget(node, state.payload);
-  const chosenLabel = chosenId ? (node.edgeLabels?.[chosenId] ?? chosenId) : "none";
   for (const nextId of node.nextIds) {
     if (nextId === chosenId) continue;
     state.skippedIds.add(nextId);
     const skippedNode = nodeById.get(nextId);
-    if (!skippedNode) continue;
-    state.stepMap.set(nextId, {
-      nodeId: skippedNode.id,
-      label: skippedNode.label,
-      kind: skippedNode.kind,
-      status: "skipped",
-      outputPreview: "Branch not taken",
-    });
+    if (skippedNode) {
+      setStepState(state, skippedNode, { status: "skipped", outputPreview: "Branch not taken" });
+    }
   }
-  state.stepMap.set(node.id, {
-    nodeId: node.id,
-    label: node.label,
-    kind: node.kind,
+  setStepState(state, node, {
     status: "ok",
     durationMs: Math.max(8, Date.now() - stepStart),
-    outputPreview: `Routed → ${chosenLabel}`,
+    outputPreview: `Routed → ${chosenId ? (node.edgeLabels?.[chosenId] ?? chosenId) : "none"}`,
   });
   if (chosenId) state.queue.push(chosenId);
   return "continue";
@@ -120,10 +118,7 @@ function runSuspendNode(
   if (!isResumingHere) {
     state.suspendedNodeId = node.id;
     state.finalStatus = "suspended";
-    state.stepMap.set(node.id, {
-      nodeId: node.id,
-      label: node.label,
-      kind: node.kind,
+    setStepState(state, node, {
       status: "suspended",
       durationMs: Math.max(12, Date.now() - stepStart),
       suspendReason: node.description || "Waiting for human approval",
@@ -136,20 +131,14 @@ function runSuspendNode(
     state.finalOutput = parsedInput.resumeNote
       ? `Rejected at ${node.label}: ${parsedInput.resumeNote}`
       : `Rejected at ${node.label}`;
-    state.stepMap.set(node.id, {
-      nodeId: node.id,
-      label: node.label,
-      kind: node.kind,
+    setStepState(state, node, {
       status: "error",
       durationMs: Math.max(10, Date.now() - stepStart),
       outputPreview: state.finalOutput,
     });
     return "break";
   }
-  state.stepMap.set(node.id, {
-    nodeId: node.id,
-    label: node.label,
-    kind: node.kind,
+  setStepState(state, node, {
     status: "ok",
     durationMs: Math.max(10, Date.now() - stepStart),
     outputPreview: parsedInput.resumeNote
@@ -166,8 +155,7 @@ async function runAgentNode(
   state: WorkflowExecutionState,
   stepStart: number,
 ): Promise<NodeOutcome> {
-  const refSlug = slugifyAgentName(node.referencedAgentId ?? node.label);
-  const matchedAgent = agentBySlug.get(refSlug);
+  const matchedAgent = agentBySlug.get(slugifyAgentName(node.referencedAgentId ?? node.label));
   let outputPreview = `Grounded response from ${node.referencedAgentId ?? node.label}`;
   if (matchedAgent) {
     try {
@@ -195,10 +183,7 @@ async function runAgentNode(
     }
   }
   state.finalOutput = outputPreview;
-  state.stepMap.set(node.id, {
-    nodeId: node.id,
-    label: node.label,
-    kind: node.kind,
+  setStepState(state, node, {
     status: "ok",
     durationMs: Math.max(18, Date.now() - stepStart),
     outputPreview,
@@ -224,10 +209,7 @@ async function runWorkspaceStepNode(
     : { executed: false as const };
 
   if (!workspaceResult.executed) {
-    state.stepMap.set(node.id, {
-      nodeId: node.id,
-      label: node.label,
-      kind: node.kind,
+    setStepState(state, node, {
       status: "ok",
       durationMs: Math.max(14, Date.now() - stepStart),
       outputPreview: node.description
@@ -237,14 +219,10 @@ async function runWorkspaceStepNode(
     return "enqueue";
   }
 
-  if (workspaceResult.outputData) {
+  if (workspaceResult.outputData)
     state.payload = { ...state.payload, ...workspaceResult.outputData };
-  }
   state.finalOutput = workspaceResult.outputPreview;
-  state.stepMap.set(node.id, {
-    nodeId: node.id,
-    label: node.label,
-    kind: node.kind,
+  setStepState(state, node, {
     status: workspaceResult.status,
     durationMs: Math.max(14, Date.now() - stepStart),
     outputPreview: workspaceResult.outputPreview,
@@ -267,10 +245,7 @@ async function executeWorkflowNode(
 ): Promise<NodeOutcome> {
   const stepStart = Date.now();
   if (node.kind === "start") {
-    state.stepMap.set(node.id, {
-      nodeId: node.id,
-      label: node.label,
-      kind: node.kind,
+    setStepState(state, node, {
       status: "ok",
       durationMs: 4,
       outputPreview: JSON.stringify(state.payload).slice(0, 220),
@@ -285,10 +260,7 @@ async function executeWorkflowNode(
   if (node.kind === "end") {
     const summary = state.finalOutput || `Completed "${options.workflow.name}" cleanly.`;
     state.finalOutput = summary;
-    state.stepMap.set(node.id, {
-      nodeId: node.id,
-      label: node.label,
-      kind: node.kind,
+    setStepState(state, node, {
       status: "ok",
       durationMs: 6,
       outputPreview: summary.slice(0, 260),
@@ -298,10 +270,7 @@ async function executeWorkflowNode(
   if (node.kind === "step" || node.kind === "tool") {
     return runWorkspaceStepNode(node, options, state, stepStart);
   }
-  state.stepMap.set(node.id, {
-    nodeId: node.id,
-    label: node.label,
-    kind: node.kind,
+  setStepState(state, node, {
     status: "ok",
     durationMs: Math.max(14, Date.now() - stepStart),
     outputPreview: node.description || `Completed ${node.label}`,
@@ -309,19 +278,16 @@ async function executeWorkflowNode(
   return "enqueue";
 }
 
-async function persistWorkflowRun(input: {
-  database: ReturnType<typeof createDatabase>;
-  projectID: string;
-  userID: string;
-  workflow: RepoWorkflowSummary;
-  parsedInput: ParsedWorkflowRunInput;
-  orderedSteps: readonly ProjectAgentWorkflowStepState[];
-  finalStatus: "ok" | "error";
-  finalOutput: string;
-  durationMs: number;
-  runId: string;
-}) {
-  const traceSteps: ProjectAgentRunStep[] = input.orderedSteps
+async function persistWorkflowRun(
+  options: WorkflowRunOptions,
+  parsedInput: ParsedWorkflowRunInput,
+  orderedSteps: readonly ProjectAgentWorkflowStepState[],
+  state: WorkflowExecutionState,
+  durationMs: number,
+  runId: string,
+) {
+  const status = state.finalStatus === "error" ? ("error" as const) : ("ok" as const);
+  const traceSteps: ProjectAgentRunStep[] = orderedSteps
     .filter((s) => s.status === "ok" || s.status === "error")
     .map((s) => ({
       id: crypto.randomUUID(),
@@ -331,21 +297,21 @@ async function persistWorkflowRun(input: {
       durationMs: s.durationMs ?? 10,
       outputPreview: s.outputPreview,
     }));
-  await input.database.db.insert(projectAgentRun).values({
-    id: input.runId,
-    projectId: input.projectID,
+  await options.database.db.insert(projectAgentRun).values({
+    id: runId,
+    projectId: options.projectID,
     agentId: null,
-    threadId: input.workflow.id,
+    threadId: options.workflow.id,
     source: "studio",
     kind: "workflow",
-    entityName: input.workflow.name,
-    status: input.finalStatus,
-    inputText: input.parsedInput.inputJson.slice(0, 2000),
-    outputText: (input.finalOutput || `Workflow ${input.workflow.name} finished.`).slice(0, 4000),
-    errorMessage: input.finalStatus === "error" ? input.finalOutput.slice(0, 1000) : null,
-    durationMs: input.durationMs,
+    entityName: options.workflow.name,
+    status,
+    inputText: parsedInput.inputJson.slice(0, 2000),
+    outputText: (state.finalOutput || `Workflow ${options.workflow.name} finished.`).slice(0, 4000),
+    errorMessage: status === "error" ? state.finalOutput.slice(0, 1000) : null,
+    durationMs,
     steps: traceSteps,
-    createdBy: input.userID,
+    createdBy: options.userID,
   });
 }
 
@@ -390,7 +356,7 @@ export async function executeProjectWorkflowRun(
 ): Promise<ProjectAgentWorkflowRunResult> {
   const parsedInput = projectAgentWorkflowRunInput.parse(input.rawInput);
   const startedAt = Date.now();
-  const { workflow, database, projectID, userID } = input;
+  const { workflow, database, projectID } = input;
   const payload = parseWorkflowPayload(parsedInput.inputJson);
 
   const dbAgents = await database.db
@@ -431,18 +397,7 @@ export async function executeProjectWorkflowRun(
   const runId = crypto.randomUUID();
 
   if (state.finalStatus !== "suspended") {
-    await persistWorkflowRun({
-      database,
-      projectID,
-      userID,
-      workflow,
-      parsedInput,
-      orderedSteps,
-      finalStatus: state.finalStatus,
-      finalOutput: state.finalOutput,
-      durationMs,
-      runId,
-    });
+    await persistWorkflowRun(input, parsedInput, orderedSteps, state, durationMs, runId);
   }
 
   return {
