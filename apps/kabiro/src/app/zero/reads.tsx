@@ -13,6 +13,20 @@ import { t } from "../i18n/client";
 import { createInvalidatedRead } from "./invalidated-read";
 
 export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
+const SSE_RECONNECT_BASE_MS = 500;
+const SSE_RECONNECT_MAX_MS = 15_000;
+
+export function nextReconnectDelayMs(
+  currentDelayMs: number,
+  random: () => number = Math.random,
+): { readonly delayMs: number; readonly nextBaseMs: number } {
+  const clamped = Math.max(SSE_RECONNECT_BASE_MS, Math.min(currentDelayMs, SSE_RECONNECT_MAX_MS));
+  const jittered = Math.round(clamped * (0.75 + random() * 0.5));
+  return {
+    delayMs: Math.min(jittered, SSE_RECONNECT_MAX_MS),
+    nextBaseMs: Math.min(clamped * 2, SSE_RECONNECT_MAX_MS),
+  };
+}
 
 type ReadScope = {
   projectId: string;
@@ -79,6 +93,7 @@ export function KabiroReadProvider(props: ParentProps) {
       if (typeof window === "undefined" || typeof document === "undefined") return;
       let eventSource: EventSource | undefined;
       let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      let reconnectDelayMs = SSE_RECONNECT_BASE_MS;
       let closed = false;
       let everConnected = false;
       let seq = 0;
@@ -101,6 +116,7 @@ export function KabiroReadProvider(props: ParentProps) {
         eventSource = stream;
 
         stream.addEventListener("ready", () => {
+          reconnectDelayMs = SSE_RECONNECT_BASE_MS;
           const reconnected = everConnected;
           everConnected = true;
           if (reconnected) resyncAll("sse:reconnect");
@@ -135,13 +151,19 @@ export function KabiroReadProvider(props: ParentProps) {
           if (closed || stream.readyState === EventSource.CONNECTING) return;
           stream.close();
           if (eventSource === stream) eventSource = undefined;
-          reconnectTimer = setTimeout(connect, 2_000);
+          const { delayMs, nextBaseMs } = nextReconnectDelayMs(reconnectDelayMs);
+          reconnectDelayMs = nextBaseMs;
+          clearReconnect();
+          reconnectTimer = setTimeout(connect, delayMs);
         };
       };
 
       const onOnline = () => {
         if (document.hidden) return;
-        if (!isStreamOpen()) connect();
+        if (!isStreamOpen()) {
+          reconnectDelayMs = SSE_RECONNECT_BASE_MS;
+          connect();
+        }
         resyncAll("online");
       };
 

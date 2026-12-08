@@ -66,12 +66,14 @@ export type ConversationView = z.infer<typeof conversationViewSchema>;
 
 export const conversationStreamEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("admitted"), turnId: z.uuid() }),
+  z.object({ type: z.literal("heartbeat") }),
   z.object({
     type: z.literal("progress"),
     turnId: z.uuid(),
     progress: projectAgentProgressInput,
   }),
   z.object({ type: z.literal("answer"), turnId: z.uuid(), text: z.string().max(12_000) }),
+  z.object({ type: z.literal("answer-delta"), turnId: z.uuid(), delta: z.string().max(12_000) }),
   z.object({ type: z.literal("complete"), conversation: conversationViewSchema }),
   z.object({ type: z.literal("error"), error: z.string() }),
 ]);

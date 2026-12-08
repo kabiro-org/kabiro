@@ -16,17 +16,21 @@ function waitAbortable(signal: AbortSignal, ms: number) {
 
 // The browser observes an admitted Build. Detaching never interrupts or repeats
 // it. Full replacement snapshots also reconcile gaps in OpenCode's live-only SSE.
-export function agentActivityStream<T>(options: {
+export function agentActivityStream<T, A = void>(options: {
   signal: AbortSignal;
-  authorize(): Promise<void>;
-  read(): Promise<T>;
+  authorize(): Promise<A>;
+  reauthorize?(): Promise<void>;
+  read(auth: A): Promise<T>;
   subscribe(notify: () => void): Promise<() => void>;
   reconcileMS?: number;
   coalesceMS?: number;
+  recheckAfterMS?: number;
 }) {
   const controller = new AbortController();
   const signal = AbortSignal.any([options.signal, controller.signal]);
   const wake = createActivityWake(signal);
+  const reauthorize = options.reauthorize ?? options.authorize;
+  const recheckAfterMS = options.recheckAfterMS ?? 50;
   let pending: ActivityEvent<T> | undefined;
   let previous = "";
   let detach: (() => void) | undefined;
@@ -51,13 +55,20 @@ export function agentActivityStream<T>(options: {
     sink.enqueue(frame);
   }
   async function emitSnapshot() {
-    await options.authorize();
-    const snapshot = await options.read();
-    // Authority can change during a slow native read.
-    await options.authorize();
+    const auth = await options.authorize();
+    if (signal.aborted) return false;
+    const startedAt = performance.now();
+    const snapshot = await options.read(auth);
+    const elapsedMS = performance.now() - startedAt;
     if (signal.aborted) return false;
     const encoded = JSON.stringify({ type: "snapshot", view: snapshot });
-    if (encoded !== previous) {
+    const changed = encoded !== previous;
+    if (changed || elapsedMS > recheckAfterMS) {
+      // Authority can change during a slow native read or before emitting a new snapshot.
+      await reauthorize();
+      if (signal.aborted) return false;
+    }
+    if (changed) {
       previous = encoded;
       pending = { type: "snapshot", view: snapshot };
     } else if (!pending) {

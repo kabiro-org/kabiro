@@ -5,9 +5,10 @@ import type {
 } from "#domain/conversation/conversation-view";
 import { epicProposalInput } from "#domain/conversation/epic-proposal";
 import { technicalDesignContentInput } from "#domain/requirement/technical-design";
-import type { AgentMessage } from "../agent/contracts";
-import { CommandError } from "../../shared/command-error";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
+import { CommandError } from "../../shared/command-error";
+import type { AgentMessage } from "../agent/contracts";
+import { projectResponseStream } from "../orchestrator/response-stream";
 import {
   activeActivity,
   activityGroupState,
@@ -179,6 +180,218 @@ describe("conversation stream and observation", () => {
       expect(errAttempts).toBe(1);
     } finally {
       closeErr();
+    }
+  });
+
+  test("server heartbeats keep streamConversation alive past idleTimeoutMs without forwarding heartbeat events", async () => {
+    const observed: ConversationStreamEvent[] = [];
+    const result = await streamConversation(
+      async (signal) =>
+        projectResponseStream(
+          async (obs) => {
+            obs.admitted(turnId);
+            await Bun.sleep(160);
+            obs.answerText(turnId, "Still alive");
+            return conversation;
+          },
+          signal,
+          { heartbeatMs: 25 },
+        ),
+      { idleTimeoutMs: 70 },
+      (event) => observed.push(event),
+    );
+    expect(result).toEqual(conversation);
+    expect(observed.some((event) => event.type === "heartbeat")).toBe(false);
+    expect(observed).toContainEqual({ type: "answer", turnId, text: "Still alive" });
+  });
+
+  test.each(["pending-open", "silent-after-admitted"] as const)(
+    "streamConversation idle timeout aborts silent stream (%s)",
+    async (mode) => {
+      let abortedSignal = false;
+      let cancelledStream = false;
+      await expect(
+        streamConversation(
+          async (signal) => {
+            signal.addEventListener("abort", () => {
+              abortedSignal = true;
+            });
+            if (mode === "pending-open") {
+              return new Promise<ReadableStream<ConversationStreamEvent>>(() => {});
+            }
+            return new ReadableStream<ConversationStreamEvent>({
+              start(controller) {
+                controller.enqueue({ type: "admitted", turnId });
+              },
+              cancel() {
+                cancelledStream = true;
+              },
+            });
+          },
+          { idleTimeoutMs: 50 },
+          () => {},
+        ),
+      ).rejects.toThrow("timed out");
+      expect(abortedSignal).toBe(true);
+      if (mode === "silent-after-admitted") expect(cancelledStream).toBe(true);
+    },
+  );
+
+  test("answer-delta frames accumulate per turn in streamConversation and observeConversationStream", async () => {
+    const streamAnswers: string[] = [];
+    const result = await streamConversation(
+      async () =>
+        new ReadableStream<ConversationStreamEvent>({
+          start(controller) {
+            controller.enqueue({ type: "admitted", turnId });
+            controller.enqueue({ type: "heartbeat" });
+            controller.enqueue({ type: "answer", turnId, text: "Hello" });
+            controller.enqueue({ type: "answer-delta", turnId, delta: " world" });
+            controller.enqueue({ type: "answer-delta", turnId, delta: "!" });
+            controller.enqueue({ type: "answer", turnId, text: "Rewritten" });
+            controller.enqueue({ type: "answer-delta", turnId, delta: " answer" });
+            controller.enqueue({ type: "complete", conversation });
+            controller.close();
+          },
+        }),
+      {},
+      (event) => {
+        if (event.type === "answer") streamAnswers.push(event.text);
+      },
+    );
+    expect(result).toEqual(conversation);
+    expect(streamAnswers).toEqual([
+      "Hello",
+      "Hello world",
+      "Hello world!",
+      "Rewritten",
+      "Rewritten answer",
+    ]);
+
+    const observedDone = Promise.withResolvers<ConversationView>();
+    const observedAnswers: string[] = [];
+    const close = observeConversationStream(
+      {
+        signal: AbortSignal.timeout(5_000),
+        onAnswer: (_id, text) => observedAnswers.push(text),
+        onComplete: (view) => observedDone.resolve(view),
+      },
+      async () =>
+        new ReadableStream<ConversationStreamEvent>({
+          start(controller) {
+            controller.enqueue({ type: "heartbeat" });
+            controller.enqueue({ type: "answer", turnId, text: "Part 1" });
+            controller.enqueue({ type: "answer-delta", turnId, delta: " + Part 2" });
+            controller.enqueue({ type: "complete", conversation });
+            controller.close();
+          },
+        }),
+    );
+    try {
+      expect(await observedDone.promise).toEqual(conversation);
+      expect(observedAnswers).toEqual(["Part 1", "Part 1 + Part 2"]);
+    } finally {
+      close();
+    }
+  });
+
+  test("observeConversationStream uses exponential backoff, resets after a valid frame, and wakes on window online", async () => {
+    const attemptTimes: number[] = [];
+    const done = Promise.withResolvers<ConversationView>();
+    const closeBackoff = observeConversationStream(
+      {
+        signal: AbortSignal.timeout(5_000),
+        reconnectDelayMs: 40,
+        onAnswer: () => {},
+        onComplete: (view) => done.resolve(view),
+      },
+      async () => {
+        attemptTimes.push(performance.now());
+        const attempt = attemptTimes.length;
+        if (attempt <= 3) throw new Error("transient network error");
+        if (attempt === 4) {
+          return new ReadableStream<ConversationStreamEvent>({
+            start(controller) {
+              controller.enqueue({ type: "heartbeat" });
+              controller.close();
+            },
+          });
+        }
+        return new ReadableStream<ConversationStreamEvent>({
+          start(controller) {
+            controller.enqueue({ type: "complete", conversation });
+            controller.close();
+          },
+        });
+      },
+    );
+    try {
+      expect(await done.promise).toEqual(conversation);
+      expect(attemptTimes).toHaveLength(5);
+      const [t0, t1, t2, t3, t4] = attemptTimes;
+      if (
+        t0 === undefined ||
+        t1 === undefined ||
+        t2 === undefined ||
+        t3 === undefined ||
+        t4 === undefined
+      ) {
+        throw new Error("Expected five attempt timestamps");
+      }
+      const gap1 = t1 - t0;
+      const gap2 = t2 - t1;
+      const gap3 = t3 - t2;
+      const gap4 = t4 - t3;
+      expect(gap2).toBeGreaterThan(gap1);
+      expect(gap3).toBeGreaterThan(gap2);
+      expect(gap4).toBeLessThan(gap3);
+    } finally {
+      closeBackoff();
+    }
+
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const fakeWindow = new EventTarget();
+    Object.defineProperty(globalThis, "window", {
+      value: fakeWindow,
+      configurable: true,
+      writable: true,
+    });
+    const onlineDone = Promise.withResolvers<ConversationView>();
+    const firstFailed = Promise.withResolvers<void>();
+    let onlineAttempts = 0;
+    const startedAt = performance.now();
+    const closeOnline = observeConversationStream(
+      {
+        signal: AbortSignal.timeout(5_000),
+        reconnectDelayMs: 5_000,
+        onAnswer: () => {},
+        onComplete: (view) => onlineDone.resolve(view),
+      },
+      async () => {
+        onlineAttempts++;
+        if (onlineAttempts === 1) {
+          firstFailed.resolve();
+          throw new Error("offline");
+        }
+        return new ReadableStream<ConversationStreamEvent>({
+          start(controller) {
+            controller.enqueue({ type: "complete", conversation });
+            controller.close();
+          },
+        });
+      },
+    );
+    try {
+      await firstFailed.promise;
+      await Bun.sleep(20);
+      fakeWindow.dispatchEvent(new Event("online"));
+      expect(await onlineDone.promise).toEqual(conversation);
+      expect(onlineAttempts).toBe(2);
+      expect(performance.now() - startedAt).toBeLessThan(500);
+    } finally {
+      closeOnline();
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else delete (globalThis as { window?: unknown }).window;
     }
   });
 });
