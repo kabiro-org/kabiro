@@ -69,21 +69,21 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           'runtime_attempt_id', session.session_runtime_attempt_id,
           'opencode_session_id', session.opencode_session_id,
           'state', session.session_state,
-          'active_inbox_id', session.session_active_inbox_id,
-          'last_error', session.session_last_error,
+          'active_inbox_id', session.meta->>'sessionActiveInboxId',
+          'last_error', session.meta->>'sessionLastError',
           'created_by', session.session_created_by,
-          'created_at', session.session_created_at,
+          'created_at', session.meta->>'sessionCreatedAt',
           'updated_at', session.session_updated_at,
           'active_turn_id', session.session_active_turn_id,
           'stop_pending', session.session_stop_pending,
-          'stop_dispatched', session.session_stop_dispatched,
-          'stop_id', session.session_stop_id,
-          'stop_turn_id', session.session_stop_turn_id,
-          'native_session_confirmed_at', session.session_native_session_confirmed_at,
-          'implementation_session_id', session.session_implementation_session_id,
-          'implementation_session_confirmed_at', session.session_implementation_session_confirmed_at
+          'stop_dispatched', COALESCE((session.meta->>'sessionStopDispatched')::boolean, false),
+          'stop_id', session.meta->>'sessionStopId',
+          'stop_turn_id', session.meta->>'sessionStopTurnId',
+          'native_session_confirmed_at', session.meta->>'sessionNativeSessionConfirmedAt',
+          'implementation_session_id', session.meta->>'sessionImplementationSessionId',
+          'implementation_session_confirmed_at', session.meta->>'sessionImplementationSessionConfirmedAt'
         ) AS session,
-        COALESCE(session.session_implementation_session_id,session.opencode_session_id) AS "nativeID"
+        COALESCE(session.meta->>'sessionImplementationSessionId',session.opencode_session_id) AS "nativeID"
       FROM kabiro.change session
       WHERE session.id=${changeID} AND session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending
         AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running','uncertain'))
@@ -138,16 +138,18 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         .set({
           sessionState: "stopped",
           opencodeSessionId: nativeID,
-          sessionNativeSessionConfirmedAt: null,
-          sessionImplementationSessionId: nativeID,
-          sessionImplementationSessionConfirmedAt: null,
           sessionActiveTurnId: null,
-          sessionActiveInboxId: null,
-          sessionLastError: null,
-          sessionStopId: null,
-          sessionStopTurnId: null,
-          sessionStopDispatched: false,
           sessionUpdatedAt: query`now()`,
+          meta: query`${change.meta} || jsonb_build_object(
+            'sessionNativeSessionConfirmedAt', NULL::text,
+            'sessionImplementationSessionId', ${nativeID}::text,
+            'sessionImplementationSessionConfirmedAt', NULL::text,
+            'sessionActiveInboxId', NULL::text,
+            'sessionLastError', NULL::text,
+            'sessionStopId', NULL::text,
+            'sessionStopTurnId', NULL::text,
+            'sessionStopDispatched', false
+          )`,
         })
         .where(eq(change.id, changeID));
       return id;

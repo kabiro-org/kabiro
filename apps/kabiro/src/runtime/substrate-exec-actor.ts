@@ -512,12 +512,14 @@ export async function insertAttemptIntentIn(
     generation: ctx.config.generation,
     revision: fields.revision,
     state: "create-intended",
-    parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
-    createIntendedAt: expression`now()`,
     createdBy: fields.userID,
     atespace: ctx.atespace,
-    actorName: ctx.actorName,
-    bindingIntent: ctx.retainedIntent,
+    meta: {
+      parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
+      createIntendedAt: new Date().toISOString(),
+      actorName: ctx.actorName,
+      bindingIntent: ctx.retainedIntent as Record<string, unknown>,
+    },
   });
 }
 
@@ -550,16 +552,16 @@ export async function binding(
 ): Promise<LoadedBinding> {
   const [row] = await drizzleTransaction(sql)
     .select({
-      intent: runtimeAttempt.bindingIntent,
+      intent: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
       atespace: runtimeAttempt.atespace,
-      actorName: runtimeAttempt.actorName,
+      actorName: expression<string | null>`${runtimeAttempt.meta}->>'actorName'`,
       actorUID: runtimeAttempt.actorUid,
-      attemptedAt: expression<string | null>`${runtimeAttempt.createAttemptedAt}::text`,
-      createRejected: runtimeAttempt.createRejected,
+      attemptedAt: expression<string | null>`${runtimeAttempt.meta}->>'createAttemptedAt'`,
+      createRejected: expression<boolean>`COALESCE((${runtimeAttempt.meta}->>'createRejected')::boolean, false)`,
       stopping: expression<boolean>`${runtimeAttempt.stopIntendedAt} IS NOT NULL`,
       deleting: expression<boolean>`${runtimeAttempt.deleteIntendedAt} IS NOT NULL`,
       deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
-      checkpoint: runtimeAttempt.checkpoint,
+      checkpoint: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb)`,
       observation: runtimeAttempt.observation,
     })
     .from(runtimeAttempt)
@@ -716,11 +718,14 @@ export async function observe(
   ) {
     await drizzleTransaction(sql)
       .update(runtimeAttempt)
-      .set({ computeWaitReason: null, updatedAt: expression`now()` })
+      .set({
+        meta: expression`${runtimeAttempt.meta} - 'computeWaitReason'`,
+        updatedAt: expression`now()`,
+      })
       .where(
         and(
           eq(runtimeAttempt.id, ctx.attemptID),
-          eq(runtimeAttempt.computeWaitReason, "compute-capacity"),
+          expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
           inArray(runtimeAttempt.state, ["starting", "ready"]),
           isNull(runtimeAttempt.stopIntendedAt),
         ),

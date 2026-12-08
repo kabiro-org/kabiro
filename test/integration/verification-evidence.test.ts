@@ -204,7 +204,7 @@ test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavaila
       await seedRunningVerificationPR(f, "owned-diagnostics");
       await controller.reconcile(f.changeID);
       const [saved] = await f.database.client<{ diagnosis: VerificationDiagnosis }[]>`
-        SELECT diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`;
+        SELECT NULLIF(meta->'diagnosis', 'null'::jsonb) AS diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`;
       expect(saved?.diagnosis).toEqual(diagnosis);
       expect(corrections).toHaveLength(kind === "check-failed" ? 1 : 0);
       if (kind === "check-failed") {
@@ -226,7 +226,7 @@ test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavaila
         });
         expect(corrections).toEqual([]);
         const [history] = await f.database.client<{ diagnosis: VerificationDiagnosis }[]>`
-          SELECT diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`;
+          SELECT NULLIF(meta->'diagnosis', 'null'::jsonb) AS diagnosis FROM kabiro.verification WHERE id=${f.verificationID}`;
         expect(history?.diagnosis.kind).toBe("execution-failed");
         expect(history?.diagnosis).toHaveProperty("receipt.commit", f.commit);
         expect(history?.diagnosis).toHaveProperty("receipt.jobs.0.attempt", 1);
@@ -269,8 +269,8 @@ test("Verification output is bound to the correction, exact failed job/attempt a
     await f.database
       .client`UPDATE kabiro.project SET repository_url='https://forge.invalid/owned/app.git' WHERE id=${f.projectID}`;
     await f.database.client`INSERT INTO kabiro.verification(
-      id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at,diagnosis)
-      VALUES(${verificationID},${f.changeID},${"a".repeat(40)},1,7,${f.userID},'failed',now(),${JSON.stringify(diagnosis)}::jsonb)`;
+      id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at,meta)
+      VALUES(${verificationID},${f.changeID},${"a".repeat(40)},1,7,${f.userID},'failed',now(),${JSON.stringify({ diagnosis })}::jsonb)`;
     const admitted = await createChangeAdmission(f.database, buildModelID).admit(
       f.changeID,
       f.userID,

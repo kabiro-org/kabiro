@@ -8,10 +8,11 @@ type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 export async function computeAllocationIn(sql: SQL, projectID: string | null) {
   const [allocation] = await sql<ComputeAllocation[]>`
     WITH allocations AS (
-      SELECT coalesce((attempt.binding_intent#>>'{resources,cpuMilli}')::int,1500) AS cpu,
-        coalesce((attempt.binding_intent#>>'{resources,memoryMiB}')::int,1024) AS memory
+      SELECT coalesce((attempt.meta#>>'{bindingIntent,resources,cpuMilli}')::int,1500) AS cpu,
+        coalesce((attempt.meta#>>'{bindingIntent,resources,memoryMiB}')::int,1024) AS memory
       FROM kabiro.runtime_attempt attempt
-      WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL AND NOT attempt.create_rejected
+      WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
+        AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
         AND NOT COALESCE((attempt.state='failed' AND attempt.observation#>>'{status,state}'='ACTOR_STATE_CRASHED'
           AND attempt.observation#>'{status,workerAssignment}' IS NULL),false)
         AND (${projectID}::uuid IS NULL OR project_id=${projectID})

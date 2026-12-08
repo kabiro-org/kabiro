@@ -27,23 +27,23 @@ export function createAgentCommitTransport(
           Array<{ id: string; repositoryURL: string; nativeIntent: unknown }>
         >`
           SELECT operation.id,project.repository_url AS "repositoryURL",
-            attempt.binding_intent AS "nativeIntent" FROM kabiro.change_commit_operation operation
+            NULLIF(attempt.meta->'bindingIntent', 'null'::jsonb) AS "nativeIntent" FROM kabiro.change_commit_operation operation
           JOIN kabiro.change change ON change.id = operation.change_id
           JOIN kabiro.project project ON project.id=change.project_id
           JOIN kabiro.agent_turn turn ON turn.id = operation.id AND turn.coding_prompt_id IS NOT NULL
           JOIN kabiro.runtime_attempt attempt ON attempt.id = operation.runtime_attempt_id
           WHERE operation.id = ${operation.operationId} AND operation.source = 'agent'
             AND operation.runtime_attempt_id = ${attemptID} AND change.runtime_attempt_id = ${attemptID}
-            AND change.writer_state='agent' AND change.writer_turn_id=operation.id
+            AND change.writer_state='agent' AND (change.meta->>'writerTurnId')::uuid=operation.id
             AND attempt.state = 'ready' AND attempt.stop_intended_at IS NULL AND turn.coding_runtime_attempt_id = ${attemptID}
             AND attempt.atespace IS NOT NULL AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL
             AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = operation.id
             AND change.opencode_session_id = turn.coding_session_id AND change.session_state = 'waiting'
-            AND NOT change.session_stop_pending AND operation.expected_parent_sha = ${operation.expectedSha ?? ""}
-            AND CASE WHEN operation.is_merge THEN operation.integration_base_sha ELSE '' END = ${operation["mergeParentSha"] ?? ""}
+            AND NOT change.session_stop_pending AND (operation.meta->>'expectedParentSha') = ${operation.expectedSha ?? ""}
+            AND CASE WHEN COALESCE((operation.meta->>'isMerge')::boolean, false) THEN operation.meta->>'integrationBaseSha' ELSE '' END = ${operation["mergeParentSha"] ?? ""}
             AND operation.state = ${operation.action !== "git-push" ? "commit-intended" : "push-intended"}
             AND (${operation.action !== "git-push"} OR
-              (operation.commit_sha = ${operation.commitSha ?? ""} AND operation.branch_name = ${operation.branch ?? ""}))
+              (operation.commit_sha = ${operation.commitSha ?? ""} AND (operation.meta->>'branchName') = ${operation.branch ?? ""}))
           FOR SHARE OF attempt,project`;
         if (!current[0])
           throw new CommandError(
@@ -99,8 +99,8 @@ export function createAgentCommitTransport(
             JOIN kabiro.runtime_attempt original ON original.id = operation.runtime_attempt_id
             JOIN kabiro.runtime_attempt current ON current.id = change.runtime_attempt_id
             WHERE operation.id = ${operation.operationId} AND operation.runtime_attempt_id = ${attemptID}
-              AND operation.source = 'agent' AND operation.state = 'commit-intended' AND operation.expected_parent_sha = ${operation.expectedSha}
-              AND CASE WHEN operation.is_merge THEN operation.integration_base_sha ELSE '' END = ${operation.mergeParentSha ?? ""}
+              AND operation.source = 'agent' AND operation.state = 'commit-intended' AND (operation.meta->>'expectedParentSha') = ${operation.expectedSha}
+              AND CASE WHEN COALESCE((operation.meta->>'isMerge')::boolean, false) THEN operation.meta->>'integrationBaseSha' ELSE '' END = ${operation.mergeParentSha ?? ""}
               AND change.session_active_turn_id = operation.id AND change.session_state = 'waiting' AND NOT change.session_stop_pending
               AND change.session_runtime_attempt_id = original.id AND turn.coding_runtime_attempt_id = original.id
               AND change.opencode_session_id = turn.coding_session_id AND original.state IN ('stopped', 'failed')

@@ -529,10 +529,10 @@ export function createWorkspaceSourceController(
       JOIN kabiro.change change ON change.id=a.change_id AND change.runtime_attempt_id=a.id
         AND change.project_id=a.project_id
         AND change.writer_state='agent'
-        AND change.writer_turn_id=${commission.turnID} AND change.writer_epoch=${epoch}::bigint
+        AND (change.meta->>'writerTurnId')::uuid=${commission.turnID}::uuid AND change.writer_epoch=${epoch}::bigint
         AND change.session_runtime_attempt_id=a.id
         AND change.session_state='starting' AND NOT change.session_stop_pending
-      JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.state='pending'
+      JOIN kabiro.agent_turn turn ON turn.id=(change.meta->>'writerTurnId')::uuid AND turn.state='pending'
         AND turn.change_id=change.id AND turn.project_id=a.project_id
         AND turn.owner_token=${commission.ownerToken} AND turn.owner_expires_at>clock_timestamp()
         AND turn.coding_prompt_id IS NOT NULL

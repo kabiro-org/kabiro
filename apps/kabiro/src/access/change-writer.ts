@@ -28,12 +28,14 @@ export async function lockChangeWriterIn(sql: DatabaseTransaction, changeID: str
       state: lockedChange.writerState,
       epoch: query<string>`${lockedChange.writerEpoch}::text`,
       userID: lockedChange.writerUserId,
-      turnID: lockedChange.writerTurnId,
+      turnID: query<string | null>`${lockedChange.meta}->>'writerTurnId'`,
       fenceAttemptID: lockedChange.writerFenceAttemptId,
-      fenceRequired: lockedChange.writerFenceRequired,
+      fenceRequired: query<boolean>`COALESCE((${lockedChange.meta}->>'writerFenceRequired')::boolean, false)`,
       requestedBy: lockedChange.writerRequestedBy,
-      requestID: lockedChange.writerRequestId,
-      handoffKind: lockedChange.writerHandoffKind,
+      requestID: query<string | null>`${lockedChange.meta}->>'writerRequestId'`,
+      handoffKind: query<
+        "takeover" | "release"
+      >`COALESCE(${lockedChange.meta}->>'writerHandoffKind', 'takeover')`,
     })
     .from(lockedChange)
     .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
@@ -154,16 +156,18 @@ export async function claimAgentWriterIn(
     .update(change)
     .set({
       writerState: "agent-preparing",
-      writerTurnId: turnID,
       writerUserId: null,
-      writerFenceRequired: query`${change.writerFenceRequired} OR ${fencePrevious}`,
-      writerFenceAttemptId: query`CASE WHEN ${change.writerFenceRequired} THEN ${change.writerFenceAttemptId}
+      writerFenceAttemptId: query`CASE WHEN COALESCE((${change.meta}->>'writerFenceRequired')::boolean, false) THEN ${change.writerFenceAttemptId}
       ELSE ${change.runtimeAttemptId} END`,
       writerRequestedBy: null,
-      writerRequestId: null,
-      writerHandoffKind: "takeover",
       writerEpoch: query`${change.writerEpoch}+1`,
       writerUpdatedAt: query`now()`,
+      meta: query`${change.meta} || jsonb_build_object(
+        'writerTurnId', ${turnID}::text,
+        'writerFenceRequired', COALESCE((${change.meta}->>'writerFenceRequired')::boolean, false) OR ${fencePrevious}::boolean,
+        'writerRequestId', NULL::text,
+        'writerHandoffKind', 'takeover'::text
+      )`,
     })
     .where(eq(change.id, changeID));
 }

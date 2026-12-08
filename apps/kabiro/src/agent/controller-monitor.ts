@@ -159,7 +159,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       eq(change.id, changeID),
       eq(change.sessionState, "working"),
       eq(change.sessionActiveTurnId, turnID),
-      expression`${change.sessionActiveInboxId} = ${activeInboxID}::text`,
+      expression`(${change.meta}->>'sessionActiveInboxId') = ${activeInboxID}::text`,
     );
 
   type StepContext = {
@@ -187,7 +187,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       .update(change)
       .set({
         sessionState: "failed",
-        sessionLastError: summary,
+        meta: expression`${change.meta} || jsonb_build_object('sessionLastError', ${summary}::text)`,
         sessionUpdatedAt: expression`now()`,
       })
       .where(
@@ -247,8 +247,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
             .update(change)
             .set({
               sessionState: "committed",
-              sessionActiveInboxId: null,
-              sessionLastError: null,
+              meta: expression`${change.meta} || jsonb_build_object(
+                'sessionActiveInboxId', NULL::text,
+                'sessionLastError', NULL::text
+              )`,
               sessionUpdatedAt: expression`now()`,
             })
             .where(workingSessionWhere(changeID, turnID, session.activeInboxID));
@@ -272,7 +274,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           .update(change)
           .set({
             sessionState: "waiting",
-            sessionActiveInboxId: null,
+            meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text)`,
             sessionUpdatedAt: expression`now()`,
           })
           .where(workingSessionWhere(changeID, turnID, session.activeInboxID))

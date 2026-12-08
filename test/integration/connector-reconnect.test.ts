@@ -279,8 +279,8 @@ test.each(["Build", "Staging"] as const)(
       const identity = async () => [
         ...(await database.client`
         SELECT attempt.id,attempt.generation,attempt.revision,attempt.workspace_id,
-          attempt.atespace,attempt.actor_name,attempt.actor_uid,attempt.binding_intent AS intent,
-          attempt.parent_connector_token_hash,
+          attempt.atespace,attempt.meta->>'actorName' AS actor,attempt.actor_uid,attempt.meta->'bindingIntent' AS intent,
+          attempt.meta->>'parentConnectorTokenHash' AS parent_hash,
           COALESCE(workspace.resources,isolated.resources)#>>'{atespace,value,metadata,uid}' AS atespace_uid,
           COALESCE(workspace.resources,isolated.resources)#>>'{template,value,metadata,uid}' AS template_uid
         FROM kabiro.runtime_attempt attempt
@@ -292,10 +292,7 @@ test.each(["Build", "Staging"] as const)(
       expect(
         before.every(
           (row) =>
-            row["actor_uid"] &&
-            row["atespace_uid"] &&
-            row["template_uid"] &&
-            row["parent_connector_token_hash"],
+            row["actor_uid"] && row["atespace_uid"] && row["template_uid"] && row["parent_hash"],
         ),
       ).toBe(true);
       const lifecycleBefore = peer.calls.filter((call) => !call.method.startsWith("Get"));

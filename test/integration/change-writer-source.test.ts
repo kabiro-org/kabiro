@@ -110,8 +110,9 @@ test("native source rejects timed-out human saves after Agent takeover and retai
     const actorUID = crypto.randomUUID();
     await sql.begin(async (tx) => {
       await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${owned.workspaceID},'workspace','{}')`;
-      await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
-        VALUES(${owned.attemptID},${owned.projectID},${owned.workspaceID},${owned.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${owned.userID},${owned.atespace},${`runtime-${owned.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
+      await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta)
+        VALUES(${owned.attemptID},${owned.projectID},${owned.workspaceID},${owned.changeID},1,${"a".repeat(40)},'create-intended',${owned.userID},${owned.atespace},${actorUID},
+          jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${owned.attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb,'createAttemptedAt',now()::text))`;
       await tx`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${owned.attemptID}`;
       await tx`UPDATE kabiro.change SET runtime_attempt_id=${owned.attemptID} WHERE id=${owned.changeID}`;
     });

@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import {
   monitoringHook,
@@ -220,7 +220,7 @@ export function createSystemTopologyController(dependencies: {
             id: monitoringIncident.id,
             title: monitoringIncident.title,
             status: monitoringIncident.state,
-            context: monitoringIncident.context,
+            context: sql<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
             ticketId: monitoringIncident.ticketId,
             createdAt: monitoringIncident.lastSeenAt,
           })

@@ -20,14 +20,21 @@ import type {
   SkillLibraryEntry,
   SkillLibraryView,
 } from "#domain/conversation/skill-library";
-import type { SkillRevision } from "#domain/conversation/skills";
+import { type SkillRevision, skillContentInput } from "#domain/conversation/skills";
 import { installSkills } from "../../../../deploy/opencode-server/install-skills.mjs";
+import { memoryPrivateObjects } from "../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../test/fixtures/value";
 import { CommandError } from "../command-error";
+import { isBlobRef } from "../storage/objects";
 import { insertSkillInvocation, skillInvocationQuery } from "./chat-invocation";
 import type { createSkillController } from "./controller";
 import { skillCover, skillSummary } from "./cover";
 import { matchesSkill, type SkillFilters, skillAvailability } from "./gallery-state";
+import {
+  decodeSkillContentFromStorage,
+  encodeSkillContentForStorage,
+  hashSkillContent,
+} from "./library-controller";
 import {
   activeSkillDraft,
   applySkillImportPreview,
@@ -554,5 +561,38 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     expect(skillSummary({ key: "custom", description: "Use our own process." })).toBe(
       "Use our own process.",
     );
+  });
+
+  test("encodeSkillContentForStorage offloads files and sourceSkill to S3 while keeping metadata inline", async () => {
+    const objects = memoryPrivateObjects();
+    const content = skillContentInput.parse({
+      ...requirementsInterviewSkill,
+      roles: ["build" as const],
+      files: [
+        {
+          path: "scripts/build.sh",
+          body: `#!/bin/sh\n${"echo checking project invariants\n".repeat(40)}`,
+          encoding: "utf8" as const,
+          executable: true,
+        },
+      ],
+      sourceSkill: `# Source skill\n${"Detailed original guidance.\n".repeat(40)}`,
+    });
+    const originalDigest = hashSkillContent(content);
+    const stored = await encodeSkillContentForStorage(content, { objects });
+
+    expect(stored["key"]).toBe(content.key);
+    expect(stored["name"]).toBe(content.name);
+    expect(stored["description"]).toBe(content.description);
+    expect(stored["roles"]).toEqual(content.roles);
+    expect(stored["instructions"]).toBe(content.instructions);
+    expect(isBlobRef(stored["files"])).toBe(true);
+    expect(isBlobRef(stored["sourceSkill"])).toBe(true);
+
+    // Simulate PostgreSQL jsonb key reordering on read-back.
+    const reordered = Object.fromEntries(Object.entries(stored).reverse());
+    const decoded = await decodeSkillContentFromStorage(reordered, { objects });
+    expect(decoded).toEqual(content);
+    expect(hashSkillContent(decoded)).toBe(originalDigest);
   });
 });

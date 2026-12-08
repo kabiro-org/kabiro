@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation as operationTable, projectEnvironment, runtimeAttempt } from "#db/schema";
@@ -64,7 +64,10 @@ export async function freezeRuntimeEnvironment(
   const read = async (): Promise<RuntimeEnvironmentIntent | undefined> => {
     const [row] = await db
       .select({
-        payload: runtimeAttempt.environmentIntent,
+        payload: expression<Record<
+          string,
+          unknown
+        > | null>`NULLIF(${runtimeAttempt.meta}->'environmentIntent', 'null'::jsonb)`,
       })
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.id, attemptID));
@@ -116,17 +119,23 @@ export async function freezeRuntimeEnvironment(
         );
   const currentVersion = current ? Number(current.version) : 0;
   const currentSecretKey = current?.secretKey ?? null;
+  const nextIntent = {
+    environment: attempt.environment,
+    version: currentVersion,
+    secretKey: currentSecretKey,
+  };
   await db
     .update(runtimeAttempt)
     .set({
-      environmentIntent: {
-        environment: attempt.environment,
-        version: currentVersion,
-        secretKey: currentSecretKey,
-      },
+      meta: expression`${runtimeAttempt.meta} || jsonb_build_object('environmentIntent', ${JSON.stringify(nextIntent)}::jsonb)`,
       updatedAt: expression`now()`,
     })
-    .where(and(eq(runtimeAttempt.id, attemptID), isNull(runtimeAttempt.environmentIntent)));
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        expression`NULLIF(${runtimeAttempt.meta}->'environmentIntent', 'null'::jsonb) IS NULL`,
+      ),
+    );
   const intent = await read();
   if (!intent) throw new Error("Runtime Environment intent was not recorded");
   return intent;
@@ -148,12 +157,15 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
   const [runtime] = await db
     .select({
       generation: attempt.generation,
-      parentHash: attempt.parentConnectorTokenHash,
+      parentHash: expression<string>`COALESCE(${attempt.meta}->>'parentConnectorTokenHash', '')`,
       workspaceID: attempt.workspaceId,
       sourceCommitted: expression<boolean>`(${attempt.actorUid} IS NOT NULL
         AND ${attempt.deleteIntendedAt} IS NULL AND ${attempt.deletedAt} IS NULL)`,
       verification: expression<boolean>`COALESCE(${attempt.isolatedKind}='verification',false)`,
-      environmentPayload: attempt.environmentIntent,
+      environmentPayload: expression<Record<
+        string,
+        unknown
+      > | null>`NULLIF(${attempt.meta}->'environmentIntent', 'null'::jsonb)`,
     })
     .from(attempt)
     .where(
@@ -161,7 +173,7 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
         eq(attempt.id, attemptID),
         inArray(attempt.state, ["create-intended", "starting", "ready"]),
         isNull(attempt.stopIntendedAt),
-        isNotNull(attempt.environmentIntent),
+        expression`NULLIF(${attempt.meta}->'environmentIntent', 'null'::jsonb) IS NOT NULL`,
       ),
     )
     .for("share", { of: attempt });

@@ -33,7 +33,7 @@ test.each(["stopped", "paused"] as const)(
           stop_turn_id: string;
         }[]
       >`
-        SELECT session_stop_id AS stop_id,session_runtime_attempt_id AS runtime_attempt_id,opencode_session_id,session_stop_turn_id AS stop_turn_id
+        SELECT meta->>'sessionStopId' AS stop_id,session_runtime_attempt_id AS runtime_attempt_id,opencode_session_id,meta->>'sessionStopTurnId' AS stop_turn_id
         FROM kabiro.change WHERE id=${owned.changeID}`;
       if (!before) throw new Error("Owned saved Stop is missing");
       const operationID = `turn:${admitted.turn.id}`;
@@ -49,7 +49,7 @@ test.each(["stopped", "paused"] as const)(
       });
       expect(await stop.confirm(owned.changeID)).toBe(true);
       const [after] = await owned.database.client`
-        SELECT session_stop_id AS stop_id,session_runtime_attempt_id AS runtime_attempt_id,opencode_session_id,session_stop_turn_id AS stop_turn_id,session_stop_pending AS stop_pending
+        SELECT meta->>'sessionStopId' AS stop_id,session_runtime_attempt_id AS runtime_attempt_id,opencode_session_id,meta->>'sessionStopTurnId' AS stop_turn_id,session_stop_pending AS stop_pending
         FROM kabiro.change WHERE id=${owned.changeID}`;
       expect(after).toEqual({ ...before, stop_pending: false });
       expect(owned.requests()).toBe(0);

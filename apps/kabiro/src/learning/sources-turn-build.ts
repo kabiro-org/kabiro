@@ -27,7 +27,7 @@ export async function collectTurnBuildEvidence(
     .select({
       id: changeCommitOperation.id,
       sha: changeCommitOperation.commitSha,
-      parent: changeCommitOperation.expectedParentSha,
+      parent: typedSQL<string>`${changeCommitOperation.meta}->>'expectedParentSha'`,
       state: changeCommitOperation.state,
       changeId: changeCommitOperation.changeId,
     })
@@ -39,7 +39,7 @@ export async function collectTurnBuildEvidence(
         id: verification.id,
         state: verification.state,
         summary: verification.summary,
-        diagnosis: verification.diagnosis,
+        diagnosis: typedSQL<unknown>`NULLIF(${verification.meta}->'diagnosis', 'null'::jsonb)`,
         completedAt: verification.completedAt,
       })
       .from(verification)

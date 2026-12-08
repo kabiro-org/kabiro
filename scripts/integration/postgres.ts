@@ -139,11 +139,16 @@ try {
     );
     await transaction`
       INSERT INTO kabiro.runtime_attempt(
-        id, project_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-        create_intended_at, created_by, atespace, actor_name, binding_intent
+        id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta
       ) VALUES (
-        ${firstAttempt}, ${projectID}, ${personalWorkspaceID}, 1, ${"9".repeat(40)}, 'create-intended', ${"a".repeat(64)},
-        now(), ${userID}, ${`fa-${firstAttempt.replaceAll("-", "")}`}, ${`runtime-${firstAttempt.replaceAll("-", "")}`}, '{}'
+        ${firstAttempt}, ${projectID}, ${personalWorkspaceID}, 1, ${"9".repeat(40)}, 'create-intended',
+        ${userID}, ${`fa-${firstAttempt.replaceAll("-", "")}`},
+        jsonb_build_object(
+          'parentConnectorTokenHash', ${"a".repeat(64)}::text,
+          'createIntendedAt', now()::text,
+          'actorName', ${`runtime-${firstAttempt.replaceAll("-", "")}`}::text,
+          'bindingIntent', '{}'::jsonb
+        )
       )
     `;
     await transaction`
@@ -160,11 +165,14 @@ try {
       await transaction.savepoint(async (savepoint) => {
         await savepoint`
           INSERT INTO kabiro.runtime_attempt(
-            id, project_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-            create_intended_at, created_by
+            id, project_id, workspace_id, generation, revision, state, created_by, meta
           ) VALUES (
-            ${secondAttempt}, ${projectID}, ${personalWorkspaceID}, 2, ${"9".repeat(40)}, 'starting', ${"b".repeat(64)},
-            now(), ${userID}
+            ${secondAttempt}, ${projectID}, ${personalWorkspaceID}, 2, ${"9".repeat(40)}, 'starting',
+            ${userID},
+            jsonb_build_object(
+              'parentConnectorTokenHash', ${"b".repeat(64)}::text,
+              'createIntendedAt', now()::text
+            )
           )
         `;
       });
@@ -175,13 +183,17 @@ try {
       throw new Error("PostgreSQL allowed two active Runtime Attempts for one Workspace");
     await transaction`
       INSERT INTO kabiro.runtime_attempt(
-        id, project_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-        create_intended_at, created_by, atespace, actor_name, binding_intent
+        id, project_id, workspace_id, generation, revision, state, created_by, atespace, meta
       ) VALUES (
         ${otherPersonalAttempt}, ${projectID}, ${otherPersonalWorkspaceID}, 1,
-        ${"9".repeat(40)}, 'create-intended',
-        ${"7".repeat(64)}, now(), ${otherUserID},
-        ${`fa-${otherPersonalAttempt.replaceAll("-", "")}`}, ${`runtime-${otherPersonalAttempt.replaceAll("-", "")}`}, '{}'
+        ${"9".repeat(40)}, 'create-intended', ${otherUserID},
+        ${`fa-${otherPersonalAttempt.replaceAll("-", "")}`},
+        jsonb_build_object(
+          'parentConnectorTokenHash', ${"7".repeat(64)}::text,
+          'createIntendedAt', now()::text,
+          'actorName', ${`runtime-${otherPersonalAttempt.replaceAll("-", "")}`}::text,
+          'bindingIntent', '{}'::jsonb
+        )
       )
     `;
     const secondProjectID = crypto.randomUUID();
@@ -427,12 +439,14 @@ try {
       async (savepoint) => {
         await savepoint`
           INSERT INTO kabiro.runtime_attempt(
-            id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-            create_intended_at, created_by
+            id, project_id, change_id, workspace_id, generation, revision, state, created_by, meta
           ) VALUES (
             ${crypto.randomUUID()}, ${secondProjectID}, ${changeID}, ${ticketWorkspaceID}, 1,
-            ${baseSHA}, 'create-intended', ${"1".repeat(64)},
-            now(), ${userID}
+            ${baseSHA}, 'create-intended', ${userID},
+            jsonb_build_object(
+              'parentConnectorTokenHash', ${"1".repeat(64)}::text,
+              'createIntendedAt', now()::text
+            )
           )
         `;
       },
@@ -441,12 +455,16 @@ try {
     );
     await transaction`
       INSERT INTO kabiro.runtime_attempt(
-        id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-        create_intended_at, created_by, atespace, actor_name, binding_intent
+        id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta
       ) VALUES (
         ${changeAttemptID}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 1, ${baseSHA},
-        'create-intended', ${"3".repeat(64)},
-        now(), ${userID}, ${`fa-${changeAttemptID.replaceAll("-", "")}`}, ${`runtime-${changeAttemptID.replaceAll("-", "")}`}, '{}'
+        'create-intended', ${userID}, ${`fa-${changeAttemptID.replaceAll("-", "")}`},
+        jsonb_build_object(
+          'parentConnectorTokenHash', ${"3".repeat(64)}::text,
+          'createIntendedAt', now()::text,
+          'actorName', ${`runtime-${changeAttemptID.replaceAll("-", "")}`}::text,
+          'bindingIntent', '{}'::jsonb
+        )
       )
     `;
     await expectRejected(
@@ -454,12 +472,14 @@ try {
       async (savepoint) => {
         await savepoint`
           INSERT INTO kabiro.runtime_attempt(
-            id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash,
-            create_intended_at, created_by
+            id, project_id, change_id, workspace_id, generation, revision, state, created_by, meta
           ) VALUES (
             ${crypto.randomUUID()}, ${projectID}, ${changeID}, ${ticketWorkspaceID}, 2, ${baseSHA},
-            'starting', ${"5".repeat(64)},
-            now(), ${userID}
+            'starting', ${userID},
+            jsonb_build_object(
+              'parentConnectorTokenHash', ${"5".repeat(64)}::text,
+              'createIntendedAt', now()::text
+            )
           )
         `;
       },

@@ -33,16 +33,16 @@ export async function substrateVerificationAuthorityIn(
       attemptID: string | null;
     }[]
   >`SELECT verification.commit_sha AS revision,project.repository_url AS repository,
-      project.actor_template_path AS "actorTemplatePath",verification.runner_uuid AS "runnerUUID",
-      verification.runner_token AS "runnerToken",verification.runner_job_handle AS "jobHandle",
+      project.actor_template_path AS "actorTemplatePath",verification.meta->>'runnerUuid' AS "runnerUUID",
+      verification.meta->>'runnerToken' AS "runnerToken",verification.meta->>'runnerJobHandle' AS "jobHandle",
       verification.runtime_attempt_id AS "attemptID"
     FROM kabiro.verification verification JOIN kabiro.change change ON change.id=verification.change_id
     JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
     JOIN kabiro.project project ON project.id=change.project_id
     WHERE verification.id=${verificationID} AND change.id=${locked.id} AND change.project_id=${projectID}
       AND verification.created_by=${userID} AND verification.state IN ('pending','runner-starting','running')
-      AND verification.action_run_id IS NOT NULL AND verification.runner_uuid IS NOT NULL
-      AND verification.runner_token IS NOT NULL AND verification.runner_job_handle IS NOT NULL
+      AND verification.action_run_id IS NOT NULL AND (verification.meta->>'runnerUuid') IS NOT NULL
+      AND (verification.meta->>'runnerToken') IS NOT NULL AND (verification.meta->>'runnerJobHandle') IS NOT NULL
       AND change.state='active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
       AND (verification.runtime_attempt_id IS NULL OR verification.runtime_attempt_id=${attemptID ?? null})
       AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending
@@ -124,7 +124,8 @@ export async function substrateVerificationSourceIn(sql: DatabaseTransaction, at
       AND a.state IN ('create-intended','starting') AND a.ready_at IS NULL AND a.stop_intended_at IS NULL
       AND provision.intent->>'repository'=project.repository_url
       AND provision.intent->>'revision'=a.revision
-      AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
+      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL`;
   if (!scope)
     throw new CommandError(

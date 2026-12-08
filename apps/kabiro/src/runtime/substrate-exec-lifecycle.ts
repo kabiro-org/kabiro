@@ -251,7 +251,10 @@ async function requireResumeContinuationIn(
           isNull(runtimeAttempt.stopIntendedAt),
           or(expression`${saved.checkpoint !== null}`, isNull(runtimeAttempt.readyAt)),
           noNewerWorkspaceAttempt(db),
-          or(expression`NOT ${waiting}`, eq(runtimeAttempt.computeWaitReason, "compute-capacity")),
+          or(
+            expression`NOT ${waiting}`,
+            expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
+          ),
         ),
       );
     if (!current)
@@ -371,10 +374,18 @@ async function recordCapacityWaitOnExhausted(
       const db = drizzleTransaction(tx);
       await db
         .update(runtimeAttempt)
-        .set({ computeWaitReason: "compute-capacity", updatedAt: expression`now()` })
-        .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.computeWaitReason)));
+        .set({
+          meta: expression`${runtimeAttempt.meta} || '{"computeWaitReason":"compute-capacity"}'::jsonb`,
+          updatedAt: expression`now()`,
+        })
+        .where(
+          and(
+            eq(runtimeAttempt.id, ctx.attemptID),
+            expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NULL`,
+          ),
+        );
       const [hold] = await db
-        .select({ reason: runtimeAttempt.computeWaitReason })
+        .select({ reason: expression<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'` })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.id, ctx.attemptID));
       waiting = hold?.reason === "compute-capacity";
@@ -501,11 +512,14 @@ export async function resumeActorIn(
       if (ctx.workspaceID)
         await drizzleTransaction(tx)
           .update(runtimeAttempt)
-          .set({ computeWaitReason: null, updatedAt: expression`now()` })
+          .set({
+            meta: expression`${runtimeAttempt.meta} - 'computeWaitReason'`,
+            updatedAt: expression`now()`,
+          })
           .where(
             and(
               eq(runtimeAttempt.id, ctx.attemptID),
-              eq(runtimeAttempt.computeWaitReason, "compute-capacity"),
+              expression`${runtimeAttempt.meta}->>'computeWaitReason' = 'compute-capacity'`,
             ),
           );
     } else await dispatchActorRPCIn(tx, ctx.attemptID, operation);
@@ -674,7 +688,12 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
     throw new Error("Suspend did not produce the next snapshot generation");
   await sql.begin(async (tx) => {
     const db = drizzleTransaction(tx);
-    await db.update(runtimeAttempt).set({ checkpoint }).where(eq(runtimeAttempt.id, ctx.attemptID));
+    await db
+      .update(runtimeAttempt)
+      .set({
+        meta: expression`${runtimeAttempt.meta} || jsonb_build_object('checkpoint', ${JSON.stringify(checkpoint)}::jsonb)`,
+      })
+      .where(eq(runtimeAttempt.id, ctx.attemptID));
     await db
       .update(runtimeAttempt)
       .set({
@@ -693,7 +712,7 @@ async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["client"])
   // Recover only the already commissioned handoff, never grant a new writer.
   const [pending] = await drizzleTransaction(sql)
     .select({
-      turnID: change.writerTurnId,
+      turnID: expression<string | null>`${change.meta}->>'writerTurnId'`,
       epoch: expression<string>`${change.writerEpoch}::text`,
     })
     .from(change)
@@ -704,7 +723,7 @@ async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["client"])
         isNotNull(runtimeAttempt.stopIntendedAt),
         eq(change.writerState, "agent-preparing"),
         eq(change.writerFenceAttemptId, ctx.attemptID),
-        eq(change.writerFenceRequired, true),
+        expression`COALESCE((${change.meta}->>'writerFenceRequired')::boolean, false)`,
       ),
     );
   return pending?.turnID ? { turnID: pending.turnID, epoch: pending.epoch } : undefined;

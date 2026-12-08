@@ -254,13 +254,13 @@ export function createDeliveryController(
       await db
         .update(changeTable)
         .set({
-          deliveryWaitingSha: change.commitSHA,
+          meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', ${change.commitSHA}::text)`,
         })
         .where(
           and(
             eq(changeTable.id, change.id),
             eq(changeTable.state, "active"),
-            query`${changeTable.deliveryWaitingSha} IS DISTINCT FROM ${change.commitSHA}::text`,
+            query`(${changeTable.meta}->>'deliveryWaitingSha') IS DISTINCT FROM ${change.commitSHA}::text`,
           ),
         );
       await coordination.release(change.id);

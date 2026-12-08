@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, requirementRevision, runtimeAttempt } from "#db/schema";
@@ -94,20 +94,19 @@ async function recordAdmissionSideEffectsIn(
     ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
     : instructions;
   const storedPromptText = await storeTextBlob("turn-intents", promptText);
+  const skillAttachments = nativeInputSkills(userPrompt, admittedSkills, requiredSkillRevisionIds);
   await db
     .update(agentTurn)
     .set({
       codingSessionId: current.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
       codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
-      codingPromptText: storedPromptText,
-      codingBootstrap: input.kind === "change-start" || !current.nativeConfirmed,
-      codingSessionTitle: current.title,
-      codingSkillAttachments: nativeInputSkills(
-        userPrompt,
-        admittedSkills,
-        requiredSkillRevisionIds,
-      ),
-      codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,
+      meta: query`${agentTurn.meta} || jsonb_build_object(
+        'codingPromptText', ${storedPromptText}::text,
+        'codingBootstrap', ${input.kind === "change-start" || !current.nativeConfirmed}::boolean,
+        'codingSessionTitle', ${current.title}::text,
+        'codingSkillAttachments', ${JSON.stringify(skillAttachments)}::jsonb,
+        'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
+      )`,
     })
     .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, changeID)));
 }
@@ -115,8 +114,8 @@ async function recordAdmissionSideEffectsIn(
 async function readTerminalObservation(database: AdmissionDatabase, input: TerminalInput) {
   const [row] = await database.db
     .select({
-      epoch: query<string>`${agentTurn.codingModelRequestEpoch}::text`,
-      terminal: agentTurn.codingTerminalOutcome,
+      epoch: query<string>`COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0)::text`,
+      terminal: query<unknown>`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb)`,
     })
     .from(agentTurn)
     .where(
@@ -147,7 +146,9 @@ async function saveTerminalCheckpoint(
   const allowed = await turns.validateExecution(input.turnID, ownerToken, async (sql) => {
     const rows = await drizzleTransaction(sql)
       .update(agentTurn)
-      .set({ codingTerminalOutcome: checkpoint })
+      .set({
+        meta: query`${agentTurn.meta} || jsonb_build_object('codingTerminalOutcome', ${JSON.stringify(checkpoint)}::jsonb)`,
+      })
       .from(change)
       .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
       .where(
@@ -157,22 +158,22 @@ async function saveTerminalCheckpoint(
           eq(agentTurn.codingRuntimeAttemptId, checkpoint.attemptID),
           eq(agentTurn.codingSessionId, input.sessionID),
           eq(agentTurn.codingPromptId, input.promptID),
-          isNull(agentTurn.codingTerminalOutcome),
-          eq(agentTurn.codingModelRequestEpoch, query`${checkpoint.modelRequestEpoch}::bigint`),
+          query`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
+          query`COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0) = ${checkpoint.modelRequestEpoch}::bigint`,
           eq(change.id, agentTurn.changeId),
           eq(change.sessionActiveTurnId, agentTurn.id),
           eq(change.opencodeSessionId, agentTurn.codingSessionId),
-          eq(change.sessionActiveInboxId, agentTurn.codingPromptId),
+          query`(${change.meta}->>'sessionActiveInboxId') = ${agentTurn.codingPromptId}`,
           eq(change.sessionState, "working"),
-          isNotNull(change.sessionNativeSessionConfirmedAt),
+          query`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
           eq(change.sessionStopPending, false),
           eq(change.sessionRuntimeAttemptId, agentTurn.codingRuntimeAttemptId),
           eq(change.runtimeAttemptId, agentTurn.codingRuntimeAttemptId),
           eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId),
           eq(runtimeAttempt.state, "ready"),
           eq(change.writerState, "agent"),
-          eq(change.writerTurnId, agentTurn.id),
-          eq(change.writerFenceRequired, false),
+          query`(${change.meta}->>'writerTurnId')::uuid = ${agentTurn.id}`,
+          query`NOT COALESCE((${change.meta}->>'writerFenceRequired')::boolean, false)`,
         ),
       )
       .returning({ turnID: agentTurn.id });
@@ -192,12 +193,12 @@ async function readTurnDispatchIntent(
       changeID: agentTurn.changeId,
       sessionID: agentTurn.codingSessionId,
       promptID: agentTurn.codingPromptId,
-      text: agentTurn.codingPromptText,
-      bootstrap: agentTurn.codingBootstrap,
-      title: agentTurn.codingSessionTitle,
+      text: query<string | null>`${agentTurn.meta}->>'codingPromptText'`,
+      bootstrap: query<boolean | null>`(${agentTurn.meta}->>'codingBootstrap')::boolean`,
+      title: query<string | null>`${agentTurn.meta}->>'codingSessionTitle'`,
       attemptID: agentTurn.codingRuntimeAttemptId,
       authority: agentTurn.authority,
-      skills: agentTurn.codingSkillAttachments,
+      skills: query<unknown>`COALESCE(${agentTurn.meta}->'codingSkillAttachments', '[]'::jsonb)`,
       criteria: query<number>`jsonb_array_length(${requirementRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
     })
     .from(agentTurn)

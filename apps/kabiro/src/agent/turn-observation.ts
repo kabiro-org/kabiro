@@ -45,7 +45,9 @@ export async function readTurnObservation(database: Database, target: Target) {
       state: agentTurn.state,
       summary: agentTurn.outcomeSummary,
       authority: agentTurn.authority,
-      loadedSkillRevisionIds: agentTurn.loadedSkillRevisionIds,
+      loadedSkillRevisionIds: sql<
+        string[]
+      >`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`,
       provider: modelConnectionVersion.provider,
     })
     .from(agentTurn)

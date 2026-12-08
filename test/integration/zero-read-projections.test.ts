@@ -146,10 +146,10 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     const turn = crypto.randomUUID(),
       owner = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.agent_turn
-      (id,command_id,project_id,ticket_id,conversation_id,created_by,input,input_digest,authority,state,owner_token,owner_expires_at)
+      (id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
       VALUES(${turn},${turn},${project},${ticket},${shared},${user},
         '{"kind":"project-message","text":"Private provider input stays out of sync"}'::jsonb,
-        ${"a".repeat(64)},'{"mode":"plan"}'::jsonb,'running',${owner},now()+interval '1 minute')`;
+        '{"mode":"plan"}'::jsonb,'running',${owner},now()+interval '1 minute',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
     expect(await waitForEvent(userEvents, (event) => event.scope === "conversation")).toBeDefined();
     clear();
     await database.client`UPDATE kabiro.agent_turn SET owner_expires_at=now()+interval '2 minutes',updated_at=now() WHERE id=${turn}`;

@@ -34,7 +34,7 @@ export function createChangeAgentTransport(
                   AND turn.coding_runtime_attempt_id = ${attemptID}
                   AND turn.owner_token = ${ownerToken} AND turn.owner_expires_at > clock_timestamp()
                   AND turn.state IN ('pending', 'dispatching', 'running')
-                  AND change.writer_state = 'agent' AND change.writer_turn_id = turn.id
+                  AND change.writer_state = 'agent' AND (change.meta->>'writerTurnId')::uuid = turn.id
                   AND change.runtime_attempt_id = ${attemptID} AND attempt.state = 'ready'
                   AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = ${turnID}
                   AND change.opencode_session_id = turn.coding_session_id

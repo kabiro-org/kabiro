@@ -529,10 +529,10 @@ test("a confirmed Skill edit atomically publishes, adopts for new work, and roll
       modelId: "owned",
       skillRevisionIds: [v.revisionId],
     };
-    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state)
+    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,meta)
       VALUES(${turn},${cmd},${v.projectID},${v.ticketID},${v.changeID},${v.userID},
         ${JSON.stringify({ kind: "change-start", commandId: cmd, projectId: v.projectID, ticketId: v.ticketID, changeId: v.changeID, createdBy: v.userID, conversationId: null })}::jsonb,
-        ${"a".repeat(64)},${JSON.stringify(auth)}::jsonb,'completed')`;
+        ${JSON.stringify(auth)}::jsonb,'completed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
     await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${v.projectID} AND user_id=${v.userID}`;
     const applied = (await v.svc.decide(v.userID, v.apply)) as {
       applicationId: string;
@@ -728,8 +728,8 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
       incident = uid();
     await db.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions,source_assignments)
       VALUES(${hook},${o.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${o.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
-    await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
-      VALUES(${incident},${hook},${o.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned event','Owned event','queued')`;
+    await db.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,meta)
+      VALUES(${incident},${hook},${o.projectID},${policy},1,${"b".repeat(64)},'Owned event','queued',${JSON.stringify({ payloadDigest: "c".repeat(64), context: "Owned event" })}::jsonb)`;
     const edit: LearningEdit = {
       target: { kind: "input", id: hook, revisionId: policy, version: 1, field: "instructions" },
       before,

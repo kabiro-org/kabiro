@@ -27,7 +27,7 @@ async function waitingReview(bind = true, failedReview?: "pending" | "incomplete
         await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID}
           WHERE id=${turn.id}`;
       await sql`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
-        opencode_session_id=${intent.sessionID},session_native_session_confirmed_at=NULL,session_state='starting'
+        opencode_session_id=${intent.sessionID},meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', NULL::text),session_state='starting'
         WHERE id=${f.changeID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
     });
@@ -53,9 +53,9 @@ async function waitingReview(bind = true, failedReview?: "pending" | "incomplete
           implementationSessionID: string;
           implementationConfirmed: boolean;
         }[]
-      >`SELECT session_stop_pending AS pending,session_stop_id AS id,session_stop_turn_id AS "turnID",
-        opencode_session_id AS "sessionID",session_implementation_session_id AS "implementationSessionID",
-        session_implementation_session_confirmed_at IS NOT NULL AS "implementationConfirmed"
+      >`SELECT session_stop_pending AS pending,meta->>'sessionStopId' AS id,meta->>'sessionStopTurnId' AS "turnID",
+        opencode_session_id AS "sessionID",meta->>'sessionImplementationSessionId' AS "implementationSessionID",
+        (meta->>'sessionImplementationSessionConfirmedAt') IS NOT NULL AS "implementationConfirmed"
         FROM kabiro.change WHERE id=${f.changeID}`;
       if (!row) throw new Error("Missing stopped review Session");
       return row;
@@ -97,8 +97,8 @@ test("review startup failure before OpenCode readiness settles the review and or
     const [session] = await f.database.client<
       { id: string; confirmed: boolean; implementation: boolean }[]
     >`
-      SELECT session_stop_id AS id,session_native_session_confirmed_at IS NOT NULL AS confirmed,
-        session_implementation_session_confirmed_at IS NOT NULL AS implementation
+      SELECT meta->>'sessionStopId' AS id,(meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL AS confirmed,
+        (meta->>'sessionImplementationSessionConfirmedAt') IS NOT NULL AS implementation
       FROM kabiro.change WHERE id=${f.changeID}`;
     if (!session) throw new Error("Missing captured review Stop");
     expect(session).toMatchObject({ confirmed: false, implementation: true });
@@ -106,7 +106,7 @@ test("review startup failure before OpenCode readiness settles the review and or
     expect(await f.turn(f.reviewID)).toEqual(turn);
     expect(await f.review()).toMatchObject({ state: "incomplete", result: null });
     const [stopped] = await f.database
-      .client`SELECT session_state AS state,session_stop_pending AS stop_pending,session_stop_dispatched AS stop_dispatched
+      .client`SELECT session_state AS state,session_stop_pending AS stop_pending,COALESCE((meta->>'sessionStopDispatched')::boolean, false) AS stop_dispatched
       FROM kabiro.change WHERE id=${f.changeID}`;
     expect(stopped).toEqual({ state: "stopped", stop_pending: false, stop_dispatched: false });
     expect(starts).toBe(1);
@@ -229,11 +229,12 @@ for (const unsafe of ["confirmed", "reused", "different-intent"] as const) {
       const f = await waitingReview(unsafe !== "different-intent", failedReview);
       try {
         if (unsafe === "confirmed")
-          await f.database.client`UPDATE kabiro.change SET session_native_session_confirmed_at=now()
+          await f.database
+            .client`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text)
           WHERE id=${f.changeID}`;
         if (unsafe === "reused")
           await f.database
-            .client`UPDATE kabiro.change SET session_implementation_session_id=opencode_session_id
+            .client`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionImplementationSessionId', opencode_session_id)
           WHERE id=${f.changeID}`;
         const before = await f.session();
         expect(await f.stop.confirm(f.changeID, before.id, "observe")).toBe(false);

@@ -49,21 +49,21 @@ async function readPendingStopCandidate(
       attemptID: runtimeAttempt.id,
       sessionID: changeTable.opencodeSessionId,
       runtimeState: runtimeAttempt.state,
-      dispatched: changeTable.sessionStopDispatched,
-      stopID: changeTable.sessionStopId,
-      turnID: changeTable.sessionStopTurnId,
+      dispatched: query<boolean>`COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)`,
+      stopID: query<string | null>`${changeTable.meta}->>'sessionStopId'`,
+      turnID: query<string | null>`${changeTable.meta}->>'sessionStopTurnId'`,
       promptID: agentTurn.codingPromptId,
       intentAttemptID: agentTurn.codingRuntimeAttemptId,
       currentAttemptID: changeTable.runtimeAttemptId,
-      bootstrap: agentTurn.codingBootstrap,
+      bootstrap: query<boolean | null>`(${agentTurn.meta}->>'codingBootstrap')::boolean`,
       intendedSessionID: agentTurn.codingSessionId,
-      sessionConfirmed: query<boolean>`${changeTable.sessionNativeSessionConfirmedAt} IS NOT NULL`,
-      implementationConfirmed: query<boolean>`${changeTable.sessionImplementationSessionConfirmedAt} IS NOT NULL`,
+      sessionConfirmed: query<boolean>`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
+      implementationConfirmed: query<boolean>`(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt') IS NOT NULL`,
       turnState: agentTurn.state,
     })
     .from(changeTable)
     .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
-    .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionStopTurnId))
+    .leftJoin(agentTurn, eq(agentTurn.id, query`(${changeTable.meta}->>'sessionStopTurnId')::uuid`))
     .where(pendingStopSessionPredicate(changeID, { stopID: expectedStopID }));
   return row;
 }
@@ -78,7 +78,10 @@ async function dispatchAndInterruptLiveStop(
   // a pool connection. Unknown external outcomes are never replayed.
   const dispatched = await database.db
     .update(changeTable)
-    .set({ sessionStopDispatched: true, sessionUpdatedAt: query`now()` })
+    .set({
+      meta: query`${changeTable.meta} || jsonb_build_object('sessionStopDispatched', true)`,
+      sessionUpdatedAt: query`now()`,
+    })
     .where(
       pendingStopSessionPredicate(changeID, {
         dispatched: false,
@@ -193,8 +196,10 @@ async function commitStopConfirmation(
       .update(changeTable)
       .set({
         sessionStopPending: false,
-        sessionStopDispatched: false,
-        sessionLastError: null,
+        meta: query`${changeTable.meta} || jsonb_build_object(
+          'sessionStopDispatched', false,
+          'sessionLastError', NULL::text
+        )`,
         sessionUpdatedAt: query`now()`,
       })
       .where(
@@ -280,7 +285,7 @@ export function createChangeAgentStop(
       await database.db
         .update(changeTable)
         .set({
-          sessionLastError: query`'Stop remains unconfirmed. The last confirmation check ended without confirmation. ' || CASE
+          meta: query`${changeTable.meta} || jsonb_build_object('sessionLastError', 'Stop remains unconfirmed. The last confirmation check ended without confirmation. ' || CASE
             WHEN ${changeTable.runtimeAttemptId} IS DISTINCT FROM ${changeTable.sessionRuntimeAttemptId}
               OR (${agentTurn.codingRuntimeAttemptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} <> ${changeTable.sessionRuntimeAttemptId})
               THEN 'The stopped input belongs to a different Workspace generation; its outcome still needs confirmation.'
@@ -292,15 +297,15 @@ export function createChangeAgentStop(
               THEN 'The OpenCode Session is not yet identifiable; its create outcome still needs confirmation.'
             WHEN ${runtimeAttempt.state} <> 'ready' OR NOT ${hub.connected(target.attemptID)}
               THEN 'Live Workspace status is unavailable; execution and queued input still need confirmation.'
-            WHEN NOT ${changeTable.sessionStopDispatched}
+            WHEN NOT COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false)
               THEN 'Interruption has not been dispatched. A read-only check will not send it.'
             ELSE 'Ordered history has not proved that execution and queued input are settled.'
-          END`,
+          END)`,
           sessionUpdatedAt: query`now()`,
         })
         .from(current)
         .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, current.sessionRuntimeAttemptId))
-        .leftJoin(agentTurn, eq(agentTurn.id, current.sessionStopTurnId))
+        .leftJoin(agentTurn, eq(agentTurn.id, query`(${current.meta}->>'sessionStopTurnId')::uuid`))
         .where(
           and(
             pendingStopSessionPredicate(changeID, {

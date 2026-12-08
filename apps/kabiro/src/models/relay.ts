@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, not } from "drizzle-orm";
+import { and, desc, eq, sql as expression, gt, inArray, isNotNull, not } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import {
@@ -234,7 +234,7 @@ async function loadActiveBuildTurn(
         inArray(change.sessionState, ["starting", "working"]),
         inArray(agentTurn.state, ["dispatching", "running"]),
         gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-        isNull(agentTurn.codingTerminalOutcome),
+        expression`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
       ),
     );
   return active;
@@ -294,7 +294,7 @@ async function dispatchAdmittedBuildRequest(params: {
             eq(agentTurn.codingSessionId, change.opencodeSessionId),
             inArray(change.sessionState, ["starting", "working"]),
             not(change.sessionStopPending),
-            isNull(agentTurn.codingTerminalOutcome),
+            expression`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
           ),
         );
       if (!current) return;
@@ -304,12 +304,14 @@ async function dispatchAdmittedBuildRequest(params: {
       const started = performance.now();
       const [dispatch] = await db
         .update(agentTurn)
-        .set({ codingModelRequestEpoch: expression`${agentTurn.codingModelRequestEpoch}+1` })
+        .set({
+          meta: expression`${agentTurn.meta} || jsonb_build_object('codingModelRequestEpoch', COALESCE((${agentTurn.meta}->>'codingModelRequestEpoch')::bigint, 0) + 1)`,
+        })
         .where(
           and(
             eq(agentTurn.id, params.active.id),
             isNotNull(agentTurn.codingPromptId),
-            isNull(agentTurn.codingTerminalOutcome),
+            expression`NULLIF(${agentTurn.meta}->'codingTerminalOutcome', 'null'::jsonb) IS NULL`,
             eq(agentTurn.ownerToken, params.active.ownerToken),
             inArray(agentTurn.state, ["dispatching", "running"]),
             gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),

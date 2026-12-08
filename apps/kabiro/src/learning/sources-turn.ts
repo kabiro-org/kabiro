@@ -163,8 +163,12 @@ export async function collectTurnEvidence(
       id: agentTurn.id,
       input: typedSQL<Record<string, unknown>>`${agentTurn.input}`,
       authority: typedSQL<Record<string, unknown>>`${agentTurn.authority}`,
-      loadedSkillRevisionIds: agentTurn.loadedSkillRevisionIds,
-      learningArtifacts: agentTurn.learningArtifacts,
+      loadedSkillRevisionIds: typedSQL<
+        string[]
+      >`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`,
+      learningArtifacts: typedSQL<
+        Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>
+      >`COALESCE(${agentTurn.meta}->'learningArtifacts', '[]'::jsonb)`,
       ticketId: agentTurn.ticketId,
       conversationId: agentTurn.conversationId,
       createdBy: agentTurn.createdBy,

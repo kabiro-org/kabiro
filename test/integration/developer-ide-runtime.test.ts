@@ -162,10 +162,10 @@ test(
       const replacement = uid();
       await sql.begin(async (tx) => {
         await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,
-          parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent)
+          created_by,atespace,meta)
           VALUES(${replacement},${owned.projectID},${owned.changeID},${source.id},2,${"a".repeat(40)},
-            'create-intended',${"d".repeat(64)},now(),${owned.userID},
-            ${`fa-${replacement.replaceAll("-", "")}`},${`runtime-${replacement.replaceAll("-", "")}`},'{}')`;
+            'create-intended',${owned.userID},${`fa-${replacement.replaceAll("-", "")}`},
+            jsonb_build_object('parentConnectorTokenHash',${"d".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${replacement.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb))`;
         await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacement}`;
       });
       expect(await (await call(prefix))?.json()).toMatchObject({

@@ -24,6 +24,13 @@ import {
   libraryCoversIn,
   saveLibraryCoverIn,
 } from "../library-covers/api";
+import {
+  type BlobRef,
+  isBlobRef,
+  type PrivateObjects,
+  readJsonBlob,
+  storeJsonBlob,
+} from "../storage/objects";
 import { checkSkillSourceUpdate, previewRepositorySkill, previewSkillImport } from "./import";
 import { starterSkills } from "./starters";
 
@@ -52,6 +59,62 @@ export const skillRevisionColumns = {
 
 export function hashSkillContent(content: SkillContent) {
   return createHash("sha256").update(JSON.stringify(content)).digest("hex");
+}
+
+export async function encodeSkillContentForStorage(
+  content: SkillContent,
+  options?: { minBytes?: number; objects?: PrivateObjects },
+): Promise<Record<string, unknown>> {
+  const stored: Record<string, unknown> = { ...content };
+  if (content.files && content.files.length > 0) {
+    stored["files"] = await storeJsonBlob("skill-files", content.files, options);
+  }
+  if (content.sourceSkill !== undefined) {
+    stored["sourceSkill"] = await storeJsonBlob("skill-source", content.sourceSkill, options);
+  }
+  return stored;
+}
+
+export async function decodeSkillContentFromStorage(
+  raw: unknown,
+  options?: { objects?: PrivateObjects },
+): Promise<SkillContent> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return skillContentInput.parse(raw);
+  }
+  const record = raw as Record<string, unknown>;
+  const hasBlobFiles = isBlobRef(record["files"]);
+  const hasBlobSource = isBlobRef(record["sourceSkill"]);
+  if (!hasBlobFiles && !hasBlobSource) {
+    return skillContentInput.parse(raw);
+  }
+  const [files, sourceSkill] = await Promise.all([
+    hasBlobFiles
+      ? readJsonBlob<SkillContent["files"]>(record["files"] as BlobRef, options)
+      : Promise.resolve(record["files"]),
+    hasBlobSource
+      ? readJsonBlob<SkillContent["sourceSkill"]>(record["sourceSkill"] as BlobRef, options)
+      : Promise.resolve(record["sourceSkill"]),
+  ]);
+  return skillContentInput.parse({
+    ...record,
+    ...(files !== undefined ? { files } : {}),
+    ...(sourceSkill !== undefined ? { sourceSkill } : {}),
+  });
+}
+
+export async function parseSkillRevisionRow(
+  row: {
+    id: string;
+    revision: number;
+    content: unknown;
+    digest: string;
+    published: boolean;
+  },
+  options?: { objects?: PrivateObjects },
+): Promise<SkillRevision> {
+  const content = await decodeSkillContentFromStorage(row.content, options);
+  return skillRevisionInput.parse({ ...row, content });
 }
 
 export async function lockSkillsIn(sql: DatabaseTransaction) {
@@ -165,12 +228,13 @@ async function writeSkillRevisionIn(
     );
   if (latest?.revision !== expected)
     throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
+  const storedContent = await encodeSkillContentForStorage(content);
   await db.insert(libraryRevision).values({
     id: revisionId,
     kind: "skill",
     skillKey: library.storageKey,
     revision: expected + 1,
-    content,
+    content: storedContent,
     contentDigest: digest,
     createdBy: userId,
     libraryId: library.id,
@@ -295,24 +359,31 @@ async function viewSkillLibraryIn(
         ),
       )
   ).map((row) => skillChoiceView.parse(row));
-  const sharedVersions = (
-    await db
-      .selectDistinct(skillRevisionColumns)
-      .from(libraryRevision)
-      .innerJoin(
-        libraryItem,
-        and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
-      )
-      .where(
-        and(
-          eq(libraryRevision.kind, "skill"),
-          eq(libraryItem.scope, "personal"),
-          ne(libraryItem.ownerId, userId),
-          sharedTurnSkillExists(db, projectId),
-        ),
-      )
-      .limit(100)
-  ).map((row) => skillRevisionInput.parse(row));
+  const sharedVersionRows = await db
+    .selectDistinct(skillRevisionColumns)
+    .from(libraryRevision)
+    .innerJoin(
+      libraryItem,
+      and(eq(libraryItem.id, libraryRevision.libraryId), eq(libraryItem.kind, "skill")),
+    )
+    .where(
+      and(
+        eq(libraryRevision.kind, "skill"),
+        eq(libraryItem.scope, "personal"),
+        ne(libraryItem.ownerId, userId),
+        sharedTurnSkillExists(db, projectId),
+      ),
+    )
+    .limit(100);
+  const [sharedVersions, parsedRows] = await Promise.all([
+    Promise.all(sharedVersionRows.map((row) => parseSkillRevisionRow(row))),
+    Promise.all(
+      rows.map(async (row) => ({
+        libraryId: row.libraryId,
+        revision: await parseSkillRevisionRow(row),
+      })),
+    ),
+  ]);
   return {
     ...access,
     sharedVersions,
@@ -324,9 +395,9 @@ async function viewSkillLibraryIn(
         library.ownerId === userId ||
         (library.scope === "system" && access.canManageSystem) ||
         (library.scope === "project" && access.canManageProject),
-      revisions: rows
+      revisions: parsedRows
         .filter((row) => row.libraryId === library.id)
-        .map((row) => skillRevisionInput.parse(row)),
+        .map((row) => row.revision),
     })),
   };
 }
@@ -359,7 +430,7 @@ async function inspectSkillRevisionIn(
       ),
     );
   if (!row) throw new CommandError("not-found", "Skill version not found");
-  return skillRevisionInput.parse(row);
+  return parseSkillRevisionRow(row);
 }
 
 async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {

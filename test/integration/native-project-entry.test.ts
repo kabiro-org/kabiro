@@ -90,13 +90,17 @@ async function entryFixture(
           VALUES(${f.workspaceID},'workspace',1,${JSON.stringify({ projectTemplate })}::jsonb)`;
       }
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
-        revision,state,parent_connector_token_hash,create_intended_at,created_by,
-        atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
+        revision,state,created_by,atespace,actor_uid,meta)
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
-          ${generation},${"a".repeat(40)},'create-intended',${hashConnectorToken(tokens.parent)},
-          now(),${f.userID},
-          ${`fa-${attemptID.replaceAll("-", "")}`},
-          ${`runtime-${attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
+          ${generation},${"a".repeat(40)},'create-intended',${f.userID},
+          ${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object(
+            'parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
+            'createIntendedAt',now()::text,
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+            'bindingIntent','{}'::jsonb,
+            'createAttemptedAt',now()::text
+          ))`;
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
       if (f.kind === "ticket") {
@@ -188,9 +192,9 @@ async function isolatedEntryFixture(
       };
       if (kind === "verification")
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
-          action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
+          action_run_id,created_by,meta)
           VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,
-            ${runnerUUID},'owned-runner-token','owned-entry-job',${f.userID})`;
+            ${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::jsonb)`;
       else if (kind === "staging")
         await sql`UPDATE kabiro.project
           SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
@@ -257,13 +261,17 @@ async function isolatedEntryFixture(
         environment,
       };
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,verification_id,generation,
-        revision,state,parent_connector_token_hash,create_intended_at,created_by,
-        atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
+        revision,state,created_by,atespace,actor_uid,meta)
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? ownerID : null},1,
-          ${"a".repeat(40)},'create-intended',${hashConnectorToken(tokens.parent)},
-          now(),${f.userID},
-          ${`fa-${attemptID.replaceAll("-", "")}`},
-          ${`runtime-${attemptID.replaceAll("-", "")}`},${JSON.stringify(binding)}::jsonb,${actorUID},now())`;
+          ${"a".repeat(40)},'create-intended',${f.userID},
+          ${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object(
+            'parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
+            'createIntendedAt',now()::text,
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+            'bindingIntent',${JSON.stringify(binding)}::jsonb,
+            'createAttemptedAt',now()::text
+          ))`;
       await freezeRuntimeEnvironment(sql, attemptID);
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
@@ -622,7 +630,8 @@ test.each([
         await f.database.client`UPDATE kabiro.runtime_attempt SET delete_intended_at=now(),
         deleted_at=CASE WHEN ${scenario === "deleted"} THEN now() END WHERE id=${f.attemptID}`;
       else if (scenario === "rejected-create")
-        await f.database.client`UPDATE kabiro.runtime_attempt SET create_rejected=true
+        await f.database
+          .client`UPDATE kabiro.runtime_attempt SET meta=meta || '{"createRejected":true}'::jsonb
         WHERE id=${f.attemptID}`;
       else if (scenario === "revoked")
         await f.database.client`DELETE FROM kabiro.project_membership

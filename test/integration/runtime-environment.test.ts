@@ -85,7 +85,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
     expect(credentialReads).toBe(readsBeforeBootstrap);
     const actorUID = uid();
     await sql.begin(async (tx) => {
-      await tx`UPDATE kabiro.runtime_attempt SET actor_uid=${actorUID},create_attempted_at=now() WHERE id=${developmentAttempt}`;
+      await tx`UPDATE kabiro.runtime_attempt SET actor_uid=${actorUID},meta=meta || jsonb_build_object('createAttemptedAt',now()::text) WHERE id=${developmentAttempt}`;
     });
     const response = await fetchEnv();
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -113,8 +113,9 @@ test("runtime environment freezes version, authenticates parent generation, isol
     expect((await freezeRuntimeEnvironment(sql, developmentAttempt)).version).toBe(1);
     expect((await (await fetchEnv()).json()).bundle.variables[0].name).toBe("PRIVATE_DEV");
     const verificationID = uid();
-    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
-      VALUES(${verificationID},${owned.changeID},${"a".repeat(40)},1,1,${uid()},'owned-environment-runner-token','owned-environment-job',${owned.userID})`;
+    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+      VALUES(${verificationID},${owned.changeID},${"a".repeat(40)},1,1,${owned.userID},
+        ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-environment-runner-token", runnerJobHandle: "owned-environment-job" })}::jsonb)`;
     await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${developmentAttempt}`;
     native = await nativeJobsFixture(database, owned.projectID);
     const verificationAttempt = await native.startVerification(verificationID, owned.userID);
@@ -151,7 +152,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
     expect((await fetchEnv(owned.attemptID, token, 1)).status).toBe(401);
     expect(
       JSON.stringify(
-        await sql`SELECT environment_intent FROM kabiro.runtime_attempt WHERE environment_intent IS NOT NULL`,
+        await sql`SELECT meta->'environmentIntent' AS env FROM kabiro.runtime_attempt WHERE NULLIF(meta->'environmentIntent', 'null'::jsonb) IS NOT NULL`,
       ),
     ).not.toContain("owned-PRIVATE_DEV");
   } finally {

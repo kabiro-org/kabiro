@@ -164,7 +164,7 @@ export function createIdleCompute(
                     inArray(verification.state, ["pending", "runner-starting"]),
                     eq(verificationRuntime.state, "starting"),
                     isNull(verificationRuntime.stopIntendedAt),
-                    eq(verificationRuntime.computeWaitReason, "compute-capacity"),
+                    expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
                   ),
                 ),
             )}`,
@@ -197,7 +197,7 @@ export function createIdleCompute(
                         eq(changeCommitOperation.changeId, runtimeAttempt.changeId),
                         eq(changeCommitOperation.state, "succeeded"),
                         gt(
-                          changeCommitOperation.updatedAt,
+                          expression`coalesce((${changeCommitOperation.meta}->>'updatedAt')::timestamptz, ${changeCommitOperation.completedAt}, ${changeCommitOperation.createdAt})`,
                           expression`now() - make_interval(secs => ${reviewMS / 1000})`,
                         ),
                       ),

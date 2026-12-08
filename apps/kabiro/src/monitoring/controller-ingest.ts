@@ -202,20 +202,22 @@ async function ingestIncidentSignals(
       hookId,
       projectId: hook.projectId,
       policyId: hook.policyId,
-      policySnapshot: {
-        delegatedBy: hook.delegatedBy,
-        delegation: hook.delegation,
-        instructions: hook.instructions,
-        captureOtelPayloads: hook.captureOtelPayloads,
-        sourceIds: hook.sourceIds,
-        sourceAssignments: hook.sourceAssignments,
-      },
       hookVersion: hook.version,
       fingerprint: signal.fingerprint,
-      payloadDigest,
       title: signal.title,
       reference: signal.reference,
-      context: storedContext,
+      meta: {
+        policySnapshot: {
+          delegatedBy: hook.delegatedBy,
+          delegation: hook.delegation,
+          instructions: hook.instructions,
+          captureOtelPayloads: hook.captureOtelPayloads,
+          sourceIds: hook.sourceIds,
+          sourceAssignments: hook.sourceAssignments,
+        },
+        payloadDigest,
+        context: storedContext,
+      },
     });
     accepted++;
   }

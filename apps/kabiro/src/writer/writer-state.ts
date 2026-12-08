@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import {
   agentTurn,
@@ -138,15 +138,17 @@ export async function beginWriterHandoff(
     .update(change)
     .set({
       writerState: "handoff",
-      writerHandoffKind: handoffKind,
       writerEpoch: query`${change.writerEpoch}+1`,
       writerUserId: null,
-      writerTurnId: null,
       writerRequestedBy: userID,
-      writerRequestId: commandID,
-      writerFenceRequired: true,
       writerFenceAttemptId: query`${change.runtimeAttemptId}`,
       writerUpdatedAt: query`now()`,
+      meta: query`${change.meta} || jsonb_build_object(
+        'writerHandoffKind', ${handoffKind}::text,
+        'writerTurnId', NULL::text,
+        'writerRequestId', ${commandID}::text,
+        'writerFenceRequired', true
+      )`,
     })
     .where(eq(change.id, changeID));
 }
@@ -259,16 +261,16 @@ export async function findPendingViewContinuation(
   // commission a human takeover and silently block exact-commit Verification.
   // Only already recorded human decisions may continue here.
   const [pending] = await database.db
-    .select({ commandID: change.writerRequestId })
+    .select({ commandID: query<string | null>`${change.meta}->>'writerRequestId'` })
     .from(change)
     .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, change.writerFenceAttemptId))
     .where(
       and(
         eq(change.id, changeID),
         eq(change.writerState, "handoff"),
-        eq(change.writerHandoffKind, "takeover"),
+        query`COALESCE(${change.meta}->>'writerHandoffKind', 'takeover') = 'takeover'`,
         eq(change.writerRequestedBy, userID),
-        isNotNull(change.writerRequestId),
+        query`(${change.meta}->>'writerRequestId') IS NOT NULL`,
         or(
           isNull(change.writerFenceAttemptId),
           inArray(runtimeAttempt.state, ["stopped", "paused"]),
@@ -281,14 +283,14 @@ export async function findPendingViewContinuation(
   if (pending?.commandID) return { kind: "takeover", commandID: pending.commandID };
   const [release] = await database.db
     .select({
-      commandID: change.writerRequestId,
+      commandID: query<string | null>`${change.meta}->>'writerRequestId'`,
       epoch: query<number>`(${auditEvent.payload}->>'fromEpoch')::bigint::float8`,
     })
     .from(change)
     .innerJoin(
       auditEvent,
       and(
-        eq(auditEvent.id, change.writerRequestId),
+        eq(auditEvent.id, query`(${change.meta}->>'writerRequestId')::uuid`),
         eq(auditEvent.kind, CHANGE_EDITING_DECISION_KIND),
         eq(auditEvent.scopeType, "change"),
         eq(auditEvent.scopeId, query<string>`${change.id}::text`),
@@ -301,7 +303,7 @@ export async function findPendingViewContinuation(
       and(
         eq(change.id, changeID),
         eq(change.writerState, "handoff"),
-        eq(change.writerHandoffKind, "release"),
+        query`(${change.meta}->>'writerHandoffKind') = 'release'`,
         eq(change.writerRequestedBy, userID),
       ),
     );

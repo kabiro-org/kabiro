@@ -51,7 +51,7 @@ test.each(["restore", "mode revoked", "Session replaced"] as const)(
         const readOpError = async () =>
           (
             await sql<{ error: string | null }[]>`
-              SELECT last_error AS error FROM kabiro.change_commit_operation
+              SELECT meta->>'lastError' AS error FROM kabiro.change_commit_operation
               WHERE change_id=${owned.changeID} AND id=(SELECT id FROM kabiro.agent_turn WHERE command_id=${commandID})`
           )[0]?.error;
         await eventually(
@@ -66,7 +66,7 @@ test.each(["restore", "mode revoked", "Session replaced"] as const)(
           await sql`UPDATE kabiro.ticket_conversation SET mode = 'plan', version = version + 1 WHERE id = ${conversation.id}`;
         }
         if (boundary === "Session replaced") {
-          await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_owned_replacement', session_last_error = 'Retain replacement Session' WHERE id = ${owned.changeID}`;
+          await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_owned_replacement', meta = meta || jsonb_build_object('sessionLastError', 'Retain replacement Session'::text) WHERE id = ${owned.changeID}`;
         }
         const recovered = await proc.start();
         expect(recovered.pid).not.toBe(first.pid);

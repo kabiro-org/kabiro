@@ -468,7 +468,7 @@ run(
     expect(
       (
         await sql<{ base: string; isMerge: boolean; state: string }[]>`
-      SELECT integration_base_sha AS base,is_merge AS "isMerge",state FROM kabiro.change_commit_operation
+      SELECT meta->>'integrationBaseSha' AS base,COALESCE((meta->>'isMerge')::boolean, false) AS "isMerge",state FROM kabiro.change_commit_operation
       WHERE change_id=${f.changeID} AND source='integration'`
       )[0],
     ).toEqual({ base: main, isMerge: true, state: "succeeded" });
@@ -626,7 +626,7 @@ run("only observed integration conflicts commission the existing implementer", a
 run("a human writer fences integration without dispatching Git or inference", async (f) => {
   await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
   await f.database
-    .client`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_turn_id=NULL WHERE id=${f.changeID}`;
+    .client`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},meta=meta || jsonb_build_object('writerTurnId', NULL::text) WHERE id=${f.changeID}`;
   f.hub.parentOperation = async () => {
     throw new Error("Must not dispatch");
   };
@@ -662,7 +662,7 @@ run(
         (
           await sql<
             { sha: string }[]
-          >`SELECT delivery_waiting_sha AS sha FROM kabiro.change WHERE id=${f.changeID}`
+          >`SELECT meta->>'deliveryWaitingSha' AS sha FROM kabiro.change WHERE id=${f.changeID}`
         )[0]?.sha,
       ).toBe(f.commit);
       expect(await queue.claim(f.projectID, other.changeID)).toBe(true);
@@ -784,7 +784,7 @@ run(
       (
         await sql<
           { error: string | null }[]
-        >`SELECT last_error AS error FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`
+        >`SELECT meta->>'lastError' AS error FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`
       )[0]?.error,
     ).toBeNull();
     await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
@@ -806,13 +806,13 @@ run(
       await d.controller.reconcile(f.changeID);
       expect(
         await f.database
-          .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha IS NOT NULL`,
+          .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND (meta->>'deliveryWaitingSha') IS NOT NULL`,
       ).toHaveLength(0);
       await owner`SELECT pg_advisory_unlock(hashtextextended(${key},0))`;
       await d.controller.reconcile(f.changeID);
       expect(
         await f.database
-          .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha=${f.commit}`,
+          .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND (meta->>'deliveryWaitingSha')=${f.commit}`,
       ).toHaveLength(1);
       expect(d.merges()).toBe(0);
     } finally {

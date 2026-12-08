@@ -41,18 +41,22 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
       actor = initial;
       await db.begin(async (sql) => {
         await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
-          revision,state,parent_connector_token_hash,create_intended_at,created_by,
-          atespace,actor_name,binding_intent,actor_uid,create_attempted_at,observation)
+          revision,state,created_by,atespace,actor_uid,observation,meta)
           VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},
-            'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${initial.metadata.name},
-            ${JSON.stringify({
-              ...f.config,
-              actorSelector: f.config.workerSelector,
-              egressHosts: f.config.egressHosts ?? [],
-              environment: { version: 0, secretKey: null },
-              declaredApps: ["app"],
-            })}::jsonb,
-            ${initial.metadata.uid},${initial.metadata.createTime},${JSON.stringify(initial)}::jsonb)`;
+            'create-intended',${f.userID},${f.atespace},${initial.metadata.uid},${JSON.stringify(initial)}::jsonb,
+            jsonb_build_object(
+              'parentConnectorTokenHash',${"b".repeat(64)}::text,
+              'createIntendedAt',now()::text,
+              'actorName',${initial.metadata.name}::text,
+              'bindingIntent',${JSON.stringify({
+                ...f.config,
+                actorSelector: f.config.workerSelector,
+                egressHosts: f.config.egressHosts ?? [],
+                environment: { version: 0, secretKey: null },
+                declaredApps: ["app"],
+              })}::jsonb,
+              'createAttemptedAt',${initial.metadata.createTime}::text
+            ))`;
         const resume = await intendActorRPCIn(sql, f.attemptID, "resume", null, initial);
         await dispatchActorRPCIn(sql, f.attemptID, resume);
         initial.metadata.version = "3";
@@ -86,7 +90,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           lastAssignedGeneration: 1,
           snapshots: [checkpoint],
         };
-        await sql`UPDATE kabiro.runtime_attempt SET observation=${JSON.stringify(initial)}::jsonb,checkpoint=${JSON.stringify(checkpoint)}::jsonb WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET observation=${JSON.stringify(initial)}::jsonb,meta=meta || jsonb_build_object('checkpoint',${JSON.stringify(checkpoint)}::jsonb) WHERE id=${f.attemptID}`;
         await observeActorRPCIn(sql, f.attemptID, pause, initial, checkpoint);
         await sql`UPDATE kabiro.runtime_attempt SET state='paused',ready_at=now() WHERE id=${f.attemptID}`;
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
@@ -118,7 +122,8 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           (sql, record) => claimAgentWriterIn(sql, f.changeID, record.id, f.userID),
         );
         await db`UPDATE kabiro.agent_turn
-          SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Owned bootstrap',coding_bootstrap=true,coding_session_title='Owned handoff',coding_runtime_attempt_id=${assigned ? f.attemptID : null},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+          SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${assigned ? f.attemptID : null},
+            meta=meta || jsonb_build_object('codingPromptText','Owned bootstrap','codingBootstrap',true,'codingSessionTitle','Owned handoff','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
           WHERE id=${turn.id} AND change_id=${f.changeID}`;
         return turn;
       };
@@ -143,11 +148,11 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           await turns.failPending(previous.id, claimed.ownerToken, "Owned startup failure"),
         ).toBe(true);
       }
-      await db`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state=${action === "committed-stopped" ? "committed" : "failed"},session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${previous.id} WHERE id=${f.changeID}`;
+      await db`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state=${action === "committed-stopped" ? "committed" : "failed"},session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${previous.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
       if (action === "committed-stopped") {
-        await db`UPDATE kabiro.change SET session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
+        await db`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
         expect((await runtime.stop(f.attemptID))?.state).toBe("stopped");
-        await db`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_turn_id=NULL,writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
+        await db`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},meta=meta || jsonb_build_object('writerTurnId', NULL::text),writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
       }
       const retry = await admit(false);
       let pending = await turns.claimPending(retry.id);
@@ -157,7 +162,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
       >`SELECT writer_epoch::text AS epoch FROM kabiro.change WHERE id=${f.changeID}`;
       if (!writer) throw Error("Owned pending writer missing");
       const readSession = () =>
-        db`SELECT session_state AS state,session_stop_pending AS stop_pending,session_stop_id AS stop_id,session_active_turn_id AS active_turn_id,opencode_session_id,session_native_session_confirmed_at AS native_session_confirmed_at FROM kabiro.change WHERE id=${f.changeID}`;
+        db`SELECT session_state AS state,session_stop_pending AS stop_pending,meta->>'sessionStopId' AS stop_id,session_active_turn_id AS active_turn_id,opencode_session_id,meta->>'sessionNativeSessionConfirmedAt' AS native_session_confirmed_at FROM kabiro.change WHERE id=${f.changeID}`;
       if (action === "committed-stopped") {
         const before = await readSession();
         const priorEffects = [...effects];
@@ -191,7 +196,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
         expect((await turns.get(retry.id))?.state).toBe("pending");
         const readStop = () =>
           db<{ id: string; turnID: string; pending: boolean }[]>`
-            SELECT session_stop_id AS id,session_stop_turn_id AS "turnID",session_stop_pending AS pending FROM kabiro.change WHERE id=${f.changeID}`;
+            SELECT meta->>'sessionStopId' AS id,meta->>'sessionStopTurnId' AS "turnID",session_stop_pending AS pending FROM kabiro.change WHERE id=${f.changeID}`;
         const [before] = await readStop();
         expect(before).toMatchObject({ turnID: previous.id, pending: true });
         expect(await turns.renew(retry.id, pending.ownerToken)).toBe(true);
@@ -221,7 +226,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
       expect((await turns.get(previous.id))?.state).toBe("failed");
       const [session] = await db<
         { turnID: string }[]
-      >`SELECT session_stop_turn_id AS "turnID" FROM kabiro.change WHERE id=${f.changeID}`;
+      >`SELECT meta->>'sessionStopTurnId' AS "turnID" FROM kabiro.change WHERE id=${f.changeID}`;
       expect(session?.turnID).toBe(previous.id);
       expect(effects.filter((e) => e === "DeleteActor")).toHaveLength(1);
       expect(actor).toBeNull();

@@ -23,7 +23,7 @@ test.each([
       const sessionID = `ses_owned_usage_${f.changeID.replaceAll("-", "")}`;
       await database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-        await sql`UPDATE kabiro.change SET state='active',writer_state='unassigned',writer_user_id=NULL,writer_epoch=writer_epoch+1,session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${f.userID},session_created_at=now(),session_updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET state='active',writer_state='unassigned',writer_user_id=NULL,writer_epoch=writer_epoch+1,session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
         await disableStarterSkillsIn(sql, f.userID, f.projectID, database);
       });
       const admitted = await createChangeAdmission(database, "kabiro-coding-model").admit(

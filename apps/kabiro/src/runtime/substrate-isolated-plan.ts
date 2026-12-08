@@ -265,14 +265,15 @@ export function wrapStagingCapacityCall(options: {
               );
             const resumed = await actorRPCIn(sql, row.runtimeAttemptId, "resume", "initial");
             const intent = { ...bound, actorSelector: selected.workerSelector };
+            const meta = binding?.meta ?? {};
             if (
               !binding?.atespace ||
-              !binding.actorName ||
-              !isDeepStrictEqual(binding.bindingIntent, intent) ||
-              binding.createRejected ||
+              !meta.actorName ||
+              !isDeepStrictEqual(meta.bindingIntent, intent) ||
+              meta.createRejected ||
               binding.deleteIntendedAt ||
               binding.deletedAt ||
-              binding.checkpoint !== null ||
+              (meta.checkpoint ?? null) !== null ||
               !resumed?.attempted ||
               resumed.outcome !== null ||
               resumed.originCheckpoint !== null ||
@@ -283,15 +284,15 @@ export function wrapStagingCapacityCall(options: {
               return;
             const actor = requireSubstrateActor(
               await editor("GetActor", {
-                actor: { atespace: binding.atespace, name: binding.actorName },
+                actor: { atespace: binding.atespace, name: meta.actorName },
               }),
               {
                 ...binding,
                 atespace: binding.atespace,
-                actorName: binding.actorName,
+                actorName: meta.actorName,
                 intent,
                 actorUID: binding.actorUid,
-                attemptedAt: binding.createAttemptedAt?.toISOString() ?? null,
+                attemptedAt: meta.createAttemptedAt ?? null,
               },
             );
             if (

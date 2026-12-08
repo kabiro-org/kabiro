@@ -185,7 +185,9 @@ export async function prepareBrowserSession(
     "Browser requires the current admitted Build execution",
   );
   const [binding] = await ctx.database.db
-    .select({ intent: runtimeAttempt.bindingIntent })
+    .select({
+      intent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+    })
     .from(runtimeAttempt)
     .where(and(eq(runtimeAttempt.id, session.attemptID), isNotNull(runtimeAttempt.atespace)));
   return {

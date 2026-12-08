@@ -56,16 +56,16 @@ async function snapshot(database: Database, changeID: string, commandID: string)
         'change_id',turn.change_id,
         'session_id',turn.coding_session_id,
         'prompt_id',turn.coding_prompt_id,
-        'prompt_text',turn.coding_prompt_text,
-        'bootstrap',turn.coding_bootstrap,
-        'session_title',turn.coding_session_title,
+        'prompt_text',turn.meta->>'codingPromptText',
+        'bootstrap',(turn.meta->>'codingBootstrap')::boolean,
+        'session_title',turn.meta->>'codingSessionTitle',
         'runtime_attempt_id',turn.coding_runtime_attempt_id,
-        'created_at',turn.coding_intent_created_at,
-        'skill_attachments',turn.coding_skill_attachments,
-        'model_request_epoch',turn.coding_model_request_epoch,
-        'terminal_outcome',turn.coding_terminal_outcome
+        'created_at',turn.meta->>'codingIntentCreatedAt',
+        'skill_attachments',COALESCE(turn.meta->'codingSkillAttachments', '[]'::jsonb),
+        'model_request_epoch',COALESCE((turn.meta->>'codingModelRequestEpoch')::bigint, 0),
+        'terminal_outcome',NULLIF(turn.meta->'codingTerminalOutcome', 'null'::jsonb)
       ) AS intent,
-      turn.coding_model_request_epoch::text AS epoch,to_jsonb(session) AS session,
+      COALESCE((turn.meta->>'codingModelRequestEpoch')::bigint, 0)::text AS epoch,to_jsonb(session) AS session,
       to_jsonb(attempt) AS runtime,to_jsonb(workspace) AS workspace
     FROM kabiro.agent_turn turn
     JOIN kabiro.change session ON session.session_active_turn_id=turn.id

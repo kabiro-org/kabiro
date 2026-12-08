@@ -556,9 +556,15 @@ run(
     const successorID = runtimeIdentity(f.workspaceID, 2).attemptID;
     await f.sql.begin(async (tx) => {
       await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-      parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent)
-      SELECT ${successorID},project_id,workspace_id,2,revision,'create-intended','replacement-parent',now(),created_by,
-        ${`fa-${successorID.replaceAll("-", "")}`},${`runtime-${successorID.replaceAll("-", "")}`},'{}'::jsonb
+      created_by,atespace,meta)
+      SELECT ${successorID},project_id,workspace_id,2,revision,'create-intended',created_by,
+        ${`fa-${successorID.replaceAll("-", "")}`},
+        jsonb_build_object(
+          'parentConnectorTokenHash','replacement-parent',
+          'createIntendedAt',now()::text,
+          'actorName',${`runtime-${successorID.replaceAll("-", "")}`}::text,
+          'bindingIntent','{}'::jsonb
+        )
       FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
       await tx`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${successorID}`;
     });

@@ -257,9 +257,7 @@ export async function admitMCPTurnIn(
     await drizzleTransaction(sql)
       .update(agentTurn)
       .set({
-        admittedMcp: expression<
-          Record<string, Record<string, unknown>>
-        >`CASE WHEN ${agentTurn.admittedMcp} ? ${full.id} THEN ${agentTurn.admittedMcp} ELSE jsonb_set(${agentTurn.admittedMcp}, ARRAY[${full.id}::text], ${JSON.stringify(payload)}::jsonb, true) END`,
+        meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) ? ${full.id} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{admittedMcp}', jsonb_set(COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb), ARRAY[${full.id}::text], ${JSON.stringify(payload)}::jsonb, true), true) END`,
       })
       .where(eq(agentTurn.id, turnId));
   }
@@ -270,7 +268,11 @@ export async function listMCPTurnAssignments(
   turnId: string,
 ): Promise<MCPAssignment[]> {
   const [row] = await database.db
-    .select({ admittedMcp: agentTurn.admittedMcp })
+    .select({
+      admittedMcp: expression<
+        Record<string, Record<string, unknown>>
+      >`COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb)`,
+    })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnId));
   const entries = Object.entries(row?.admittedMcp ?? {}).sort(([a], [b]) => a.localeCompare(b));

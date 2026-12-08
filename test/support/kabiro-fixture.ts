@@ -49,7 +49,7 @@ export async function deleteKabiroProject(
       acquiringLocks = false;
       const [external] = await transaction`
         SELECT attempt.id FROM kabiro.runtime_attempt attempt
-          WHERE attempt.project_id=${projectID} AND (attempt.create_attempted_at IS NOT NULL OR attempt.actor_uid IS NOT NULL)
+          WHERE attempt.project_id=${projectID} AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL OR attempt.actor_uid IS NOT NULL)
         UNION ALL
         SELECT workspace.id FROM kabiro.development_workspace workspace
           JOIN kabiro.substrate_provision provision ON provision.owner_id=workspace.id AND provision.kind='workspace'

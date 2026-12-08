@@ -147,7 +147,12 @@ export async function admitChangeBuildIn(
       reasoning: query<string | null>`${agentTurn.authority}->>'codingReasoning'`,
     })
     .from(agentTurn)
-    .where(and(eq(agentTurn.changeId, changeID), eq(agentTurn.codingBootstrap, true)))
+    .where(
+      and(
+        eq(agentTurn.changeId, changeID),
+        query`(${agentTurn.meta}->>'codingBootstrap')::boolean = true`,
+      ),
+    )
     .orderBy(asc(agentTurn.createdAt))
     .limit(1);
   // A second viewer commissioning already-admitted work does not start a

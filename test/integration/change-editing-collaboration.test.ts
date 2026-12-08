@@ -72,7 +72,7 @@ test("shared editing requires a decision, fences the old writer, and never trans
     await sql.begin(async (tx) => {
       await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${ben},'Ben',${`editing-${ben}@kabiro.local`},true)`;
       await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${ben},'developer',${owned.userID})`;
-      await tx`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
+      await tx`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},meta=meta || jsonb_build_object('writerTurnId', NULL::text) WHERE id=${owned.changeID}`;
     });
     const first = await status(owned.userID);
     await recordActivity(owned.userID, first.epoch, "edit");

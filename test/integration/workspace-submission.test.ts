@@ -366,7 +366,7 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
         "different input",
       );
       const [commit] = await f.database.client<{ source: string; sha: string; remote: string }[]>`
-        SELECT source::text,commit_sha AS sha,observed_remote_sha AS remote FROM kabiro.change_commit_operation WHERE id=${input.requestID}`;
+        SELECT source::text,commit_sha AS sha,meta->>'observedRemoteSha' AS remote FROM kabiro.change_commit_operation WHERE id=${input.requestID}`;
       expect(commit).toEqual({ source: "workspace", sha, remote: sha });
       expect(
         await f.database
@@ -470,7 +470,7 @@ test.each([
               else if (boundary === "Workspace Stop")
                 await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`;
               else if (boundary === "Agent Stop")
-                await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()} WHERE id=${f.changeID}`;
+                await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${f.changeID}`;
               else if (boundary === "native Delete")
                 await sql`UPDATE kabiro.runtime_attempt SET delete_intended_at=now() WHERE id=${f.attemptID}`;
               else
@@ -520,11 +520,11 @@ test.each([
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${f.changeID}`;
           else {
             await sql`UPDATE kabiro.change
               SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"},
-                session_stop_id=${stopID},session_stop_pending=false,session_updated_at=clock_timestamp()
+                meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=false,session_updated_at=clock_timestamp()
               WHERE id=${f.changeID}`;
           }
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
@@ -634,7 +634,7 @@ test.each([
             submitInput(f.workspaceID, "Submit human implementation"),
           );
           if (previousSession === "later-stop") {
-            await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_id=${uid()},session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state='stopped',meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text),session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           }
           if (previousSession === "newer-writer") {
             await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_epoch=writer_epoch+1,writer_updated_at=now() WHERE id=${f.changeID}`;
@@ -679,7 +679,7 @@ test.each([
           expect(revokedRunners).toEqual([42]);
           const sessions = await sql<
             { state: string; session: string; attempt: string; stop: string }[]
-          >`SELECT session_state AS state,opencode_session_id AS session,session_runtime_attempt_id AS attempt,session_stop_id AS stop
+          >`SELECT session_state AS state,opencode_session_id AS session,session_runtime_attempt_id AS attempt,meta->>'sessionStopId' AS stop
             FROM kabiro.change WHERE id=${f.changeID} AND session_state IS NOT NULL`;
           expect([...sessions]).toEqual(
             previousSession === "absent"

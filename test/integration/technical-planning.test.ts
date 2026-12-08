@@ -403,7 +403,7 @@ test("Implement freezes the exact technical revision, rejects stale source and p
       head = "a".repeat(40);
       const change = await changes.start(tid, o.userID, input);
       const [scope] = await db.client<{ technicalID: string; prompt: string }[]>`
-        SELECT ticket.approved_technical_design_revision_id AS "technicalID",t.coding_prompt_text AS prompt FROM kabiro.ticket ticket
+        SELECT ticket.approved_technical_design_revision_id AS "technicalID",t.meta->>'codingPromptText' AS prompt FROM kabiro.ticket ticket
         JOIN kabiro.change c ON c.ticket_id=ticket.id AND c.requirement_approval_id=ticket.requirement_approval_id JOIN kabiro.agent_turn t ON t.change_id=c.id
         WHERE c.id=${must(change).id} AND t.coding_prompt_id IS NOT NULL`;
       expect(scope?.technicalID).toBe(designID);

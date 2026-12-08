@@ -154,7 +154,7 @@ test.each([false, true])(
         { mode: string; kind: string; revision: string; prompt: string }[]
       >`
       SELECT turn.authority->>'mode' AS mode,turn.input->>'kind' AS kind,
-        turn.authority->>'requirementRevisionId' AS revision,turn.coding_prompt_text AS prompt
+        turn.authority->>'requirementRevisionId' AS revision,turn.meta->>'codingPromptText' AS prompt
       FROM kabiro.agent_turn turn
       WHERE turn.ticket_id=${ticketID} AND turn.coding_prompt_id IS NOT NULL`;
       expect(turns).toHaveLength(1);

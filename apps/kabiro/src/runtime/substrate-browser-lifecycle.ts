@@ -282,7 +282,7 @@ async function bindBrowserSession(
       .select({
         atespace: runtimeAttempt.atespace,
         uid: runtimeAttempt.actorUid,
-        intent: runtimeAttempt.bindingIntent,
+        intent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
         projectID: runtimeAttempt.projectId,
         workspaceIntent: substrateProvision.intent,
       })

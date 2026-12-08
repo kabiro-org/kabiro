@@ -111,8 +111,9 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
       .update(change)
       .set({
         sessionState: "working",
-        ...(terminal ? {} : { sessionActiveInboxId: ctx.intent.promptID }),
-        sessionLastError: null,
+        meta: terminal
+          ? expression`${change.meta} || jsonb_build_object('sessionLastError', NULL::text)`
+          : expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', ${ctx.intent.promptID}::text, 'sessionLastError', NULL::text)`,
         sessionUpdatedAt: expression`now()`,
       })
       .where(
@@ -123,7 +124,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           eq(change.opencodeSessionId, ctx.intent.sessionID),
           ...(terminal
             ? [
-                eq(change.sessionActiveInboxId, ctx.intent.promptID),
+                expression`(${change.meta}->>'sessionActiveInboxId') = ${ctx.intent.promptID}::text`,
                 not(change.sessionStopPending),
                 expression`${change.sessionRuntimeAttemptId} = ${ctx.attemptID}::uuid`,
               ]
@@ -398,7 +399,7 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
             .update(change)
             .set({
               sessionState: "failed",
-              sessionLastError: summary,
+              meta: expression`${change.meta} || jsonb_build_object('sessionLastError', ${summary}::text)`,
               sessionUpdatedAt: expression`now()`,
             })
             .where(

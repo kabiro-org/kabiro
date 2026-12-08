@@ -182,14 +182,16 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
       );
       const agentSessionID = `ses_e2e_${turn.id.replaceAll("-", "")}`;
       await sql`UPDATE kabiro.agent_turn
-        SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Verify Factory App',coding_bootstrap=true,coding_session_title='Factory E2E',coding_runtime_attempt_id=${runtimeReady ? f.attemptID : null},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+        SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${runtimeReady ? f.attemptID : null},
+          meta=meta || jsonb_build_object('codingPromptText','Verify Factory App','codingBootstrap',true,'codingSessionTitle','Factory E2E','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
         WHERE id=${turn.id} AND change_id=${f.changeID}`;
       const claimed = await store.claimPending(turn.id);
       if (!claimed?.ownerToken) throw new Error("Turn lease missing");
       await writers.prepareAgent(f.changeID, turn.id, claimed.ownerToken);
       if (runtimeReady) {
         await sql`UPDATE kabiro.change SET
-          session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=COALESCE(session_created_by,${f.userID}),session_created_at=COALESCE(session_created_at,now()),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=COALESCE(session_native_session_confirmed_at,now())
+          session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=COALESCE(session_created_by,${f.userID}),session_updated_at=now(),session_active_turn_id=${turn.id},
+          meta=meta || jsonb_build_object('sessionCreatedAt', COALESCE(meta->>'sessionCreatedAt', now()::text), 'sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text))
           WHERE id=${f.changeID}`;
         await store.beginDispatch(turn.id, claimed.ownerToken);
       }
@@ -200,7 +202,8 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${initialTurn.turn.id}`;
     await sql`UPDATE kabiro.change SET
-      session_runtime_attempt_id=${f.attemptID},opencode_session_id=${initialTurn.agentSessionID},session_state='starting',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${initialTurn.turn.id},session_native_session_confirmed_at=now()
+      session_runtime_attempt_id=${f.attemptID},opencode_session_id=${initialTurn.agentSessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${initialTurn.turn.id},
+      meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
       WHERE id=${f.changeID}`;
     await store.beginDispatch(initialTurn.turn.id, initialTurn.ownerToken);
     f.hub.hasAppChannel = (_attempt, name) => name === "app";
@@ -227,7 +230,7 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
         return { turn: initialTurn.turn, ownerToken: initialTurn.ownerToken };
       }
       await sql`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE change_id=${f.changeID} AND state IN ('pending','dispatching','running')`;
-      await sql`UPDATE kabiro.change SET session_state='stopped',session_active_turn_id=NULL,writer_state='human',writer_turn_id=NULL,writer_user_id=${f.userID} WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='stopped',session_active_turn_id=NULL,writer_state='human',meta=meta || jsonb_build_object('writerTurnId', NULL::text),writer_user_id=${f.userID} WHERE id=${f.changeID}`;
       const next = await admitTurn(true);
       return { turn: next.turn, ownerToken: next.ownerToken };
     };

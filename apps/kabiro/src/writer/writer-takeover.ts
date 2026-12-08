@@ -57,8 +57,10 @@ async function completeWriterHandoffIn(
       writerEpoch: query`${change.writerEpoch}+1`,
       ...(userID !== undefined ? { writerUserId: userID } : {}),
       writerRequestedBy: null,
-      writerRequestId: null,
-      writerFenceRequired: false,
+      meta: query`${change.meta} || jsonb_build_object(
+        'writerRequestId', NULL::text,
+        'writerFenceRequired', false
+      )`,
       writerUpdatedAt: query`now()`,
     })
     .where(eq(change.id, changeID));
@@ -183,8 +185,10 @@ async function resolveExistingHandoffIn(
       .update(change)
       .set({
         writerRequestedBy: userID,
-        writerRequestId: commandID,
-        writerHandoffKind: "takeover",
+        meta: query`${change.meta} || jsonb_build_object(
+          'writerRequestId', ${commandID}::text,
+          'writerHandoffKind', 'takeover'::text
+        )`,
         writerEpoch: query`${change.writerEpoch}+1`,
         writerUpdatedAt: query`now()`,
       })

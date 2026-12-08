@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
@@ -162,7 +162,10 @@ export async function latestRuntimeAttempt(
   workspaceID: string,
 ) {
   const [attempt] = await drizzleTransaction(database.client)
-    .select({ id: runtimeAttempt.id, bindingIntent: runtimeAttempt.bindingIntent })
+    .select({
+      id: runtimeAttempt.id,
+      bindingIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+    })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.workspaceId, workspaceID))
     .orderBy(desc(runtimeAttempt.generation))

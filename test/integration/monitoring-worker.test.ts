@@ -677,7 +677,7 @@ test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"
       const [inc] = await f.database.client<
         { state: string; ownerToken: string | null; diagnosis: unknown; ticketId: string | null }[]
       >`
-        SELECT state,owner_token AS "ownerToken",diagnosis,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incId}`;
+        SELECT state,owner_token AS "ownerToken",NULLIF(meta->'diagnosis', 'null'::jsonb) AS diagnosis,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incId}`;
       expect(inc).toMatchObject({
         state: rev === "owner-token" ? "diagnosing" : "blocked",
         ownerToken: rev === "owner-token" ? newerOwner : null,

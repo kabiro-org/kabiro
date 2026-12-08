@@ -131,10 +131,10 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
             const insert = async () => {
               await client`INSERT INTO runtime_attempt_owner_cases
                 (id,project_id,workspace_id,change_id,isolated_kind,verification_id,generation,revision,
-                  state,parent_connector_token_hash,create_intended_at,created_by)
+                  state,created_by,meta)
                 VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${workspace},${change},${kind},
-                  ${verification},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},
-                  now(),${crypto.randomUUID()})`;
+                  ${verification},1,${"a".repeat(40)},'create-intended',${crypto.randomUUID()},
+                  jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
             };
             if (allowed) {
               await insert();
@@ -268,9 +268,9 @@ for (const kind of ["staging", "publication", "verification"] as const)
             VALUES(${changeID},${projectID},${ticketID},${approvalID},
               ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${revision},'active',${actorID})`;
           await tx`INSERT INTO kabiro.verification
-            (id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
-            VALUES(${ownerID},${changeID},${revision},1,1,
-              ${intent.runnerUUID ?? null},'owned-token',${intent.jobHandle ?? null},${actorID})`;
+            (id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+            VALUES(${ownerID},${changeID},${revision},1,1,${actorID},
+              ${JSON.stringify({ runnerUuid: intent.runnerUUID ?? null, runnerToken: "owned-token", runnerJobHandle: intent.jobHandle ?? null })}::jsonb)`;
         }
         const provision = async (
           connection: postgres.TransactionSql,
@@ -285,16 +285,19 @@ for (const kind of ["staging", "publication", "verification"] as const)
         const attempt = async (connection: postgres.TransactionSql) => {
           await connection`INSERT INTO kabiro.runtime_attempt
             (id,project_id,generation,revision,state,isolated_kind,verification_id,
-              parent_connector_token_hash,create_intended_at,created_by)
+              created_by,meta)
             VALUES(${attemptID},${projectID},1,${revision},'create-intended',${kind},
-              ${kind === "verification" ? ownerID : null},${"b".repeat(64)},now(),${actorID})`;
+              ${kind === "verification" ? ownerID : null},${actorID},
+              jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
         };
         await attempt(tx);
         const bind = async (connection: postgres.TransactionSql, proposed: object = binding) => {
           await connection`UPDATE kabiro.runtime_attempt
             SET atespace=${`fa-${attemptID.replaceAll("-", "")}`},
-              actor_name=${`runtime-${attemptID.replaceAll("-", "")}`},
-              binding_intent=${connection.json(proposed)}
+              meta=meta || jsonb_build_object(
+                'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+                'bindingIntent',${connection.json(proposed)}
+              )
             WHERE id=${attemptID}`;
         };
         const now = new Date().toISOString();
@@ -312,11 +315,11 @@ for (const kind of ["staging", "publication", "verification"] as const)
           proposed = frozenEnvironment,
         ) => {
           await connection`UPDATE kabiro.runtime_attempt
-            SET environment_intent = ${connection.json(proposed)}
+            SET meta = meta || jsonb_build_object('environmentIntent', ${connection.json(proposed)})
             WHERE id = ${attemptID}`;
         };
         await freeze(tx);
-        await tx`UPDATE kabiro.runtime_attempt SET create_attempted_at=now(),actor_uid=${crypto.randomUUID()}
+        await tx`UPDATE kabiro.runtime_attempt SET actor_uid=${crypto.randomUUID()},meta=meta || jsonb_build_object('createAttemptedAt',now()::text)
           WHERE id=${attemptID}`;
         await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       });
@@ -709,11 +712,16 @@ test("fresh concurrent initialization and repeated startup preserve the native s
         VALUES(${workspaceID},${projectID},'personal',${actorID},'main',${"a".repeat(40)},${actorID})`;
       await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${workspaceID},'workspace','{}')`;
       await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-        parent_connector_token_hash,create_intended_at,created_by,
-        atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
+        created_by,atespace,actor_uid,meta)
         VALUES(${attemptID},${projectID},${workspaceID},1,${"a".repeat(40)},'create-intended',
-          ${"b".repeat(64)},now(),${actorID},
-          ${`fa-${attemptID.replaceAll("-", "")}`},${`runtime-${attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
+          ${actorID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
+          jsonb_build_object(
+            'parentConnectorTokenHash',${"b".repeat(64)}::text,
+            'createIntendedAt',now()::text,
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+            'bindingIntent','{}'::jsonb,
+            'createAttemptedAt',now()::text
+          ))`;
       await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
         VALUES(${ticketID},${projectID},'Approved saved requirement',${actorID})`;

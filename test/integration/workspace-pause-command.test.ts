@@ -240,7 +240,7 @@ test("Ticket Pause controls compute without acquiring source writing, targeting 
   try {
     const requestID = uid();
     const writer =
-      await f.sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`;
+      await f.sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`;
     await expect(
       f.lifecycle().start(f.userID, { workspaceID: f.workspaceID, requestID: uid() }),
     ).rejects.toThrow("observation-only");
@@ -254,7 +254,7 @@ test("Ticket Pause controls compute without acquiring source writing, targeting 
     await f.route(requestID);
     expect(f.pauses).toEqual([f.attemptID]);
     expect(
-      await f.sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`,
+      await f.sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`,
     ).toEqual(writer);
     await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
     await expect(f.route(requestID)).rejects.toThrow("Developer access required");

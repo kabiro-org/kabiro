@@ -77,7 +77,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
     const secret = "owned-media-relay-secret";
     const epoch = async () => {
       const [row] = await owned.database.client<{ epoch: string }[]>`
-        SELECT coding_model_request_epoch::text AS epoch FROM kabiro.agent_turn WHERE id=${turn.id}`;
+        SELECT COALESCE((meta->>'codingModelRequestEpoch')::bigint, 0)::text AS epoch FROM kabiro.agent_turn WHERE id=${turn.id}`;
       if (!row) throw new Error("Owned relay epoch missing");
       return BigInt(row.epoch);
     };

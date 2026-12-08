@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, not } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
@@ -53,7 +53,7 @@ export function createUsageService(
           and(
             isNotNull(runtimeAttempt.atespace),
             isNull(runtimeAttempt.deletedAt),
-            not(runtimeAttempt.createRejected),
+            query`NOT COALESCE((${runtimeAttempt.meta}->>'createRejected')::boolean, false)`,
             projectID === null ? undefined : eq(runtimeAttempt.projectId, projectID),
           ),
         )

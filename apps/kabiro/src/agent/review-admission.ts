@@ -152,15 +152,18 @@ async function persistAdmittedReviewIntentIn(
     "turn-intents",
     `${policy}\n\n${buildBrowserInstructions(recordID)}`,
   );
+  const sessionTitle = `Review: ${change.title}`.slice(0, 200);
   await db
     .update(agentTurn)
     .set({
       codingSessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
       codingPromptId: `msg_kabiro_${recordID.replaceAll("-", "")}`,
-      codingPromptText: storedPromptText,
-      codingBootstrap: true,
-      codingSessionTitle: `Review: ${change.title}`.slice(0, 200),
-      codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,
+      meta: query`${agentTurn.meta} || jsonb_build_object(
+        'codingPromptText', ${storedPromptText}::text,
+        'codingBootstrap', true,
+        'codingSessionTitle', ${sessionTitle}::text,
+        'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
+      )`,
     })
     .where(and(eq(agentTurn.id, recordID), eq(agentTurn.changeId, changeID)));
   await db
@@ -225,7 +228,7 @@ export function createReviewAdmission(
               WHERE attempt.id=change.runtime_attempt_id AND attempt.state IN ('stopped','failed'))))
           AND change.cancel_requested_at IS NULL
           AND ticket.trashed_at IS NULL AND verification.state='succeeded'
-          AND verification.runner_id IS NULL
+          AND (verification.meta->>'runnerId') IS NULL
           AND (verification.runtime_attempt_id IS NULL OR EXISTS(
             SELECT 1 FROM kabiro.runtime_attempt execution
             WHERE execution.id=verification.runtime_attempt_id AND execution.state='stopped'
@@ -234,7 +237,7 @@ export function createReviewAdmission(
           AND (review.finding_source_id IS NULL OR (source.result IS NOT NULL AND source.finding_source_id IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE id=source.turn_id AND state='completed')))
           AND (review.focus_review_id IS NULL OR focus.id IS NOT NULL)
-          AND review.base_sha=COALESCE((SELECT integration_base_sha FROM kabiro.change_commit_operation
+          AND review.base_sha=COALESCE((SELECT meta->>'integrationBaseSha' FROM kabiro.change_commit_operation
             WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1),change.base_sha)
           AND review.commit_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
             WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)

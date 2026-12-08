@@ -377,7 +377,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     await exec.suspend();
     expect(await exec.get()).toMatchObject({ state: "ACTOR_STATE_SUSPENDED", portable: false });
     const [checkpoint] =
-      await sql`SELECT checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+      await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
     const snapshot = nativeSnapshot
       .extend({ actorUID: z.uuid(), templateUID: z.uuid() })
       .parse(checkpoint?.["checkpoint"]);

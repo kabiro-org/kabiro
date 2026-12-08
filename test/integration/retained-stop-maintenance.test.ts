@@ -102,16 +102,19 @@ test.each([
       const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
       await db.begin(async (sql) => {
         await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
-          revision,state,parent_connector_token_hash,create_intended_at,created_by,
-          atespace,actor_name,binding_intent,actor_uid,create_attempted_at,observation,checkpoint)
+          revision,state,created_by,atespace,actor_uid,observation,meta)
           VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},
-            'create-intended',${hashConnectorToken(tokens.parent)},now(),${f.userID},
-            ${f.atespace},${actor.metadata.name},
-            ${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,
-            ${actor.metadata.uid},${actor.metadata.createTime},${JSON.stringify(actor)}::jsonb,
-            ${paused ? JSON.stringify(snapshot) : null}::jsonb)`;
+            'create-intended',${f.userID},${f.atespace},${actor.metadata.uid},${JSON.stringify(actor)}::jsonb,
+            jsonb_build_object(
+              'parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
+              'createIntendedAt',now()::text,
+              'actorName',${actor.metadata.name}::text,
+              'bindingIntent',${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,
+              'createAttemptedAt',${actor.metadata.createTime}::text,
+              'checkpoint',${paused ? JSON.stringify(snapshot) : null}::jsonb
+            ))`;
         await sql`UPDATE kabiro.runtime_attempt SET state=${paused ? "paused" : "ready"},ready_at=CASE WHEN ${scenario === "unadmitted"} THEN NULL ELSE now() END WHERE id=${f.attemptID}`;
-        await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${f.userID},session_created_at=now(),session_updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${f.changeID}`;
       });
       const admit = (text: string) =>
         createChangeAdmission(f.database, "owned-stopped-model").admit(f.changeID, f.userID, {
@@ -151,7 +154,7 @@ test.each([
         await lock`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       }
       const [stop] =
-        await db`SELECT session_stop_id AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`;
+        await db`SELECT meta->>'sessionStopId' AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`;
       if (!stop) throw Error("Original Stop missing");
       expect(stop["stop_pending"]).toBe(true);
       const [provision] = await db<{ configuration: SubstrateWorkspaceConfiguration }[]>`
@@ -175,7 +178,7 @@ test.each([
         const execution = await owner.forAttempt(target.attemptID, sql);
         const retained = (await execution?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false;
         if (scenario === "new-stop")
-          await sql`UPDATE kabiro.change SET session_stop_id=${uid()} WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${f.changeID}`;
         return retained;
       });
       if (["running", "memory", "rootfs"].includes(scenario)) {
@@ -208,7 +211,7 @@ test.each([
       expect(await installationInMaintenance(f.database)).toBe(false);
       expect(
         Array.from(
-          await db`SELECT session_stop_id AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`,
+          await db`SELECT meta->>'sessionStopId' AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`,
         ),
       ).toEqual([stop]);
       expect(

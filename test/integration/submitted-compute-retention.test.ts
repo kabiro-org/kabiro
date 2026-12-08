@@ -196,8 +196,9 @@ test.each([
       await f.database.client`UPDATE kabiro.change SET session_state='failed'
       WHERE id=${f.changeID}`;
       if (condition === "human")
-        await f.database.client`UPDATE kabiro.change SET writer_state='human',writer_turn_id=NULL,
-        writer_user_id=${f.userID},writer_fence_required=false,writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
+        await f.database.client`UPDATE kabiro.change SET writer_state='human',
+        meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerFenceRequired', false),
+        writer_user_id=${f.userID},writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
       if (condition === "unknown-session")
         await f.database.client`UPDATE kabiro.change SET session_active_turn_id=NULL
         WHERE id=${f.changeID}`;
@@ -210,10 +211,10 @@ test.each([
         });
       if (condition === "unfinished")
         await f.database.client`INSERT INTO kabiro.change_commit_operation(
-        id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,
-        commit_message,idempotency_key,state,created_by)
-        SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,branch_name,commit_sha,
-          'Owned unfinished submission',${crypto.randomUUID()},'commit-intended',created_by
+        id,change_id,runtime_attempt_id,sequence,idempotency_key,state,created_by,meta)
+        SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,
+          ${crypto.randomUUID()},'commit-intended',created_by,
+          jsonb_build_object('branchName',meta->>'branchName','expectedParentSha',commit_sha,'commitMessage','Owned unfinished submission')
         FROM kabiro.change_commit_operation WHERE id=${f.initial.id}`;
       const before = await f.retained();
       await f.idle.sweep();
@@ -241,8 +242,9 @@ test.each([
   try {
     let expectedAttemptID = f.attemptID;
     if (condition === "human-writer")
-      await f.database.client`UPDATE kabiro.change SET writer_state='human',writer_turn_id=NULL,
-          writer_user_id=${f.userID},writer_fence_required=false,writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
+      await f.database.client`UPDATE kabiro.change SET writer_state='human',
+          meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerFenceRequired', false),
+          writer_user_id=${f.userID},writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
     if (condition === "unsubmitted")
       await f.database
         .client`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
@@ -252,11 +254,15 @@ test.each([
           stop_intended_at=now() WHERE id=${f.attemptID}`;
       await f.database.client`INSERT INTO kabiro.runtime_attempt(
           id,project_id,change_id,workspace_id,generation,revision,state,
-          parent_connector_token_hash,create_intended_at,created_by,
-          atespace,actor_name,binding_intent)
+          created_by,atespace,meta)
           SELECT ${expectedAttemptID},project_id,change_id,workspace_id,generation+1,${f.commit},'create-intended',
-            parent_connector_token_hash,now(),created_by,
-            ${`fa-${expectedAttemptID.replaceAll("-", "")}`},${`runtime-${expectedAttemptID.replaceAll("-", "")}`},'{}'::jsonb
+            created_by,${`fa-${expectedAttemptID.replaceAll("-", "")}`},
+            jsonb_build_object(
+              'parentConnectorTokenHash',meta->>'parentConnectorTokenHash',
+              'createIntendedAt',now()::text,
+              'actorName',${`runtime-${expectedAttemptID.replaceAll("-", "")}`}::text,
+              'bindingIntent','{}'::jsonb
+            )
           FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
       await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready'
         WHERE id=${expectedAttemptID}`;
@@ -271,10 +277,10 @@ test.each([
     }
     if (condition === "unfinished-commit")
       await f.database.client`INSERT INTO kabiro.change_commit_operation(
-          id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,
-          commit_message,idempotency_key,state,created_by)
-          SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,branch_name,commit_sha,
-            'Owned unfinished commit',${crypto.randomUUID()},'commit-intended',created_by
+          id,change_id,runtime_attempt_id,sequence,idempotency_key,state,created_by,meta)
+          SELECT ${crypto.randomUUID()},change_id,runtime_attempt_id,2,
+            ${crypto.randomUUID()},'commit-intended',created_by,
+            jsonb_build_object('branchName',meta->>'branchName','expectedParentSha',commit_sha,'commitMessage','Owned unfinished commit')
           FROM kabiro.change_commit_operation WHERE id=${f.initial.id}`;
     if (condition === "waiting")
       await f.database
@@ -314,7 +320,7 @@ test("a submitted Change stays warm for its review window and while Verification
     expect(f.paused).toEqual([]);
     expect(f.claims).toEqual([]);
     await f.database
-      .client`UPDATE kabiro.change_commit_operation SET updated_at=now()-interval '31 minutes'
+      .client`UPDATE kabiro.change_commit_operation SET meta=meta||jsonb_build_object('updatedAt',(now()-interval '31 minutes')::text)
       WHERE change_id=${f.changeID}`;
     await f.database
       .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,

@@ -3,18 +3,14 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, change, libraryRevision } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { librarySkillAssignments, skillChoiceInput } from "#domain/conversation/skill-library";
-import {
-  type SkillRevision,
-  type SkillRole,
-  skillContentInput,
-  skillRevisionInput,
-} from "#domain/conversation/skills";
+import type { SkillRevision, SkillRole } from "#domain/conversation/skills";
 import { projectAuthorityIn, requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import {
   createSkillLibraryController,
   hashSkillContent,
   lockSkillsIn,
+  parseSkillRevisionRow,
   skillRevisionColumns,
 } from "./library-controller";
 
@@ -146,9 +142,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         .select(skillRevisionColumns)
         .from(libraryRevision)
         .where(and(eq(libraryRevision.kind, "skill"), inArray(libraryRevision.id, ids)));
-      const revisions = rows.map((row) =>
-        skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) }),
-      );
+      const revisions = await Promise.all(rows.map((row) => parseSkillRevisionRow(row)));
       return ids.map((id) => {
         const revision = revisions.find((revision) => revision.id === id);
         if (!revision || hashSkillContent(revision.content) !== revision.digest)

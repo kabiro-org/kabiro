@@ -123,12 +123,12 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
       AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
     JOIN kabiro.operation pause ON pause.kind='runtime.actor_rpc'
       AND pause.scope_type='runtime_attempt' AND pause.scope_id=a.id::text
-      AND pause.idempotency_key='runtime.actor_rpc:'||a.id::text||':suspend:'||COALESCE(a.checkpoint->>'uuid','initial')
+      AND pause.idempotency_key='runtime.actor_rpc:'||a.id::text||':suspend:'||COALESCE(a.meta#>>'{checkpoint,uuid}','initial')
       AND pause.payload->>'action'='suspend'
       AND (pause.payload->>'actorUid')::uuid=a.actor_uid
       AND (pause.payload->>'attemptedAt') IS NULL
-      AND pause.payload->>'originKey'=COALESCE(a.checkpoint->>'uuid','initial')
-      AND NULLIF(pause.payload->'originCheckpoint','null'::jsonb) IS NOT DISTINCT FROM a.checkpoint
+      AND pause.payload->>'originKey'=COALESCE(a.meta#>>'{checkpoint,uuid}','initial')
+      AND NULLIF(pause.payload->'originCheckpoint','null'::jsonb) IS NOT DISTINCT FROM NULLIF(a.meta->'checkpoint','null'::jsonb)
       AND pause.payload->>'nativeVersion'=a.observation#>>'{metadata,version}'
     JOIN kabiro.operation resumed ON resumed.kind='runtime.actor_rpc'
       AND resumed.scope_type='runtime_attempt' AND resumed.scope_id=a.id::text
@@ -139,7 +139,8 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
       AND (resumed.payload->>'attemptedAt') IS NOT NULL AND resumed.result->>'state'='ACTOR_STATE_RUNNING'
     WHERE a.id=${attemptID} AND a.state='pausing'
       AND a.stop_intended_at IS NULL AND a.actor_uid IS NOT NULL
-      AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
+      AND (a.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
       AND a.observation#>>'{status,state}'='ACTOR_STATE_RUNNING'
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
@@ -170,7 +171,7 @@ export async function substrateRuntimePrincipalIn(
       ON w.id=a.workspace_id AND w.project_id=a.project_id
         AND w.change_id IS NOT DISTINCT FROM a.change_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-    LEFT JOIN kabiro.agent_turn turn ON turn.id=c.writer_turn_id AND turn.change_id=c.id
+    LEFT JOIN kabiro.agent_turn turn ON turn.id=(c.meta->>'writerTurnId')::uuid AND turn.change_id=c.id
     WHERE a.id=${attemptID} AND a.stop_intended_at IS NULL
        AND (a.state IN ('starting','ready') OR (${retainedSourceParent} AND a.state IN ('failed','pausing')
          AND w.kind='personal'
@@ -201,10 +202,11 @@ export async function substrateRetainedSourceIn(
     JOIN kabiro.substrate_provision provision ON provision.owner_id=w.id
       AND provision.kind='workspace' AND provision.generation=a.generation
     WHERE w.id=${workspaceID} AND a.id=${attemptID}
-      AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
+      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
-      AND a.checkpoint->>'actorUID'=a.actor_uid::text
-      AND a.checkpoint#>>'{durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
+      AND a.meta#>>'{checkpoint,actorUID}'=a.actor_uid::text
+      AND a.meta#>>'{checkpoint,durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
       AND a.state IN ('paused','resuming','starting','ready')
       AND a.ready_at IS NOT NULL AND a.stop_intended_at IS NULL
       AND (w.kind='personal' OR EXISTS(
@@ -314,15 +316,16 @@ export async function substrateWorkspaceGrantIn(
       WHERE c.id=${workspace.changeID} AND c.project_id=${workspace.projectID}
         AND c.state='active' AND c.cancel_requested_at IS NULL
         AND operation.source='integration' AND operation.state IN ('commit-intended','push-intended')
-        AND operation.created_by=${userID} AND operation.branch_name=c.branch_name
+        AND operation.created_by=${userID} AND (operation.meta->>'branchName')=c.branch_name
         AND operation.runtime_attempt_id=attempt.id AND attempt.workspace_id=${workspaceID}
  AND attempt.stop_intended_at IS NULL
         AND attempt.state IN ('starting','ready','paused','resuming')
-        AND attempt.actor_uid IS NOT NULL AND attempt.create_attempted_at IS NOT NULL
-        AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL AND NOT attempt.create_rejected
+        AND attempt.actor_uid IS NOT NULL AND (attempt.meta->>'createAttemptedAt') IS NOT NULL
+        AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL
+        AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
         AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
         AND completed.id=${turn.id} AND completed.change_id=c.id AND completed.state='completed'
-        AND operation.expected_parent_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
+        AND (operation.meta->>'expectedParentSha')=(SELECT commit_sha FROM kabiro.change_commit_operation
           WHERE change_id=c.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)
         AND ticket.approved_requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
           WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
@@ -377,7 +380,8 @@ export async function substrateWorkspaceSourceIn(
     WHERE a.id=${attemptID} AND a.state='starting' AND a.ready_at IS NULL AND a.stop_intended_at IS NULL
       AND provision.intent->>'repositoryURL'=project.repository_url
       AND provision.intent->>'revision'=a.revision AND provision.intent->>'branch'=w.source_branch
-      AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
+      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=w.id AND newer.generation>a.generation)`;
   if (!scope) throw new CommandError("forbidden", "Current native Workspace Source grant required");

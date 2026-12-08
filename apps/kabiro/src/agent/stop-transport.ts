@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { change, runtimeAttempt } from "#db/schema";
@@ -33,8 +33,8 @@ export function createStopTransport(
                     eq(lockedChange.id, target.changeID),
                     eq(lockedChange.sessionState, "stopped"),
                     eq(lockedChange.sessionStopPending, true),
-                    eq(lockedChange.sessionStopDispatched, true),
-                    eq(lockedChange.sessionStopId, target.stopID),
+                    query`COALESCE((${lockedChange.meta}->>'sessionStopDispatched')::boolean, false)`,
+                    query`(${lockedChange.meta}->>'sessionStopId')::uuid = ${target.stopID}::uuid`,
                     eq(lockedChange.sessionRuntimeAttemptId, target.attemptID),
                     eq(lockedChange.runtimeAttemptId, target.attemptID),
                     eq(lockedChange.opencodeSessionId, target.sessionID),

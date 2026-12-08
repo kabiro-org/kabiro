@@ -70,7 +70,7 @@ export async function nativeBuildProcessFixture(
         const [session] = await database.client<
           { state: string; turnState: string; error: string | null }[]
         >`
-          SELECT session.session_state AS state,turn.state AS "turnState",session.session_last_error AS error
+          SELECT session.session_state AS state,turn.state AS "turnState",session.meta->>'sessionLastError' AS error
           FROM kabiro.change session JOIN kabiro.agent_turn turn
             ON turn.id=session.session_active_turn_id
           WHERE session.id=${owned.changeID}`;
@@ -87,7 +87,7 @@ export async function nativeBuildProcessFixture(
         uid: string;
         parentHash: string;
       }[]
-    >`SELECT attempt.actor_uid AS uid,attempt.parent_connector_token_hash AS "parentHash"
+    >`SELECT attempt.actor_uid AS uid,attempt.meta->>'parentConnectorTokenHash' AS "parentHash"
       FROM kabiro.runtime_attempt attempt
       JOIN kabiro.development_workspace workspace ON workspace.id=attempt.workspace_id
       WHERE attempt.id=${owned.attemptID} AND attempt.actor_uid IS NOT NULL`;

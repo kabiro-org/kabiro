@@ -24,7 +24,7 @@ import { CommandError } from "../command-error";
 import { editKnowledgeIn } from "../knowledge/edit";
 import { manageMonitoringIn } from "../monitoring/authority";
 import { editInputInstructionsIn } from "../monitoring/instructions";
-import { createSkillController } from "../skills/api";
+import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
 
 type Database = ReturnType<typeof createDatabase>;
 export const learningActivation = z.object({
@@ -363,7 +363,7 @@ export function createLearningTargets(database: Database) {
           );
         if (!before)
           throw new CommandError("not-found", "The original Skill revision is unavailable");
-        text = skillContentInput.parse(before.content)[target.field];
+        text = (await decodeSkillContentFromStorage(before.content))[target.field];
       } else if (target.kind === "knowledge") {
         const [before] = await db
           .select({ body: knowledgeRevision.body })

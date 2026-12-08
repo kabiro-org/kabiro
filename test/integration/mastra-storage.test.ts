@@ -223,13 +223,13 @@ test("Worker Watchdog skips idle projects with zero LLM calls and escalates stal
 
     // Insert a running build turn started 12 minutes ago.
     await database.client`INSERT INTO kabiro.agent_turn(
-      id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,owner_token,owner_expires_at,created_at,updated_at
+      id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta,created_at,updated_at
     ) VALUES (
       ${turnID},${crypto.randomUUID()},${projectID},${ticketID},NULL,${changeID},${userID},
       ${JSON.stringify({ kind: "change-start", commandId: crypto.randomUUID() })}::jsonb,
-      ${"c".repeat(64)},
       ${JSON.stringify({ mode: "build", modelId: "build-model", skillRevisionIds: [], requirementRevisionId: revisionID })}::jsonb,
       'running',${ownerToken},now()+interval '5 minutes',
+      ${JSON.stringify({ inputDigest: "c".repeat(64) })}::jsonb,
       now()-interval '12 minutes',now()-interval '12 minutes'
     )`;
 

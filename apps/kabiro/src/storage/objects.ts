@@ -6,6 +6,7 @@ export type PrivateObjects = {
   read(key: string): Promise<Uint8Array>;
   remove(key: string): Promise<void>;
   open(key: string, range?: { start: number; end: number }): Promise<Response>;
+  list(prefix: string): Promise<Array<{ key: string; lastModified: Date }>>;
 };
 export function objectDigest(data: Uint8Array) {
   return createHash("sha256").update(data).digest("hex");
@@ -27,6 +28,32 @@ function buildObjectHeaders(
     ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}),
     ...(method === "PUT" ? { "if-none-match": "*" } : {}),
   };
+}
+
+function parseLastModified(raw: string | undefined): Date {
+  if (!raw) return new Date();
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+async function listObjectPage(
+  client: InstanceType<typeof Bun.S3Client>,
+  prefix: string,
+  continuationToken?: string,
+) {
+  try {
+    return await client.list({
+      prefix,
+      maxKeys: 1000,
+      ...(continuationToken ? { continuationToken } : {}),
+    });
+  } catch (cause) {
+    if (cause instanceof CommandError) throw cause;
+    throw new CommandError(
+      "unavailable",
+      "The private file storage connection could not be confirmed.",
+    );
+  }
 }
 
 function isAcceptableObjectResponse(method: "GET" | "PUT" | "DELETE", response: Response): boolean {
@@ -166,6 +193,19 @@ export function createPrivateObjects(): PrivateObjects {
       const response = await request(key, "DELETE");
       await response.body?.cancel();
     },
+    async list(prefix) {
+      const results: Array<{ key: string; lastModified: Date }> = [];
+      let continuationToken: string | undefined;
+      for (let page = 0; page < 50; page++) {
+        const response = await listObjectPage(storage(), prefix, continuationToken);
+        for (const item of response.contents ?? []) {
+          results.push({ key: item.key, lastModified: parseLastModified(item.lastModified) });
+        }
+        if (!response.isTruncated || !response.nextContinuationToken) break;
+        continuationToken = response.nextContinuationToken;
+      }
+      return results;
+    },
   };
 }
 
@@ -178,7 +218,17 @@ export type BlobRef = {
 };
 
 const TEXT_BLOB_PREFIX = "s3blob:v1:";
+const BINARY_BLOB_MAGIC = Buffer.from("KABIRO_S3BLOB_V1:");
 const DEFAULT_BLOB_THRESHOLD = 512;
+const DEFAULT_BINARY_BLOB_THRESHOLD = 4096;
+
+function hasBinaryBlobMagic(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < BINARY_BLOB_MAGIC.byteLength) return false;
+  for (let i = 0; i < BINARY_BLOB_MAGIC.byteLength; i++) {
+    if (bytes[i] !== BINARY_BLOB_MAGIC[i]) return false;
+  }
+  return true;
+}
 
 export function isBlobRef(value: unknown): value is BlobRef {
   return (
@@ -260,4 +310,40 @@ export async function readJsonBlob<T>(
   if (!isBlobRef(stored)) return stored;
   const objects = options?.objects ?? createPrivateObjects();
   return JSON.parse(new TextDecoder().decode(await readCompressedBlob(stored, objects))) as T;
+}
+
+export async function storeBinaryBlob(
+  namespace: string,
+  data: Uint8Array,
+  options?: { minBytes?: number; objects?: PrivateObjects },
+): Promise<Uint8Array> {
+  if (data.byteLength === 0 || hasBinaryBlobMagic(data)) return data;
+  const threshold = options?.minBytes ?? DEFAULT_BINARY_BLOB_THRESHOLD;
+  if (data.byteLength < threshold) return data;
+  const objects = options?.objects ?? (objectStorageConfigured() ? createPrivateObjects() : null);
+  if (!objects) return data;
+  const raw: Uint8Array<ArrayBuffer> = new Uint8Array(data);
+  const ref = await putCompressedBlob(namespace, raw, objects);
+  const payload = new TextEncoder().encode(JSON.stringify(ref));
+  const sentinel = new Uint8Array(BINARY_BLOB_MAGIC.byteLength + payload.byteLength);
+  sentinel.set(BINARY_BLOB_MAGIC, 0);
+  sentinel.set(payload, BINARY_BLOB_MAGIC.byteLength);
+  return sentinel;
+}
+
+export async function readBinaryBlob(
+  stored: Uint8Array,
+  options?: { objects?: PrivateObjects },
+): Promise<Uint8Array> {
+  if (!hasBinaryBlobMagic(stored)) return stored;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(stored.subarray(BINARY_BLOB_MAGIC.byteLength)));
+  } catch {
+    throw new CommandError("unavailable", "The stored blob reference is invalid.");
+  }
+  if (!isBlobRef(parsed))
+    throw new CommandError("unavailable", "The stored blob reference is invalid.");
+  const objects = options?.objects ?? createPrivateObjects();
+  return readCompressedBlob(parsed, objects);
 }

@@ -152,7 +152,7 @@ test("Input intake retains plain-text requests and does not coalesce different f
       duplicates: 1,
     });
     const rows = await f.database.client<{ context: string; occurrences: number; state: string }[]>`
-      SELECT context,occurrences::integer,state FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at,id`;
+      SELECT meta->>'context' AS context,occurrences::integer,state FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at,id`;
     expect(rows).toHaveLength(2);
     expect(rows.map((r) => JSON.parse(r.context).context.request)).toEqual([first, second]);
     expect(rows.map((r) => r.occurrences)).toEqual([2, 1]);

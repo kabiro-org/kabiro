@@ -116,7 +116,7 @@ test.each(["before-prompt", "promoted"] as const)(
     await withEmptySession(async (owned, boundary, process) => {
       await ensureOpenCodeMessageBoundary(boundary.client, owned.sessionID);
       const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-        SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+        SELECT turn.coding_prompt_id AS "promptID", turn.meta->>'codingPromptText' AS text
         FROM kabiro.agent_turn turn
         JOIN kabiro.change session ON session.session_active_turn_id = turn.id
         WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
@@ -216,7 +216,7 @@ test("lost native cancellation response recovers queued Stop without replaying m
     const before = await boundary.client.message.list({ sessionID: owned.sessionID, limit: 100 });
     expect(before.data.some((message) => message.id === previousPrompt)).toBe(true);
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-      SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+      SELECT turn.coding_prompt_id AS "promptID", turn.meta->>'codingPromptText' AS text
       FROM kabiro.agent_turn turn
       JOIN kabiro.change session ON session.session_active_turn_id = turn.id
       WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
@@ -269,7 +269,7 @@ test("lost cancellation before native acceptance retains the queue and never rep
   await withEmptySession(async (owned, boundary, process) => {
     await ensureOpenCodeMessageBoundary(boundary.client, owned.sessionID);
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-      SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+      SELECT turn.coding_prompt_id AS "promptID", turn.meta->>'codingPromptText' AS text
       FROM kabiro.agent_turn turn
       JOIN kabiro.change session ON session.session_active_turn_id = turn.id
       WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
@@ -376,7 +376,7 @@ test.each(["empty", "nonempty"] as const)(
 test("read-only recovery cannot treat a native queued input without messages as empty", async () => {
   await withEmptySession(async (owned, boundary, process) => {
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-      SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+      SELECT turn.coding_prompt_id AS "promptID", turn.meta->>'codingPromptText' AS text
       FROM kabiro.agent_turn turn
       JOIN kabiro.change session ON session.session_active_turn_id = turn.id
       WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
@@ -398,7 +398,7 @@ test("read-only recovery cannot treat a native queued input without messages as 
     // A read-only recovery check must observe that difference, not dispatch
     // the missing cancellation or infer absence from the empty message page.
     await owned.database
-      .client`UPDATE kabiro.change SET session_stop_dispatched=true WHERE id=${owned.changeID}`;
+      .client`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionStopDispatched', true) WHERE id=${owned.changeID}`;
     await boundary.client.session.interrupt({ sessionID: owned.sessionID });
     let mutations = 0;
     owned.hub.request = async (...args) => {

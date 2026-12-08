@@ -263,7 +263,7 @@ async function createFixture(live = false) {
         (
           await db.client<
             Array<{ ids: string[] }>
-          >`SELECT loaded_skill_revision_ids AS ids FROM kabiro.agent_turn WHERE id=${turnId}`
+          >`SELECT COALESCE(meta->'loadedSkillRevisionIds', '[]'::jsonb) AS ids FROM kabiro.agent_turn WHERE id=${turnId}`
         )[0]?.ids,
       dispose,
     };
@@ -598,7 +598,7 @@ test("Build installs exact native packages, records actual loading and keeps the
       (
         await cur.database.client<
           Array<{ ids: string[] }>
-        >`SELECT loaded_skill_revision_ids AS ids FROM kabiro.agent_turn WHERE id=${turn?.id ?? null}`
+        >`SELECT COALESCE(meta->'loadedSkillRevisionIds', '[]'::jsonb) AS ids FROM kabiro.agent_turn WHERE id=${turn?.id ?? null}`
       )[0]?.ids,
     ).toEqual([revID]);
     expect(cur.commitCalls).toEqual(["git-prepare-commit", "git-push"]);

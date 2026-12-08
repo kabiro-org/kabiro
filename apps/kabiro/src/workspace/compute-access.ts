@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
@@ -152,7 +152,7 @@ export function createWorkspaceComputeAccess(
       .select({
         id: runtimeAttempt.id,
         state: runtimeAttempt.state,
-        computeWait: runtimeAttempt.computeWaitReason,
+        computeWait: query<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
       })
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.workspaceId, workspaceID))

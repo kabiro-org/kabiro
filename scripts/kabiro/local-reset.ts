@@ -65,7 +65,7 @@ try {
         "-d",
         "kabiro",
         "-tAc",
-        "SELECT atespace || '|' || actor_name FROM kabiro.runtime_attempt WHERE atespace IS NOT NULL AND actor_name IS NOT NULL AND deleted_at IS NULL;",
+        "SELECT atespace || '|' || (meta->>'actorName') FROM kabiro.runtime_attempt WHERE atespace IS NOT NULL AND (meta->>'actorName') IS NOT NULL AND deleted_at IS NULL;",
       ],
       true,
     ),

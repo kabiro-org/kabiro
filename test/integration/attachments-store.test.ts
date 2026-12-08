@@ -396,8 +396,8 @@ test("attachment context pins authored sources to the exact turn and feedback so
       contextID = uid();
     await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${conversationID},${f.projectID},${f.userID})`;
     const insertTurn = (r: AgentTurnRecord, digest: string) =>
-      sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,input_digest,authority)
-        VALUES(${r.id},${r.commandId},${f.projectID},${conversationID},${f.userID},${JSON.stringify(r.command)}::jsonb,${digest},${JSON.stringify(r.authority)}::jsonb)`;
+      sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,authority,meta)
+        VALUES(${r.id},${r.commandId},${f.projectID},${conversationID},${f.userID},${JSON.stringify(r.command)}::jsonb,${JSON.stringify(r.authority)}::jsonb,${JSON.stringify({ inputDigest: digest })}::jsonb)`;
     const record: AgentTurnRecord = {
       id: uid(),
       commandId: uid(),
@@ -431,7 +431,7 @@ test("attachment context pins authored sources to the exact turn and feedback so
       }),
     ).rejects.toThrow("Owned admission rollback");
     expect(
-      await sql`SELECT id FROM kabiro.agent_turn WHERE id=${record.id} AND attachment_contexts <> '{}'::jsonb`,
+      await sql`SELECT id FROM kabiro.agent_turn WHERE id=${record.id} AND COALESCE(meta->'attachmentContexts', '{}'::jsonb) <> '{}'::jsonb`,
     ).toHaveLength(0);
     expect(
       await sql`SELECT attachment_id FROM kabiro.attachment_reference WHERE reference_id=${record.id}`,
@@ -480,7 +480,7 @@ test("attachment context pins authored sources to the exact turn and feedback so
     });
     const [feedback] = await sql<
       { content: string | null }[]
-    >`SELECT attachment_contexts->>'feedback' AS content FROM kabiro.agent_turn WHERE id=${record.id}`;
+    >`SELECT meta->'attachmentContexts'->>'feedback' AS content FROM kabiro.agent_turn WHERE id=${record.id}`;
     expect(feedback?.content).toContain(later.file.id);
     expect(feedback?.content).not.toContain(first.file.id);
   });
@@ -519,8 +519,8 @@ test("Build context reads the approved requirement revision rather than the late
       await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
         VALUES(${uid()},${conversationID},${ordinal},'user-message',${actor},'build',${attachmentMarkdown(file)},${JSON.stringify(payload)}::jsonb,${f.userID})`;
     const insertBuildTurn = (r: AgentTurnRecord, digest: string) =>
-      sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority)
-        VALUES(${r.id},${r.commandId},${f.projectID},${f.ticketID},${changeID},${f.userID},${JSON.stringify(r.command)}::jsonb,${digest},${JSON.stringify(r.authority)}::jsonb)`;
+      sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta)
+        VALUES(${r.id},${r.commandId},${f.projectID},${f.ticketID},${changeID},${f.userID},${JSON.stringify(r.command)}::jsonb,${JSON.stringify(r.authority)}::jsonb,${JSON.stringify({ inputDigest: digest })}::jsonb)`;
     const record: AgentTurnRecord = {
       id: uid(),
       commandId: uid(),

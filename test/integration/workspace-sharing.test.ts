@@ -196,7 +196,7 @@ run(
     const controller = await startSubstrateFixtureWorkspace(f.native);
     await f.sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${attemptID}`;
     const [original] =
-      await f.sql`SELECT parent_connector_token_hash FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+      await f.sql`SELECT meta->>'parentConnectorTokenHash' AS parent_hash FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
     expect((await controller.start(f.project, f.editor, f.workspace))?.id).toBe(attemptID);
     expect((await controller.start(f.project, f.owner, f.workspace))?.id).toBe(attemptID);
     await expect(controller.start(f.project, f.viewer, f.workspace)).rejects.toThrow(
@@ -209,11 +209,11 @@ run(
       await f.sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.project}`,
     ).toHaveLength(1);
     const [retained] =
-      await f.sql`SELECT generation,created_by,parent_connector_token_hash,state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+      await f.sql`SELECT generation,created_by,meta->>'parentConnectorTokenHash' AS parent_hash,state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
     expect(retained).toMatchObject({
       generation: "1",
       created_by: f.owner,
-      parent_connector_token_hash: original?.["parent_connector_token_hash"],
+      parent_hash: original?.["parent_hash"],
       state: "ready",
     });
   },

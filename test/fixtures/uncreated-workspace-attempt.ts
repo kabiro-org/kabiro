@@ -50,14 +50,16 @@ export async function recordUncreatedWorkspaceAttempt(
       throw Error("Uncreated native fixture admission requires an owned database and Workspace");
     await sql`INSERT INTO kabiro.runtime_attempt(
       id,project_id,change_id,workspace_id,generation,revision,state,
-      parent_connector_token_hash,create_intended_at,created_by,
-      atespace,actor_name,binding_intent)
+      created_by,atespace,meta)
       VALUES(${attemptID},${scope.projectID},${scope.changeID},${input.workspaceID},
         ${input.generation},${input.revision ?? scope.revision},'create-intended',
-        ${input.parentHash},now(),${input.createdBy},
-        ${`fa-${attemptID.replaceAll("-", "")}`},
-        ${`runtime-${attemptID.replaceAll("-", "")}`},
-        ${JSON.stringify({ connectorURL: input.connectorURL, egressHosts: [] })}::jsonb)`;
+        ${input.createdBy},${`fa-${attemptID.replaceAll("-", "")}`},
+        jsonb_build_object(
+          'parentConnectorTokenHash',${input.parentHash}::text,
+          'createIntendedAt',now()::text,
+          'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+          'bindingIntent',${JSON.stringify({ connectorURL: input.connectorURL, egressHosts: [] })}::jsonb
+        ))`;
     if (input.recordEnvironment) await freezeRuntimeEnvironment(sql, attemptID);
     if (input.state !== "create-intended")
       await sql`UPDATE kabiro.runtime_attempt SET state=${input.state} WHERE id=${attemptID}`;

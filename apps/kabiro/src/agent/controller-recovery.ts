@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, not, or } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull, not, or } from "drizzle-orm";
 import { agentTurn, change as changeTable } from "#db/schema";
 import type { RuntimeHub } from "../runtime/api";
 import {
@@ -113,7 +113,7 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
     .update(changeTable)
     .set({
       sessionState: "failed",
-      sessionLastError: agentTurn.outcomeSummary,
+      meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${agentTurn.outcomeSummary}::text)`,
       sessionUpdatedAt: expression`now()`,
     })
     .from(agentTurn)
@@ -130,10 +130,13 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
         eq(agentTurn.codingSessionId, changeTable.opencodeSessionId),
         eq(agentTurn.codingRuntimeAttemptId, changeTable.sessionRuntimeAttemptId),
         or(
-          and(eq(changeTable.sessionState, "starting"), isNull(changeTable.sessionActiveInboxId)),
+          and(
+            eq(changeTable.sessionState, "starting"),
+            expression`(${changeTable.meta}->>'sessionActiveInboxId') IS NULL`,
+          ),
           and(
             eq(changeTable.sessionState, "working"),
-            eq(changeTable.sessionActiveInboxId, agentTurn.codingPromptId),
+            expression`(${changeTable.meta}->>'sessionActiveInboxId') = ${agentTurn.codingPromptId}`,
           ),
         ),
       ),
@@ -227,14 +230,14 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
           SELECT 1 FROM kabiro.change change
           JOIN kabiro.runtime_attempt prepared ON prepared.id=change.runtime_attempt_id
             AND prepared.change_id=change.id AND prepared.project_id=change.project_id
-          WHERE change.id=turn.change_id AND change.writer_turn_id=turn.id
-            AND change.writer_state='agent' AND NOT change.writer_fence_required AND prepared.state='ready'
+          WHERE change.id=turn.change_id AND (change.meta->>'writerTurnId')::uuid=turn.id
+            AND change.writer_state='agent' AND NOT COALESCE((change.meta->>'writerFenceRequired')::boolean, false) AND prepared.state='ready'
         ))
         OR (turn.coding_runtime_attempt_id IS NULL AND EXISTS(
           SELECT 1 FROM kabiro.change change
           JOIN kabiro.runtime_attempt previous ON previous.id=change.writer_fence_attempt_id
-          WHERE change.id=turn.change_id AND change.writer_turn_id=turn.id
-            AND change.writer_state='agent-preparing' AND change.writer_fence_required
+          WHERE change.id=turn.change_id AND (change.meta->>'writerTurnId')::uuid=turn.id
+            AND change.writer_state='agent-preparing' AND COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
             AND (previous.state='stopped' OR (previous.state='paused'))
         )))
         AND (turn.owner_token IS NULL OR turn.owner_expires_at<=clock_timestamp())

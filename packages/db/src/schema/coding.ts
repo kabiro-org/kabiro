@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   foreignKey,
   index,
@@ -23,6 +22,23 @@ import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
+export type AgentTurnMeta = {
+  inputDigest?: string | null;
+  loadedSkillRevisionIds?: string[];
+  admittedMcp?: Record<string, Record<string, unknown>>;
+  attachmentContexts?:
+    | Record<string, unknown>
+    | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" };
+  learningArtifacts?: unknown[];
+  codingPromptText?: string | null;
+  codingBootstrap?: boolean | null;
+  codingSessionTitle?: string | null;
+  codingSkillAttachments?: unknown[];
+  codingModelRequestEpoch?: number | null;
+  codingTerminalOutcome?: Record<string, unknown> | null;
+  codingIntentCreatedAt?: string | null;
+};
+
 export const agentTurn = kabiroSchema.table(
   "agent_turn",
   {
@@ -34,45 +50,17 @@ export const agentTurn = kabiroSchema.table(
     changeId: uuid("change_id"),
     createdBy: uuid("created_by").notNull(),
     input: jsonb("input").notNull(),
-    inputDigest: text("input_digest").notNull(),
     authority: jsonb("authority").notNull(),
     state: agentTurnState("state").default("pending").notNull(),
     ownerToken: uuid("owner_token"),
     ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }),
     outcomeSummary: text("outcome_summary"),
-    loadedSkillRevisionIds: jsonb("loaded_skill_revision_ids")
-      .$type<string[]>()
-      .default([])
-      .notNull(),
-    admittedMcp: jsonb("admitted_mcp")
-      .$type<Record<string, Record<string, unknown>>>()
-      .default({})
-      .notNull(),
-    attachmentContexts: jsonb("attachment_contexts")
-      .$type<
-        | Record<string, string>
-        | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" }
-      >()
-      .default({})
-      .notNull(),
-    learningArtifacts: jsonb("learning_artifacts")
-      .$type<Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>>()
-      .default([])
-      .notNull(),
     codingSessionId: text("coding_session_id"),
     codingPromptId: text("coding_prompt_id"),
-    codingPromptText: text("coding_prompt_text"),
-    codingBootstrap: boolean("coding_bootstrap"),
-    codingSessionTitle: text("coding_session_title"),
     codingRuntimeAttemptId: uuid("coding_runtime_attempt_id"),
-    codingSkillAttachments: jsonb("coding_skill_attachments").default([]).notNull(),
-    codingModelRequestEpoch: bigint("coding_model_request_epoch", { mode: "number" })
-      .default(0)
-      .notNull(),
-    codingTerminalOutcome: jsonb("coding_terminal_outcome"),
-    codingIntentCreatedAt: timestamp("coding_intent_created_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    meta: jsonb("meta").$type<AgentTurnMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("agent_turn_change_id_idx").using("btree", table.changeId.asc().nullsLast()),
@@ -159,24 +147,15 @@ END) text_ops`,
     ),
     check(
       "agent_turn_coding_intent_presence_check",
-      sql`(((${table.codingPromptId} IS NULL) AND (${table.codingSessionId} IS NULL) AND (${table.codingPromptText} IS NULL) AND (${table.codingBootstrap} IS NULL) AND (${table.codingSessionTitle} IS NULL) AND (${table.codingIntentCreatedAt} IS NULL)) OR ((${table.codingPromptId} IS NOT NULL) AND (${table.codingSessionId} IS NOT NULL) AND (${table.codingPromptText} IS NOT NULL) AND (${table.codingBootstrap} IS NOT NULL) AND (${table.codingSessionTitle} IS NOT NULL) AND (${table.codingIntentCreatedAt} IS NOT NULL))) AND ((${table.codingRuntimeAttemptId} IS NULL) OR (${table.codingPromptId} IS NOT NULL)) AND ((${table.codingTerminalOutcome} IS NULL) OR (${table.codingPromptId} IS NOT NULL)) AND ((${table.codingPromptId} IS NULL) OR (${table.changeId} IS NOT NULL))`,
+      sql`((${table.codingPromptId} IS NULL) = (${table.codingSessionId} IS NULL)) AND ((${table.codingRuntimeAttemptId} IS NULL) OR (${table.codingPromptId} IS NOT NULL)) AND ((${table.codingPromptId} IS NULL) OR (${table.changeId} IS NOT NULL))`,
     ),
-    check("agent_turn_coding_model_epoch_check", sql`${table.codingModelRequestEpoch} >= 0`),
     check(
       "agent_turn_coding_prompt_id_check",
       sql`(${table.codingPromptId} IS NULL) OR ((${table.codingPromptId} ~~ 'msg_%'::text) AND (length(${table.codingPromptId}) <= 200))`,
     ),
     check(
-      "agent_turn_coding_prompt_text_check",
-      sql`(${table.codingPromptText} IS NULL) OR ((length(btrim(${table.codingPromptText})) > 0) AND (octet_length(${table.codingPromptText}) <= 4000000))`,
-    ),
-    check(
       "agent_turn_coding_session_id_check",
       sql`(${table.codingSessionId} IS NULL) OR ((${table.codingSessionId} ~~ 'ses%'::text) AND (length(${table.codingSessionId}) <= 200))`,
-    ),
-    check(
-      "agent_turn_coding_session_title_check",
-      sql`(${table.codingSessionTitle} IS NULL) OR ((length(${table.codingSessionTitle}) >= 1) AND (length(${table.codingSessionTitle}) <= 200))`,
     ),
     check("agent_turn_outcome_summary_check", sql`length(${table.outcomeSummary}) <= 2000`),
     check(

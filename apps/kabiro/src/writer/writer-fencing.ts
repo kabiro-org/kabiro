@@ -120,15 +120,15 @@ export async function fenceAgentForTakeover(
     FROM kabiro.change change
     JOIN kabiro.runtime_attempt attempt ON attempt.id=change.session_runtime_attempt_id
     WHERE change.id=${changeID} AND change.session_state='stopped' AND change.session_stop_pending
-      AND change.session_native_session_confirmed_at IS NULL
-      AND change.session_implementation_session_confirmed_at IS NULL
+      AND (change.meta->>'sessionNativeSessionConfirmedAt') IS NULL
+      AND (change.meta->>'sessionImplementationSessionConfirmedAt') IS NULL
       AND change.session_runtime_attempt_id=${fenceAttemptID}
       AND change.runtime_attempt_id=change.session_runtime_attempt_id
       AND attempt.state IN ('failed','cleanup-failed')
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn turn
         WHERE turn.change_id=change.id AND turn.coding_prompt_id IS NOT NULL
           AND turn.coding_runtime_attempt_id=change.session_runtime_attempt_id
-          AND (turn.coding_bootstrap IS DISTINCT FROM true
+          AND ((turn.meta->>'codingBootstrap')::boolean IS DISTINCT FROM true
             OR turn.coding_session_id IS DISTINCT FROM change.opencode_session_id))
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn
         WHERE change_id=change.id AND state IN ('pending','dispatching','running','uncertain'))
@@ -265,7 +265,7 @@ async function grantAgentWriterIn(
     .update(change)
     .set({
       writerState: "agent",
-      writerFenceRequired: false,
+      meta: query`${change.meta} || jsonb_build_object('writerFenceRequired', false)`,
       writerUpdatedAt: query`now()`,
     })
     .where(eq(change.id, changeID));

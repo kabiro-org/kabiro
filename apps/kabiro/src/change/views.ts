@@ -59,7 +59,9 @@ function currentBuildTurn(db: Database["db"]) {
       source: changeCommitOperation.source,
       state: changeCommitOperation.state,
       commitSha: changeCommitOperation.commitSha,
-      observedRemoteSha: changeCommitOperation.observedRemoteSha,
+      observedRemoteSha: query<
+        string | null
+      >`${changeCommitOperation.meta}->>'observedRemoteSha'`.as("remote_sha"),
       completedAt: changeCommitOperation.completedAt,
       runtimeAttemptId: changeCommitOperation.runtimeAttemptId,
     })
@@ -107,7 +109,7 @@ function currentBuildTurn(db: Database["db"]) {
                 query<number>`(${submissionOp.payload}->>'writerEpoch')::bigint`,
               ),
               eq(changeTable.writerState, "unassigned"),
-              eq(changeTable.writerFenceRequired, false),
+              query`NOT COALESCE((${changeTable.meta}->>'writerFenceRequired')::boolean, false)`,
               eq(submitted.source, "workspace"),
               eq(submitted.state, "succeeded"),
               eq(submitted.commitSha, submitted.observedRemoteSha),
@@ -127,13 +129,16 @@ function currentBuildTurn(db: Database["db"]) {
               ),
               eq(changeTable.sessionState, "committed"),
               eq(changeTable.sessionStopPending, false),
-              isNull(changeTable.sessionActiveInboxId),
-              isNull(changeTable.sessionLastError),
+              query`(${changeTable.meta}->>'sessionActiveInboxId') IS NULL`,
+              query`(${changeTable.meta}->>'sessionLastError') IS NULL`,
               or(
                 isNull(changeTable.sessionActiveTurnId),
                 eq(changeTable.sessionActiveTurnId, turn.id),
               ),
-              or(isNull(changeTable.sessionStopTurnId), eq(changeTable.sessionStopTurnId, turn.id)),
+              or(
+                query`(${changeTable.meta}->>'sessionStopTurnId') IS NULL`,
+                query`(${changeTable.meta}->>'sessionStopTurnId')::uuid = ${turn.id}`,
+              ),
               gte(changeTable.sessionUpdatedAt, submitted.completedAt),
               ne(query<string>`${turn.input}->>'kind'`, "change-review"),
               inArray(turn.state, ["completed", "failed", "stopped"]),

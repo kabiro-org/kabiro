@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   foreignKey,
   index,
@@ -27,6 +26,18 @@ export type RuntimeComputeWaitReason =
   | "coding-budget-used"
   | "finish-reserve-used";
 
+export type RuntimeAttemptMeta = {
+  parentConnectorTokenHash?: string | null;
+  createIntendedAt?: string | null;
+  actorName?: string | null;
+  bindingIntent?: Record<string, unknown> | null;
+  createAttemptedAt?: string | null;
+  createRejected?: boolean;
+  checkpoint?: Record<string, unknown> | null;
+  environmentIntent?: Record<string, unknown> | null;
+  computeWaitReason?: string | null;
+};
+
 export const runtimeAttempt = kabiroSchema.table(
   "runtime_attempt",
   {
@@ -37,8 +48,6 @@ export const runtimeAttempt = kabiroSchema.table(
     generation: bigint("generation", { mode: "number" }).notNull(),
     revision: text("revision").notNull(),
     state: runtimeAttemptState("state").notNull(),
-    parentConnectorTokenHash: text("parent_connector_token_hash").notNull(),
-    createIntendedAt: timestamp("create_intended_at", { withTimezone: true }).notNull(),
     stopIntendedAt: timestamp("stop_intended_at", { withTimezone: true }),
     failure: text("failure"),
     declaredApps: jsonb("declared_apps").default([]).notNull(),
@@ -50,17 +59,11 @@ export const runtimeAttempt = kabiroSchema.table(
     readyAt: timestamp("ready_at", { withTimezone: true }),
     appReadyAt: jsonb("app_ready_at").default({}).notNull(),
     atespace: text("atespace"),
-    actorName: text("actor_name"),
-    bindingIntent: jsonb("binding_intent"),
     actorUid: uuid("actor_uid"),
-    createAttemptedAt: timestamp("create_attempted_at", { withTimezone: true }),
-    createRejected: boolean("create_rejected").default(false).notNull(),
     deleteIntendedAt: timestamp("delete_intended_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     observation: jsonb("observation"),
-    checkpoint: jsonb("checkpoint"),
-    environmentIntent: jsonb("environment_intent").$type<Record<string, unknown>>(),
-    computeWaitReason: text("compute_wait_reason").$type<RuntimeComputeWaitReason>(),
+    meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("runtime_attempt_active_isolated_idx")
@@ -126,16 +129,8 @@ export const runtimeAttempt = kabiroSchema.table(
     unique("runtime_attempt_atespace_key").on(table.atespace),
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
     check(
-      "runtime_attempt_binding_actor_check",
-      sql`(${table.actorUid} IS NULL) OR (${table.createAttemptedAt} IS NOT NULL)`,
-    ),
-    check(
       "runtime_attempt_binding_delete_check",
       sql`(${table.deletedAt} IS NULL) OR (${table.deleteIntendedAt} IS NOT NULL)`,
-    ),
-    check(
-      "runtime_attempt_binding_tuple_check",
-      sql`((${table.atespace} IS NULL) = (${table.actorName} IS NULL)) AND ((${table.atespace} IS NULL) = (${table.bindingIntent} IS NULL))`,
     ),
     check("runtime_attempt_generation_check", sql`${table.generation} > 0`),
     check(
@@ -147,10 +142,6 @@ export const runtimeAttempt = kabiroSchema.table(
           OR (${table.isolatedKind} = ANY (ARRAY['staging'::isolated_runtime_kind, 'publication'::isolated_runtime_kind]) AND ${table.verificationId} IS NULL)
         ))
       ) IS TRUE`,
-    ),
-    check(
-      "runtime_attempt_compute_wait_reason_check",
-      sql`(${table.computeWaitReason} IS NULL) OR (${table.computeWaitReason} = ANY (ARRAY['compute-capacity'::text, 'accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text]))`,
     ),
   ],
 );

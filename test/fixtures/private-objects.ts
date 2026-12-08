@@ -2,6 +2,7 @@ import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/storage
 
 export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();
+  const modified = new Map<string, Date>();
   return {
     blobs,
     async put(key, data) {
@@ -9,6 +10,7 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
       if (previous && objectDigest(previous) !== objectDigest(data))
         throw new Error("Stored object does not match its immutable content");
       blobs.set(key, data.slice());
+      if (!modified.has(key)) modified.set(key, new Date());
     },
     async read(key) {
       const data = blobs.get(key);
@@ -17,6 +19,7 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
     },
     async remove(key) {
       blobs.delete(key);
+      modified.delete(key);
     },
     async open(key, range) {
       const data = blobs.get(key);
@@ -30,6 +33,12 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
           },
         });
       return new Response(data.slice(), { headers: { "content-length": String(data.length) } });
+    },
+    async list(prefix) {
+      return [...blobs.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .sort()
+        .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
     },
   };
 }

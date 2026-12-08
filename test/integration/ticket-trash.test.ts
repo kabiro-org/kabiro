@@ -63,7 +63,7 @@ test("Trash fences admission before Stop, retains workspace and approval, and Re
             intent: unknown;
           }>
         >`SELECT workspace.id,workspace.source_branch AS branch,workspace.source_revision AS revision,
-          attempt.atespace,attempt.actor_name AS actor,attempt.binding_intent AS intent
+          attempt.atespace,attempt.meta->>'actorName' AS actor,attempt.meta->'bindingIntent' AS intent
           FROM kabiro.development_workspace workspace
           JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=workspace.id AND attempt.id=${owned.attemptID}
           WHERE workspace.id=${owned.workspaceID} AND attempt.atespace IS NOT NULL`
@@ -78,8 +78,9 @@ test("Trash fences admission before Stop, retains workspace and approval, and Re
       text: "A bounded correction",
     });
     const verificationID = uid();
-    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
-      VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,1,${uid()},'owned-token','owned-trash-job',${owned.userID})`;
+    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+      VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,1,${owned.userID},
+        ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-trash-job" })}::jsonb)`;
     const jobs = await nativeJobsFixture(db, owned.projectID);
     onCleanup(() => jobs.close());
     const verificationAttemptID = await jobs.startVerification(verificationID, owned.userID);

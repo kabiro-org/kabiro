@@ -256,12 +256,13 @@ test(
         jsonb_build_object('observedHeadSha',base_sha),created_by,now()
       FROM kabiro.change WHERE id=${owned.changeID}`;
       await sql`INSERT INTO kabiro.verification(
-      id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
-      VALUES(${verificationID},${owned.changeID},${f.sha},1,1,${owned.userID},${uid()},'owned-unused','owned-startup-job')`;
+      id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+      VALUES(${verificationID},${owned.changeID},${f.sha},1,1,${owned.userID},
+        ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-unused", runnerJobHandle: "owned-startup-job" })}::jsonb)`;
       const attemptID = await f.native.startVerification(verificationID, owned.userID);
       await sql`UPDATE kabiro.verification SET state='runner-starting' WHERE id=${verificationID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='failed',failure='no space left on device' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},meta=meta || jsonb_build_object('writerTurnId', NULL::text) WHERE id=${owned.changeID}`;
       const config = {
         KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1",
         KABIRO_FORGEJO_TOKEN: "owned",
@@ -309,9 +310,9 @@ test(
       }
       expect(f.native.calls).toHaveLength(beforeReads);
       await f.native.stop(attemptID);
-      await sql`UPDATE kabiro.change SET writer_state='agent',writer_user_id=NULL,writer_turn_id=${owned.initial.id} WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='agent',writer_user_id=NULL,meta=meta || jsonb_build_object('writerTurnId', ${owned.initial.id}::text) WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.verification SET state='failed',completed_at=now(),
-      diagnosis=${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space left on device", jobs: [] })}::jsonb
+      meta=meta||jsonb_build_object('diagnosis',${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space left on device", jobs: [] })}::jsonb)
       WHERE id=${verificationID}`;
       const commandID = uid();
       const [beforeRetry] = await sql`SELECT * FROM kabiro.verification WHERE id=${verificationID}`;
@@ -344,11 +345,13 @@ test(
       expect(reset).toMatchObject({
         state: "pending",
         runtime_attempt_id: null,
-        runner_uuid: null,
-        runner_token: null,
         summary: null,
-        diagnosis: null,
         completed_at: null,
+        meta: {
+          runnerUuid: null,
+          runnerToken: null,
+          diagnosis: null,
+        },
       });
       for (const field of [
         "id",
@@ -358,13 +361,14 @@ test(
         "action_run_url",
         "workflow_id",
         "pull_request_number",
-        "runner_id",
-        "runner_job_handle",
-        "repair_prompted_at",
         "created_by",
         "created_at",
       ])
         expect(reset?.[field]).toEqual(beforeRetry[field]);
+      const beforeMeta = (beforeRetry["meta"] ?? {}) as Record<string, unknown>;
+      const resetMeta = (reset?.["meta"] ?? {}) as Record<string, unknown>;
+      for (const field of ["runnerId", "runnerJobHandle", "repairPromptedAt"])
+        expect(resetMeta[field]).toEqual(beforeMeta[field]);
       const [receipt] = await sql`
       SELECT actor_id,payload->'input' AS input,payload->'result' AS result
       FROM kabiro.audit_event WHERE kind='usage.policy_command' AND id=${commandID}`;
@@ -376,7 +380,7 @@ test(
           runtimeAttemptID: attemptID,
           actionRunID: "1",
           state: "failed",
-          diagnosis: beforeRetry["diagnosis"],
+          diagnosis: beforeMeta["diagnosis"],
         },
       });
       expect(
@@ -399,11 +403,11 @@ test(
           uid(),
         ),
       ).rejects.toThrow("Checks retry changed target");
-      await sql`UPDATE kabiro.verification SET runner_uuid=${uid()},runner_token='owned-retry-token' WHERE id=${verificationID}`;
+      await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','owned-retry-token') WHERE id=${verificationID}`;
       const replacementID = await f.native.startVerification(verificationID, owned.userID);
       expect(replacementID).toBe(runtimeIdentity(verificationID, 2).attemptID);
       await sql`UPDATE kabiro.verification SET state='runner-starting' WHERE id=${verificationID}`;
-      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},meta=meta || jsonb_build_object('writerTurnId', NULL::text) WHERE id=${owned.changeID}`;
       const afterRetry = f.native.calls.length;
       expect(await delivery.get(owned.changeID)).toMatchObject({
         verificationState: "runner-starting",
@@ -415,11 +419,11 @@ test(
       const deliveryRead = async () => deliveryViewSchema.parse(await delivery.get(owned.changeID));
       const expectWait = async (expected: boolean) =>
         expect((await deliveryRead()).verificationComputeWait).toBe(expected);
-      await sql`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity' WHERE id=${attemptID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb WHERE id=${attemptID}`;
       await expectWait(false);
-      await sql`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity' WHERE id=${replacementID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb WHERE id=${replacementID}`;
       await expectWait(false);
-      await sql`UPDATE kabiro.change SET writer_state='agent',writer_user_id=NULL,writer_turn_id=${owned.initial.id} WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='agent',writer_user_id=NULL,meta=meta || jsonb_build_object('writerTurnId', ${owned.initial.id}::text) WHERE id=${owned.changeID}`;
       for (const state of ["pending", "runner-starting"] as const) {
         await sql`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state WHERE id=${verificationID}`;
         expect(await deliveryRead()).toMatchObject({
@@ -453,14 +457,14 @@ test(
       await sql`UPDATE kabiro.runtime_attempt SET ready_at=NULL WHERE id=${replacementID}`;
       await expectWait(true);
       const checksStopID = uid();
-      await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${checksStopID} WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${checksStopID}::text) WHERE id=${owned.changeID}`;
       await expectWait(false);
       await sql`UPDATE kabiro.change SET session_stop_pending=false WHERE id=${owned.changeID}`;
       expect(await deliveryRead()).toMatchObject({
         verificationComputeWait: false,
         checksStopId: checksStopID,
       });
-      await sql`UPDATE kabiro.change SET session_state='committed',session_stop_id=NULL WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='committed',meta=meta || jsonb_build_object('sessionStopId', NULL::text) WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${owned.changeID}`;
       await expectWait(false);
       await sql`UPDATE kabiro.change SET cancel_requested_at=NULL,state='failed' WHERE id=${owned.changeID}`;
@@ -469,9 +473,9 @@ test(
       await sql`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${owned.ticketID}`;
       await expectWait(false);
       await sql`UPDATE kabiro.ticket SET trashed_at=NULL WHERE id=${owned.ticketID}`;
-      await sql`UPDATE kabiro.runtime_attempt SET compute_wait_reason='accounting-incomplete' WHERE id=${replacementID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"accounting-incomplete"}'::jsonb WHERE id=${replacementID}`;
       await expectWait(false);
-      await sql`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity' WHERE id=${replacementID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb WHERE id=${replacementID}`;
       for (const state of ["running", "cancelled", "succeeded"] as const) {
         await sql`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state,
         completed_at=CASE WHEN ${state !== "running"} THEN now() END WHERE id=${verificationID}`;
@@ -525,7 +529,7 @@ test(
         )[0]?.["state"],
       ).toBe("stopping");
       await expectWait(false);
-      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},meta=meta || jsonb_build_object('writerTurnId', NULL::text) WHERE id=${owned.changeID}`;
       expect(
         (
           await sql`SELECT writer_state AS state,writer_user_id AS user_id FROM kabiro.change WHERE id=${owned.changeID}`
@@ -580,7 +584,7 @@ test(
           sha: string;
           repaired: boolean;
         }[]
-      >`SELECT id, state, commit_sha AS sha, repair_prompted_at IS NOT NULL AS repaired
+      >`SELECT id, state, commit_sha AS sha, (meta->>'repairPromptedAt') IS NOT NULL AS repaired
       FROM kabiro.verification WHERE change_id = ${f.owned.changeID}`;
       expect(verification).toMatchObject({ state: "failed", sha: f.sha, repaired: true });
       expect(prompts).toHaveLength(1);
@@ -611,8 +615,9 @@ test.each(["failure", "success"] as const)(
       let runnerRevoked = false;
       f.setStatus(status);
       await sql`INSERT INTO kabiro.verification(
-        id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_id,runner_uuid,runner_token,runner_job_handle)
-        VALUES(${verificationID},${owned.changeID},${f.sha},1,1,${owned.userID},27,${uid()},'owned-unused','owned-cleanup-job')`;
+        id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+        VALUES(${verificationID},${owned.changeID},${f.sha},1,1,${owned.userID},
+          ${JSON.stringify({ runnerId: 27, runnerUuid: uid(), runnerToken: "owned-unused", runnerJobHandle: "owned-cleanup-job" })}::jsonb)`;
       const attemptID = await f.native.startVerification(verificationID, owned.userID);
       await sql`UPDATE kabiro.verification SET state='running' WHERE id=${verificationID}`;
       const controller = f.controller(
@@ -661,7 +666,7 @@ test.each(["failure", "success"] as const)(
         expect(
           await sql`SELECT id FROM kabiro.verification
             WHERE id=${verificationID} AND state=${status === "success" ? "succeeded" : "failed"}
-              AND repair_prompted_at IS NULL AND runner_id=27`,
+              AND (meta->>'repairPromptedAt') IS NULL AND (meta->>'runnerId')::bigint=27`,
         ).toHaveLength(1);
       }
       await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;

@@ -205,9 +205,9 @@ run("the database rejects a second active owner even without the admission lock"
   await expect(
     Promise.resolve(owned.sql`
       INSERT INTO kabiro.agent_turn(
-        id, command_id, project_id, ticket_id, conversation_id, change_id, created_by, input, input_digest, authority
+        id, command_id, project_id, ticket_id, conversation_id, change_id, created_by, input, authority, meta
       ) SELECT ${uid()}, ${otherCommand.commandId}, project_id, ticket_id, conversation_id, change_id,
-        created_by, ${JSON.stringify(otherCommand)}::jsonb, input_digest, authority
+        created_by, ${JSON.stringify(otherCommand)}::jsonb, authority, meta
       FROM kabiro.agent_turn WHERE id = ${turn.id}`),
   ).rejects.toMatchObject({ code: "23505", constraint_name: "agent_turn_active_boundary_uidx" });
 });

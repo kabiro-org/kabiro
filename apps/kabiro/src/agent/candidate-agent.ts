@@ -148,9 +148,11 @@ export function createAgentCandidates(
         .update(changeCommitOperation)
         .set({
           state: "failed",
-          lastError: diagnostic,
           completedAt: query`now()`,
-          updatedAt: query`now()`,
+          meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+            'lastError', ${diagnostic}::text,
+            'updatedAt', now()::text
+          )`,
         })
         .where(
           and(
@@ -165,8 +167,10 @@ export function createAgentCandidates(
         .update(change)
         .set({
           sessionState: absentPreparedCommit ? "failed" : "waiting",
-          sessionLastError: diagnostic,
-          sessionActiveInboxId: null,
+          meta: query`${change.meta} || jsonb_build_object(
+            'sessionLastError', ${diagnostic}::text,
+            'sessionActiveInboxId', NULL::text
+          )`,
           sessionUpdatedAt: query`now()`,
         })
         .where(waitingSessionForOperation(db, operation));
@@ -180,16 +184,18 @@ export function createAgentCandidates(
         id: changeCommitOperation.id,
         changeID: changeCommitOperation.changeId,
         attemptID: changeCommitOperation.runtimeAttemptId,
-        branchName: changeCommitOperation.branchName,
-        expectedParentSHA: changeCommitOperation.expectedParentSha,
-        integrationBaseSHA: changeCommitOperation.integrationBaseSha,
-        isMerge: changeCommitOperation.isMerge,
+        branchName: query<string>`coalesce(${changeCommitOperation.meta}->>'branchName', '')`,
+        expectedParentSHA: query<string>`coalesce(${changeCommitOperation.meta}->>'expectedParentSha', '')`,
+        integrationBaseSHA: query<
+          string | null
+        >`${changeCommitOperation.meta}->>'integrationBaseSha'`,
+        isMerge: query<boolean>`coalesce((${changeCommitOperation.meta}->>'isMerge')::boolean, false)`,
         commitSHA: changeCommitOperation.commitSha,
-        commitMessage: changeCommitOperation.commitMessage,
+        commitMessage: query<string>`coalesce(${changeCommitOperation.meta}->>'commitMessage', '')`,
         state: changeCommitOperation.state,
-        lastError: changeCommitOperation.lastError,
+        lastError: query<string | null>`${changeCommitOperation.meta}->>'lastError'`,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: runtimeAttempt.bindingIntent,
+        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
       })
       .from(changeCommitOperation)
       .innerJoin(change, eq(change.id, changeCommitOperation.changeId))
@@ -254,10 +260,12 @@ export function createAgentCandidates(
               .update(changeCommitOperation)
               .set({
                 state: "succeeded",
-                observedRemoteSha: commitSHA,
                 completedAt: query`now()`,
-                updatedAt: query`now()`,
-                lastError: null,
+                meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+                  'observedRemoteSha', ${commitSHA}::text,
+                  'lastError', NULL::text,
+                  'updatedAt', now()::text
+                )`,
               })
               .where(
                 and(
@@ -271,8 +279,10 @@ export function createAgentCandidates(
               .update(change)
               .set({
                 sessionState: "committed",
-                sessionActiveInboxId: null,
-                sessionLastError: null,
+                meta: query`${change.meta} || jsonb_build_object(
+                  'sessionActiveInboxId', NULL::text,
+                  'sessionLastError', NULL::text
+                )`,
                 sessionUpdatedAt: query`now()`,
               })
               .where(waitingSessionForOperation(db, operation, true));
@@ -308,11 +318,13 @@ export function createAgentCandidates(
         const recorded = await db
           .update(changeCommitOperation)
           .set({
-            state: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN 'failed'::kabiro.change_commit_state ELSE ${changeCommitOperation.state} END`,
-            lastError: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN ${bounded(detail, 4_000)}
-            ELSE ${bounded(`Commit outcome not confirmed. New Build waits for recovery. ${detail}`, 4_000)} END`,
-            completedAt: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN now() ELSE NULL END`,
-            updatedAt: query`now()`,
+            state: query`CASE WHEN ${rejected} AND (${changeCommitOperation.meta}->>'lastError') IS NULL THEN 'failed'::kabiro.change_commit_state ELSE ${changeCommitOperation.state} END`,
+            completedAt: query`CASE WHEN ${rejected} AND (${changeCommitOperation.meta}->>'lastError') IS NULL THEN now() ELSE NULL END`,
+            meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+              'lastError', CASE WHEN ${rejected} AND (${changeCommitOperation.meta}->>'lastError') IS NULL THEN ${bounded(detail, 4_000)}::text
+              ELSE ${bounded(`Commit outcome not confirmed. New Build waits for recovery. ${detail}`, 4_000)}::text END,
+              'updatedAt', now()::text
+            )`,
           })
           .where(
             and(
@@ -326,7 +338,14 @@ export function createAgentCandidates(
           .update(change)
           .set({
             sessionState: query`CASE WHEN ${recorded[0].state === "failed"} THEN 'failed'::kabiro.change_agent_state ELSE ${change.sessionState} END`,
-            sessionLastError: query`(${db.select({ lastError: changeCommitOperation.lastError }).from(changeCommitOperation).where(eq(changeCommitOperation.id, operation.id))})`,
+            meta: query`${change.meta} || jsonb_build_object(
+              'sessionLastError', (${db
+                .select({
+                  lastError: query<string | null>`${changeCommitOperation.meta}->>'lastError'`,
+                })
+                .from(changeCommitOperation)
+                .where(eq(changeCommitOperation.id, operation.id))})
+            )`,
             sessionUpdatedAt: query`now()`,
           })
           .where(waitingSessionForOperation(db, operation, true));
@@ -365,32 +384,36 @@ export function createAgentCandidates(
     const operationID = turnID;
     const created = await sql<Array<{ id: string }>>`
       INSERT INTO kabiro.change_commit_operation(
-        id, change_id, runtime_attempt_id, sequence, branch_name, expected_parent_sha,
-        integration_base_sha, is_merge, commit_message, idempotency_key, state, created_by
+        id, change_id, runtime_attempt_id, sequence, idempotency_key, state, created_by, meta
       )
       SELECT ${operationID}, change.id, ${active.runtimeAttemptID},
-        COALESCE(MAX(previous.sequence), 0) + 1, change.branch_name,
-        COALESCE(
-          (SELECT observed_remote_sha FROM kabiro.change_commit_operation latest
-            WHERE latest.change_id = change.id AND latest.state = 'succeeded'
+        COALESCE(MAX(previous.sequence), 0) + 1,
+        ${`change-commit:${changeID}:${operationID}`},
+        'commit-intended', ${userID},
+        jsonb_build_object(
+          'branchName', change.branch_name,
+          'expectedParentSha', COALESCE(
+            (SELECT latest.meta->>'observedRemoteSha' FROM kabiro.change_commit_operation latest
+              WHERE latest.change_id = change.id AND latest.state = 'succeeded'
+              ORDER BY latest.sequence DESC LIMIT 1),
+            change.base_sha
+          ),
+          'integrationBaseSha', (SELECT latest.meta->>'integrationBaseSha' FROM kabiro.change_commit_operation latest
+            WHERE latest.change_id=change.id AND (latest.state='succeeded' OR (
+              latest.source='integration' AND latest.state='failed' AND (latest.meta->>'lastError')='integration has conflicts'))
             ORDER BY latest.sequence DESC LIMIT 1),
-          change.base_sha
-        ),
-        (SELECT integration_base_sha FROM kabiro.change_commit_operation latest
-          WHERE latest.change_id=change.id AND (latest.state='succeeded' OR (
-            latest.source='integration' AND latest.state='failed' AND latest.last_error='integration has conflicts'))
-          ORDER BY latest.sequence DESC LIMIT 1),
-        COALESCE(
-          (SELECT integration.is_merge FROM kabiro.change_commit_operation integration
-            WHERE integration.change_id=change.id AND integration.source='integration'
-              AND integration.state='failed' AND integration.last_error='integration has conflicts'
-              AND integration.sequence>COALESCE((SELECT MAX(sequence) FROM kabiro.change_commit_operation
-                WHERE change_id=change.id AND state='succeeded'),0)
-            ORDER BY integration.sequence DESC LIMIT 1),
-          false
-        ),
-        ${active.ticketTitle}, ${`change-commit:${changeID}:${operationID}`},
-        'commit-intended', ${userID}
+          'isMerge', COALESCE(
+            (SELECT COALESCE((integration.meta->>'isMerge')::boolean, false) FROM kabiro.change_commit_operation integration
+              WHERE integration.change_id=change.id AND integration.source='integration'
+                AND integration.state='failed' AND (integration.meta->>'lastError')='integration has conflicts'
+                AND integration.sequence>COALESCE((SELECT MAX(sequence) FROM kabiro.change_commit_operation
+                  WHERE change_id=change.id AND state='succeeded'),0)
+              ORDER BY integration.sequence DESC LIMIT 1),
+            false
+          ),
+          'commitMessage', ${active.ticketTitle}::text,
+          'updatedAt', now()::text
+        )
       FROM kabiro.change change
       LEFT JOIN kabiro.change_commit_operation previous ON previous.change_id = change.id
       WHERE change.id = ${changeID}

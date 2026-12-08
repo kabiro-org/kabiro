@@ -336,7 +336,7 @@ test.each(cases)(
         await withTimeout(lost.promise, 15_000, () => "Native acknowledgement was not lost");
         await controller.shutdown();
         const [operation] = await sql<{ id: string; state: string; error: string }[]>`
-          SELECT id, state, last_error AS error FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
+          SELECT id, state, meta->>'lastError' AS error FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
         if (!operation) throw new Error("Native commit intent missing");
         expect(operation.state).toBe(
           lostAction === "git-push" ? "push-intended" : "commit-intended",

@@ -138,6 +138,7 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
   ]);
 
   for (const forbidden of [
+    "meta",
     "deliveryWaitingSha",
     "deliveryWaitingPolicyId",
     "requirementApprovalId",
@@ -166,6 +167,7 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
     "writerUserId",
   ]);
   for (const secret of [
+    "meta",
     "parentConnectorTokenHash",
     "bindingIntent",
     "observation",
@@ -176,7 +178,14 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
   ]) {
     expect(zeroSchema.tables.runtimeAttempt.columns).not.toHaveProperty(secret);
   }
-  for (const secret of ["runnerToken", "runnerJobHandle", "runnerId", "runnerUuid", "diagnosis"]) {
+  for (const secret of [
+    "meta",
+    "runnerToken",
+    "runnerJobHandle",
+    "runnerId",
+    "runnerUuid",
+    "diagnosis",
+  ]) {
     expect(zeroSchema.tables.verification.columns).not.toHaveProperty(secret);
   }
 
@@ -191,6 +200,7 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
     expect(zeroSchema.tables.deployPromotion.columns).not.toHaveProperty(forbidden);
   }
   for (const forbidden of [
+    "meta",
     "ownerToken",
     "ownerExpiresAt",
     "modelConnection",

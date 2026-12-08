@@ -37,9 +37,9 @@ export const incidentColumns = {
   projectId: monitoringIncident.projectId,
   title: monitoringIncident.title,
   reference: monitoringIncident.reference,
-  context: monitoringIncident.context,
+  context: query<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
   ticketId: monitoringIncident.ticketId,
-  diagnosis: query<InputClarification | null>`${monitoringIncident.diagnosis}`,
+  diagnosis: query<InputClarification | null>`${monitoringIncident.meta}->'diagnosis'`,
 };
 
 export function readIncidentContext(stored: string): Promise<string> {

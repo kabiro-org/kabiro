@@ -83,8 +83,8 @@ async function forwarding(databaseConnections?: number) {
 async function stopTransport(scope: Awaited<ReturnType<typeof forwarding>>) {
   await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
   const [current] = await scope.sql<Array<{ stopID: string }>>`
-    UPDATE kabiro.change SET session_stop_dispatched = true
-    WHERE id = ${scope.owned.changeID} RETURNING session_stop_id AS "stopID"`;
+    UPDATE kabiro.change SET meta = meta || jsonb_build_object('sessionStopDispatched', true)
+    WHERE id = ${scope.owned.changeID} RETURNING meta->>'sessionStopId' AS "stopID"`;
   if (!current) throw new Error("Owned dispatched Stop required");
   return createStopTransport(scope.database, scope.hub, {
     changeID: scope.owned.changeID,
@@ -178,9 +178,9 @@ test.each([
     const transport = await stopTransport(scope);
     const { sql, owned } = scope;
     if (boundary === "Stop identity")
-      await sql`UPDATE kabiro.change SET session_stop_id = ${crypto.randomUUID()} WHERE id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object('sessionStopId', ${crypto.randomUUID()}::text) WHERE id = ${owned.changeID}`;
     if (boundary === "confirmation")
-      await sql`UPDATE kabiro.change SET session_stop_pending = false, session_stop_dispatched = false WHERE id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_stop_pending = false, meta = meta || jsonb_build_object('sessionStopDispatched', false) WHERE id = ${owned.changeID}`;
     if (boundary === "Session")
       await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_other' WHERE id = ${owned.changeID}`;
     if (boundary === "current runtime")

@@ -18,7 +18,9 @@ FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abc
 RUN mkdir -p /opt/node-runtime/lib \
   && cp -L /usr/local/bin/node /opt/node-runtime/node \
   && cp -L "$(find /usr/lib -name libstdc++.so.6 -print -quit)" /opt/node-runtime/lib/libstdc++.so.6 \
-  && cp -L "$(find /usr/lib -name libgcc_s.so.1 -print -quit)" /opt/node-runtime/lib/libgcc_s.so.1
+  && cp -L "$(find /usr/lib -name libgcc_s.so.1 -print -quit)" /opt/node-runtime/lib/libgcc_s.so.1 \
+  && atomic="$(find /lib /usr/lib -name libatomic.so.1 -print -quit 2>/dev/null || true)" \
+  && if [ -n "$atomic" ]; then cp -L "$atomic" /opt/node-runtime/lib/libatomic.so.1; fi
 
 FROM docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS opencode-server
 ARG TARGETARCH

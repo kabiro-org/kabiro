@@ -1,26 +1,34 @@
 import { describe, expect, test } from "bun:test";
 import { CommandError } from "../command-error";
+import { type BlobGcDatabase, sweepOrphanedBlobs } from "./blob-gc";
 import {
   type BlobRef,
   isBlobRef,
   objectDigest,
   type PrivateObjects,
+  readBinaryBlob,
   readJsonBlob,
   readTextBlob,
+  storeBinaryBlob,
   storeJsonBlob,
   storeTextBlob,
 } from "./objects";
 
 function createMockObjects() {
-  const blobs = new Map<string, { data: Uint8Array; mediaType: string }>();
+  const blobs = new Map<string, { data: Uint8Array; mediaType: string; lastModified: Date }>();
   const puts: string[] = [];
+  const removes: string[] = [];
   const objects: PrivateObjects = {
     async put(key, data, mediaType) {
       puts.push(key);
       const existing = blobs.get(key);
       if (existing && objectDigest(existing.data) !== objectDigest(data))
         throw new Error("Stored object does not match its immutable content");
-      blobs.set(key, { data: data.slice(), mediaType });
+      blobs.set(key, {
+        data: data.slice(),
+        mediaType,
+        lastModified: existing?.lastModified ?? new Date(),
+      });
     },
     async read(key) {
       const entry = blobs.get(key);
@@ -28,6 +36,7 @@ function createMockObjects() {
       return entry.data.slice();
     },
     async remove(key) {
+      removes.push(key);
       blobs.delete(key);
     },
     async open(key) {
@@ -37,8 +46,14 @@ function createMockObjects() {
         headers: { "content-type": entry.mediaType, "content-length": String(entry.data.length) },
       });
     },
+    async list(prefix) {
+      return [...blobs.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, entry]) => ({ key, lastModified: entry.lastModified }));
+    },
   };
-  return { objects, blobs, puts };
+  return { objects, blobs, puts, removes };
 }
 
 async function withS3Env<T>(
@@ -240,5 +255,212 @@ describe("gzipped content-addressed S3 blobs", () => {
     await expect(
       readTextBlob('s3blob:v1:{"$blob":"s3"}', { objects: store.objects }),
     ).rejects.toThrow("invalid");
+  });
+});
+
+describe("binary S3 blobs", () => {
+  test("keeps empty, below-threshold, and unconfigured-S3 binary payloads inline", async () => {
+    const store = createMockObjects();
+
+    const empty = new Uint8Array(0);
+    expect(await storeBinaryBlob("workspace-collab", empty, { objects: store.objects })).toEqual(
+      empty,
+    );
+
+    const small = new Uint8Array(2048).fill(7);
+    expect(await storeBinaryBlob("workspace-collab", small, { objects: store.objects })).toEqual(
+      small,
+    );
+    expect(await readBinaryBlob(small, { objects: store.objects })).toEqual(small);
+
+    const customThreshold = new Uint8Array(6000).fill(9);
+    expect(
+      await storeBinaryBlob("workspace-collab", customThreshold, {
+        minBytes: 8192,
+        objects: store.objects,
+      }),
+    ).toEqual(customThreshold);
+    expect(store.puts).toHaveLength(0);
+
+    await withS3Env(
+      { KABIRO_OBJECT_S3_BUCKET: undefined, KABIRO_OBJECT_S3_ENDPOINT: undefined },
+      async () => {
+        const large = new Uint8Array(12_000).fill(3);
+        expect(await storeBinaryBlob("workspace-collab", large)).toEqual(large);
+        expect(await readBinaryBlob(large)).toEqual(large);
+      },
+    );
+  });
+
+  test("round-trips binary blobs with KABIRO_S3BLOB_V1 sentinel, compression, and idempotency", async () => {
+    const store = createMockObjects();
+    const raw = new Uint8Array(16_384);
+    for (let i = 0; i < raw.length; i++) raw[i] = i % 13;
+
+    const sentinel = await storeBinaryBlob("workspace-collab", raw, { objects: store.objects });
+    const header = "KABIRO_S3BLOB_V1:";
+    expect(new TextDecoder().decode(sentinel.subarray(0, header.length))).toBe(header);
+    expect(sentinel.byteLength).toBeLessThan(300);
+
+    const ref = JSON.parse(new TextDecoder().decode(sentinel.subarray(header.length))) as BlobRef;
+    expect(isBlobRef(ref)).toBe(true);
+    expect(ref.key).toMatch(/^kabiro-blobs\/v1\/workspace-collab\/[a-f0-9]{64}\.gz$/);
+    expect(store.blobs.get(ref.key)?.mediaType).toBe("application/gzip");
+
+    const restored = await readBinaryBlob(sentinel, { objects: store.objects });
+    expect(restored).toEqual(raw);
+
+    // Identical bytes deduplicate and passing the sentinel again is a no-op.
+    expect(await storeBinaryBlob("workspace-collab", raw, { objects: store.objects })).toEqual(
+      sentinel,
+    );
+    const putsBeforeRepass = store.puts.length;
+    expect(await storeBinaryBlob("workspace-collab", sentinel, { objects: store.objects })).toEqual(
+      sentinel,
+    );
+    expect(store.puts.length).toBe(putsBeforeRepass);
+  });
+
+  test.each(["tampered-byte", "wrong-length"] as const)(
+    "fails integrity verification on %s for binary blobs",
+    async (corruption) => {
+      const store = createMockObjects();
+      const raw = new Uint8Array(8192).fill(42);
+      const sentinel = await storeBinaryBlob("workspace-collab", raw, { objects: store.objects });
+      const ref = JSON.parse(
+        new TextDecoder().decode(sentinel.subarray("KABIRO_S3BLOB_V1:".length)),
+      ) as BlobRef;
+      const entry = store.blobs.get(ref.key);
+      if (!entry) throw new Error("Missing binary blob entry");
+      if (corruption === "tampered-byte") {
+        const tampered = entry.data.slice();
+        const last = tampered.length - 1;
+        tampered[last] = (tampered[last] ?? 0) ^ 0xff;
+        store.blobs.set(ref.key, { ...entry, data: tampered });
+      } else {
+        store.blobs.set(ref.key, { ...entry, data: entry.data.slice(0, -1) });
+      }
+      await expect(readBinaryBlob(sentinel, { objects: store.objects })).rejects.toThrow(
+        "integrity verification",
+      );
+    },
+  );
+
+  test.each<[string, Uint8Array]>([
+    ["malformed JSON", new TextEncoder().encode("KABIRO_S3BLOB_V1:{not-json")],
+    ["incomplete BlobRef", new TextEncoder().encode('KABIRO_S3BLOB_V1:{"$blob":"s3"}')],
+  ])("rejects %s binary blob pointer", async (_label, invalidSentinel) => {
+    const store = createMockObjects();
+    await expect(readBinaryBlob(invalidSentinel, { objects: store.objects })).rejects.toThrow(
+      "invalid",
+    );
+  });
+});
+
+describe("sweepOrphanedBlobs", () => {
+  function mockGcDatabase(referencedKeys: string[]) {
+    let queries = 0;
+    const database: BlobGcDatabase = {
+      db: {
+        execute: (async () => {
+          queries++;
+          return referencedKeys.map((key) => ({ key }));
+        }) as unknown as BlobGcDatabase["db"]["execute"],
+      },
+    };
+    return { database, getQueries: () => queries };
+  }
+
+  test("returns immediately with 0 DB queries when S3 is unconfigured", async () => {
+    const { database, getQueries } = mockGcDatabase([]);
+    await withS3Env(
+      { KABIRO_OBJECT_S3_BUCKET: undefined, KABIRO_OBJECT_S3_ENDPOINT: undefined },
+      async () => {
+        expect(await sweepOrphanedBlobs(database)).toEqual({ scanned: 0, deleted: 0 });
+        expect(getQueries()).toBe(0);
+      },
+    );
+  });
+
+  test("skips DB query when all blobs are within the 24h grace period", async () => {
+    const store = createMockObjects();
+    const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+    const recentKey = `kabiro-blobs/v1/attachment-text/${"1".repeat(64)}.gz`;
+    store.blobs.set(recentKey, {
+      data: new Uint8Array([1, 2, 3]),
+      mediaType: "application/gzip",
+      lastModified: new Date(nowMs - 23 * 60 * 60 * 1000),
+    });
+
+    const { database, getQueries } = mockGcDatabase([]);
+    const result = await sweepOrphanedBlobs(database, store.objects, { now: () => nowMs });
+    expect(result).toEqual({ scanned: 1, deleted: 0 });
+    expect(getQueries()).toBe(0);
+    expect(store.blobs.has(recentKey)).toBe(true);
+  });
+
+  test("preserves referenced and <24h blobs while deleting >24h unreferenced orphans", async () => {
+    const store = createMockObjects();
+    const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+    const hourMs = 60 * 60 * 1000;
+
+    const referencedOldKey = `kabiro-blobs/v1/skill-files/${"a".repeat(64)}.gz`;
+    const unreferencedRecentKey = `kabiro-blobs/v1/workspace-collab/${"b".repeat(64)}.gz`;
+    const unreferencedOldKey = `kabiro-blobs/v1/diagram-renders/${"c".repeat(64)}.gz`;
+    const unrelatedPrefixKey = "kabiro-attachments/storage/file-1";
+
+    store.blobs.set(referencedOldKey, {
+      data: new Uint8Array([1]),
+      mediaType: "application/gzip",
+      lastModified: new Date(nowMs - 48 * hourMs),
+    });
+    store.blobs.set(unreferencedRecentKey, {
+      data: new Uint8Array([2]),
+      mediaType: "application/gzip",
+      lastModified: new Date(nowMs - 6 * hourMs),
+    });
+    store.blobs.set(unreferencedOldKey, {
+      data: new Uint8Array([3]),
+      mediaType: "application/gzip",
+      lastModified: new Date(nowMs - 30 * hourMs),
+    });
+    store.blobs.set(unrelatedPrefixKey, {
+      data: new Uint8Array([4]),
+      mediaType: "application/octet-stream",
+      lastModified: new Date(nowMs - 72 * hourMs),
+    });
+
+    const { database, getQueries } = mockGcDatabase([referencedOldKey]);
+    const result = await sweepOrphanedBlobs(database, store.objects, { now: () => nowMs });
+
+    expect(result).toEqual({ scanned: 3, deleted: 1 });
+    expect(getQueries()).toBe(1);
+    expect(store.blobs.has(referencedOldKey)).toBe(true);
+    expect(store.blobs.has(unreferencedRecentKey)).toBe(true);
+    expect(store.blobs.has(unrelatedPrefixKey)).toBe(true);
+    expect(store.blobs.has(unreferencedOldKey)).toBe(false);
+    expect(store.removes).toEqual([unreferencedOldKey]);
+  });
+
+  test("caps deletions at maxDeletions per sweep", async () => {
+    const store = createMockObjects();
+    const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+    const oldDate = new Date(nowMs - 48 * 60 * 60 * 1000);
+
+    for (let i = 0; i < 5; i++) {
+      store.blobs.set(`kabiro-blobs/v1/attachment-text/${String(i).repeat(64)}.gz`, {
+        data: new Uint8Array([i]),
+        mediaType: "application/gzip",
+        lastModified: oldDate,
+      });
+    }
+
+    const { database } = mockGcDatabase([]);
+    const result = await sweepOrphanedBlobs(database, store.objects, {
+      now: () => nowMs,
+      maxDeletions: 2,
+    });
+    expect(result).toEqual({ scanned: 5, deleted: 2 });
+    expect(store.blobs.size).toBe(3);
   });
 });

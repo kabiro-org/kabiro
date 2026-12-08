@@ -134,16 +134,16 @@ export async function readAgentRow(
       runtimeState: runtimeAttempt.state,
       state: changeTable.sessionState,
       sessionID: changeTable.opencodeSessionId,
-      sessionConfirmed: expression<boolean>`${changeTable.sessionNativeSessionConfirmedAt} IS NOT NULL`,
+      sessionConfirmed: expression<boolean>`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
       implementationSessionID: expression<
         string | null
-      >`COALESCE(${changeTable.sessionImplementationSessionId},${changeTable.opencodeSessionId})`,
-      implementationSessionConfirmed: expression<boolean>`COALESCE(${changeTable.sessionImplementationSessionConfirmedAt},${changeTable.sessionNativeSessionConfirmedAt}) IS NOT NULL`,
-      activeInboxID: changeTable.sessionActiveInboxId,
-      lastError: changeTable.sessionLastError,
+      >`COALESCE(${changeTable.meta}->>'sessionImplementationSessionId',${changeTable.opencodeSessionId})`,
+      implementationSessionConfirmed: expression<boolean>`COALESCE(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt',${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
+      activeInboxID: expression<string | null>`${changeTable.meta}->>'sessionActiveInboxId'`,
+      lastError: expression<string | null>`${changeTable.meta}->>'sessionLastError'`,
       activeTurnID: changeTable.sessionActiveTurnId,
       stopPending: changeTable.sessionStopPending,
-      stopID: changeTable.sessionStopId,
+      stopID: expression<string | null>`${changeTable.meta}->>'sessionStopId'`,
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
@@ -164,9 +164,12 @@ export async function confirmNativeSession(
   const confirmed = await database.db
     .update(changeTable)
     .set({
-      sessionNativeSessionConfirmedAt: expression`COALESCE(${changeTable.sessionNativeSessionConfirmedAt}, now())`,
-      sessionImplementationSessionConfirmedAt: expression`CASE WHEN ${changeTable.sessionImplementationSessionId} = ${sessionID}
-        THEN COALESCE(${changeTable.sessionImplementationSessionConfirmedAt}, now()) ELSE ${changeTable.sessionImplementationSessionConfirmedAt} END`,
+      meta: expression`${changeTable.meta} || jsonb_build_object(
+        'sessionNativeSessionConfirmedAt', COALESCE(${changeTable.meta}->>'sessionNativeSessionConfirmedAt', now()::text),
+        'sessionImplementationSessionConfirmedAt', CASE WHEN (${changeTable.meta}->>'sessionImplementationSessionId') = ${sessionID}::text
+          THEN COALESCE(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt', now()::text)
+          ELSE ${changeTable.meta}->>'sessionImplementationSessionConfirmedAt' END
+      )`,
     })
     .where(
       and(
@@ -259,9 +262,7 @@ export async function recordNativeSkillLoads(
         await drizzleTransaction(sql)
           .update(agentTurn)
           .set({
-            loadedSkillRevisionIds: expression<
-              string[]
-            >`CASE WHEN ${agentTurn.loadedSkillRevisionIds} ? ${id} THEN ${agentTurn.loadedSkillRevisionIds} ELSE ${agentTurn.loadedSkillRevisionIds} || to_jsonb(${id}::text) END`,
+            meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ? ${id} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) || to_jsonb(${id}::text), true) END`,
           })
           .where(eq(agentTurn.id, turnID));
     });

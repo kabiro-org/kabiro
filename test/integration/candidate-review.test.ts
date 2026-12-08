@@ -229,9 +229,9 @@ test("direct review admission also waits for exact Verification cleanup and runn
     const native = await startNative();
     const admit = createReviewAdmission(f.database);
     await sql`UPDATE kabiro.verification
-      SET state='pending',completed_at=NULL,summary=NULL,runner_id=27,
-        runner_uuid=${uid()},runner_token='owned-unused',
-        runner_job_handle='owned-review-job' WHERE id=${f.verificationID}`;
+      SET state='pending',completed_at=NULL,summary=NULL,
+        meta=meta||${JSON.stringify({ runnerId: 27, runnerUuid: uid(), runnerToken: "owned-unused", runnerJobHandle: "owned-review-job" })}::jsonb
+      WHERE id=${f.verificationID}`;
     const attemptID = await native.startVerification(f.verificationID, f.userID);
     expect(native.projectReads).toEqual([
       {
@@ -262,7 +262,7 @@ test("direct review admission also waits for exact Verification cleanup and runn
       });
       expect(await f.turns.getByCommand(f.reviewID)).toBeNull();
     }
-    await sql`UPDATE kabiro.verification SET runner_id=NULL WHERE id=${f.verificationID}`;
+    await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',NULL::bigint) WHERE id=${f.verificationID}`;
     for (const state of ["stopping", "stopped"] as const) {
       await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
       await expect(admit(f.changeID, f.reviewID, f.userID)).rejects.toMatchObject({
@@ -281,9 +281,9 @@ test("direct review admission also waits for exact Verification cleanup and runn
     expect((await admit(f.changeID, f.reviewID, f.userID)).turn.id).toBe(accepted.turn.id);
     const claimed = await f.turns.claimPending(accepted.turn.id);
     if (!claimed?.ownerToken) throw new Error("Missing owned pending review");
-    await sql`UPDATE kabiro.verification SET runner_id=27 WHERE id=${f.verificationID}`;
+    await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',27) WHERE id=${f.verificationID}`;
     expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
-    await sql`UPDATE kabiro.verification SET runner_id=NULL WHERE id=${f.verificationID}`;
+    await sql`UPDATE kabiro.verification SET meta=meta||jsonb_build_object('runnerId',NULL::bigint) WHERE id=${f.verificationID}`;
     await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
     expect(await f.turns.beginDispatch(claimed.id, claimed.ownerToken)).toBeNull();
     await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
@@ -299,8 +299,8 @@ test("a queued review rechecks original Actor deletion immediately before dispat
     if (!claimed?.ownerToken) throw new Error("Missing owned pending review");
     const native = await startNative();
     await sql`UPDATE kabiro.verification SET state='pending',completed_at=NULL,
-      runner_uuid=${uid()},runner_token='owned-unused',
-      runner_job_handle='owned-queued-review-job' WHERE id=${f.verificationID}`;
+      meta=meta||${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-unused", runnerJobHandle: "owned-queued-review-job" })}::jsonb
+      WHERE id=${f.verificationID}`;
     const attemptID = await native.startVerification(f.verificationID, f.userID);
     expect(native.projectReads).toEqual([
       {
@@ -466,7 +466,7 @@ test("independent review freezes the exact candidate and the original Coding con
   withReview(async (f) => {
     const sql = f.database.client;
     const readWriter = () =>
-      sql`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_updated_at::text AS updated_at FROM kabiro.change WHERE id=${f.changeID}`;
+      sql`SELECT writer_state AS state,writer_epoch::text AS epoch,meta->>'writerTurnId' AS turn_id,writer_updated_at::text AS updated_at FROM kabiro.change WHERE id=${f.changeID}`;
     const before = await readWriter();
     const aborting = {
       ...f.database,
@@ -477,7 +477,7 @@ test("independent review freezes the exact candidate and the original Coding con
             client.begin(async (tx) => {
               await work(tx);
               const [recorded] =
-                await tx`SELECT review.turn_id,turn.coding_session_id AS session_id,turn.coding_bootstrap AS bootstrap,
+                await tx`SELECT review.turn_id,turn.coding_session_id AS session_id,(turn.meta->>'codingBootstrap')::boolean AS bootstrap,
                 turn.coding_runtime_attempt_id AS runtime_attempt_id
                 FROM kabiro.candidate_review review
                 JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
@@ -515,7 +515,7 @@ test("independent review freezes the exact candidate and the original Coding con
       },
     });
     const [intent] = await sql<{ session: string; text: string }[]>`
-      SELECT coding_session_id AS session,coding_prompt_text AS text FROM kabiro.agent_turn WHERE id=${a.turn.id} AND coding_prompt_id IS NOT NULL`;
+      SELECT coding_session_id AS session,meta->>'codingPromptText' AS text FROM kabiro.agent_turn WHERE id=${a.turn.id} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.session).not.toBe(f.sessionID);
     expect(intent?.text).toContain("independent candidate reviewer");
     expect(intent?.text).toContain(`Successful protected Forgejo Verification ${f.verificationID}`);
@@ -822,10 +822,11 @@ test.each([false, true])(
       );
       const sql = f.database.client;
       await sql`INSERT INTO kabiro.change_commit_operation(
-        id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
-        observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-        SELECT ${uid()},id,runtime_attempt_id,2,branch_name,${f.commit},${newer},${newer},
-          'Owned correction',${uid()},'succeeded',created_by,now() FROM kabiro.change WHERE id=${f.changeID}`;
+        id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+        SELECT ${uid()},id,runtime_attempt_id,2,${newer},
+          ${uid()},'succeeded',created_by,now(),
+          jsonb_build_object('branchName',branch_name,'expectedParentSha',${f.commit}::text,'observedRemoteSha',${newer}::text,'commitMessage','Owned correction')
+        FROM kabiro.change WHERE id=${f.changeID}`;
       const [verificationID, reviewID] = [uid(), uid()];
       await sql`INSERT INTO kabiro.verification(
         id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
@@ -1263,7 +1264,7 @@ test.each([false, true])(
       );
       const [session] = await f.database.client<
         { state: string; current: string; implementation: string }[]
-      >`SELECT session_state AS state,opencode_session_id AS current,session_implementation_session_id AS implementation
+      >`SELECT session_state AS state,opencode_session_id AS current,meta->>'sessionImplementationSessionId' AS implementation
         FROM kabiro.change WHERE id=${f.changeID}`;
       expect(session).toMatchObject({
         state: "committed",

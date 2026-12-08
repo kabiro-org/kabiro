@@ -78,7 +78,7 @@ export async function beginInstallationMaintenance(
       const candidates: RetainedMaintenanceStop[] = await drizzleTransaction(sql)
         .select({
           changeID: change.id,
-          stopID: expression<string>`${change.sessionStopId}`,
+          stopID: expression<string>`${change.meta}->>'sessionStopId'`,
           attemptID: runtimeAttempt.id,
           workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
           projectID: runtimeAttempt.projectId,
@@ -89,7 +89,7 @@ export async function beginInstallationMaintenance(
           and(
             eq(change.sessionState, "stopped"),
             eq(change.sessionStopPending, true),
-            isNotNull(change.sessionStopId),
+            expression`(${change.meta}->>'sessionStopId') IS NOT NULL`,
             inArray(runtimeAttempt.state, ["paused", "ready"]),
             isNotNull(runtimeAttempt.workspaceId),
           ),
@@ -114,7 +114,7 @@ export async function beginInstallationMaintenance(
           AND NOT EXISTS(
             SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(retained)}::text::jsonb)
               AS retained("changeID" uuid,"stopID" uuid,"attemptID" uuid)
-            WHERE retained."changeID"=session.id AND retained."stopID"=session.session_stop_id
+            WHERE retained."changeID"=session.id AND retained."stopID"=(session.meta->>'sessionStopId')::uuid
               AND retained."attemptID"=session.session_runtime_attempt_id))
         OR EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE state NOT IN ('succeeded','failed'))
         AS active`;

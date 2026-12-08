@@ -77,6 +77,15 @@ export const monitoringHook = kabiroSchema.table(
   ],
 );
 
+export type MonitoringIncidentMeta = {
+  policySnapshot?: Record<string, unknown> | null;
+  payloadDigest?: string | null;
+  context?: string | null;
+  diagnosis?: Record<string, unknown> | null;
+  modelConnection?: Record<string, unknown> | null;
+  skillAssignment?: Record<string, unknown> | null;
+};
+
 export const monitoringIncident = kabiroSchema.table(
   "monitoring_incident",
   {
@@ -84,13 +93,10 @@ export const monitoringIncident = kabiroSchema.table(
     hookId: uuid("hook_id").notNull(),
     projectId: uuid("project_id").notNull(),
     policyId: uuid("policy_id").notNull(),
-    policySnapshot: jsonb("policy_snapshot").$type<MonitoringPolicySnapshot>(),
     hookVersion: bigint("hook_version", { mode: "number" }).notNull(),
     fingerprint: text("fingerprint").notNull(),
-    payloadDigest: text("payload_digest").notNull(),
     title: text("title").notNull(),
     reference: text("reference"),
-    context: text("context").notNull(),
     occurrences: bigint("occurrences", { mode: "number" }).default(1).notNull(),
     state: text("state")
       .$type<
@@ -107,9 +113,7 @@ export const monitoringIncident = kabiroSchema.table(
       .default("queued")
       .notNull(),
     reason: text("reason"),
-    diagnosis: jsonb("diagnosis"),
     modelId: text("model_id"),
-    modelConnection: jsonb("model_connection"),
     ownerToken: uuid("owner_token"),
     ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }),
     ticketId: uuid("ticket_id"),
@@ -117,7 +121,7 @@ export const monitoringIncident = kabiroSchema.table(
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     settledAt: timestamp("settled_at", { withTimezone: true }),
-    skillAssignment: jsonb("skill_assignment"),
+    meta: jsonb("meta").$type<MonitoringIncidentMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("monitoring_pending")
@@ -149,7 +153,6 @@ export const monitoringIncident = kabiroSchema.table(
       name: "monitoring_incident_ticket_id_fkey",
     }),
     unique("monitoring_incident_hook_id_fingerprint_key").on(table.hookId, table.fingerprint),
-    check("monitoring_incident_context_check", sql`octet_length(${table.context}) <= 64000`),
     check("monitoring_incident_occurrences_check", sql`${table.occurrences} > 0`),
     check(
       "monitoring_incident_state_check",

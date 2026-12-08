@@ -761,9 +761,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
         await expect(readTicketSource()).rejects.toThrow("Workspace Source grant required");
         const sessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
         await sql.begin(async (tx) => {
-          await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Owned Build',coding_bootstrap=true,coding_session_title='Owned native Build',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now()) WHERE id=${turn.id} AND change_id=${f.changeID}`;
-          await tx`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
-          await tx`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at) SELECT ${turn.id},id,runtime_attempt_id,1,branch_name,base_sha,${"d".repeat(40)},${"d".repeat(40)},'Owned Build',${`owned:${turn.id}`},'succeeded',created_by,now() FROM kabiro.change WHERE id=${f.changeID}`;
+          await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned Build','codingBootstrap',true,'codingSessionTitle','Owned native Build','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
+          await tx`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
+          await tx`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta) SELECT ${turn.id},id,runtime_attempt_id,1,${"d".repeat(40)},${`owned:${turn.id}`},'succeeded',created_by,now(),jsonb_build_object('branchName',branch_name,'expectedParentSha',base_sha,'observedRemoteSha',${"d".repeat(40)}::text,'commitMessage','Owned Build') FROM kabiro.change WHERE id=${f.changeID}`;
         });
         await expect(runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(
           "current admitted turn",
@@ -794,7 +794,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
         expect(integrationFrames).toBe(0);
         expect((await runtime.startPersisted(f.changeID, f.userID))?.id).toBe(f.attemptID);
         const [integrationIntent] = await sql<{ state: string; error: string | null }[]>`
-          SELECT state,last_error AS error FROM kabiro.change_commit_operation
+          SELECT state,meta->>'lastError' AS error FROM kabiro.change_commit_operation
           WHERE change_id=${f.changeID} AND source='integration'`;
         expect(integrationIntent?.state).toBe("commit-intended");
         expect(integrationIntent?.error).toBeTruthy();
@@ -812,7 +812,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
             () =>
               tx`UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now() WHERE id=${f.projectID}`,
             () =>
-              tx`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()} WHERE id=${f.changeID}`,
+              tx`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${f.changeID}`,
             () =>
               tx`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`,
             () =>
@@ -842,7 +842,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
           await tx`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${developer},'Next native writer',${`${developer}@kabiro.local`},true)`;
           await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${f.projectID},${developer},'developer',${f.userID})`;
           await tx`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
-          await tx`UPDATE kabiro.change SET writer_state='human',writer_epoch=writer_epoch+1,writer_turn_id=NULL,writer_user_id=${developer} WHERE id=${f.changeID}`;
+          await tx`UPDATE kabiro.change SET writer_state='human',writer_epoch=writer_epoch+1,meta=meta || jsonb_build_object('writerTurnId', NULL::text),writer_user_id=${developer} WHERE id=${f.changeID}`;
         });
         const currentGrant = () =>
           sql.begin((tx) =>
@@ -1150,10 +1150,10 @@ test.each([
       const actorUID = uid();
       await sql.begin(async (tx) => {
         await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-        await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
+        await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actorUID},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb,'createAttemptedAt',now()::text))`;
         await tx`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
-        await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='starting',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=CASE WHEN ${condition === "confirmed"} THEN now() ELSE NULL END WHERE id=${f.changeID}`;
-        await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Owned bootstrap',coding_bootstrap=${condition !== "reused"},coding_session_title='Owned native bootstrap',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now()) WHERE id=${turn.id} AND change_id=${f.changeID}`;
+        await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', CASE WHEN ${condition === "confirmed"} THEN now()::text ELSE NULL::text END) WHERE id=${f.changeID}`;
+        await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned bootstrap','codingBootstrap',${condition !== "reused"}::boolean,'codingSessionTitle','Owned native bootstrap','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
       });
       const view: RuntimeAttemptView = {
         id: condition === "wrong-attempt" ? uid() : f.attemptID,
@@ -1183,11 +1183,11 @@ test.each([
         if (condition === "wake-race")
           await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
         if (condition === "confirmation-race")
-          await sql`UPDATE kabiro.change SET session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
         if (condition === "implementation-race")
-          await sql`UPDATE kabiro.change SET session_implementation_session_id=${sessionID},session_implementation_session_confirmed_at=now() WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionImplementationSessionId', ${sessionID}::text, 'sessionImplementationSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
         if (condition === "stop-race")
-          await sql`UPDATE kabiro.change SET session_stop_id=${uid()} WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${f.changeID}`;
         return view;
       };
       const stop = createChangeAgentStop(
@@ -1239,13 +1239,13 @@ test("native Build push and Delivery integration validate their admitted TLS des
         await sql.begin(async (tx) => {
           await tx`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
           await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-          await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},${JSON.stringify(nativeIntent)}::jsonb,${uid()},now())`;
+          await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${uid()},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(nativeIntent)}::jsonb,'createAttemptedAt',now()::text))`;
           await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-          await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},writer_state='agent',writer_turn_id=${turn.id},writer_user_id=NULL,writer_epoch=writer_epoch+1,session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='waiting',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
+          await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},writer_state='agent',writer_user_id=NULL,writer_epoch=writer_epoch+1,session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='waiting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('writerTurnId', ${turn.id}::text, 'sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
           await tx`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;
           await tx`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
-          await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Owned Build',coding_bootstrap=true,coding_session_title='Owned native Build',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now()) WHERE id=${turn.id} AND change_id=${f.changeID}`;
-          await tx`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,commit_message,idempotency_key,state,created_by) VALUES(${turn.id},${f.changeID},${f.attemptID},1,${branch},${"a".repeat(40)},${"d".repeat(40)},'Owned Build',${`owned:${turn.id}`},'push-intended',${f.userID})`;
+          await tx`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned Build','codingBootstrap',true,'codingSessionTitle','Owned native Build','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
+          await tx`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,meta) VALUES(${turn.id},${f.changeID},${f.attemptID},1,${"d".repeat(40)},${`owned:${turn.id}`},'push-intended',${f.userID},${JSON.stringify({ branchName: branch, expectedParentSha: "a".repeat(40), commitMessage: "Owned Build" })}::jsonb)`;
         });
         const transport = createAgentCommitTransport(f.database, f.hub);
         const push = {
@@ -1278,7 +1278,7 @@ test("native Build push and Delivery integration validate their admitted TLS des
         ]);
         process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.example";
         await sql.begin(async (tx) => {
-          await tx`UPDATE kabiro.change_commit_operation SET state='succeeded',observed_remote_sha=commit_sha,completed_at=now() WHERE id=${turn.id}`;
+          await tx`UPDATE kabiro.change_commit_operation SET state='succeeded',meta=meta||jsonb_build_object('observedRemoteSha',commit_sha),completed_at=now() WHERE id=${turn.id}`;
           await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
         });
         expect(await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID)).toBe(
@@ -1311,7 +1311,7 @@ test("native Build push and Delivery integration validate their admitted TLS des
         expect(await integration.reconcile(f.changeID, "b".repeat(40))).toBe(false);
         expect(frames).toHaveLength(3);
         const [rejected] = await sql<{ state: string; error: string }[]>`
-          SELECT state,last_error AS error FROM kabiro.change_commit_operation
+          SELECT state,meta->>'lastError' AS error FROM kabiro.change_commit_operation
           WHERE change_id=${f.changeID} AND source='integration' ORDER BY sequence DESC LIMIT 1`;
         expect(rejected).toEqual({
           state: "failed",

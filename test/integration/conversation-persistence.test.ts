@@ -273,10 +273,10 @@ test("PostgreSQL context titles prefer the earliest authored entry, then admitte
         for (const id of [inputContext, entryContext, emptyContext])
           await addResearch(tx, id, "Saved fallback");
         for (const [index, text] of ["Earliest\n admitted input", "Later input"].entries())
-          await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,input_digest,authority,state,created_at)
+          await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,authority,state,meta,created_at)
           VALUES(${uid()},${uid()},${projectID},${ticketID},${conversationID},${userID},
             ${JSON.stringify({ kind: "project-message", contextId: inputContext, text })}::jsonb,
-            ${"a".repeat(64)},'{"mode":"plan"}','completed',${new Date(1000 + index).toISOString()})`;
+            '{"mode":"plan"}','completed',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb,${new Date(1000 + index).toISOString()})`;
         await appendConversationEntry(tx, conversationID, {
           ...message("Ignore agent reply", userID, entryContext),
           actor: "project-agent",
@@ -488,10 +488,10 @@ test("PostgreSQL refuses new shared conversations while unversioned Coding turns
       for (const state of ["pending", "dispatching", "running", "uncertain"] as const) {
         await expect(
           database.client.begin(async (tx) => {
-            await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,owner_token,owner_expires_at)
-            VALUES(${uid()},${uid()},${projectID},${ticketID},${changeID},${userID},'{"kind":"change-prompt"}',${"a".repeat(64)},
+            await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
+            VALUES(${uid()},${uid()},${projectID},${ticketID},${changeID},${userID},'{"kind":"change-prompt"}',
               ${JSON.stringify({ mode: "build", requirementRevisionId: revisionID })}::jsonb,${state},
-              ${state === "uncertain" ? null : uid()},${state === "uncertain" ? null : new Date(Date.now() + 60_000).toISOString()})`;
+              ${state === "uncertain" ? null : uid()},${state === "uncertain" ? null : new Date(Date.now() + 60_000).toISOString()},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
             await expect(
               ensureConversationIn(tx, projectID, ticketID, userID),
             ).rejects.toMatchObject({ code: "conflict" });

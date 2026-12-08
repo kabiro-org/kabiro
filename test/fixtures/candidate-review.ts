@@ -49,14 +49,20 @@ export async function candidateReviewFixture(
   const verificationID = crypto.randomUUID();
   const reviewID = crypto.randomUUID();
   await owned.database.client`UPDATE kabiro.change SET
-    session_implementation_session_id=opencode_session_id,session_implementation_session_confirmed_at=session_native_session_confirmed_at,
+    meta=meta || jsonb_build_object(
+      'sessionImplementationSessionId', opencode_session_id,
+      'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt'
+    ),
     session_active_turn_id=${initial.turn.id}
     WHERE id=${owned.changeID}`;
   await owned.database.client`INSERT INTO kabiro.change_commit_operation(
-    id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
-    observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-    SELECT ${initial.turn.id},id,runtime_attempt_id,1,branch_name,base_sha,${commit},
-      ${commit},'Owned review candidate',${crypto.randomUUID()},'succeeded',created_by,now()
+    id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+    SELECT ${initial.turn.id},id,runtime_attempt_id,1,${commit},
+      ${crypto.randomUUID()},'succeeded',created_by,now(),
+      jsonb_build_object(
+        'branchName',branch_name,'expectedParentSha',base_sha,
+        'observedRemoteSha',${commit}::text,'commitMessage','Owned review candidate'
+      )
     FROM kabiro.change WHERE id=${owned.changeID}`;
   await owned.database
     .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,

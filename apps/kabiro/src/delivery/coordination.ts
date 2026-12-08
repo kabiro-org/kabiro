@@ -75,7 +75,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
                   inArray(change.state, ["cancelled", "cancelling", "failed", "delivered"]),
                   isNotNull(ticket.trashedAt),
                   eq(
-                    change.deliveryWaitingSha,
+                    query<string | null>`${change.meta}->>'deliveryWaitingSha'`,
                     db
                       .select({ sha: changeCommitOperation.commitSha })
                       .from(changeCommitOperation)

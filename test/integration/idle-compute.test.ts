@@ -63,10 +63,16 @@ test("idle compute records Pause before execution and leaves Workspace source/ap
         CASE WHEN users.name='fairness-65' THEN now() ELSE now()-interval '1 minute' END AS updated_at
       FROM workspaces JOIN users ON users.id=workspaces.owner_user_id
     )
-    INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,parent_connector_token_hash,
-      create_intended_at,created_by,updated_at,atespace,actor_name,binding_intent)
-      SELECT id,${owned.projectID},workspace_id,1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${owned.userID},
-        updated_at,'fa-' || replace(id::text,'-',''),'runtime-' || replace(id::text,'-',''),'{}'::jsonb
+    INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
+      created_by,updated_at,atespace,meta)
+      SELECT id,${owned.projectID},workspace_id,1,${"a".repeat(40)},'create-intended',${owned.userID},
+        updated_at,'fa-' || replace(id::text,'-',''),
+        jsonb_build_object(
+          'parentConnectorTokenHash',${"b".repeat(64)}::text,
+          'createIntendedAt',now()::text,
+          'actorName','runtime-' || replace(id::text,'-',''),
+          'bindingIntent','{}'::jsonb
+        )
       FROM prepared`;
     await database.client`UPDATE kabiro.runtime_attempt SET state='ready'
       WHERE project_id=${owned.projectID} AND id<>${owned.attemptID}`;
@@ -233,13 +239,13 @@ test.each([
       const jobHandle = `owned-idle-${verificationID}`;
       const pending = ["pending", "capacity-wait", "accounting-wait"].includes(kind);
       await database.client`INSERT INTO kabiro.verification
-        (id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,
-          state,updated_at,completed_at,created_by)
+        (id,change_id,commit_sha,pull_request_number,action_run_id,
+          state,updated_at,completed_at,created_by,meta)
         VALUES(${verificationID},${owned.changeID},${"a".repeat(40)},1,1,
-          ${runnerUUID},'owned-runner-token',${jobHandle},
           ${pending ? "pending" : "failed"},
           CASE WHEN ${kind === "recent-verdict"} THEN now() ELSE now()-interval '2 hours' END,
-          CASE WHEN ${pending} THEN NULL ELSE now() END,${owned.userID})`;
+          CASE WHEN ${pending} THEN NULL ELSE now() END,${owned.userID},
+          ${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: jobHandle })}::jsonb)`;
       if (kind === "capacity-wait" || kind === "accounting-wait") {
         const attemptID = runtimeIdentity(verificationID, 1).attemptID;
         const atespaceUID = crypto.randomUUID();
@@ -255,23 +261,27 @@ test.each([
                 'policy',jsonb_build_object('attemptedAt',to_jsonb(now()),'value','{}'::jsonb),
                 'template',jsonb_build_object('attemptedAt',to_jsonb(now()),'value',${JSON.stringify({ metadata: { uid: templateUID, version: "1" } })}::text::jsonb)))`;
           await sql`INSERT INTO kabiro.runtime_attempt(
-            id,project_id,generation,revision,state,parent_connector_token_hash,
-            create_intended_at,created_by,isolated_kind,verification_id,atespace,actor_name,binding_intent)
+            id,project_id,generation,revision,state,
+            created_by,isolated_kind,verification_id,atespace,meta)
             VALUES(${attemptID},${owned.projectID},1,${"a".repeat(40)},'create-intended',
-              ${"b".repeat(64)},now(),${owned.userID},'verification',${verificationID},
-              ${`fa-${attemptID.replaceAll("-", "")}`},${`runtime-${attemptID.replaceAll("-", "")}`},
-              ${JSON.stringify({
-                projectID: owned.projectID,
-                generation: 1,
-                verificationID,
-                atespaceUID,
-                templateUID,
-                templateVersion: "1",
-                templateSHA256: "d".repeat(64),
-              })}::jsonb)`;
+              ${owned.userID},'verification',${verificationID},${`fa-${attemptID.replaceAll("-", "")}`},
+              jsonb_build_object(
+                'parentConnectorTokenHash',${"b".repeat(64)}::text,
+                'createIntendedAt',now()::text,
+                'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+                'bindingIntent',${JSON.stringify({
+                  projectID: owned.projectID,
+                  generation: 1,
+                  verificationID,
+                  atespaceUID,
+                  templateUID,
+                  templateVersion: "1",
+                  templateSHA256: "d".repeat(64),
+                })}::jsonb
+              ))`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
           await sql`UPDATE kabiro.runtime_attempt SET state='starting',
-            compute_wait_reason=${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}
+            meta=meta || jsonb_build_object('computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text)
             WHERE id=${attemptID}`;
         });
       }

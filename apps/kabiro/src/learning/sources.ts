@@ -284,14 +284,14 @@ async function collectMonitoringEvidence(
       title: monitoringIncident.title,
       instructions: typedSQL<
         string | null
-      >`CASE WHEN ${monitoringIncident.policySnapshot} IS NOT NULL THEN ${monitoringIncident.policySnapshot}->>'instructions' ELSE ${monitoringHook.instructions} END`,
-      payloadDigest: monitoringIncident.payloadDigest,
-      diagnosis: monitoringIncident.diagnosis,
+      >`CASE WHEN jsonb_typeof(${monitoringIncident.meta}->'policySnapshot') = 'object' THEN ${monitoringIncident.meta}->'policySnapshot'->>'instructions' ELSE ${monitoringHook.instructions} END`,
+      payloadDigest: typedSQL<string | null>`${monitoringIncident.meta}->>'payloadDigest'`,
+      diagnosis: typedSQL<unknown>`${monitoringIncident.meta}->'diagnosis'`,
       reason: monitoringIncident.reason,
       assignment: typedSQL<Record<string, unknown>>`jsonb_build_object(
-        'revisionIds',${monitoringIncident.skillAssignment}->'revisionIds',
-        'requiredRevisionIds',${monitoringIncident.skillAssignment}->'requiredRevisionIds',
-        'codeAccess',${monitoringIncident.skillAssignment}->'codeAccess')`,
+        'revisionIds',${monitoringIncident.meta}->'skillAssignment'->'revisionIds',
+        'requiredRevisionIds',${monitoringIncident.meta}->'skillAssignment'->'requiredRevisionIds',
+        'codeAccess',${monitoringIncident.meta}->'skillAssignment'->'codeAccess')`,
       policyId: monitoringIncident.policyId,
       hookId: monitoringHook.id,
       version: monitoringHook.version,

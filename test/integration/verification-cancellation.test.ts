@@ -53,13 +53,16 @@ test.each([
       if (!coding || !personal || !staging)
         throw Error("Owned native cancellation controls missing");
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id IN (${coding.id},${personal.id},${staging.id})`;
-      await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${coding.id},opencode_session_id='ses_owned_cancellation',session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now() WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${coding.id},opencode_session_id='ses_owned_cancellation',session_state='committed',session_created_by=${owned.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${owned.changeID}`;
       const commitSHA = "d".repeat(40);
       await sql`INSERT INTO kabiro.change_commit_operation(
-        id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,
-        commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-        SELECT ${uid()},id,runtime_attempt_id,1,branch_name,base_sha,${commitSHA},${commitSHA},
-          'Owned cancellation regression',${uid()},'succeeded',created_by,now()
+        id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+        SELECT ${uid()},id,runtime_attempt_id,1,${commitSHA},
+          ${uid()},'succeeded',created_by,now(),
+          jsonb_build_object(
+            'branchName',branch_name,'expectedParentSha',base_sha,
+            'observedRemoteSha',${commitSHA}::text,'commitMessage','Owned cancellation regression'
+          )
         FROM kabiro.change WHERE id=${owned.changeID}`;
       await sql`INSERT INTO kabiro.operation(
         id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
@@ -176,7 +179,7 @@ test.each([
       }
       await delivery.reconcile(owned.changeID);
       const verifications = await sql<Array<{ state: string; runnerID: string | null }>>`
-        SELECT state,runner_id AS "runnerID" FROM kabiro.verification WHERE change_id=${owned.changeID}`;
+        SELECT state,meta->>'runnerId' AS "runnerID" FROM kabiro.verification WHERE change_id=${owned.changeID}`;
       expect(starts).toBe(0);
       expect(verifications.every((v) => v.state === "cancelled" && v.runnerID === null)).toBe(true);
       expect(registrations).toBe(boundary === "runner registration" ? 1 : 0);
@@ -219,14 +222,15 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
       const repository = new URL(`/${encodeURIComponent(owner)}/owned-cancelled-admission`, forge);
       await sql`UPDATE kabiro.project SET repository_url=${repository.href} WHERE id=${owned.projectID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${owned.attemptID}`;
-      await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${owned.attemptID},opencode_session_id='ses_owned_cancelled_admission',session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now() WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${owned.attemptID},opencode_session_id='ses_owned_cancelled_admission',session_state='committed',session_created_by=${owned.userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${owned.changeID}`;
       const sources = [
         ...(await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace ORDER BY id`),
       ];
       owned.calls.splice(0);
       const verificationID = uid();
-      await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,runner_uuid,runner_token,action_run_id,runner_job_handle,created_by)
-        VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,${uid()},'owned-token',1,'owned-exact-job',${owned.userID})`;
+      await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+        VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,1,${owned.userID},
+          ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-exact-job" })}::jsonb)`;
       const authorized = await sql.begin((tx) =>
         substrateVerificationAuthorityIn(tx, owned.projectID, verificationID, owned.userID),
       );

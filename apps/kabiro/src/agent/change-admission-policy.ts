@@ -140,10 +140,10 @@ export async function loadLockedChangeContextIn(
       (SELECT json_build_object('sourceCommit',meta->>'sourceCommit','content',canonical_content::jsonb,'sources',coalesce(meta->'citations','[]'::jsonb))::text
         FROM kabiro.ticket_revision WHERE id=ticket.approved_technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
       conversation.mode, conversation.version::float8 AS "conversationVersion",
-      CASE WHEN COALESCE(change.session_implementation_session_confirmed_at, change.session_native_session_confirmed_at) IS NOT NULL
-        THEN COALESCE(change.session_implementation_session_id, change.opencode_session_id) END AS "sessionID", change.session_state AS "sessionState",
+      CASE WHEN COALESCE(change.meta->>'sessionImplementationSessionConfirmedAt', change.meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL
+        THEN COALESCE(change.meta->>'sessionImplementationSessionId', change.opencode_session_id) END AS "sessionID", change.session_state AS "sessionState",
       change.session_stop_pending AS "stopPending",conversation.active_coding_context_id AS "contextID",
-      COALESCE(change.session_implementation_session_confirmed_at,change.session_native_session_confirmed_at) IS NOT NULL AS "nativeConfirmed"
+      COALESCE(change.meta->>'sessionImplementationSessionConfirmedAt', change.meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL AS "nativeConfirmed"
     FROM kabiro.change change
     JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
       AND ticket.requirement_approval_id = change.requirement_approval_id

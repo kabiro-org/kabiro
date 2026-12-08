@@ -121,7 +121,7 @@ export async function resolveVerificationJobHandle(
 ) {
   const [row] = await database.db
     .select({
-      handle: verificationModel.runnerJobHandle,
+      handle: query<string | null>`${verificationModel.meta}->>'runnerJobHandle'`,
       runID: verificationModel.actionRunId,
       commit: verificationModel.commitSha,
       repository: projectModel.repositoryUrl,
@@ -136,7 +136,9 @@ export async function resolveVerificationJobHandle(
   const handle = await forge.verificationJobHandle(repository, Number(row.runID), row.commit);
   const [saved] = await database.db
     .update(verificationModel)
-    .set({ runnerJobHandle: query`coalesce(${verificationModel.runnerJobHandle}, ${handle})` })
+    .set({
+      meta: query`${verificationModel.meta} || jsonb_build_object('runnerJobHandle', coalesce(${verificationModel.meta}->>'runnerJobHandle', ${handle}))`,
+    })
     .where(
       and(
         eq(verificationModel.id, verificationID),
@@ -145,7 +147,7 @@ export async function resolveVerificationJobHandle(
         inArray(verificationModel.state, ["pending", "runner-starting", "running"]),
       ),
     )
-    .returning({ handle: verificationModel.runnerJobHandle });
+    .returning({ handle: query<string | null>`${verificationModel.meta}->>'runnerJobHandle'` });
   if (!saved || saved.handle !== handle)
     throw new Error("Verification job authority changed before execution");
   return saved.handle;

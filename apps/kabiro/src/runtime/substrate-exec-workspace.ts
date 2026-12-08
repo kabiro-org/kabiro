@@ -175,16 +175,22 @@ async function persistInitialStartIntentIn(
           ctx.config.environment.secretKey !== null)
       )
         throw new Error("Publication cannot inherit Project environments");
+      const nextEnvironmentIntent = {
+        environment,
+        version: ctx.config.environment.version,
+        secretKey: ctx.config.environment.secretKey,
+      };
       await db
         .update(runtimeAttempt)
         .set({
-          environmentIntent: {
-            environment,
-            version: ctx.config.environment.version,
-            secretKey: ctx.config.environment.secretKey,
-          },
+          meta: expression`${runtimeAttempt.meta} || jsonb_build_object('environmentIntent', ${JSON.stringify(nextEnvironmentIntent)}::jsonb)`,
         })
-        .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.environmentIntent)));
+        .where(
+          and(
+            eq(runtimeAttempt.id, ctx.attemptID),
+            expression`NULLIF(${runtimeAttempt.meta}->'environmentIntent', 'null'::jsonb) IS NULL`,
+          ),
+        );
     }
     if (ctx.config.declaredApps)
       await db
@@ -209,8 +215,15 @@ async function createNativeActorOnce(ctx: SubstrateExecContext, sql: ExecSQL, us
   if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
   await drizzleTransaction(sql)
     .update(runtimeAttempt)
-    .set({ createAttemptedAt: expression`now()` })
-    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.createAttemptedAt)));
+    .set({
+      meta: expression`${runtimeAttempt.meta} || jsonb_build_object('createAttemptedAt', now()::text)`,
+    })
+    .where(
+      and(
+        eq(runtimeAttempt.id, ctx.attemptID),
+        expression`(${runtimeAttempt.meta}->>'createAttemptedAt') IS NULL`,
+      ),
+    );
   const saved = await binding(ctx, sql);
   // Persisted above before dispatch. Errors remain unknown, not a second Create.
   let created: unknown;
@@ -229,7 +242,9 @@ async function createNativeActorOnce(ctx: SubstrateExecContext, sql: ExecSQL, us
     )
       await drizzleTransaction(sql)
         .update(runtimeAttempt)
-        .set({ createRejected: true })
+        .set({
+          meta: expression`${runtimeAttempt.meta} || '{"createRejected":true}'::jsonb`,
+        })
         .where(eq(runtimeAttempt.id, ctx.attemptID));
     throw error;
   }
@@ -386,7 +401,7 @@ export async function stoppedWorkRetainedIn(
     .innerJoin(
       agentTurn,
       and(
-        eq(agentTurn.id, change.sessionStopTurnId),
+        eq(agentTurn.id, expression`(${change.meta}->>'sessionStopTurnId')::uuid`),
         eq(agentTurn.changeId, change.id),
         eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id),
         eq(agentTurn.codingSessionId, change.opencodeSessionId),
@@ -411,8 +426,8 @@ export async function stoppedWorkRetainedIn(
         ),
         eq(change.sessionState, "stopped"),
         eq(change.sessionStopPending, true),
-        eq(change.sessionStopId, stopID),
-        isNotNull(change.sessionNativeSessionConfirmedAt),
+        expression`(${change.meta}->>'sessionStopId')::uuid = ${stopID}::uuid`,
+        expression`(${change.meta}->>'sessionNativeSessionConfirmedAt') IS NOT NULL`,
         inArray(agentTurn.state, ["failed", "stopped", "completed"]),
         notExists(
           db

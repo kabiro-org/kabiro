@@ -10,6 +10,7 @@ import { auditEvent, developmentWorkspace, workspaceSharedDocument } from "#db/s
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
+import { readBinaryBlob, storeBinaryBlob } from "../storage/objects";
 import {
   applyClientDocumentUpdate,
   applyIndexedDocumentEdits,
@@ -105,14 +106,41 @@ export function createWorkspaceCollaboration(
           eq(workspaceSharedDocument.path, path),
         ),
       );
+    const decodedRow = row ? { ...row, state: await readBinaryBlob(row.state) } : undefined;
     const current = await readDiskDocument(sources, workspaceID, userID, path, wakeCompute).catch(
       (cause) => {
-        if (row && cause instanceof CommandError && cause.code === "not-found")
+        if (decodedRow && cause instanceof CommandError && cause.code === "not-found")
           return missingDiskDocument();
         throw cause;
       },
     );
-    return reconcileDocumentWithDisk(row, current, incomingEdits);
+    return reconcileDocumentWithDisk(decodedRow, current, incomingEdits);
+  }
+
+  async function encodeStoredDocument(state: SharedDocumentState) {
+    const encoded = encodeDocumentForPersistence(state);
+    const storedYState = await storeBinaryBlob("workspace-collab", encoded.yState, {
+      minBytes: 4096,
+    });
+    return {
+      ...encoded,
+      yState: Buffer.from(storedYState.buffer, storedYState.byteOffset, storedYState.byteLength),
+    };
+  }
+
+  async function persistDocument(
+    workspaceID: string,
+    path: string,
+    document: Awaited<ReturnType<typeof encodeStoredDocument>>,
+    sql: DatabaseTransaction | typeof database.client = database.client,
+  ) {
+    await drizzleTransaction(sql)
+      .insert(workspaceSharedDocument)
+      .values({ workspaceId: workspaceID, path, ...document })
+      .onConflictDoUpdate({
+        target: [workspaceSharedDocument.workspaceId, workspaceSharedDocument.path],
+        set: { ...document, updatedAt: query`now()` },
+      });
   }
 
   async function persist(
@@ -121,14 +149,8 @@ export function createWorkspaceCollaboration(
     state: SharedDocumentState,
     sql: DatabaseTransaction | typeof database.client = database.client,
   ) {
-    const document = encodeDocumentForPersistence(state);
-    await drizzleTransaction(sql)
-      .insert(workspaceSharedDocument)
-      .values({ workspaceId: workspaceID, path, ...document })
-      .onConflictDoUpdate({
-        target: [workspaceSharedDocument.workspaceId, workspaceSharedDocument.path],
-        set: { ...document, updatedAt: query`now()` },
-      });
+    const document = await encodeStoredDocument(state);
+    await persistDocument(workspaceID, path, document, sql);
   }
 
   async function persistAuthorized(
@@ -139,9 +161,10 @@ export function createWorkspaceCollaboration(
     write: boolean,
     afterPersist?: (sql: DatabaseTransaction) => Promise<void>,
   ) {
+    const document = await encodeStoredDocument(state);
     await database.client.begin(async (sql) => {
       await authorizeIn(sql, workspaceID, userID, write);
-      await persist(workspaceID, path, state, sql);
+      await persistDocument(workspaceID, path, document, sql);
       if (afterPersist) await afterPersist(sql);
     });
   }

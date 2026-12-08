@@ -12,7 +12,9 @@ export async function publishWorkspaceCandidate(
     // The exact human receipt authorizes checks, not another Coding turn.
     // A delayed acknowledgement cannot reopen a newer Stop, Session or writer.
     await sql`UPDATE kabiro.change session
-      SET session_state='committed',session_last_error=NULL,session_updated_at=now()
+      SET session_state='committed',
+        meta=session.meta || jsonb_build_object('sessionLastError', NULL::text),
+        session_updated_at=now()
       WHERE session.id=${changeID} AND NOT session.session_stop_pending
         AND session.session_state IN ('stopped','failed','waiting')
         AND EXISTS (
@@ -22,7 +24,7 @@ export async function publishWorkspaceCandidate(
           WHERE submission.kind='workspace.submission' AND submission.scope_type='workspace'
             AND operation.change_id=session.id AND workspace.change_id=session.id
             AND operation.source='workspace' AND operation.state='succeeded'
-            AND operation.commit_sha=operation.observed_remote_sha AND operation.completed_at IS NOT NULL
+            AND operation.commit_sha=(operation.meta->>'observedRemoteSha') AND operation.completed_at IS NOT NULL
             AND (submission.payload->>'writerEpoch')::bigint=${writer.epoch}::bigint
             AND session.session_updated_at<=submission.created_at
             AND operation.id=(SELECT id FROM kabiro.change_commit_operation
@@ -41,7 +43,7 @@ export function submittedCandidate(
   sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
 ) {
   return sql`(
-    change.writer_state IN ('agent','unassigned') AND NOT change.writer_fence_required
+    change.writer_state IN ('agent','unassigned') AND NOT COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
     AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=change.id
       AND state IN ('pending','dispatching','running','uncertain'))
     AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE change_id=change.id
@@ -52,7 +54,7 @@ export function submittedCandidate(
     AND EXISTS(
       SELECT 1 FROM kabiro.change_commit_operation submitted
       WHERE submitted.change_id=change.id AND submitted.state='succeeded'
-        AND submitted.commit_sha=submitted.observed_remote_sha AND submitted.completed_at IS NOT NULL
+        AND submitted.commit_sha=(submitted.meta->>'observedRemoteSha') AND submitted.completed_at IS NOT NULL
         AND submitted.id=(SELECT id FROM kabiro.change_commit_operation
           WHERE change_id=change.id AND state='succeeded' AND source<>'integration'
           ORDER BY sequence DESC LIMIT 1)

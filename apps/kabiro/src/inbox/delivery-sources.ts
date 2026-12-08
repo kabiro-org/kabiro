@@ -4,7 +4,6 @@ import {
   desc,
   eq,
   inArray,
-  isNotNull,
   isNull,
   max,
   ne,
@@ -193,7 +192,7 @@ export async function collectDeliverySources(
         inArray(change.projectId, projectIDs),
         eq(change.state, "active"),
         eq(verification.state, "failed"),
-        isNotNull(verification.repairPromptedAt),
+        sql`(${verification.meta}->>'repairPromptedAt') IS NOT NULL`,
         eq(verification.commitSha, currentCommitForChange(db)),
         notExists(
           db

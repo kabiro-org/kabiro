@@ -185,7 +185,8 @@ export async function substrateIsolatedSourceIn(sql: DatabaseTransaction, attemp
       AND attempt.isolated_kind IN ('staging','publication') AND attempt.state IN ('create-intended','starting')
       AND attempt.ready_at IS NULL AND attempt.stop_intended_at IS NULL
       AND provision.intent->>'repository'=project.repository_url AND provision.intent->>'revision'=attempt.revision
-      AND attempt.actor_uid IS NOT NULL AND attempt.create_attempted_at IS NOT NULL AND NOT attempt.create_rejected
+      AND attempt.actor_uid IS NOT NULL AND (attempt.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
       AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`;
   if (!scope)
     throw new CommandError("forbidden", "Current native isolated Source grant is required");

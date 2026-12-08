@@ -48,10 +48,10 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
     JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
       AND c.project_id=a.project_id AND c.state='active' AND c.cancel_requested_at IS NULL
       AND c.writer_state='agent-preparing'
-      AND NOT c.writer_fence_required AND c.writer_fence_attempt_id=a.id
+      AND NOT COALESCE((c.meta->>'writerFenceRequired')::boolean, false) AND c.writer_fence_attempt_id=a.id
       AND c.session_runtime_attempt_id=a.id AND c.session_state='committed' AND NOT c.session_stop_pending
-      AND c.session_native_session_confirmed_at IS NOT NULL
-    JOIN kabiro.agent_turn turn ON turn.id=c.writer_turn_id AND turn.change_id=c.id
+      AND (c.meta->>'sessionNativeSessionConfirmedAt') IS NOT NULL
+    JOIN kabiro.agent_turn turn ON turn.id=(c.meta->>'writerTurnId')::uuid AND turn.change_id=c.id
       AND turn.project_id=a.project_id AND turn.ticket_id=c.ticket_id
       AND turn.state='pending' AND turn.owner_token IS NOT NULL
       AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
@@ -63,16 +63,17 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
       AND previous.coding_runtime_attempt_id=a.id AND previous.coding_session_id=c.opencode_session_id
       AND previous.coding_prompt_id<>turn.coding_prompt_id
     WHERE a.id=${attemptID} AND a.state IN ('paused','starting','ready')
-      AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
+      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
       AND a.observation#>>'{metadata,uid}'=a.actor_uid::text
       AND a.observation#>>'{status,state}' IN ('ACTOR_STATE_SUSPENDED','ACTOR_STATE_RESUMING','ACTOR_STATE_RUNNING')
-      AND a.checkpoint->>'actorUID'=a.actor_uid::text
-      AND a.checkpoint#>>'{durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
+      AND a.meta#>>'{checkpoint,actorUID}'=a.actor_uid::text
+      AND a.meta#>>'{checkpoint,durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
       AND a.ready_at IS NOT NULL AND a.failure IS NULL AND a.stop_intended_at IS NULL
       AND ((turn.input->>'kind'='change-repair' AND NOT (turn.authority ? 'review')
-        AND NOT turn.coding_bootstrap
-        AND turn.coding_session_id=COALESCE(c.session_implementation_session_id,previous.coding_session_id)
+        AND NOT (turn.meta->>'codingBootstrap')::boolean
+        AND turn.coding_session_id=COALESCE(c.meta->>'sessionImplementationSessionId',previous.coding_session_id)
         AND EXISTS(SELECT 1 FROM kabiro.agent_turn coding
           WHERE coding.change_id=c.id AND coding.state='completed'
             AND coding.authority->>'mode'='build' AND NOT (coding.authority ? 'review')
@@ -81,7 +82,7 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
             AND coding.coding_session_id=turn.coding_session_id
             AND coding.coding_prompt_id<>turn.coding_prompt_id))
         OR (turn.input->>'kind'='change-review' AND turn.authority ? 'review'
-          AND turn.coding_bootstrap AND turn.coding_session_id<>previous.coding_session_id))
+          AND (turn.meta->>'codingBootstrap')::boolean AND turn.coding_session_id<>previous.coding_session_id))
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
         WHERE newer.workspace_id=w.id AND newer.generation>a.generation)
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=c.id AND other.id<>turn.id
@@ -167,9 +168,9 @@ export async function initialSourceRoleIn(
       provisionSHA256: string;
     }[]
   >`SELECT a.atespace,provision.resources->'template'->'value' AS template,
-      a.binding_intent->>'templateUID' AS "templateUID",
-      a.binding_intent->>'templateVersion' AS "templateVersion",
-      a.binding_intent->>'templateSHA256' AS "templateSHA256",
+      a.meta#>>'{bindingIntent,templateUID}' AS "templateUID",
+      a.meta#>>'{bindingIntent,templateVersion}' AS "templateVersion",
+      a.meta#>>'{bindingIntent,templateSHA256}' AS "templateSHA256",
       provision.intent->>'templateSHA256' AS "provisionSHA256"
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace workspace ON workspace.id=a.workspace_id
@@ -178,15 +179,15 @@ export async function initialSourceRoleIn(
     JOIN kabiro.change change ON change.id=a.change_id AND change.runtime_attempt_id=a.id
       AND change.project_id=a.project_id AND change.state='starting'
       AND change.writer_state='agent-preparing' AND change.writer_epoch=${epoch}::bigint
-      AND NOT change.writer_fence_required AND change.writer_fence_attempt_id=a.id
+      AND NOT COALESCE((change.meta->>'writerFenceRequired')::boolean, false) AND change.writer_fence_attempt_id=a.id
       AND change.session_state IS NULL
-    JOIN kabiro.agent_turn current ON current.id=change.writer_turn_id AND current.id=${commission.turnID}
+    JOIN kabiro.agent_turn current ON current.id=(change.meta->>'writerTurnId')::uuid AND current.id=${commission.turnID}
       AND current.change_id=change.id AND current.state='pending'
       AND current.owner_token=${commission.ownerToken}
       AND current.owner_expires_at>clock_timestamp()
       AND current.input->>'kind'='change-start' AND current.authority->>'mode'='build'
       AND NOT (current.authority ? 'review')
-      AND current.coding_prompt_id IS NOT NULL AND current.coding_bootstrap
+      AND current.coding_prompt_id IS NOT NULL AND (current.meta->>'codingBootstrap')::boolean
       AND current.coding_runtime_attempt_id IS NULL
     JOIN kabiro.operation resumed ON resumed.kind='runtime.actor_rpc'
       AND resumed.scope_type='runtime_attempt' AND resumed.scope_id=a.id::text
@@ -202,21 +203,22 @@ export async function initialSourceRoleIn(
     WHERE workspace.id=${workspaceID} AND a.id=${attemptID}
       AND a.state='starting' AND a.ready_at IS NULL
       AND a.failure IS NULL AND a.stop_intended_at IS NULL
-      AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL
-      AND NOT a.create_rejected AND a.checkpoint IS NULL
+      AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
+      AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
+      AND NULLIF(a.meta->'checkpoint','null'::jsonb) IS NULL
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
       AND a.observation#>>'{metadata,uid}'=a.actor_uid::text
       AND a.observation#>>'{status,state}'='ACTOR_STATE_RESUMING'
-      AND a.binding_intent->>'deployment'='fresh-workspaces'
+      AND a.meta#>>'{bindingIntent,deployment}'='fresh-workspaces'
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
         WHERE newer.workspace_id=workspace.id AND newer.generation>a.generation)
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt other
         WHERE other.workspace_id=workspace.id AND other.id<>a.id AND (
           other.generation<a.generation AND other.state='stopped'
           AND other.deleted_at IS NOT NULL
-          AND other.binding_intent->>'projectID'=a.project_id::text
-          AND other.binding_intent->>'workspaceID'=workspace.id::text
-          AND other.binding_intent->>'generation'=other.generation::text) IS NOT TRUE)
+          AND other.meta#>>'{bindingIntent,projectID}'=a.project_id::text
+          AND other.meta#>>'{bindingIntent,workspaceID}'=workspace.id::text
+          AND other.meta#>>'{bindingIntent,generation}'=other.generation::text) IS NOT TRUE)
       AND NOT EXISTS(SELECT 1 FROM kabiro.operation other
         WHERE other.kind='runtime.actor_rpc' AND other.scope_type='runtime_attempt'
           AND other.scope_id=a.id::text AND other.payload->>'action'='suspend')
@@ -230,7 +232,7 @@ export async function initialSourceRoleIn(
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn previous
         WHERE previous.change_id=change.id AND previous.id<>current.id
           AND (previous.state NOT IN ('failed','stopped') OR previous.coding_prompt_id IS NULL
-            OR NOT previous.coding_bootstrap
+            OR NOT (previous.meta->>'codingBootstrap')::boolean
             OR previous.coding_runtime_attempt_id IS NOT NULL OR previous.authority ? 'review'))`;
   if (!row) return false;
   // Provisioning retains metadata only. Reading the credential-bearing native

@@ -89,7 +89,7 @@ export function createWorkspaceSubmission(
         changeID: change.id,
         attemptID: runtimeAttempt.id,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: runtimeAttempt.bindingIntent,
+        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
         branch: change.branchName,
         base: change.baseSha,
         authorName: authUser.name,
@@ -137,12 +137,12 @@ export function createWorkspaceSubmission(
         changeID: changeCommitOperation.changeId,
         attemptID: runtimeAttempt.id,
         repositoryURL: query<string>`${operation.payload}->>'repositoryUrl'`,
-        nativeIntent: runtimeAttempt.bindingIntent,
-        branch: changeCommitOperation.branchName,
-        base: changeCommitOperation.integrationBaseSha,
-        expectedHead: changeCommitOperation.expectedParentSha,
+        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+        branch: query<string>`coalesce(${changeCommitOperation.meta}->>'branchName', '')`,
+        base: query<string | null>`${changeCommitOperation.meta}->>'integrationBaseSha'`,
+        expectedHead: query<string>`coalesce(${changeCommitOperation.meta}->>'expectedParentSha', '')`,
         remoteHead: query<string>`${operation.payload}->>'remoteHead'`,
-        message: changeCommitOperation.commitMessage,
+        message: query<string>`coalesce(${changeCommitOperation.meta}->>'commitMessage', '')`,
         state: changeCommitOperation.state,
         commitSHA: changeCommitOperation.commitSha,
         attempted: query<boolean>`(${operation.payload}->>'prepareAttemptedAt') IS NOT NULL`,
@@ -207,7 +207,7 @@ export function createWorkspaceSubmission(
         .select({
           id: changeCommitOperation.id,
           repositoryURL: destination.repositoryUrl,
-          nativeIntent: attempt.bindingIntent,
+          nativeIntent: query<unknown>`NULLIF(${attempt.meta}->'bindingIntent', 'null'::jsonb)`,
         })
         .from(changeCommitOperation)
         .innerJoin(change, eq(change.id, changeCommitOperation.changeId))

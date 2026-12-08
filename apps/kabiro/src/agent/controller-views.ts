@@ -271,7 +271,9 @@ export function createAgentViews(deps: AgentViewsDeps) {
 
   async function readComputeWaitReason(changeID: string) {
     const [waiting] = await database.db
-      .select({ reason: runtimeAttempt.computeWaitReason })
+      .select({
+        reason: expression<ComputeWaitReason>`${runtimeAttempt.meta}->>'computeWaitReason'`,
+      })
       .from(runtimeAttempt)
       .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
       .where(eq(changeTable.id, changeID));
@@ -305,7 +307,10 @@ export function createAgentViews(deps: AgentViewsDeps) {
             .where(eq(changeTable.id, changeID))})`,
         ),
       )
-      .orderBy(desc(agentTurn.codingIntentCreatedAt), desc(agentTurn.id))
+      .orderBy(
+        desc(expression<string | null>`(${agentTurn.meta}->>'codingIntentCreatedAt')::timestamptz`),
+        desc(agentTurn.id),
+      )
       .limit(100);
   }
 
@@ -333,7 +338,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
           state: expression<
             "commit-intended" | "committed" | "push-intended"
           >`${changeCommitOperation.state}`,
-          lastError: changeCommitOperation.lastError,
+          lastError: expression<string | null>`${changeCommitOperation.meta}->>'lastError'`,
         })
         .from(changeCommitOperation)
         .where(
@@ -347,7 +352,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
       const [emptyCommit] =
         turn?.state === "completed"
           ? await db
-              .select({ summary: expression<string>`${changeCommitOperation.lastError}` })
+              .select({ summary: expression<string>`${changeCommitOperation.meta}->>'lastError'` })
               .from(changeCommitOperation)
               .where(
                 and(
@@ -355,7 +360,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
                   eq(changeCommitOperation.changeId, changeID),
                   eq(changeCommitOperation.state, "failed"),
                   isNull(changeCommitOperation.commitSha),
-                  inArray(changeCommitOperation.lastError, [
+                  inArray(expression<string>`${changeCommitOperation.meta}->>'lastError'`, [
                     noChangesToSubmit,
                     noChangesToSubmit + earlierSubmissionUnchanged,
                   ]),

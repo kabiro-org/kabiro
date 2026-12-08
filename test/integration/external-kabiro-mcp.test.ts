@@ -911,21 +911,25 @@ test(
       await seedTicketWorkspace(f);
       await sql`INSERT INTO kabiro.runtime_attempt(
       id, project_id, change_id, workspace_id, generation, revision, state,
-      parent_connector_token_hash, create_intended_at, created_by
+      created_by, meta
     ) VALUES (
       ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${sha("a")},
-      'stopped', ${"c".repeat(64)}, now(), ${f.userID}
+      'stopped', ${f.userID},
+      jsonb_build_object('parentConnectorTokenHash', ${"c".repeat(64)}::text, 'createIntendedAt', now()::text)
     )`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
       const [commitOpID, verificationID, reviewID, feedbackID] = [uid(), uid(), uid(), uid()];
       await sql`INSERT INTO kabiro.change_commit_operation(
-      id, change_id, runtime_attempt_id, sequence, branch_name, expected_parent_sha,
-      commit_sha, observed_remote_sha, commit_message, idempotency_key, state, created_by, completed_at, source
+      id, change_id, runtime_attempt_id, sequence, commit_sha, idempotency_key, state, created_by, completed_at, source, meta
     ) VALUES (
       ${commitOpID}, ${f.changeID}, ${f.attemptID}, 1,
-      (SELECT branch_name FROM kabiro.change WHERE id=${f.changeID}),
-      ${sha("a")}, ${commitSHA}, ${commitSHA}, 'Implement native SSH tunnel',
-      ${`commit:${commitOpID}`}, 'succeeded', ${f.userID}, now(), 'workspace'
+      ${commitSHA}, ${`commit:${commitOpID}`}, 'succeeded', ${f.userID}, now(), 'workspace',
+      jsonb_build_object(
+        'branchName', (SELECT branch_name FROM kabiro.change WHERE id=${f.changeID}),
+        'expectedParentSha', ${sha("a")}::text,
+        'observedRemoteSha', ${commitSHA}::text,
+        'commitMessage', 'Implement native SSH tunnel'
+      )
     )`;
       await sql`INSERT INTO kabiro.verification(
       id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
@@ -1090,7 +1094,7 @@ test(
 
         expect((await authReq(savedKey.fingerprint)).status).toBe(403);
         expect((await authReq("SHA256:unknownfingerprint", sshGateway.secret)).status).toBe(401);
-        await sql`UPDATE kabiro.change SET writer_state='human', writer_user_id=${f.userID}, writer_turn_id=NULL, writer_requested_by=NULL, writer_request_id=NULL, writer_updated_at=now() WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET writer_state='human', writer_user_id=${f.userID}, writer_requested_by=NULL, meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerRequestId', NULL::text), writer_updated_at=now() WHERE id=${f.changeID}`;
         expect((await authReq(savedKey.fingerprint, sshGateway.secret)).status).toBe(409);
         await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
         const okAuth = await authReq(savedKey.fingerprint, sshGateway.secret);
@@ -1167,12 +1171,13 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
     });
     await sql`INSERT INTO kabiro.runtime_attempt(
       id, project_id, change_id, workspace_id, generation, revision, state,
-      parent_connector_token_hash, create_intended_at, created_by
+      created_by, meta
     ) VALUES (
       ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${sha("a")},
-      'ready', ${"c".repeat(64)}, now(), ${f.userID}
+      'ready', ${f.userID},
+      jsonb_build_object('parentConnectorTokenHash', ${"c".repeat(64)}::text, 'createIntendedAt', now()::text)
     ) ON CONFLICT (id) DO UPDATE SET state='ready', workspace_id=${f.workspaceID}`;
-    await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID}, writer_state='human', writer_user_id=${f.userID}, writer_turn_id=NULL, writer_requested_by=NULL, writer_request_id=NULL, writer_updated_at=now() WHERE id=${f.changeID}`;
+    await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID}, writer_state='human', writer_user_id=${f.userID}, writer_requested_by=NULL, meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerRequestId', NULL::text), writer_updated_at=now() WHERE id=${f.changeID}`;
     previewApp = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,

@@ -20,7 +20,7 @@ import {
 import { projectAuthorityIn } from "../access/authority";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
-import { readJsonBlob, storeJsonBlob } from "../storage/objects";
+import { type BlobRef, readJsonBlob, readTextBlob, storeJsonBlob } from "../storage/objects";
 import type { ConvertedAttachment } from "./conversion";
 import { type AttachmentObjects, attachmentDigest } from "./objects";
 
@@ -156,7 +156,11 @@ async function recordTurnContextIn(
   ignoreConflict: boolean,
 ) {
   const [row] = await db
-    .select({ attachmentContexts: agentTurn.attachmentContexts })
+    .select({
+      attachmentContexts: expression<
+        Record<string, string> | BlobRef
+      >`COALESCE(${agentTurn.meta}->'attachmentContexts', '{}'::jsonb)`,
+    })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnId))
     .for("update");
@@ -170,7 +174,12 @@ async function recordTurnContextIn(
     throw new CommandError("conflict", "Turn attachment context already recorded");
   }
   const stored = await storeJsonBlob("turn-attachments", { ...current, [source]: content });
-  await db.update(agentTurn).set({ attachmentContexts: stored }).where(eq(agentTurn.id, turnId));
+  await db
+    .update(agentTurn)
+    .set({
+      meta: expression`${agentTurn.meta} || jsonb_build_object('attachmentContexts', ${JSON.stringify(stored)}::jsonb)`,
+    })
+    .where(eq(agentTurn.id, turnId));
 }
 
 type ContextSource = { label: string; content: string };
@@ -230,7 +239,11 @@ async function reviewInheritedSourcesIn(
   // Timestamp comparison stays in SQL, including sub-millisecond lineage.
   const [inherited] = await db
     .with(producer)
-    .select({ attachmentContexts: agentTurn.attachmentContexts })
+    .select({
+      attachmentContexts: expression<
+        Record<string, string> | BlobRef | null
+      >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
+    })
     .from(agentTurn)
     .where(eq(agentTurn.id, expression<string>`COALESCE((${exactTurn}),(${precedingTurn}))`));
   const contexts = inherited?.attachmentContexts
@@ -269,7 +282,11 @@ async function changeInheritedSourcesIn(
     .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
     .limit(1);
   const [inherited] = await db
-    .select({ attachmentContexts: agentTurn.attachmentContexts })
+    .select({
+      attachmentContexts: expression<
+        Record<string, string> | BlobRef | null
+      >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
+    })
     .from(agentTurn)
     .where(eq(agentTurn.id, expression<string>`(${previousTurn})`));
   const contexts = inherited?.attachmentContexts
@@ -435,13 +452,14 @@ export async function freezeAttachmentContextIn(
       "A referenced attachment is not ready in this Project. No agent work was started.",
     );
     totalBytes += asset.bytes;
+    const text = await readTextBlob(asset.text);
     files.push({
       id: asset.id,
       name: asset.name,
       mediaType: asset.mediaType,
       sha256: asset.sha256,
       pages: Math.max(0, asset.objects.length - 1),
-      textCharacters: asset.text.length,
+      textCharacters: text.length,
     });
     await insertTurnReferenceIn(db, id, record.id, sharedInput && currentIDs.includes(id));
   }
@@ -467,7 +485,11 @@ export async function freezeAttachmentContextIn(
 
 export async function attachmentContextIn(sql: DatabaseTransaction, turnID: string) {
   const [row] = await drizzleTransaction(sql)
-    .select({ attachmentContexts: agentTurn.attachmentContexts })
+    .select({
+      attachmentContexts: expression<
+        Record<string, string> | BlobRef | null
+      >`NULLIF(${agentTurn.meta}->'attachmentContexts', 'null'::jsonb)`,
+    })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnID));
   const contexts = row?.attachmentContexts

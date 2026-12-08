@@ -18,7 +18,7 @@ import { attachment, attachmentReference, installationSetting } from "#db/schema
 import { attachmentIDs, attachmentInput } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { objectStorageConfigured } from "../storage/objects";
+import { objectStorageConfigured, readTextBlob, storeTextBlob } from "../storage/objects";
 import { type AttachmentObjects, attachmentDigest, createAttachmentObjects } from "./objects";
 import { processAttachment } from "./process";
 import {
@@ -194,6 +194,7 @@ async function uploadAttachmentData(
     }));
     const reserved =
       manifest.reduce((sum, item) => sum + item.bytes, 0) + Buffer.byteLength(converted.text);
+    const storedText = await storeTextBlob("attachment-text", converted.text);
     await database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, row.projectId);
       const db = drizzleTransaction(sql);
@@ -203,7 +204,15 @@ async function uploadAttachmentData(
         .where(activeUploadWhere(id, token))
         .for("update");
       if (!current) throw new CommandError("conflict", "This upload no longer owns publication.");
-      if (recordedManifestDiffers(current, manifest, converted.text))
+      const currentText =
+        current.objects.length > 0 ? await readTextBlob(current.text) : current.text;
+      if (
+        recordedManifestDiffers(
+          { objects: current.objects, text: currentText },
+          manifest,
+          converted.text,
+        )
+      )
         throw new CommandError(
           "conflict",
           "This upload already has a different recorded processing result. Choose the file again to start a new upload; the original intent is retained.",
@@ -211,7 +220,7 @@ async function uploadAttachmentData(
       // Persist every key before the first external write, including previews.
       await db
         .update(attachment)
-        .set({ reservedBytes: reserved, objects: manifest, textContent: converted.text })
+        .set({ reservedBytes: reserved, objects: manifest, textContent: storedText })
         .where(eq(attachment.id, id));
     });
     for (const [index, part] of parts.entries()) {
@@ -355,23 +364,16 @@ async function readAttachmentForModel(
       "Attachment is unavailable in this Project",
     ),
   );
+  const text = await readTextBlob(asset.text);
   z.number().int().nonnegative().parse(page);
-  z.number().int().nonnegative().max(asset.text.length).parse(offset);
-  if (
-    offset > 0 &&
-    asset.text.charCodeAt(offset) >= 0xdc00 &&
-    asset.text.charCodeAt(offset) <= 0xdfff
-  )
+  z.number().int().nonnegative().max(text.length).parse(offset);
+  if (offset > 0 && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
     throw new CommandError(
       "conflict",
       "Use a returned nextOffset rather than splitting a Unicode character.",
     );
-  let end = Math.min(asset.text.length, offset + 16000);
-  if (
-    end < asset.text.length &&
-    asset.text.charCodeAt(end - 1) >= 0xd800 &&
-    asset.text.charCodeAt(end - 1) <= 0xdbff
-  )
+  let end = Math.min(text.length, offset + 16000);
+  if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff)
     end--;
   const preview = asset.objects[page + 1];
   if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
@@ -384,8 +386,8 @@ async function readAttachmentForModel(
     pages: asset.objects.length - 1,
     page: preview ? page : null,
     imageLabel: preview?.name ?? null,
-    text: asset.text.slice(offset, end),
-    nextOffset: asset.text.length > end ? end : null,
+    text: text.slice(offset, end),
+    nextOffset: text.length > end ? end : null,
     ...(image
       ? { image: Buffer.from(image).toString("base64"), mediaType: "image/jpeg" as const }
       : {}),

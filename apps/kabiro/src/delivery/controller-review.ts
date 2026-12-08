@@ -258,7 +258,7 @@ export async function resumeDeliveryChecks(
     const [candidate] = await sql<
       { state: string | null; stopping: boolean; stopID: string | null; submitted: boolean }[]
     >`
-      SELECT change.session_state AS state,change.session_stop_pending AS stopping,change.session_stop_id AS "stopID",
+      SELECT change.session_state AS state,change.session_stop_pending AS stopping,change.meta->>'sessionStopId' AS "stopID",
         ${submittedCandidate(sql)} AS submitted
       FROM kabiro.verification verification
       JOIN kabiro.change change ON change.id=verification.change_id
@@ -285,7 +285,11 @@ export async function resumeDeliveryChecks(
     // prompt, source edit or Stop confirmation is created or replayed here.
     await tx
       .update(changeTable)
-      .set({ sessionState: "committed", sessionLastError: null, sessionUpdatedAt: query`now()` })
+      .set({
+        sessionState: "committed",
+        meta: query`${changeTable.meta} || jsonb_build_object('sessionLastError', NULL::text)`,
+        sessionUpdatedAt: query`now()`,
+      })
       .where(eq(changeTable.id, changeID));
     await recordPolicyCommand(tx, { commandID, scope, userID, input, result: {} });
   });
@@ -307,7 +311,9 @@ export async function retryCandidateReview(
     const commit = tx
       .select({
         sha: changeCommitOperation.commitSha,
-        base: changeCommitOperation.integrationBaseSha,
+        base: query<string | null>`${changeCommitOperation.meta}->>'integrationBaseSha'`.as(
+          "commit_base_sha",
+        ),
       })
       .from(changeCommitOperation)
       .where(
@@ -560,12 +566,14 @@ export async function approveDelivery(
   if (integration)
     await db
       .update(changeTable)
-      .set({ deliveryWaitingSha: null })
+      .set({
+        meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
+      })
       .where(
         and(
           eq(changeTable.id, changeID),
           eq(changeTable.state, "active"),
-          eq(changeTable.deliveryWaitingSha, change.commitSHA),
+          query`(${changeTable.meta}->>'deliveryWaitingSha') = ${change.commitSHA}::text`,
         ),
       );
   if (integration && !(await coordination.claim(change.projectID, changeID)))
@@ -614,7 +622,9 @@ export async function approveDelivery(
     if (integration) {
       await db
         .update(changeTable)
-        .set({ deliveryWaitingSha: null })
+        .set({
+          meta: query`${changeTable.meta} || jsonb_build_object('deliveryWaitingSha', NULL::text)`,
+        })
         .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
       void reconcile(changeID);
     }

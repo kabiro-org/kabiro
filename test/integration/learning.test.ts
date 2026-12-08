@@ -272,10 +272,25 @@ test("Input learning uses published outcomes and saved instructions, never raw w
       await db.client.begin(async (sql) => {
         await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
           VALUES(${hook},${o.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy},${o.userID},'prepare-ticket','Inspect the connected source and prepare requirements.')`;
-        await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state,reason,diagnosis,skill_assignment,settled_at)
-          VALUES(${incident},${hook},${o.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned request without Project context','RAW-WEBHOOK-CREDENTIAL-DO-NOT-SHARE','insufficient-context','Missing Project context.',
-          ${JSON.stringify({ outcome: "insufficient-context", explanation, title: "Owned request", requirements: null, code: [] })}::jsonb,
-          ${JSON.stringify({ revisionIds: [], requiredRevisionIds: [], codeAccess: false, projectContext: { private: "PRIVATE-ADMISSION-CONTEXT-DO-NOT-SHARE" } })}::jsonb,now())`;
+        await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,reason,settled_at,meta)
+          VALUES(${incident},${hook},${o.projectID},${policy},1,${"b".repeat(64)},'Owned request without Project context','insufficient-context','Missing Project context.',now(),
+          ${JSON.stringify({
+            payloadDigest: "c".repeat(64),
+            context: "RAW-WEBHOOK-CREDENTIAL-DO-NOT-SHARE",
+            diagnosis: {
+              outcome: "insufficient-context",
+              explanation,
+              title: "Owned request",
+              requirements: null,
+              code: [],
+            },
+            skillAssignment: {
+              revisionIds: [],
+              requiredRevisionIds: [],
+              codeAccess: false,
+              projectContext: { private: "PRIVATE-ADMISSION-CONTEXT-DO-NOT-SHARE" },
+            },
+          })}::jsonb)`;
         await sql`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,settled_at,outcome)
           VALUES(${`monitoring:${incident}`},${o.projectID},${o.userID},'research','mastra','owned','owned',now(),'completed')`;
       });
@@ -373,10 +388,10 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
         modelId: "owned",
         skillRevisionIds: personal ? [skill] : [],
       };
-      await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,owner_token,owner_expires_at)
-        VALUES(${id},${command},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${JSON.stringify(input)}::jsonb,${"b".repeat(64)},${JSON.stringify(auth)}::jsonb,'running',${uid()},now()+interval '1 minute')`;
+      await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,meta)
+        VALUES(${id},${command},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${JSON.stringify(input)}::jsonb,${JSON.stringify(auth)}::jsonb,'running',${uid()},now()+interval '1 minute',${JSON.stringify({ inputDigest: "b".repeat(64) })}::jsonb)`;
       if (personal)
-        await db.client`UPDATE kabiro.agent_turn SET loaded_skill_revision_ids=loaded_skill_revision_ids || to_jsonb(${skill}::text) WHERE id=${id}`;
+        await db.client`UPDATE kabiro.agent_turn SET meta=jsonb_set(meta,'{loadedSkillRevisionIds}',COALESCE(meta->'loadedSkillRevisionIds','[]'::jsonb) || to_jsonb(${skill}::text),true) WHERE id=${id}`;
       await db.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL,outcome_summary=${personal ? null : "Owned completed Build summary"},updated_at=now() WHERE id=${id}`;
       await addUsage(db, o, `turn:${id}`, "coding", "opencode");
     }
@@ -384,18 +399,19 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
     const verification = uid();
     const branch = `kabiro/change-${o.projectID.replaceAll("-", "").slice(0, 12)}`;
     const addCommit = (turnId: string, seq: number, sha: string, msg: string) =>
-      db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-        VALUES(${turnId},${o.changeID},${o.attemptID},${seq},${branch},${"a".repeat(40)},${sha},${sha},${msg},${`owned:${turnId}`},'succeeded',${o.userID},now())`;
+      db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+        VALUES(${turnId},${o.changeID},${o.attemptID},${seq},${sha},${`owned:${turnId}`},'succeeded',${o.userID},now(),
+          ${JSON.stringify({ branchName: branch, expectedParentSha: "a".repeat(40), observedRemoteSha: sha, commitMessage: msg })}::jsonb)`;
     await addCommit(publicTurn, 1, "b".repeat(40), "Owned source-evidence check");
     const receipt = verificationReceipt("b".repeat(40));
     must(receipt.jobs[0]).attempt = 2;
     must(receipt.jobs[0]?.steps[0]).status = "skipped";
     must(receipt.changes).tests = true;
-    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,diagnosis,created_by,completed_at)
-      VALUES(${verification},${o.changeID},${"b".repeat(40)},1,1,'succeeded','Owned exact-commit workflow passed',${JSON.stringify({ receipt })}::jsonb,${o.userID},now())`;
+    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
+      VALUES(${verification},${o.changeID},${"b".repeat(40)},1,1,'succeeded','Owned exact-commit workflow passed',${o.userID},now(),${JSON.stringify({ diagnosis: { receipt } })}::jsonb)`;
     await addCommit(cleanTurn, 2, "c".repeat(40), "Owned clean check");
-    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,diagnosis,created_by,completed_at)
-      VALUES(${uid()},${o.changeID},${"c".repeat(40)},1,2,'succeeded',${JSON.stringify({ receipt: verificationReceipt("c".repeat(40), { runId: 2 }) })}::jsonb,${o.userID},now())`;
+    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,created_by,completed_at,meta)
+      VALUES(${uid()},${o.changeID},${"c".repeat(40)},1,2,'succeeded',${o.userID},now(),${JSON.stringify({ diagnosis: { receipt: verificationReceipt("c".repeat(40), { runId: 2 }) } })}::jsonb)`;
     await collectLearningCases(db);
     const rows = await db.client<
       { id: string; owner: string | null; snapshot: LearningCase; selected: boolean }[]
@@ -466,12 +482,13 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
         references: [{ path: "private.txt", content: "PRIVATE-BUNDLED-REFERENCE" }],
       },
     }));
-    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,owner_token,owner_expires_at,outcome_summary,created_at,updated_at)
-      VALUES(${turn},${command},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${JSON.stringify(input)}::jsonb,${"a".repeat(64)},
+    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,owner_token,owner_expires_at,outcome_summary,meta,created_at,updated_at)
+      VALUES(${turn},${command},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${JSON.stringify(input)}::jsonb,
         ${JSON.stringify({ mode: "build", requirementRevisionId: o.revisionID, modelId: "owned", skillRevisionIds: skills.map((s) => s.id) })}::jsonb,
-        'running',${uid()},now()+interval '1 minute',${"An implementation claim is not Verification. ".repeat(45).slice(0, 2_000)},now()-interval '11 minutes',now()-interval '10 minutes')`;
+        'running',${uid()},now()+interval '1 minute',${"An implementation claim is not Verification. ".repeat(45).slice(0, 2_000)},${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb,now()-interval '11 minutes',now()-interval '10 minutes')`;
     await db.client`UPDATE kabiro.agent_turn
-      SET coding_session_id='ses_owned_budget',coding_prompt_id='msg_owned_budget',coding_prompt_text='Owned retained intent',coding_bootstrap=false,coding_session_title='Owned budget',coding_runtime_attempt_id=${o.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+      SET coding_session_id='ses_owned_budget',coding_prompt_id='msg_owned_budget',coding_runtime_attempt_id=${o.attemptID},
+        meta=meta || jsonb_build_object('codingPromptText','Owned retained intent','codingBootstrap',false,'codingSessionTitle','Owned budget','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
       WHERE id=${turn} AND change_id=${o.changeID}`;
     for (const [i, s] of skills.entries()) {
       await addSkill(
@@ -482,7 +499,7 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
         i === 5 ? "personal" : "project",
         s.content,
       );
-      await db.client`UPDATE kabiro.agent_turn SET loaded_skill_revision_ids=loaded_skill_revision_ids || to_jsonb(${s.id}::text) WHERE id=${turn}`;
+      await db.client`UPDATE kabiro.agent_turn SET meta=jsonb_set(meta,'{loadedSkillRevisionIds}',COALESCE(meta->'loadedSkillRevisionIds','[]'::jsonb) || to_jsonb(${s.id}::text),true) WHERE id=${turn}`;
     }
     await db.client.begin((sql) =>
       retainLearningArtifactsIn(sql, { id: turn, command: input }, [
@@ -493,11 +510,12 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
     );
     await db.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn}`;
     const branch = `kabiro/change-${o.projectID.replaceAll("-", "").slice(0, 12)}`;
-    await db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-      VALUES(${turn},${o.changeID},${o.attemptID},1,${branch},${"a".repeat(40)},${commit},${commit},'Owned exact candidate',${`owned:${turn}`},'succeeded',${o.userID},now())`;
-    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,diagnosis,created_by,completed_at)
-      VALUES(${verification},${o.changeID},${commit},1,1,'failed','The exact candidate failed its approved check.',
-        ${JSON.stringify({ kind: "check-failed", summary: "The approved check failed.", jobs: [{ id: 1, attempt: 1, name: "Approved check", output: "Expected the approved behavior. ".repeat(60) }] })}::jsonb,${o.userID},now())`;
+    await db.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+      VALUES(${turn},${o.changeID},${o.attemptID},1,${commit},${`owned:${turn}`},'succeeded',${o.userID},now(),
+        ${JSON.stringify({ branchName: branch, expectedParentSha: "a".repeat(40), observedRemoteSha: commit, commitMessage: "Owned exact candidate" })}::jsonb)`;
+    await db.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
+      VALUES(${verification},${o.changeID},${commit},1,1,'failed','The exact candidate failed its approved check.',${o.userID},now(),
+        ${JSON.stringify({ diagnosis: { kind: "check-failed", summary: "The approved check failed.", jobs: [{ id: 1, attempt: 1, name: "Approved check", output: "Expected the approved behavior. ".repeat(60) }] } })}::jsonb)`;
     await addUsage(db, o, `turn:${turn}`, "coding", "opencode", true);
     await collectLearningCases(db);
     const [saved] = await db.client<
@@ -663,8 +681,8 @@ test("source collection retains real personal scope and never treats an unsuppor
       ticketId: null,
       text: "Private customer research",
     };
-    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,input_digest,authority,state,outcome_summary)
-      VALUES(${turn},${command},${o.projectID},${conv},${o.userID},${JSON.stringify(input)}::jsonb,${"a".repeat(64)},${JSON.stringify({ mode: "plan", conversationVersion: 1, modelId: "owned" })}::jsonb,'completed','Private observation')`;
+    await db.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,authority,state,outcome_summary,meta)
+      VALUES(${turn},${command},${o.projectID},${conv},${o.userID},${JSON.stringify(input)}::jsonb,${JSON.stringify({ mode: "plan", conversationVersion: 1, modelId: "owned" })}::jsonb,'completed','Private observation',${JSON.stringify({ inputDigest: "a".repeat(64) })}::jsonb)`;
     const artifacts = [
       { reference: "knowledge:empty:v1", body: " \n ", truncated: false },
       {
@@ -685,9 +703,9 @@ test("source collection retains real personal scope and never treats an unsuppor
     const getArt = async () =>
       (
         await db.client<
-          { learning_artifacts: unknown[] }[]
-        >`SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`
-      )[0]?.learning_artifacts;
+          { artifacts: unknown[] }[]
+        >`SELECT COALESCE(meta->'learningArtifacts', '[]'::jsonb) AS artifacts FROM kabiro.agent_turn WHERE id=${turn}`
+      )[0]?.artifacts;
     expect(await getArt()).toEqual([]);
     await db.client.begin((sql) =>
       retainLearningArtifactsIn(sql, { id: turn, command: input }, artifacts),

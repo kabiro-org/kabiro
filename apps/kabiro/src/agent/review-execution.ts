@@ -279,8 +279,8 @@ async function readCandidateExecutionReceipts(
       sequence: changeCommitOperation.sequence,
       state: changeCommitOperation.state,
       commit: changeCommitOperation.commitSha,
-      expectedParent: changeCommitOperation.expectedParentSha,
-      observedRemote: changeCommitOperation.observedRemoteSha,
+      expectedParent: query<string>`coalesce(${changeCommitOperation.meta}->>'expectedParentSha', '')`,
+      observedRemote: query<string | null>`${changeCommitOperation.meta}->>'observedRemoteSha'`,
       runtimeID: changeCommitOperation.runtimeAttemptId,
       source: changeCommitOperation.source,
       completedAt: query<string | null>`${changeCommitOperation.completedAt}::text`,
@@ -454,13 +454,13 @@ export function createReviewExecutionReader(
       return unavailableResult(scope.commitSHA, "Native action reader is unavailable");
     const roots = await database.client<ExecutionRootRow[]>`
       SELECT DISTINCT turn.coding_session_id AS "sessionID",original.workspace_id AS "workspaceID",
-        original.environment_intent->>'secretKey' AS key,
-        CASE WHEN original.environment_intent IS NOT NULL THEN original.id::text END AS "frozenID",
+        original.meta#>>'{environmentIntent,secretKey}' AS key,
+        CASE WHEN NULLIF(original.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL THEN original.id::text END AS "frozenID",
         write.payload->>'fingerprint' AS fingerprint,write.id AS "commandID",write.payload->'manifest' AS manifest
       FROM kabiro.agent_turn turn
       LEFT JOIN kabiro.runtime_attempt original ON original.id=turn.coding_runtime_attempt_id
       LEFT JOIN kabiro.operation write ON write.kind='environments.write'
-        AND write.idempotency_key='environments.write:' || (original.environment_intent->>'secretKey')
+        AND write.idempotency_key='environments.write:' || (original.meta#>>'{environmentIntent,secretKey}')
         AND write.state='committed'
       WHERE turn.change_id=${scope.changeID} AND turn.coding_prompt_id IS NOT NULL
         AND NOT (turn.authority ? 'review')

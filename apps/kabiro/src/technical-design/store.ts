@@ -13,6 +13,7 @@ import {
 } from "#domain/requirement/technical-design";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { isBlobRef, storeJsonBlob } from "../storage/objects";
 import { diagramRendererVersion } from "./diagrams";
 
 export async function technicalPlanningOutstandingIn(
@@ -165,6 +166,12 @@ export async function saveTechnicalDesignIn(
   }
   if (input.renders.length !== content.diagrams.length)
     throw new CommandError("conflict", "Every architecture diagram needs a rendering outcome.");
+  const storedRenders = await storeJsonBlob("diagram-renders", input.renders);
+  // Keep meta->'diagramRenders' a JSON array to satisfy ticket_revision_technical_design_check.
+  const diagramRenders = (isBlobRef(storedRenders) ? [storedRenders] : storedRenders) as (
+    | string
+    | null
+  )[];
   await db.insert(ticketRevision).values({
     id: input.id,
     ticketId: input.ticketID,
@@ -181,7 +188,7 @@ export async function saveTechnicalDesignIn(
     meta: {
       sourceCommit: input.base.sourceCommit,
       citations: input.citations,
-      diagramRenders: input.renders,
+      diagramRenders,
       rendererVersion: diagramRendererVersion,
     },
   });

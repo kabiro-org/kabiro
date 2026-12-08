@@ -28,7 +28,7 @@ test.each(["personal", "ticket", "staging"] as const)(
         { id: string; state: string; revision: string; apps: string[]; attempted: boolean }[]
       >`
         SELECT attempt.id,attempt.state,attempt.revision,attempt.declared_apps AS apps,
-          attempt.create_attempted_at IS NOT NULL AS attempted
+          (attempt.meta->>'createAttemptedAt') IS NOT NULL AS attempted
         FROM kabiro.runtime_attempt attempt WHERE attempt.project_id=${f.projectID} AND attempt.atespace IS NOT NULL`;
       expect(saved).toMatchObject({
         state: "create-intended",

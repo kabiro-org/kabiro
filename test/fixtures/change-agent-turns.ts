@@ -140,14 +140,24 @@ export async function fixture(
         return;
       }
       // Controlled ready state only. No native Create has been dispatched.
-      await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash, create_intended_at, created_by, atespace, actor_name, binding_intent)
-        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${connectorHash ?? "b".repeat(64)}, now(), ${userID}, ${`fa-${attemptID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}')`;
+      await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
+        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${userID}, ${`fa-${attemptID.replaceAll("-", "")}`},
+          jsonb_build_object(
+            'parentConnectorTokenHash', ${connectorHash ?? "b".repeat(64)}::text,
+            'createIntendedAt', now()::text,
+            'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+            'bindingIntent', '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}'::jsonb
+          ))`;
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id = ${attemptID},
         session_runtime_attempt_id = ${attemptID}, opencode_session_id = ${sessionID},
-        session_state = 'committed', session_native_session_confirmed_at = now(),
-        session_created_by = ${userID}, session_created_at = now(), session_updated_at = now()
+        session_state = 'committed',
+        session_created_by = ${userID}, session_updated_at = now(),
+        meta = meta || jsonb_build_object(
+          'sessionNativeSessionConfirmedAt', now()::text,
+          'sessionCreatedAt', now()::text
+        )
         WHERE id = ${changeID}`;
     })
     .catch(async (cause: unknown) => {
@@ -562,7 +572,7 @@ export async function fixture(
             WHERE project.id = ${projectID} AND project.created_by = ${userID} AND project.slug = ${`build-turn-${suffix}`}
               AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt attempt
                 WHERE attempt.project_id=project.id
-                  AND (attempt.create_attempted_at IS NOT NULL OR attempt.actor_uid IS NOT NULL))
+                  AND ((attempt.meta->>'createAttemptedAt') IS NOT NULL OR attempt.actor_uid IS NOT NULL))
               AND NOT EXISTS(SELECT 1 FROM kabiro.development_workspace workspace
                 JOIN kabiro.substrate_provision provision ON provision.owner_id=workspace.id AND provision.kind='workspace'
                 WHERE workspace.project_id=project.id AND (provision.resources#>>'{atespace,attemptedAt}' IS NOT NULL

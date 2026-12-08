@@ -161,7 +161,7 @@ export function createDeliveryPromotion(
       .select({
         id: verification.id,
         runtimeAttemptID: verification.runtimeAttemptId,
-        runnerID: verification.runnerId,
+        runnerID: query<string | null>`${verification.meta}->>'runnerId'`,
       })
       .from(verification)
       .where(eq(verification.changeId, changeID));
@@ -170,14 +170,15 @@ export function createDeliveryPromotion(
       if (recorded.runtimeAttemptID) steps.push(runtime.stop(recorded.runtimeAttemptID));
       if (recorded.runnerID) {
         steps.push(
-          forge
-            .deleteRunner(repository, Number(recorded.runnerID))
-            .then(() =>
-              database.db
-                .update(verification)
-                .set({ runnerId: null, updatedAt: query`now()` })
-                .where(eq(verification.id, recorded.id)),
-            ),
+          forge.deleteRunner(repository, Number(recorded.runnerID)).then(() =>
+            database.db
+              .update(verification)
+              .set({
+                meta: query`${verification.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
+                updatedAt: query`now()`,
+              })
+              .where(eq(verification.id, recorded.id)),
+          ),
         );
       }
     }

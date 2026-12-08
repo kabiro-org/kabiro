@@ -39,10 +39,10 @@ async function validateReviewAuthorityIn(
     WHERE review.id=${review.reviewId} AND review.turn_id=${turnID}
       AND review.change_id=${changeID} AND review.verification_id=${review.verificationId}
       AND review.commit_sha=${review.commitSha} AND review.base_sha=${review.baseSha}
-      AND COALESCE((SELECT integration_base_sha FROM kabiro.change_commit_operation
+      AND COALESCE((SELECT meta->>'integrationBaseSha' FROM kabiro.change_commit_operation
         WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1),change.base_sha)=review.base_sha
       AND verification.state='succeeded'
-      AND verification.runner_id IS NULL
+      AND (verification.meta->>'runnerId') IS NULL
       AND (verification.runtime_attempt_id IS NULL OR EXISTS(
         SELECT 1 FROM kabiro.runtime_attempt execution
         WHERE execution.id=verification.runtime_attempt_id AND execution.state='stopped'
@@ -64,15 +64,15 @@ async function hasBlockingStopIn(
     SELECT change.id FROM kabiro.change change
       WHERE change.id = ${changeID} AND change.session_stop_pending
         AND NOT (${renewingPreparation && record.state === "pending"}
-          AND change.session_stop_turn_id IS DISTINCT FROM ${record.id}::uuid
+          AND (change.meta->>'sessionStopTurnId')::uuid IS DISTINCT FROM ${record.id}::uuid
           AND change.runtime_attempt_id = change.session_runtime_attempt_id
-          AND change.writer_turn_id = ${record.id}
+          AND (change.meta->>'writerTurnId')::uuid = ${record.id}::uuid
           AND change.writer_state = 'agent-preparing'
-          AND change.writer_fence_required
+          AND COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
           AND change.writer_fence_attempt_id = change.session_runtime_attempt_id
           AND EXISTS(
             SELECT 1 FROM kabiro.runtime_attempt attempt
-            JOIN kabiro.agent_turn turn ON turn.id = change.writer_turn_id
+            JOIN kabiro.agent_turn turn ON turn.id = (change.meta->>'writerTurnId')::uuid
               AND turn.change_id = change.id AND turn.coding_prompt_id IS NOT NULL
               AND turn.coding_runtime_attempt_id IS NULL
             WHERE attempt.id = change.session_runtime_attempt_id
@@ -89,7 +89,11 @@ async function validateBuildAuthorityIn(
 ) {
   const db = drizzleTransaction(sql);
   const locked = await db
-    .select({ id: change.id, state: change.writerState, turnID: change.writerTurnId })
+    .select({
+      id: change.id,
+      state: change.writerState,
+      turnID: expression<string | null>`${change.meta}->>'writerTurnId'`,
+    })
     .from(change)
     .innerJoin(ticket, eq(ticket.id, change.ticketId))
     .where(

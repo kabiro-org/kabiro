@@ -36,7 +36,8 @@ export async function readResetResources(database: ReturnType<typeof createDatab
     if (pending.length || unsettled.length)
       throw new Error("Reset refused: finish active runtimes and unconfirmed Coding Stop first");
     const uncertain = await sql`SELECT 1 FROM kabiro.runtime_attempt
-      WHERE atespace IS NOT NULL AND create_attempted_at IS NOT NULL AND actor_uid IS NULL AND NOT create_rejected
+      WHERE atespace IS NOT NULL AND (meta->>'createAttemptedAt') IS NOT NULL
+        AND actor_uid IS NULL AND NOT COALESCE((meta->>'createRejected')::boolean, false)
       UNION ALL SELECT 1 FROM kabiro.substrate_provision p,
         LATERAL (VALUES (p.resources->'atespace'), (p.resources->'policy'), (p.resources->'template')) AS r(entry)
       WHERE r.entry->>'attemptedAt' IS NOT NULL
@@ -54,7 +55,7 @@ export async function readResetResources(database: ReturnType<typeof createDatab
     // Include provisioning intents that never reached an Actor binding. An
     // uncertain create or partially created template is not an empty runtime.
     const scopes = await sql<{ name: string; connection: unknown }[]>`
-      SELECT atespace AS name,binding_intent->'connection' AS connection FROM kabiro.runtime_attempt
+      SELECT atespace AS name,meta#>'{bindingIntent,connection}' AS connection FROM kabiro.runtime_attempt
       WHERE atespace IS NOT NULL
       UNION
       SELECT 'fa-'||replace(runtime_attempt_id::text,'-',''),intent#>'{configuration,connection}'

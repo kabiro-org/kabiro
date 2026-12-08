@@ -449,8 +449,10 @@ test("feedback files and their human meaning reach only the selected correction 
       verID = uid(),
       revID = uid();
     await f.database
-      .client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-      SELECT ${prod.id},id,runtime_attempt_id,2,branch_name,${f.commit},${commit},${commit},'Owned corrected candidate',${uid()},'succeeded',created_by,now() FROM kabiro.change WHERE id=${f.changeID}`;
+      .client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+      SELECT ${prod.id},id,runtime_attempt_id,2,${commit},${uid()},'succeeded',created_by,now(),
+        jsonb_build_object('branchName',branch_name,'expectedParentSha',${f.commit}::text,'observedRemoteSha',${commit}::text,'commitMessage','Owned corrected candidate')
+      FROM kabiro.change WHERE id=${f.changeID}`;
     await f.database
       .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at)
       VALUES(${verID},${f.changeID},${commit},2,2,${f.userID},'succeeded','Owned exact CI',now())`;
@@ -526,9 +528,9 @@ test.each(["agent", "integration"] as const)(
           sources: [{ label: `Implementation reference ${i}`, content: attachmentMarkdown(file) }],
         });
         await f.database
-          .client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,attachment_contexts,created_at)
+          .client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state,meta,created_at)
           VALUES(${must(ids[i])},${uid()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${JSON.stringify({ kind: i === 3 ? "change-review" : "change-prompt" })}::jsonb,
-            ${"a".repeat(64)},${JSON.stringify(auth)}::jsonb,'stopped',${JSON.stringify({ admission: content })}::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
+            ${JSON.stringify(auth)}::jsonb,'stopped',${JSON.stringify({ inputDigest: "a".repeat(64), attachmentContexts: { admission: content } })}::jsonb,${`2100-01-01T00:00:00.000${us}Z`}::timestamptz)`;
       }
       const prodID = source === "agent" ? must(ids[0]) : uid();
       for (const [seq, id, commit] of [
@@ -536,9 +538,11 @@ test.each(["agent", "integration"] as const)(
         [3, uid(), "e".repeat(40)],
       ] as const)
         await f.database
-          .client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at,source)
-          SELECT ${id},id,runtime_attempt_id,${seq},branch_name,base_sha,${commit},${commit},'Owned exact context',${uid()},'succeeded',created_by,
-            ${seq === 2 ? "2100-01-01T00:00:00.000250Z" : "2100-01-01T00:00:00.000350Z"}::timestamptz,${source} FROM kabiro.change WHERE id=${f.changeID}`;
+          .client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,source,meta)
+          SELECT ${id},id,runtime_attempt_id,${seq},${commit},${uid()},'succeeded',created_by,
+            ${seq === 2 ? "2100-01-01T00:00:00.000250Z" : "2100-01-01T00:00:00.000350Z"}::timestamptz,${source},
+            jsonb_build_object('branchName',branch_name,'expectedParentSha',base_sha,'observedRemoteSha',${commit}::text,'commitMessage','Owned exact context')
+          FROM kabiro.change WHERE id=${f.changeID}`;
       const record: AgentTurnRecord = {
         ...f.initial,
         id: uid(),
@@ -556,8 +560,8 @@ test.each(["agent", "integration"] as const)(
         authority: { ...f.initial.authority, review },
       };
       await f.database
-        .client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority)
-        VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${JSON.stringify(record.command)}::jsonb,${"b".repeat(64)},${JSON.stringify(record.authority)}::jsonb)`;
+        .client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta)
+        VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${JSON.stringify(record.command)}::jsonb,${JSON.stringify(record.authority)}::jsonb,${JSON.stringify({ inputDigest: "b".repeat(64) })}::jsonb)`;
       const turnsBefore = await f.database.client`SELECT id FROM kabiro.agent_turn ORDER BY id`;
       await f.database.client.begin((sql) => freezeAttachmentContextIn(sql, record));
       const frozen = await f.database.client.begin((sql) => attachmentContextIn(sql, record.id));

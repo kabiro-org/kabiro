@@ -20,12 +20,21 @@ import type { createAgentController } from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { createProjectAgentController } from "../project-agent/api";
+import { isBlobRef, readJsonBlob } from "../storage/objects";
 import { saveTechnicalDesignIn, technicalPlanningOutstandingIn } from "../technical-design/api";
 import { renderArchitectureDiagrams } from "../technical-design/diagrams";
 import { ticketDetailSchema } from "./contracts";
 import type { createChangeController } from "./controller";
 import type { createTicketDocumentController } from "./document";
 import type { createTicketTrashController } from "./trash";
+
+async function readDiagramRenders(raw: unknown): Promise<(string | null)[]> {
+  if (isBlobRef(raw)) return readJsonBlob<(string | null)[]>(raw);
+  if (Array.isArray(raw) && raw.length === 1 && isBlobRef(raw[0])) {
+    return readJsonBlob<(string | null)[]>(raw[0]);
+  }
+  return Array.isArray(raw) ? (raw as (string | null)[]) : [];
+}
 
 export function createTicketService(options: {
   database: ReturnType<typeof createDatabase>;
@@ -249,10 +258,13 @@ export function createTicketService(options: {
         followUps,
         technicalDesignPresent: Boolean(technical),
         technicalPlanningPending,
-        technicalDesigns: technicalDesigns.map((design) => ({
-          ...revisionDTO(design),
-          content: JSON.parse(String(design["canonicalContent"])),
-        })),
+        technicalDesigns: await Promise.all(
+          technicalDesigns.map(async (design) => ({
+            ...revisionDTO(design),
+            diagramRenders: await readDiagramRenders(design.diagramRenders),
+            content: JSON.parse(String(design["canonicalContent"])),
+          })),
+        ),
       });
     },
     async saveTechnicalDesign(

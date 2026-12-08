@@ -75,8 +75,9 @@ test("Monitoring sweeps reach the tail and wrap to new arrivals while the first 
       delegation: "prepare-ticket",
     });
     for (const event of [1, 2])
-      await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
-        SELECT ${uid()},id,project_id,policy_id,version,${monitoringDigest(String(event))},${monitoringDigest("owned-payload")},'Owned sweep','Owned controlled context','queued'
+      await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,meta)
+        SELECT ${uid()},id,project_id,policy_id,version,${monitoringDigest(String(event))},'Owned sweep','queued',
+          ${JSON.stringify({ payloadDigest: monitoringDigest("owned-payload"), context: "Owned controlled context" })}::jsonb
         FROM kabiro.monitoring_hook WHERE id=${hookId}`;
     return id;
   };

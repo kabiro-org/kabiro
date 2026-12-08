@@ -41,7 +41,7 @@ export async function retryVerificationBootstrap(
         actionRunID: string;
         completedAt: Date;
       }[]
-    >`SELECT verification.diagnosis,verification.summary,
+    >`SELECT NULLIF(verification.meta->'diagnosis', 'null'::jsonb) AS diagnosis,verification.summary,
         verification.action_run_id AS "actionRunID",verification.completed_at AS "completedAt"
       FROM kabiro.verification verification
       JOIN kabiro.change change ON change.id=verification.change_id
@@ -56,8 +56,8 @@ export async function retryVerificationBootstrap(
         AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
         AND ${submittedCandidate(sql)}
         AND verification.state='failed' AND verification.runtime_attempt_id=${runtimeAttemptID}
-        AND verification.runner_id IS NULL AND verification.action_run_id IS NOT NULL
-        AND verification.repair_prompted_at IS NULL AND verification.completed_at IS NOT NULL
+        AND (verification.meta->>'runnerId') IS NULL AND verification.action_run_id IS NOT NULL
+        AND (verification.meta->>'repairPromptedAt') IS NULL AND verification.completed_at IS NOT NULL
         AND attempt.deleted_at IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM kabiro.review_feedback WHERE change_id=change.id
           AND kind='thread' AND state<>'resolved')
@@ -98,10 +98,12 @@ export async function retryVerificationBootstrap(
       .set({
         state: "pending",
         runtimeAttemptId: null,
-        runnerUuid: null,
-        runnerToken: null,
         summary: null,
-        diagnosis: null,
+        meta: query`${verification.meta} || jsonb_build_object(
+          'runnerUuid', NULL::text,
+          'runnerToken', NULL::text,
+          'diagnosis', NULL::jsonb
+        )`,
         completedAt: null,
         updatedAt: query`now()`,
       })

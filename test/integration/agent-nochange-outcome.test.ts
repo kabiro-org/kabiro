@@ -260,7 +260,7 @@ for (const previousSubmission of [false, true]) {
       const prematureSummary = pending.turn?.summary;
       const terminal = await owned.turn(commandID);
       const writer =
-        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${owned.changeID}`;
+        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta->>'writerTurnId' AS writer_turn_id,meta->>'writerFenceRequired' AS writer_fence_required,meta->>'writerRequestId' AS writer_request_id,meta->>'writerHandoffKind' AS writer_handoff_kind FROM kabiro.change WHERE id=${owned.changeID}`;
       prepareResult.resolve();
       const view = await eventually(
         () => controller.get(owned.changeID),
@@ -293,7 +293,7 @@ for (const previousSubmission of [false, true]) {
       expect(prematureSummary).not.toContain("ready for Verification");
       expect(
         (
-          await sql`SELECT state,commit_sha AS sha,last_error AS error FROM kabiro.change_commit_operation WHERE id=${accepted.turn?.id ?? ""}`
+          await sql`SELECT state,commit_sha AS sha,meta->>'lastError' AS error FROM kabiro.change_commit_operation WHERE id=${accepted.turn?.id ?? ""}`
         )[0],
       ).toEqual({ state: "failed", sha: null, error: diagnostic });
       expect(
@@ -303,7 +303,7 @@ for (const previousSubmission of [false, true]) {
         await sql`SELECT row_to_json(turn) AS turn FROM kabiro.agent_turn turn WHERE turn.change_id=${owned.changeID} AND turn.id<>${accepted.turn?.id ?? ""} ORDER BY turn.id`,
       ).toEqual(retainedTurns);
       expect(
-        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${owned.changeID}`,
+        await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta->>'writerTurnId' AS writer_turn_id,meta->>'writerFenceRequired' AS writer_fence_required,meta->>'writerRequestId' AS writer_request_id,meta->>'writerHandoffKind' AS writer_handoff_kind FROM kabiro.change WHERE id=${owned.changeID}`,
       ).toEqual(writer);
       expect(
         await sql`SELECT id FROM kabiro.verification WHERE change_id=${owned.changeID}`,

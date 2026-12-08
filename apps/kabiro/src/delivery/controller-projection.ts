@@ -149,7 +149,7 @@ export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
       and(
         eq(verificationTable.changeId, changeID),
         eq(verificationTable.state, "failed"),
-        isNotNull(verificationTable.repairPromptedAt),
+        query`(${verificationTable.meta}->>'repairPromptedAt') IS NOT NULL`,
       ),
     );
   const failedReviews = db
@@ -175,7 +175,9 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
   const commit = db
     .select({
       commitSHA: changeCommitOperation.commitSha,
-      integrationBaseSHA: changeCommitOperation.integrationBaseSha,
+      integrationBaseSHA: query<
+        string | null
+      >`${changeCommitOperation.meta}->>'integrationBaseSha'`.as("commit_base_sha"),
     })
     .from(changeCommitOperation)
     .where(
@@ -203,7 +205,7 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
       defaultBranch: project.defaultBranch,
       commitSHA: commit.commitSHA,
       runtimeAttemptID: changeTable.runtimeAttemptId,
-      deliveryWaitingSHA: changeTable.deliveryWaitingSha,
+      deliveryWaitingSHA: query<string | null>`${changeTable.meta}->>'deliveryWaitingSha'`,
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
@@ -282,7 +284,7 @@ export async function listReconcilableChanges(db: DrizzleDB) {
                 and(
                   eq(verificationTable.changeId, changeTable.id),
                   or(
-                    isNotNull(verificationTable.runnerId),
+                    query`(${verificationTable.meta}->>'runnerId') IS NOT NULL`,
                     notInArray(runtimeAttempt.state, ["stopped", "failed"]),
                   ),
                 ),
@@ -304,17 +306,17 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND ${submittedCandidate(database.client)}
         AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)
         AND verification.state<>'cancelled' AND change.state='active'
-        THEN change.session_stop_id END AS "checksStopId",
+        THEN (change.meta->>'sessionStopId')::uuid END AS "checksStopId",
       CASE WHEN verification.state='failed' AND change.state='active'
         AND change.cancel_requested_at IS NULL
         AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
         AND change.writer_state IN ('agent','unassigned')
-        AND verification.runner_id IS NULL AND verification.action_run_id IS NOT NULL
-        AND verification.completed_at IS NOT NULL AND verification.repair_prompted_at IS NULL
+        AND (verification.meta->>'runnerId') IS NULL AND verification.action_run_id IS NOT NULL
+        AND verification.completed_at IS NOT NULL AND (verification.meta->>'repairPromptedAt') IS NULL
         AND verification_runtime.state='stopped' AND verification_runtime.verification_id=verification.id
-        AND verification.diagnosis->>'kind'='execution-failed'
-        AND verification.diagnosis->>'runtimeAttemptId'=verification_runtime.id::text
-        AND verification.diagnosis->'jobs'='[]'::jsonb
+        AND verification.meta->'diagnosis'->>'kind'='execution-failed'
+        AND verification.meta->'diagnosis'->>'runtimeAttemptId'=verification_runtime.id::text
+        AND verification.meta->'diagnosis'->'jobs'='[]'::jsonb
         AND ${submittedCandidate(database.client)}
         AND verification_runtime.deleted_at IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM kabiro.review_feedback WHERE change_id=change.id
@@ -332,7 +334,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
       CASE WHEN verification.state IN ('pending','runner-starting')
         AND verification_runtime.state IN ('create-intended','starting')
         THEN left(nullif(verification_runtime.failure,''),1000) END AS "verificationPreparationFailure",
-      (verification_runtime.compute_wait_reason='compute-capacity'
+      (verification_runtime.meta->>'computeWaitReason'='compute-capacity'
         AND verification_runtime.verification_id=verification.id
         AND verification_runtime.state='starting' AND nullif(verification_runtime.failure,'') IS NULL
         AND verification_runtime.ready_at IS NULL AND verification_runtime.stop_intended_at IS NULL
@@ -350,7 +352,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id
           AND state<>'cancelled' AND trashed_at IS NULL)) IS TRUE AS "verificationComputeWait",
       CASE WHEN failed_verification.id IS NOT NULL THEN 'execution-failed'
-        WHEN verification.state='failed' THEN verification.diagnosis->>'kind' END AS "verificationFailureKind",
+        WHEN verification.state='failed' THEN verification.meta->'diagnosis'->>'kind' END AS "verificationFailureKind",
       CASE WHEN latest_turn.input->>'kind'='change-repair' THEN latest_turn.state::text END AS "correctionState",
       verification.action_run_url AS "actionRunUrl",
       CASE WHEN review.state IN ('pending','running') AND review_turn.state IN ('failed','stopped','uncertain')

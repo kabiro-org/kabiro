@@ -159,13 +159,13 @@ test("native Verification continues initial capacity rejection on its exact-job 
         expect(saved?.[key]).not.toBeNull();
       } else if (kind === "Actor") {
         const [binding] = await sql`
-          SELECT attempt.create_attempted_at,attempt.workspace_id,attempt.change_id,attempt.verification_id,
+          SELECT attempt.meta->>'createAttemptedAt' AS attempted_at,attempt.workspace_id,attempt.change_id,attempt.verification_id,
             attempt.isolated_kind,verification.runtime_attempt_id,verification.state,
             attempt.revision=verification.commit_sha AS exact_commit
           FROM kabiro.runtime_attempt attempt
           JOIN kabiro.verification verification ON verification.id=attempt.verification_id
           WHERE attempt.id=${provisioningAttemptID} AND attempt.atespace IS NOT NULL`;
-        expect(binding?.["create_attempted_at"]).not.toBeNull();
+        expect(binding?.["attempted_at"]).not.toBeNull();
         expect(binding).toMatchObject({
           workspace_id: null,
           change_id: null,
@@ -303,20 +303,21 @@ test("native Verification continues initial capacity rejection on its exact-job 
         ...(await sql`SELECT * FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
       ],
       writers: [
-        ...(await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`),
+        ...(await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_fence_attempt_id,writer_requested_by,writer_updated_at,meta FROM kabiro.change WHERE id=${f.changeID}`),
       ],
     });
     const retainedCoding = await codingState();
     const submittedID = uid();
     await sql`INSERT INTO kabiro.change_commit_operation(
-      id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
-      observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-      SELECT ${submittedID},id,runtime_attempt_id,1,branch_name,base_sha,${revision},${revision},
-        'Owned submitted Verification candidate',${`owned-verification:${submittedID}`},'succeeded',created_by,now()
+      id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+      SELECT ${submittedID},id,runtime_attempt_id,1,${revision},
+        ${`owned-verification:${submittedID}`},'succeeded',created_by,now(),
+        jsonb_build_object('branchName',branch_name,'expectedParentSha',base_sha,'observedRemoteSha',${revision}::text,'commitMessage','Owned submitted Verification candidate')
       FROM kabiro.change WHERE id=${f.changeID}`;
     await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
-      VALUES(${verificationID},${f.changeID},${revision},1,1,${uid()},'owned-private-runner-token','owned-exact-job',${f.userID})`;
+    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+      VALUES(${verificationID},${f.changeID},${revision},1,1,${f.userID},
+        ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-private-runner-token", runnerJobHandle: "owned-exact-job" })}::jsonb)`;
     const workspaces = await sql`SELECT * FROM kabiro.development_workspace`;
     await expect(runtime.startVerification(verificationID, uid())).rejects.toThrow();
     expect(creates.size).toBe(0);
@@ -341,7 +342,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     });
     const capacityWait = [
       ...(await sql<{ reason: string }[]>`
-        SELECT compute_wait_reason AS reason FROM kabiro.runtime_attempt WHERE id=${attemptID} AND compute_wait_reason IS NOT NULL`),
+        SELECT meta->>'computeWaitReason' AS reason FROM kabiro.runtime_attempt WHERE id=${attemptID} AND (meta->>'computeWaitReason') IS NOT NULL`),
     ];
     runtime = controller(configuration);
     const [started, coalesced] = await Promise.all([
@@ -353,7 +354,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect(capacityWait).toEqual([{ reason: "compute-capacity" }]);
     expect([
       ...(await sql<{ reason: string }[]>`
-        SELECT compute_wait_reason AS reason FROM kabiro.runtime_attempt WHERE id=${attemptID} AND compute_wait_reason IS NOT NULL`),
+        SELECT meta->>'computeWaitReason' AS reason FROM kabiro.runtime_attempt WHERE id=${attemptID} AND (meta->>'computeWaitReason') IS NOT NULL`),
     ]).toEqual([]);
     expect(await readResumeFact()).toEqual({
       ...originalResume,
@@ -407,7 +408,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     ]).toEqual([{ source: null, worker: null }]);
     expect(await codingState()).toEqual(retainedCoding);
     const [environment] = await sql`
-      SELECT environment_intent->>'environment' AS environment,(environment_intent->>'version')::int AS version
+      SELECT meta#>>'{environmentIntent,environment}' AS environment,(meta#>>'{environmentIntent,version}')::int AS version
       FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
     expect(environment).toEqual({ environment: "development", version: 0 });
     const template = objects.get("ActorTemplate") as { containers: { env: { value: string }[] }[] };
@@ -465,7 +466,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     ).rejects.toThrow("Verification principal is unavailable");
     await expect(readSource()).rejects.toThrow("Verification Source grant required");
     expect(deletes).toBe(1);
-    await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,runner_uuid=${uid()},runner_token='owned-successor-token' WHERE id=${verificationID}`;
+    await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,meta=meta||jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','owned-successor-token') WHERE id=${verificationID}`;
     await expect(runtime.startVerification(verificationID, f.userID)).rejects.toThrow(
       "inputs differ",
     );
@@ -537,8 +538,9 @@ test("native Verification continues initial capacity rejection on its exact-job 
     ];
     verificationID = uid();
     provisioningAttemptID = runtimeIdentity(verificationID, 1).attemptID;
-    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
-      VALUES(${verificationID},${f.changeID},${distinctRevision},2,102,${uid()},'owned-distinct-runner-token','owned-distinct-job',${f.userID})`;
+    await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
+      VALUES(${verificationID},${f.changeID},${distinctRevision},2,102,${f.userID},
+        ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-distinct-runner-token", runnerJobHandle: "owned-distinct-job" })}::jsonb)`;
     runtime = controller(configuration);
     expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
       provisioningAttemptID,

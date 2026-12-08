@@ -139,19 +139,22 @@ test.each([
       actor.workerSelector = { matchLabels: f.config.workerSelector ?? {} };
       await sql.begin(async (tx) => {
         await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
-          revision,state,parent_connector_token_hash,create_intended_at,created_by,
-          atespace,actor_name,binding_intent,actor_uid,create_attempted_at,observation)
+          revision,state,created_by,atespace,actor_uid,observation,meta)
           VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},
-            'create-intended',${hashConnectorToken(tokens.parent)},now(),${f.userID},
-            ${f.atespace},${actor.metadata.name},
-            ${JSON.stringify({
-              ...f.config,
-              actorSelector: f.config.workerSelector,
-              egressHosts: [],
-              environment: { version: 0, secretKey: null },
-              declaredApps: ["app"],
-            })}::jsonb,
-            ${actor.metadata.uid},${actor.metadata.createTime},${JSON.stringify(actor)}::jsonb)`;
+            'create-intended',${f.userID},${f.atespace},${actor.metadata.uid},${JSON.stringify(actor)}::jsonb,
+            jsonb_build_object(
+              'parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
+              'createIntendedAt',now()::text,
+              'actorName',${actor.metadata.name}::text,
+              'bindingIntent',${JSON.stringify({
+                ...f.config,
+                actorSelector: f.config.workerSelector,
+                egressHosts: [],
+                environment: { version: 0, secretKey: null },
+                declaredApps: ["app"],
+              })}::jsonb,
+              'createAttemptedAt',${actor.metadata.createTime}::text
+            ))`;
         const resume = await intendActorRPCIn(tx, f.attemptID, "resume", null, actor);
         await dispatchActorRPCIn(tx, f.attemptID, resume);
         actor.metadata.version = "3";
@@ -188,7 +191,7 @@ test.each([
           lastAssignedGeneration: 1,
           snapshots: [checkpoint],
         };
-        await tx`UPDATE kabiro.runtime_attempt SET observation=${JSON.stringify(actor)}::jsonb,checkpoint=${JSON.stringify(checkpoint)}::jsonb WHERE id=${f.attemptID}`;
+        await tx`UPDATE kabiro.runtime_attempt SET observation=${JSON.stringify(actor)}::jsonb,meta=meta || jsonb_build_object('checkpoint',${JSON.stringify(checkpoint)}::jsonb) WHERE id=${f.attemptID}`;
         await observeActorRPCIn(tx, f.attemptID, pause, actor, checkpoint);
         await tx`UPDATE kabiro.runtime_attempt SET state='paused',ready_at=now() WHERE id=${f.attemptID}`;
         await tx`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
@@ -226,10 +229,12 @@ test.each([
       const sessionID = `ses_owned_${original.id.replaceAll("-", "")}`;
       await sql`UPDATE kabiro.change SET writer_state='agent' WHERE id=${f.changeID}`;
       await sql`UPDATE kabiro.agent_turn
-        SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${original.id.replaceAll("-", "")}`},coding_prompt_text='Owned completed Coding',coding_bootstrap=true,coding_session_title='Owned Coding',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+        SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${original.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${f.attemptID},
+          meta=meta || jsonb_build_object('codingPromptText','Owned completed Coding','codingBootstrap',true,'codingSessionTitle','Owned Coding','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
         WHERE id=${original.id} AND change_id=${f.changeID}`;
       await sql`UPDATE kabiro.change SET
-        session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${original.id},session_native_session_confirmed_at=now()
+        session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${original.id},
+        meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
         WHERE id=${f.changeID}`;
       expect(await turns.beginDispatch(original.id, original.ownerToken)).not.toBeNull();
       expect(
@@ -241,10 +246,9 @@ test.each([
         const commit = "d".repeat(40);
         const [verificationID, reviewID] = [uid(), uid()];
         await sql`INSERT INTO kabiro.change_commit_operation(
-          id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
-          observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-          VALUES(${original.id},${f.changeID},${f.attemptID},1,${f.branch},${"a".repeat(40)},${commit},
-            ${commit},'Owned review candidate',${uid()},'succeeded',${f.userID},now())`;
+          id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+          VALUES(${original.id},${f.changeID},${f.attemptID},1,${commit},${uid()},'succeeded',${f.userID},now(),
+            ${JSON.stringify({ branchName: f.branch, expectedParentSha: "a".repeat(40), observedRemoteSha: commit, commitMessage: "Owned review candidate" })}::jsonb)`;
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at)
           VALUES(${verificationID},${f.changeID},${commit},1,1,${f.userID},'succeeded','Owned CI',now())`;
         await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by)
@@ -259,7 +263,7 @@ test.each([
           if (!intent) throw Error("Owned historical review input missing");
           reviewSessionID = intent.sessionID;
           await sql`UPDATE kabiro.change SET writer_state='agent',session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
-            session_implementation_session_id=${sessionID},session_implementation_session_confirmed_at=session_native_session_confirmed_at WHERE id=${f.changeID}`;
+            meta=meta || jsonb_build_object('sessionImplementationSessionId', ${sessionID}::text, 'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt') WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
           expect(await turns.beginDispatch(repair.id, repair.ownerToken)).not.toBeNull();
           expect(
@@ -284,7 +288,8 @@ test.each([
               ? (reviewSessionID ?? "ses_missing_review")
               : sessionID;
         await sql`UPDATE kabiro.agent_turn
-          SET coding_session_id=${sid},coding_prompt_id=${`msg_owned_${repair.id.replaceAll("-", "")}`},coding_prompt_text='Owned commissioned repair',coding_bootstrap=${scenario === "bootstrap-input"},coding_session_title='Owned repair',coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+          SET coding_session_id=${sid},coding_prompt_id=${`msg_owned_${repair.id.replaceAll("-", "")}`},
+            meta=meta || jsonb_build_object('codingPromptText','Owned commissioned repair','codingBootstrap',${scenario === "bootstrap-input"}::boolean,'codingSessionTitle','Owned repair','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text))
           WHERE id=${repair.id} AND change_id=${f.changeID}`;
       }
       const expire = () =>

@@ -73,6 +73,7 @@ test("Zero synced queries isolate project, deploy, release, monitoring, library 
     );
     expect(memberIncidents.map((row) => row.id)).toContain(incidentId);
     expect(memberIncidents[0]).not.toHaveProperty("ownerToken");
+    expect(memberIncidents[0]).not.toHaveProperty("meta");
     expect(memberIncidents[0]).not.toHaveProperty("modelConnection");
     expect(memberIncidents[0]).not.toHaveProperty("context");
     expect(

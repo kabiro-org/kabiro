@@ -155,8 +155,8 @@ test("Kabiro Start retains native binding before gRPC; lost Create and Delete re
     onCreate: async () => {
       creates++;
       const [saved] =
-        await sql`SELECT create_attempted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-      expect(saved?.["create_attempted_at"]).not.toBeNull();
+        await sql`SELECT meta->>'createAttemptedAt' AS attempted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+      expect(saved?.["attempted_at"]).not.toBeNull();
       rpc.setActor((await f.createdActor()) as NativeActor);
       throw new SubstrateRPCError("Unavailable", "lost Create reply");
     },
@@ -289,9 +289,9 @@ test("Kabiro Suspend rejects local-only/async snapshots, independently checks ge
   });
   const c = await f.controller(rpc.call);
   const readCheckpoint = async () =>
-    (await sql`SELECT checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`)[0]?.[
-      "checkpoint"
-    ];
+    (
+      await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`
+    )[0]?.["checkpoint"];
   try {
     await c.start(f.projectID, f.userID);
     await expect(c.pause(f.attemptID)).rejects.toThrow("lost Suspend reply");
@@ -404,8 +404,8 @@ test("Kabiro refuses preexisting Actors, unauthorized users and changed template
     f.template.metadata.uid = uid();
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("original identity");
     const [saved] = await f.database
-      .client`SELECT create_attempted_at,actor_uid FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    expect(saved?.["create_attempted_at"]).toBeNull();
+      .client`SELECT meta->>'createAttemptedAt' AS attempted_at,actor_uid FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+    expect(saved?.["attempted_at"]).toBeNull();
     expect(saved?.["actor_uid"]).toBeNull();
   } finally {
     await f.dispose();

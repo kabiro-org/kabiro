@@ -61,13 +61,13 @@ export function createChangeIntegration(
         id: changeCommitOperation.id,
         changeID: changeCommitOperation.changeId,
         attemptID: changeCommitOperation.runtimeAttemptId,
-        parent: changeCommitOperation.expectedParentSha,
-        base: query<string>`${changeCommitOperation.integrationBaseSha}`,
-        branch: changeCommitOperation.branchName,
-        message: changeCommitOperation.commitMessage,
+        parent: query<string>`coalesce(${changeCommitOperation.meta}->>'expectedParentSha', '')`,
+        base: query<string>`${changeCommitOperation.meta}->>'integrationBaseSha'`,
+        branch: query<string>`coalesce(${changeCommitOperation.meta}->>'branchName', '')`,
+        message: query<string>`coalesce(${changeCommitOperation.meta}->>'commitMessage', '')`,
         state: changeCommitOperation.state,
         sha: changeCommitOperation.commitSha,
-        error: changeCommitOperation.lastError,
+        error: query<string | null>`${changeCommitOperation.meta}->>'lastError'`,
         userID: changeCommitOperation.createdBy,
         repository: project.repositoryUrl,
       })
@@ -91,7 +91,10 @@ export function createChangeIntegration(
     const currentAttempt = alias(runtimeAttempt, "current");
     const originalAttempt = alias(runtimeAttempt, "original");
     const [current] = await database.db
-      .select({ id: currentAttempt.id, nativeIntent: currentAttempt.bindingIntent })
+      .select({
+        id: currentAttempt.id,
+        nativeIntent: query<unknown>`NULLIF(${currentAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+      })
       .from(change)
       .innerJoin(currentAttempt, eq(currentAttempt.id, change.runtimeAttemptId))
       .innerJoin(originalAttempt, eq(originalAttempt.id, op.attemptID))
@@ -134,7 +137,7 @@ export function createChangeIntegration(
             .select({
               id: changeCommitOperation.id,
               repository: project.repositoryUrl,
-              nativeIntent: currentAttempt.bindingIntent,
+              nativeIntent: query<unknown>`NULLIF(${currentAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
             })
             .from(changeCommitOperation)
             .innerJoin(change, eq(change.id, changeCommitOperation.changeId))
@@ -156,9 +159,9 @@ export function createChangeIntegration(
                 eq(project.deliveryQueueChangeId, change.id),
                 eq(changeCommitOperation.id, op.id),
                 eq(changeCommitOperation.source, "integration"),
-                eq(changeCommitOperation.expectedParentSha, op.parent),
-                eq(changeCommitOperation.integrationBaseSha, op.base),
-                eq(changeCommitOperation.isMerge, true),
+                eq(query<string>`${changeCommitOperation.meta}->>'expectedParentSha'`, op.parent),
+                eq(query<string>`${changeCommitOperation.meta}->>'integrationBaseSha'`, op.base),
+                query`COALESCE((${changeCommitOperation.meta}->>'isMerge')::boolean, false)`,
                 eq(
                   changeCommitOperation.state,
                   action === "git-push" ? "push-intended" : "commit-intended",
@@ -334,15 +337,18 @@ export function createChangeIntegration(
           })
           .from(changeCommitOperation)
           .where(eq(changeCommitOperation.changeId, changeID))})`,
-        branchName: row.branch,
-        expectedParentSha: query`(${latestCommit})`,
-        integrationBaseSha: base,
-        isMerge: true,
-        commitMessage: "Integrate current main",
         idempotencyKey: query`${`integration:${changeID}:${base}:`} || (${latestCommit})`,
         state: "commit-intended",
         createdBy: row.userID,
         source: "integration",
+        meta: query`jsonb_build_object(
+          'branchName', ${row.branch}::text,
+          'expectedParentSha', (${latestCommit}),
+          'integrationBaseSha', ${base}::text,
+          'isMerge', true,
+          'commitMessage', 'Integrate current main',
+          'updatedAt', now()::text
+        )`,
       });
       return true;
     });
@@ -373,9 +379,11 @@ export function createChangeIntegration(
         .update(changeCommitOperation)
         .set({
           state: "failed",
-          lastError: failure,
           completedAt: query`now()`,
-          updatedAt: query`now()`,
+          meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+            'lastError', ${failure}::text,
+            'updatedAt', now()::text
+          )`,
         })
         .from(change)
         .where(
@@ -387,14 +395,14 @@ export function createChangeIntegration(
             eq(changeCommitOperation.source, "integration"),
             eq(changeCommitOperation.runtimeAttemptId, refused.attemptID),
             eq(changeCommitOperation.createdBy, refused.userID),
-            eq(changeCommitOperation.branchName, refused.branch),
-            eq(changeCommitOperation.expectedParentSha, refused.parent),
-            eq(changeCommitOperation.integrationBaseSha, refused.base),
-            eq(changeCommitOperation.isMerge, true),
+            eq(query<string>`${changeCommitOperation.meta}->>'branchName'`, refused.branch),
+            eq(query<string>`${changeCommitOperation.meta}->>'expectedParentSha'`, refused.parent),
+            eq(query<string>`${changeCommitOperation.meta}->>'integrationBaseSha'`, refused.base),
+            query`COALESCE((${changeCommitOperation.meta}->>'isMerge')::boolean, false)`,
             eq(changeCommitOperation.state, "commit-intended"),
-            isNull(changeCommitOperation.lastError),
+            query`(${changeCommitOperation.meta}->>'lastError') IS NULL`,
             isNull(changeCommitOperation.commitSha),
-            isNull(changeCommitOperation.observedRemoteSha),
+            query`(${changeCommitOperation.meta}->>'observedRemoteSha') IS NULL`,
             eq(
               changeCommitOperation.sequence,
               db
@@ -426,8 +434,10 @@ export function createChangeIntegration(
       .set({
         state: conflict || rejected ? "failed" : changeCommitOperation.state,
         completedAt: conflict || rejected ? query`now()` : null,
-        lastError: message,
-        updatedAt: query`now()`,
+        meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+          'lastError', ${message}::text,
+          'updatedAt', now()::text
+        )`,
       })
       .where(
         and(
@@ -448,8 +458,10 @@ export function createChangeIntegration(
         await database.db
           .update(changeCommitOperation)
           .set({
-            lastError: "Integration dispatched; exact outcome pending",
-            updatedAt: query`now()`,
+            meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+              'lastError', 'Integration dispatched; exact outcome pending',
+              'updatedAt', now()::text
+            )`,
           })
           .where(
             and(
@@ -465,7 +477,11 @@ export function createChangeIntegration(
         op.sha = result.commitSHA;
         await database.db
           .update(changeCommitOperation)
-          .set({ state: "push-intended", commitSha: op.sha, updatedAt: query`now()` })
+          .set({
+            state: "push-intended",
+            commitSha: op.sha,
+            meta: query`${changeCommitOperation.meta} || jsonb_build_object('updatedAt', now()::text)`,
+          })
           .where(
             and(
               eq(changeCommitOperation.id, op.id),
@@ -480,10 +496,12 @@ export function createChangeIntegration(
         .update(changeCommitOperation)
         .set({
           state: "succeeded",
-          observedRemoteSha: op.sha,
-          lastError: null,
           completedAt: query`now()`,
-          updatedAt: query`now()`,
+          meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+            'observedRemoteSha', ${op.sha}::text,
+            'lastError', NULL::text,
+            'updatedAt', now()::text
+          )`,
         })
         .where(
           and(

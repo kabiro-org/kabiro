@@ -390,9 +390,11 @@ async function readChangeDelivery(ctx: ExternalToolContext, changeID: string) {
           source: changeCommitOperation.source,
           state: changeCommitOperation.state,
           commitSha: changeCommitOperation.commitSha,
-          observedRemoteSha: changeCommitOperation.observedRemoteSha,
-          commitMessage: changeCommitOperation.commitMessage,
-          lastError: changeCommitOperation.lastError,
+          observedRemoteSha: query<
+            string | null
+          >`${changeCommitOperation.meta}->>'observedRemoteSha'`,
+          commitMessage: query<string>`coalesce(${changeCommitOperation.meta}->>'commitMessage', '')`,
+          lastError: query<string | null>`${changeCommitOperation.meta}->>'lastError'`,
           completedAt: changeCommitOperation.completedAt,
         })
         .from(changeCommitOperation)
@@ -418,7 +420,7 @@ async function readChangeDelivery(ctx: ExternalToolContext, changeID: string) {
           pullRequestNumber: verification.pullRequestNumber,
           state: verification.state,
           summary: verification.summary,
-          diagnosis: verification.diagnosis,
+          diagnosis: query<unknown>`NULLIF(${verification.meta}->'diagnosis', 'null'::jsonb)`,
           actionRunUrl: verification.actionRunUrl,
           createdAt: verification.createdAt,
           completedAt: verification.completedAt,

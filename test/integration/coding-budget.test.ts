@@ -11,7 +11,7 @@ test.each(["retained session", "before session"] as const)(
     try {
       if (phase === "before session")
         await owned.database
-          .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
+          .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_created_by=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopDispatched','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${owned.changeID}`;
       const accepted = await createChangeAdmission(owned.database, "owned-model").admit(
         owned.changeID,
         owned.userID,
@@ -26,10 +26,10 @@ test.each(["retained session", "before session"] as const)(
       await owned.database.client`UPDATE kabiro.runtime_attempt SET state='starting'
       WHERE id=${owned.attemptID}`;
       await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity'
+        .client`UPDATE kabiro.runtime_attempt SET meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb
       WHERE id=${owned.attemptID}`;
       const before = await owned.database.client`
-        SELECT compute_wait_reason FROM kabiro.runtime_attempt
+        SELECT meta->>'computeWaitReason' AS reason FROM kabiro.runtime_attempt
         WHERE id=${owned.attemptID}`;
       expect((await controller.get(owned.changeID, undefined, false, false)).computeWait).toBe(
         "compute-capacity",
@@ -45,7 +45,7 @@ test.each(["retained session", "before session"] as const)(
       expect(failed.computeWait).toBeNull();
       expect(
         await owned.database.client`
-          SELECT compute_wait_reason FROM kabiro.runtime_attempt
+          SELECT meta->>'computeWaitReason' AS reason FROM kabiro.runtime_attempt
           WHERE id=${owned.attemptID}`,
       ).toEqual(before);
       expect((await store.get(leased.id))?.state).toBe("failed");

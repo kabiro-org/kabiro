@@ -103,11 +103,11 @@ export function pendingStopSessionPredicate(
     eq(changeTable.sessionStopPending, true),
     filters.dispatched === undefined
       ? undefined
-      : eq(changeTable.sessionStopDispatched, filters.dispatched),
+      : query`COALESCE((${changeTable.meta}->>'sessionStopDispatched')::boolean, false) = ${filters.dispatched}::boolean`,
     filters.matchNullStopID
-      ? query`${changeTable.sessionStopId} IS NOT DISTINCT FROM ${filters.stopID ?? null}`
+      ? query`(${changeTable.meta}->>'sessionStopId')::uuid IS NOT DISTINCT FROM ${filters.stopID ?? null}::uuid`
       : filters.stopID !== undefined && filters.stopID !== null
-        ? eq(changeTable.sessionStopId, filters.stopID)
+        ? query`(${changeTable.meta}->>'sessionStopId')::uuid = ${filters.stopID}::uuid`
         : undefined,
     filters.attemptID === undefined
       ? undefined
@@ -116,10 +116,10 @@ export function pendingStopSessionPredicate(
       ? query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${filters.sessionID ?? null}`
       : undefined,
     filters.requireUnconfirmedNative
-      ? isNull(changeTable.sessionNativeSessionConfirmedAt)
+      ? query`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NULL`
       : undefined,
     filters.requireUnconfirmedImplementation
-      ? isNull(changeTable.sessionImplementationSessionConfirmedAt)
+      ? query`(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt') IS NULL`
       : undefined,
   );
 }
@@ -298,8 +298,11 @@ export async function publishStopBarrierIn(
     .update(changeTable)
     .set({
       sessionState: "stopped",
-      sessionStopId: query`CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.sessionStopId} ELSE ${stopID}::uuid END`,
-      sessionStopTurnId: query`CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.sessionStopTurnId} ELSE COALESCE(
+      sessionStopPending: true,
+      sessionUpdatedAt: query`now()`,
+      meta: query`${changeTable.meta} || jsonb_build_object(
+        'sessionStopId', CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.meta}->>'sessionStopId' ELSE ${stopID}::text END,
+        'sessionStopTurnId', CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.meta}->>'sessionStopTurnId' ELSE COALESCE(
             ${pending?.id ?? null}::uuid,
             ${db
               .select({ turnId: agentTurn.id })
@@ -316,10 +319,9 @@ export async function publishStopBarrierIn(
                   ),
                 ),
               )}
-          ) END`,
-      sessionStopPending: true,
-      sessionActiveInboxId: null,
-      sessionUpdatedAt: query`now()`,
+          )::text END,
+        'sessionActiveInboxId', NULL::text
+      )`,
     })
     .where(
       and(
@@ -332,7 +334,10 @@ export async function publishStopBarrierIn(
         ),
       ),
     )
-    .returning({ stopID: changeTable.sessionStopId, turnID: changeTable.sessionStopTurnId });
+    .returning({
+      stopID: query<string | null>`${changeTable.meta}->>'sessionStopId'`,
+      turnID: query<string | null>`${changeTable.meta}->>'sessionStopTurnId'`,
+    });
   return {
     ...(row ?? { stopID: null, turnID: pending?.id ?? null }),
     pendingTurnID: handoff ? null : (pending?.id ?? null),
@@ -352,7 +357,7 @@ export async function confirmUndispatchedReviewStopsIn(
   const candidates = await db
     .select({
       changeID: changeTable.id,
-      stopID: query<string>`${changeTable.sessionStopId}`,
+      stopID: query<string>`${changeTable.meta}->>'sessionStopId'`,
       workspaceID: query<string>`${runtimeAttempt.workspaceId}`,
     })
     .from(changeTable)
@@ -364,17 +369,22 @@ export async function confirmUndispatchedReviewStopsIn(
         isNotNull(runtimeAttempt.workspaceId),
       ),
     )
-    .innerJoin(agentTurn, eq(agentTurn.id, changeTable.sessionStopTurnId))
+    .innerJoin(
+      agentTurn,
+      eq(agentTurn.id, query`(${changeTable.meta}->>'sessionStopTurnId')::uuid`),
+    )
     .where(
       and(
         eq(changeTable.sessionState, "stopped"),
         eq(changeTable.sessionStopPending, true),
-        isNotNull(changeTable.sessionStopId),
-        isNull(changeTable.sessionNativeSessionConfirmedAt),
+        query`(${changeTable.meta}->>'sessionStopId') IS NOT NULL`,
+        query`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NULL`,
         inArray(agentTurn.state, ["stopped", "failed"]),
         query`${agentTurn.input}->>'kind'='change-review'`,
         target ? eq(changeTable.id, target.changeID) : undefined,
-        target ? eq(changeTable.sessionStopId, target.stopID) : undefined,
+        target
+          ? query`(${changeTable.meta}->>'sessionStopId')::uuid = ${target.stopID}::uuid`
+          : undefined,
       ),
     )
     .orderBy(asc(runtimeAttempt.workspaceId), asc(changeTable.id));
@@ -388,25 +398,26 @@ export async function confirmUndispatchedReviewStopsIn(
     if (!lock?.acquired) continue;
     const confirmed = await sql<{ changeID: string }[]>`
     UPDATE kabiro.change change SET session_stop_pending=false,
-      session_stop_dispatched=false,session_last_error=NULL,session_updated_at=now()
+      meta=change.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
+      session_updated_at=now()
     FROM kabiro.runtime_attempt attempt,
       kabiro.agent_turn turn,
       kabiro.candidate_review review
     WHERE change.runtime_attempt_id=attempt.id
       AND attempt.id=change.session_runtime_attempt_id AND attempt.change_id=change.id
       AND attempt.project_id=change.project_id
-      AND change.id=${candidate.changeID} AND change.session_stop_id=${candidate.stopID}
+      AND change.id=${candidate.changeID} AND (change.meta->>'sessionStopId')::uuid=${candidate.stopID}::uuid
       AND attempt.workspace_id=${candidate.workspaceID}
-      AND change.session_state='stopped' AND change.session_stop_pending AND NOT change.session_stop_dispatched
-      AND change.session_stop_id IS NOT NULL AND change.session_active_turn_id=change.session_stop_turn_id
-      AND change.session_native_session_confirmed_at IS NULL
-      AND change.session_implementation_session_confirmed_at IS NOT NULL
-      AND change.session_implementation_session_id IS NOT NULL
-      AND change.session_implementation_session_id<>change.opencode_session_id
-      AND turn.id=change.session_stop_turn_id AND turn.change_id=change.id AND turn.state IN ('stopped','failed')
+      AND change.session_state='stopped' AND change.session_stop_pending AND NOT COALESCE((change.meta->>'sessionStopDispatched')::boolean, false)
+      AND (change.meta->>'sessionStopId') IS NOT NULL AND change.session_active_turn_id=(change.meta->>'sessionStopTurnId')::uuid
+      AND (change.meta->>'sessionNativeSessionConfirmedAt') IS NULL
+      AND (change.meta->>'sessionImplementationSessionConfirmedAt') IS NOT NULL
+      AND (change.meta->>'sessionImplementationSessionId') IS NOT NULL
+      AND (change.meta->>'sessionImplementationSessionId')<>change.opencode_session_id
+      AND turn.id=(change.meta->>'sessionStopTurnId')::uuid AND turn.change_id=change.id AND turn.state IN ('stopped','failed')
       AND turn.project_id=change.project_id AND turn.ticket_id=change.ticket_id
       AND turn.input->>'kind'='change-review'
-      AND turn.coding_prompt_id IS NOT NULL AND turn.coding_bootstrap
+      AND turn.coding_prompt_id IS NOT NULL AND (turn.meta->>'codingBootstrap')::boolean
       AND turn.coding_runtime_attempt_id=attempt.id AND turn.coding_session_id=change.opencode_session_id
       AND review.id=turn.command_id AND review.turn_id=turn.id AND review.change_id=change.id
       AND (
@@ -448,14 +459,14 @@ export async function requirePendingWriterHandoffIn(
     JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id AND ticket.id=workspace.ticket_id
       AND ticket.project_id=change.project_id
       AND ticket.requirement_approval_id=change.requirement_approval_id
-    JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.change_id=change.id
+    JOIN kabiro.agent_turn turn ON turn.id=(change.meta->>'writerTurnId')::uuid AND turn.change_id=change.id
       AND turn.project_id=change.project_id AND turn.ticket_id=ticket.id
       AND turn.coding_prompt_id IS NOT NULL
     WHERE attempt.id=${attemptID}
       AND change.state IN ('starting','active','failed') AND change.cancel_requested_at IS NULL
       AND ticket.trashed_at IS NULL
-      AND change.writer_state='agent-preparing' AND change.writer_turn_id=${handoff.turnID}
-      AND change.writer_epoch=${handoff.epoch}::bigint AND change.writer_fence_required
+      AND change.writer_state='agent-preparing' AND (change.meta->>'writerTurnId')::uuid=${handoff.turnID}::uuid
+      AND change.writer_epoch=${handoff.epoch}::bigint AND COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
       AND change.writer_fence_attempt_id=attempt.id
       AND turn.state='pending' AND turn.owner_token IS NOT NULL
       AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
@@ -491,16 +502,16 @@ export async function requireStoppedAgentInputsIn(
         WHERE turn.change_id=attempt.change_id AND turn.state IN ('pending','dispatching','running','uncertain')
           AND turn.id IS DISTINCT FROM ${handoff?.turnID ?? null}::uuid)
       OR EXISTS(SELECT 1 FROM kabiro.change session
-        LEFT JOIN kabiro.agent_turn stopped ON stopped.id=session.session_stop_turn_id
+        LEFT JOIN kabiro.agent_turn stopped ON stopped.id=(session.meta->>'sessionStopTurnId')::uuid
         WHERE session.id=attempt.change_id AND session.session_runtime_attempt_id=attempt.id
           AND session.session_state IS NOT NULL
           AND NOT COALESCE((
             (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending)
             OR (session.session_state='stopped' AND session.session_stop_pending
-              AND session.session_native_session_confirmed_at IS NULL
-              AND session.session_implementation_session_confirmed_at IS NULL
+              AND (session.meta->>'sessionNativeSessionConfirmedAt') IS NULL
+              AND (session.meta->>'sessionImplementationSessionConfirmedAt') IS NULL
               AND stopped.coding_prompt_id IS NOT NULL
-              AND stopped.coding_bootstrap AND stopped.coding_runtime_attempt_id=attempt.id
+              AND (stopped.meta->>'codingBootstrap')::boolean AND stopped.coding_runtime_attempt_id=attempt.id
               AND stopped.coding_session_id=session.opencode_session_id AND stopped.state IN ('stopped','failed','completed'))
           ),false))
     )`;

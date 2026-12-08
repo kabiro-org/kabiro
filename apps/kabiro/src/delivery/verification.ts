@@ -96,11 +96,14 @@ export function createDeliveryVerification(
         await forge.deleteRunner(repository, Number(verification.runnerID));
         await db
           .update(verificationTable)
-          .set({ runnerId: null, updatedAt: query`now()` })
+          .set({
+            meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
+            updatedAt: query`now()`,
+          })
           .where(
             and(
               eq(verificationTable.id, verification.id),
-              eq(verificationTable.runnerId, query`${verification.runnerID}::bigint`),
+              query`(${verificationTable.meta}->>'runnerId')::bigint = ${verification.runnerID}::bigint`,
             ),
           );
       } catch {
@@ -112,7 +115,7 @@ export function createDeliveryVerification(
   async function verificationCleanupConfirmed(verificationID: string): Promise<boolean> {
     const [confirmed] = await database.client`SELECT verification.id
       FROM kabiro.verification verification
-      WHERE verification.id=${verificationID} AND verification.runner_id IS NULL
+      WHERE verification.id=${verificationID} AND (verification.meta->>'runnerId') IS NULL
         AND (verification.runtime_attempt_id IS NULL OR EXISTS(
           SELECT 1 FROM kabiro.runtime_attempt attempt
           WHERE attempt.id=verification.runtime_attempt_id AND attempt.state='stopped'
@@ -132,11 +135,11 @@ export function createDeliveryVerification(
         // Keep native precision; these are observations, not Date-based write tokens.
         runtimeUpdatedAt: query<string | null>`${runtimeAttempt.updatedAt}::text`,
         runtimeFailure: runtimeAttempt.failure,
-        runnerID: query<string | null>`${verificationTable.runnerId}::text`,
-        runnerUUID: verificationTable.runnerUuid,
-        runnerToken: verificationTable.runnerToken,
-        repairPromptedAt: query<string | null>`${verificationTable.repairPromptedAt}::text`,
-        diagnosis: verificationTable.diagnosis,
+        runnerID: query<string | null>`${verificationTable.meta}->>'runnerId'`,
+        runnerUUID: query<string | null>`${verificationTable.meta}->>'runnerUuid'`,
+        runnerToken: query<string | null>`${verificationTable.meta}->>'runnerToken'`,
+        repairPromptedAt: query<string | null>`${verificationTable.meta}->>'repairPromptedAt'`,
+        diagnosis: query<unknown>`NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb)`,
       })
       .from(verificationTable)
       .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, verificationTable.runtimeAttemptId))
@@ -254,7 +257,9 @@ export function createDeliveryVerification(
         ? verification
         : (
             await db
-              .select({ diagnosis: verificationTable.diagnosis })
+              .select({
+                diagnosis: query<unknown>`NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb)`,
+              })
               .from(verificationTable)
               .where(eq(verificationTable.id, verification.id))
           )[0]);
@@ -308,9 +313,15 @@ export function createDeliveryVerification(
     );
     await db
       .update(verificationTable)
-      .set({ repairPromptedAt: query`now()`, updatedAt: query`now()` })
+      .set({
+        meta: query`${verificationTable.meta} || jsonb_build_object('repairPromptedAt', now()::text)`,
+        updatedAt: query`now()`,
+      })
       .where(
-        and(eq(verificationTable.id, verification.id), isNull(verificationTable.repairPromptedAt)),
+        and(
+          eq(verificationTable.id, verification.id),
+          query`(${verificationTable.meta}->>'repairPromptedAt') IS NULL`,
+        ),
       );
   }
 
@@ -340,10 +351,10 @@ export function createDeliveryVerification(
       .set({
         state: succeeded ? "succeeded" : "failed",
         summary: bounded(summary),
-        diagnosis: query`CASE WHEN ${succeeded} THEN
-          CASE WHEN octet_length((COALESCE(${verificationTable.diagnosis},'{}'::jsonb) || ${JSON.stringify({ receipt })}::jsonb)::text)<=24000
-            THEN COALESCE(${verificationTable.diagnosis},'{}'::jsonb) || ${JSON.stringify({ receipt })}::jsonb ELSE ${verificationTable.diagnosis} END
-          ELSE ${diagnosis ? JSON.stringify(diagnosis) : null}::jsonb END`,
+        meta: query`${verificationTable.meta} || jsonb_build_object('diagnosis', CASE WHEN ${succeeded} THEN
+          CASE WHEN octet_length((COALESCE(NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb),'{}'::jsonb) || ${JSON.stringify({ receipt })}::jsonb)::text)<=24000
+            THEN COALESCE(NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb),'{}'::jsonb) || ${JSON.stringify({ receipt })}::jsonb ELSE NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb) END
+          ELSE ${diagnosis ? JSON.stringify(diagnosis) : null}::jsonb END)`,
         completedAt: query`now()`,
         updatedAt: query`now()`,
       })
@@ -351,10 +362,15 @@ export function createDeliveryVerification(
         and(
           eq(verificationTable.id, verificationID),
           notInArray(verificationTable.state, ["succeeded", "cancelled"]),
-          or(isNull(verificationTable.diagnosis), query`${succeeded}`),
+          or(
+            query`NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb) IS NULL`,
+            query`${succeeded}`,
+          ),
         ),
       )
-      .returning({ diagnosis: verificationTable.diagnosis });
+      .returning({
+        diagnosis: query<unknown>`NULLIF(${verificationTable.meta}->'diagnosis', 'null'::jsonb)`,
+      });
     return recorded;
   }
 
@@ -480,7 +496,7 @@ export function createDeliveryVerification(
       .update(verificationTable)
       .set({
         state: "failed",
-        diagnosis,
+        meta: query`${verificationTable.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(diagnosis)}::jsonb)`,
         summary: diagnosis.summary,
         completedAt: query`now()`,
         updatedAt: query`now()`,
@@ -512,15 +528,17 @@ export function createDeliveryVerification(
     const saved = await db
       .update(verificationTable)
       .set({
-        runnerId: registration.id,
-        runnerUuid: registration.uuid,
-        runnerToken: registration.token,
+        meta: query`${verificationTable.meta} || jsonb_build_object(
+          'runnerId', ${registration.id}::bigint,
+          'runnerUuid', ${registration.uuid}::text,
+          'runnerToken', ${registration.token}::text
+        )`,
         updatedAt: query`now()`,
       })
       .where(
         and(
           eq(verificationTable.id, verification.id),
-          query`${verificationTable.runnerId} IS NOT DISTINCT FROM ${verification.runnerID}::bigint`,
+          query`(${verificationTable.meta}->>'runnerId')::bigint IS NOT DISTINCT FROM ${verification.runnerID}::bigint`,
           inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
           query`EXISTS(SELECT 1 FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
             WHERE change.id = ${change.id} AND change.state = 'active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
@@ -532,9 +550,11 @@ export function createDeliveryVerification(
       await db
         .update(verificationTable)
         .set({
-          runnerId: registration.id,
-          runnerUuid: registration.uuid,
-          runnerToken: registration.token,
+          meta: query`${verificationTable.meta} || jsonb_build_object(
+            'runnerId', ${registration.id}::bigint,
+            'runnerUuid', ${registration.uuid}::text,
+            'runnerToken', ${registration.token}::text
+          )`,
           updatedAt: query`now()`,
         })
         .where(
@@ -542,20 +562,22 @@ export function createDeliveryVerification(
             eq(verificationTable.id, verification.id),
             eq(verificationTable.state, "cancelled"),
             or(
-              isNull(verificationTable.runnerId),
-              eq(verificationTable.runnerId, query`${verification.runnerID}::bigint`),
+              query`(${verificationTable.meta}->>'runnerId') IS NULL`,
+              query`(${verificationTable.meta}->>'runnerId')::bigint = ${verification.runnerID}::bigint`,
             ),
           ),
         );
       await forge.deleteRunner(repository, registration.id);
       await db
         .update(verificationTable)
-        .set({ runnerId: null })
+        .set({
+          meta: query`${verificationTable.meta} || jsonb_build_object('runnerId', NULL::bigint)`,
+        })
         .where(
           and(
             eq(verificationTable.id, verification.id),
             eq(verificationTable.state, "cancelled"),
-            eq(verificationTable.runnerId, registration.id),
+            query`(${verificationTable.meta}->>'runnerId')::bigint = ${registration.id}`,
           ),
         );
       return false;
@@ -689,7 +711,7 @@ export function createDeliveryVerification(
           )
         ))`,
           query`(${verificationTable.state} IN ('pending', 'runner-starting', 'running') OR (
-          ${verificationTable.state} = 'cancelled' AND (${verificationTable.runnerId} IS NOT NULL OR EXISTS (
+          ${verificationTable.state} = 'cancelled' AND ((${verificationTable.meta}->>'runnerId') IS NOT NULL OR EXISTS (
             SELECT 1 FROM kabiro.runtime_attempt attempt
             WHERE attempt.id = ${verificationTable.runtimeAttemptId}
               AND attempt.state NOT IN ('stopped', 'failed')
@@ -700,7 +722,7 @@ export function createDeliveryVerification(
       .returning({
         id: verificationTable.id,
         runtimeAttemptID: verificationTable.runtimeAttemptId,
-        runnerID: query<string | null>`${verificationTable.runnerId}::text`,
+        runnerID: query<string | null>`${verificationTable.meta}->>'runnerId'`,
       });
     for (const verification of verifications) await stopVerification(repository, verification);
   }
@@ -713,13 +735,13 @@ export function createDeliveryVerification(
       .select({
         id: verificationTable.id,
         runtimeAttemptID: verificationTable.runtimeAttemptId,
-        runnerID: query<string | null>`${verificationTable.runnerId}::text`,
+        runnerID: query<string | null>`${verificationTable.meta}->>'runnerId'`,
       })
       .from(verificationTable)
       .where(
         and(
           eq(verificationTable.changeId, changeID),
-          query`${verificationTable.runnerId} IS NOT NULL`,
+          query`(${verificationTable.meta}->>'runnerId') IS NOT NULL`,
         ),
       );
     for (const verification of retained) await stopVerification(repository, verification);
@@ -729,7 +751,7 @@ export function createDeliveryVerification(
       .where(
         and(
           eq(verificationTable.changeId, changeID),
-          query`${verificationTable.runnerId} IS NOT NULL`,
+          query`(${verificationTable.meta}->>'runnerId') IS NOT NULL`,
         ),
       )
       .limit(1);

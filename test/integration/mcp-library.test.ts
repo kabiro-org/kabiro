@@ -102,7 +102,7 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
         await lib.admitIn(sql, turn.id, pid, u, "planning");
         await lib.admitIn(sql, turn.id, pid, u, "planning");
         expect([
-          ...(await sql`SELECT entry.key AS connection_id,(entry.value->>'policyVersion')::float8 AS policy_version,entry.value->'tools' AS tools FROM kabiro.agent_turn, LATERAL jsonb_each(admitted_mcp) AS entry WHERE id=${turn.id}`),
+          ...(await sql`SELECT entry.key AS connection_id,(entry.value->>'policyVersion')::float8 AS policy_version,entry.value->'tools' AS tools FROM kabiro.agent_turn, LATERAL jsonb_each(COALESCE(meta->'admittedMcp', '{}'::jsonb)) AS entry WHERE id=${turn.id}`),
         ]).toEqual([{ connection_id: libId, policy_version: policyVer, tools }]);
         expect(await lib.assignments(turn.id)).toEqual([]);
         if (fail) throw rollback;

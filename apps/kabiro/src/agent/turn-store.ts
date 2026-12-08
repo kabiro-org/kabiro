@@ -55,7 +55,7 @@ async function bindAdmittedTurnMcpIn(
   const [initial] =
     authority.mode === "build" && "changeId" in command
       ? await db
-          .select({ id: agentTurn.id, admittedMcp: agentTurn.admittedMcp })
+          .select({ id: agentTurn.id, meta: agentTurn.meta })
           .from(agentTurn)
           .where(
             and(
@@ -68,14 +68,13 @@ async function bindAdmittedTurnMcpIn(
           .limit(1)
       : [];
   if (initial) {
-    const entries = Object.entries(initial.admittedMcp);
+    const entries = Object.entries(initial.meta.admittedMcp ?? {});
     if (entries.length) {
+      const copied = Object.fromEntries(entries.map(([k, v]) => [k, { ...v, turnId: record.id }]));
       await db
         .update(agentTurn)
         .set({
-          admittedMcp: Object.fromEntries(
-            entries.map(([k, v]) => [k, { ...v, turnId: record.id }]),
-          ),
+          meta: expression`${agentTurn.meta} || jsonb_build_object('admittedMcp', ${JSON.stringify(copied)}::jsonb)`,
         })
         .where(eq(agentTurn.id, record.id));
     }
@@ -112,9 +111,7 @@ async function bindAdmittedTurnMcpIn(
     await db
       .update(agentTurn)
       .set({
-        admittedMcp: expression<
-          Record<string, Record<string, unknown>>
-        >`${agentTurn.admittedMcp} || ${JSON.stringify(admitted)}::jsonb`,
+        meta: expression`jsonb_set(${agentTurn.meta}, '{admittedMcp}', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(admitted)}::jsonb, true)`,
       })
       .where(eq(agentTurn.id, record.id));
   }
@@ -161,7 +158,7 @@ async function admitTurnIn(
     .from(agentTurn)
     .where(eq(agentTurn.commandId, command.commandId));
   if (existing) {
-    if (existing.inputDigest !== digest) {
+    if ((existing.meta.inputDigest ?? null) !== digest) {
       throw new CommandError(
         "conflict",
         "The Agent command identity was reused with different input",
@@ -205,8 +202,8 @@ async function admitTurnIn(
       changeId: "changeId" in command ? command.changeId : null,
       createdBy: command.createdBy,
       input: command,
-      inputDigest: digest,
       authority,
+      meta: { inputDigest: digest },
     })
     .returning();
   if (!inserted) throw new Error("Agent Turn admission was not recorded");
@@ -496,8 +493,8 @@ export function createAgentTurnStore(database: Database) {
             AND turn.coding_prompt_id IS NOT NULL
             AND turn.coding_runtime_attempt_id IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.change c
-              WHERE c.id=turn.change_id AND c.writer_turn_id=turn.id
-                AND c.writer_state='agent' AND NOT c.writer_fence_required
+              WHERE c.id=turn.change_id AND (c.meta->>'writerTurnId')::uuid=turn.id
+                AND c.writer_state='agent' AND NOT COALESCE((c.meta->>'writerFenceRequired')::boolean, false)
                 AND c.session_active_turn_id IS DISTINCT FROM turn.id
                 AND NOT c.session_stop_pending)
           RETURNING turn.id`;

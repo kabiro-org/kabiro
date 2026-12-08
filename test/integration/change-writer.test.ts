@@ -73,10 +73,10 @@ test(
     withOwned(async (owned) => {
       const sql = owned.database.client;
       await sql`UPDATE kabiro.change SET writer_epoch=9007199254740993,
-      writer_fence_required=true,writer_fence_attempt_id=${owned.attemptID},
+      meta=meta || jsonb_build_object('writerFenceRequired', true),writer_fence_attempt_id=${owned.attemptID},
       writer_updated_at='2026-11-20 00:00:00.000123+00' WHERE id=${owned.changeID}`;
       const read =
-        () => sql`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_fence_required AS fence_required,writer_fence_attempt_id AS fence_attempt_id,writer_updated_at::text AS updated_at
+        () => sql`SELECT writer_state AS state,writer_epoch::text AS epoch,meta->>'writerTurnId' AS turn_id,COALESCE((meta->>'writerFenceRequired')::boolean, false) AS fence_required,writer_fence_attempt_id AS fence_attempt_id,writer_updated_at::text AS updated_at
       FROM kabiro.change WHERE id=${owned.changeID}`;
       const before = await read();
       const turnID = uid();
@@ -84,7 +84,7 @@ test(
         sql.begin(async (tx) => {
           await claimAgentWriterIn(tx, owned.changeID, turnID, owned.userID);
           const [writer] =
-            await tx`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_fence_required AS fence_required,writer_fence_attempt_id AS fence_attempt_id
+            await tx`SELECT writer_state AS state,writer_epoch::text AS epoch,meta->>'writerTurnId' AS turn_id,COALESCE((meta->>'writerFenceRequired')::boolean, false) AS fence_required,writer_fence_attempt_id AS fence_attempt_id
           FROM kabiro.change WHERE id=${owned.changeID}`;
           expect(writer).toMatchObject({
             state: "agent-preparing",
@@ -164,7 +164,7 @@ test.each(["continue", "stop"] as const)(
         expect(
           await turns.failPending(first.turn.id, claimed.ownerToken, "Owned known failure"),
         ).toBe(true);
-        await sql`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id},session_last_error='Owned known failure' WHERE id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id},meta=meta || jsonb_build_object('sessionLastError', 'Owned known failure'::text) WHERE id=${owned.changeID}`;
         const commandID = uid();
         await controller.prompt(
           owned.changeID,
@@ -254,7 +254,7 @@ test.each(["active", "failed"] as const)(
       expect(
         await turns.failPending(first.turn.id, claimed.ownerToken, "Owned Sandbox startup failed"),
       ).toBe(true);
-      await sql`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id},session_last_error='Owned Sandbox startup failed' WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id},meta=meta || jsonb_build_object('sessionLastError', 'Owned Sandbox startup failed'::text) WHERE id=${owned.changeID}`;
       if (changeState === "failed") {
         await sql`INSERT INTO kabiro.operation(
           id,kind,scope_type,scope_id,idempotency_key,state,payload,result,completed_at)
@@ -318,7 +318,7 @@ test(
       expect(
         (
           await owned.database
-            .client`SELECT writer_turn_id AS turn_id FROM kabiro.change WHERE id=${owned.changeID}`
+            .client`SELECT meta->>'writerTurnId' AS turn_id FROM kabiro.change WHERE id=${owned.changeID}`
         )[0]?.["turn_id"],
       ).toBe(first.turn.id);
     }),
@@ -582,7 +582,7 @@ test(
       const stop = createChangeAgentStop(owned.database, owned.hub);
       const events: string[] = [];
       await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
-      await sql`UPDATE kabiro.change SET session_state='failed',session_native_session_confirmed_at=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='failed',meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', NULL::text, 'sessionImplementationSessionConfirmedAt', NULL::text) WHERE id=${owned.changeID}`;
       const writers = createChangeWriterController(
         writerOpts(owned, {
           stopDeadlineMs: undefined,

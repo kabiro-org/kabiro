@@ -204,7 +204,7 @@ test.each(["Stop", "generation", "Session", "mode"] as const)(
       hook.release.resolve();
       await controller.shutdown();
       const rows = await sql<Array<{ state: string; remote: string }>>`
-        SELECT state, observed_remote_sha AS remote FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
+        SELECT state, meta->>'observedRemoteSha' AS remote FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
       expect([...rows]).toEqual([{ state: "succeeded", remote: "d".repeat(40) }]);
       const [session] = await sql<Array<{ state: string }>>`
         SELECT session_state AS state FROM kabiro.change WHERE id = ${owned.changeID}`;

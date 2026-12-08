@@ -30,6 +30,23 @@ import { candidateReview } from "./review";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
+export type ChangeMeta = {
+  deliveryWaitingSha?: string | null;
+  writerTurnId?: string | null;
+  writerFenceRequired?: boolean;
+  writerRequestId?: string | null;
+  writerHandoffKind?: string | null;
+  sessionActiveInboxId?: string | null;
+  sessionLastError?: string | null;
+  sessionCreatedAt?: string | null;
+  sessionStopDispatched?: boolean;
+  sessionStopId?: string | null;
+  sessionStopTurnId?: string | null;
+  sessionNativeSessionConfirmedAt?: string | null;
+  sessionImplementationSessionId?: string | null;
+  sessionImplementationSessionConfirmedAt?: string | null;
+};
+
 export const change = kabiroSchema.table(
   "change",
   {
@@ -47,44 +64,23 @@ export const change = kabiroSchema.table(
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     failure: text("failure"),
     runtimeAttemptId: uuid("runtime_attempt_id"),
-    deliveryWaitingSha: text("delivery_waiting_sha"),
     writerState: text("writer_state")
       .$type<"unassigned" | "agent-preparing" | "agent" | "handoff" | "human">()
       .default("unassigned")
       .notNull(),
     writerEpoch: bigint("writer_epoch", { mode: "number" }).default(1).notNull(),
     writerUserId: uuid("writer_user_id"),
-    writerTurnId: uuid("writer_turn_id"),
     writerFenceAttemptId: uuid("writer_fence_attempt_id"),
-    writerFenceRequired: boolean("writer_fence_required").default(false).notNull(),
     writerRequestedBy: uuid("writer_requested_by"),
-    writerRequestId: uuid("writer_request_id"),
-    writerHandoffKind: text("writer_handoff_kind")
-      .$type<"takeover" | "release">()
-      .default("takeover")
-      .notNull(),
     writerUpdatedAt: timestamp("writer_updated_at", { withTimezone: true }).defaultNow().notNull(),
     sessionRuntimeAttemptId: uuid("session_runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id"),
     sessionState: changeAgentState("session_state"),
-    sessionActiveInboxId: text("session_active_inbox_id"),
-    sessionLastError: text("session_last_error"),
     sessionCreatedBy: uuid("session_created_by"),
-    sessionCreatedAt: timestamp("session_created_at", { withTimezone: true }),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
     sessionActiveTurnId: uuid("session_active_turn_id"),
     sessionStopPending: boolean("session_stop_pending").default(false).notNull(),
-    sessionStopDispatched: boolean("session_stop_dispatched").default(false).notNull(),
-    sessionStopId: uuid("session_stop_id"),
-    sessionStopTurnId: uuid("session_stop_turn_id"),
-    sessionNativeSessionConfirmedAt: timestamp("session_native_session_confirmed_at", {
-      withTimezone: true,
-    }),
-    sessionImplementationSessionId: text("session_implementation_session_id"),
-    sessionImplementationSessionConfirmedAt: timestamp(
-      "session_implementation_session_confirmed_at",
-      { withTimezone: true },
-    ),
+    meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
@@ -173,37 +169,17 @@ export const change = kabiroSchema.table(
       sql`(${table.writerState} = 'human'::text) = (${table.writerUserId} IS NOT NULL)`,
     ),
     check(
-      "change_agent_writer_check",
-      sql`(${table.writerState} = ANY (ARRAY['agent-preparing'::text, 'agent'::text])) = (${table.writerTurnId} IS NOT NULL)`,
-    ),
-    check(
       "change_handoff_writer_check",
-      sql`(${table.writerState} = 'handoff'::text) = ((${table.writerRequestedBy} IS NOT NULL) AND (${table.writerRequestId} IS NOT NULL))`,
+      sql`(${table.writerState} = 'handoff'::text) = (${table.writerRequestedBy} IS NOT NULL)`,
     ),
     check("change_epoch_check", sql`${table.writerEpoch} > 0`),
-    check(
-      "change_handoff_kind_check",
-      sql`${table.writerHandoffKind} = ANY (ARRAY['takeover'::text, 'release'::text])`,
-    ),
     check(
       "change_editing_state_check",
       sql`${table.writerState} = ANY (ARRAY['unassigned'::text, 'agent-preparing'::text, 'agent'::text, 'handoff'::text, 'human'::text])`,
     ),
     check(
       "change_session_presence_check",
-      sql`((${table.sessionState} IS NULL) AND (${table.sessionRuntimeAttemptId} IS NULL) AND (${table.opencodeSessionId} IS NULL) AND (${table.sessionActiveInboxId} IS NULL) AND (${table.sessionLastError} IS NULL) AND (${table.sessionCreatedBy} IS NULL) AND (${table.sessionCreatedAt} IS NULL) AND (${table.sessionUpdatedAt} IS NULL) AND (${table.sessionActiveTurnId} IS NULL) AND (NOT ${table.sessionStopPending}) AND (NOT ${table.sessionStopDispatched}) AND (${table.sessionStopId} IS NULL) AND (${table.sessionStopTurnId} IS NULL) AND (${table.sessionNativeSessionConfirmedAt} IS NULL) AND (${table.sessionImplementationSessionId} IS NULL) AND (${table.sessionImplementationSessionConfirmedAt} IS NULL)) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionRuntimeAttemptId} IS NOT NULL) AND (${table.sessionCreatedBy} IS NOT NULL) AND (${table.sessionCreatedAt} IS NOT NULL) AND (${table.sessionUpdatedAt} IS NOT NULL))`,
-    ),
-    check(
-      "change_session_implementation_confirmation",
-      sql`(${table.sessionImplementationSessionConfirmedAt} IS NULL) OR (${table.sessionImplementationSessionId} IS NOT NULL)`,
-    ),
-    check(
-      "change_session_native_confirmation",
-      sql`(${table.sessionNativeSessionConfirmedAt} IS NULL) OR (${table.opencodeSessionId} IS NOT NULL)`,
-    ),
-    check(
-      "change_session_active_inbox_id_check",
-      sql`length(COALESCE(${table.sessionActiveInboxId}, ''::text)) <= 200`,
+      sql`((${table.sessionState} IS NULL) AND (${table.sessionRuntimeAttemptId} IS NULL) AND (${table.opencodeSessionId} IS NULL) AND (${table.sessionCreatedBy} IS NULL) AND (${table.sessionUpdatedAt} IS NULL) AND (${table.sessionActiveTurnId} IS NULL) AND (NOT ${table.sessionStopPending})) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionRuntimeAttemptId} IS NOT NULL) AND (${table.sessionCreatedBy} IS NOT NULL) AND (${table.sessionUpdatedAt} IS NOT NULL))`,
     ),
     check(
       "change_session_starting_check",
@@ -212,10 +188,6 @@ export const change = kabiroSchema.table(
     check(
       "change_session_opencode_session_id_check",
       sql`length(COALESCE(${table.opencodeSessionId}, ''::text)) <= 200`,
-    ),
-    check(
-      "change_session_stop_dispatch_state",
-      sql`(NOT ${table.sessionStopDispatched}) OR ${table.sessionStopPending}`,
     ),
     check(
       "change_session_stop_pending_state",
@@ -283,6 +255,17 @@ export const deliveryApproval = kabiroSchema.table(
   ],
 );
 
+export type ChangeCommitOperationMeta = {
+  branchName?: string | null;
+  expectedParentSha?: string | null;
+  integrationBaseSha?: string | null;
+  isMerge?: boolean;
+  observedRemoteSha?: string | null;
+  commitMessage?: string | null;
+  lastError?: string | null;
+  updatedAt?: string | null;
+};
+
 export const changeCommitOperation = kabiroSchema.table(
   "change_commit_operation",
   {
@@ -290,21 +273,14 @@ export const changeCommitOperation = kabiroSchema.table(
     changeId: uuid("change_id").notNull(),
     runtimeAttemptId: uuid("runtime_attempt_id").notNull(),
     sequence: integer("sequence").notNull(),
-    branchName: text("branch_name").notNull(),
-    expectedParentSha: text("expected_parent_sha").notNull(),
-    integrationBaseSha: text("integration_base_sha"),
-    isMerge: boolean("is_merge").default(false).notNull(),
     commitSha: text("commit_sha"),
-    observedRemoteSha: text("observed_remote_sha"),
-    commitMessage: text("commit_message").notNull(),
     idempotencyKey: text("idempotency_key").notNull(),
     state: changeCommitState("state").notNull(),
-    lastError: text("last_error"),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     source: changeCommitSource("source").default("agent").notNull(),
+    meta: jsonb("meta").$type<ChangeCommitOperationMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("change_commit_one_active_uidx")
@@ -330,28 +306,8 @@ export const changeCommitOperation = kabiroSchema.table(
     unique("change_commit_operation_change_id_sequence_key").on(table.changeId, table.sequence),
     unique("change_commit_operation_idempotency_key_key").on(table.idempotencyKey),
     check(
-      "change_commit_operation_expected_parent_sha_check",
-      sql`${table.expectedParentSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "change_commit_integration_base",
-      sql`(${table.integrationBaseSha} IS NULL) OR (${table.integrationBaseSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)`,
-    ),
-    check(
-      "change_commit_is_merge",
-      sql`(NOT ${table.isMerge}) OR ((${table.integrationBaseSha} IS NOT NULL) AND (${table.integrationBaseSha} <> ${table.expectedParentSha}))`,
-    ),
-    check(
       "change_commit_operation_check",
       sql`(${table.state} = ANY (ARRAY['succeeded'::change_commit_state, 'failed'::change_commit_state])) = (${table.completedAt} IS NOT NULL)`,
-    ),
-    check(
-      "change_commit_operation_check2",
-      sql`(${table.state} <> 'succeeded'::change_commit_state) OR (${table.observedRemoteSha} = ${table.commitSha})`,
-    ),
-    check(
-      "change_commit_operation_commit_message_check",
-      sql`(length(btrim(${table.commitMessage})) >= 1) AND (length(btrim(${table.commitMessage})) <= 240)`,
     ),
     check(
       "change_commit_operation_commit_presence_check",
@@ -361,10 +317,6 @@ export const changeCommitOperation = kabiroSchema.table(
       "change_commit_operation_commit_sha_check",
       sql`(${table.commitSha} IS NULL) OR (${table.commitSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)`,
     ),
-    check(
-      "change_commit_operation_observed_remote_sha_check",
-      sql`(${table.observedRemoteSha} IS NULL) OR (${table.observedRemoteSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)`,
-    ),
     check("change_commit_operation_sequence_check", sql`${table.sequence} > 0`),
     check(
       "change_commit_operation_source_check",
@@ -372,6 +324,15 @@ export const changeCommitOperation = kabiroSchema.table(
     ),
   ],
 );
+
+export type VerificationMeta = {
+  runnerId?: number | null;
+  runnerUuid?: string | null;
+  runnerToken?: string | null;
+  runnerJobHandle?: string | null;
+  diagnosis?: Record<string, unknown> | null;
+  repairPromptedAt?: string | null;
+};
 
 export const verification = kabiroSchema.table(
   "verification",
@@ -384,18 +345,13 @@ export const verification = kabiroSchema.table(
     actionRunId: bigint("action_run_id", { mode: "number" }),
     actionRunUrl: text("action_run_url"),
     runtimeAttemptId: uuid("runtime_attempt_id"),
-    runnerId: bigint("runner_id", { mode: "number" }),
-    runnerUuid: uuid("runner_uuid"),
-    runnerToken: text("runner_token"),
     state: verificationState("state").default("pending").notNull(),
     summary: text("summary"),
-    diagnosis: jsonb("diagnosis"),
-    repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
-    runnerJobHandle: text("runner_job_handle"),
+    meta: jsonb("meta").$type<VerificationMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("verification_one_active_per_change")
@@ -434,20 +390,8 @@ export const verification = kabiroSchema.table(
       sql`(${table.state} <> ALL (ARRAY['runner-starting'::verification_state, 'running'::verification_state, 'succeeded'::verification_state, 'failed'::verification_state])) OR (${table.actionRunId} IS NOT NULL)`,
     ),
     check(
-      "verification_check2",
-      sql`(${table.runtimeAttemptId} IS NULL) OR (${table.runnerToken} IS NOT NULL)`,
-    ),
-    check(
-      "verification_check3",
-      sql`(${table.runnerJobHandle} IS NULL) OR ((${table.actionRunId} IS NOT NULL) AND (${table.runnerJobHandle} ~ '^[A-Za-z0-9_-]{1,200}$'::text))`,
-    ),
-    check(
       "verification_commit_sha_check",
       sql`${table.commitSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "verification_diagnosis_check",
-      sql`(${table.diagnosis} IS NULL) OR ((jsonb_typeof(${table.diagnosis}) = 'object'::text) AND (octet_length((${table.diagnosis})::text) <= 24000))`,
     ),
     check(
       "verification_summary_check",

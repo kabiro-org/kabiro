@@ -141,7 +141,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
               AND change.session_runtime_attempt_id=${attemptID} AND change.session_active_turn_id=${turnID}
               AND change.opencode_session_id=${intent.sessionID} AND change.session_state='starting'
               AND NOT change.session_stop_pending AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
-              AND change.writer_state='agent' AND change.writer_turn_id=${turnID} AND NOT change.writer_fence_required
+              AND change.writer_state='agent' AND (change.meta->>'writerTurnId')::uuid=${turnID}::uuid AND NOT COALESCE((change.meta->>'writerFenceRequired')::boolean, false)
               AND turn.owner_token=${ownerToken} AND turn.owner_expires_at>clock_timestamp()
             FOR SHARE OF attempt,change`;
           if (!matched)
@@ -228,18 +228,20 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         .set({
           sessionRuntimeAttemptId: attemptID,
           sessionCreatedBy: expression`COALESCE(${changeTable.sessionCreatedBy}, ${userID}::uuid)`,
-          sessionCreatedAt: expression`COALESCE(${changeTable.sessionCreatedAt}, now())`,
-          sessionImplementationSessionId: expression`COALESCE(${implementationSessionID}::text,${changeTable.sessionImplementationSessionId},${changeTable.opencodeSessionId})`,
-          sessionImplementationSessionConfirmedAt: expression`COALESCE(${changeTable.sessionImplementationSessionConfirmedAt},
-            CASE WHEN ${changeTable.sessionImplementationSessionId} IS NULL THEN ${changeTable.sessionNativeSessionConfirmedAt} END)`,
-          sessionNativeSessionConfirmedAt: expression`CASE WHEN ${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${intent.sessionID}::text
-            THEN ${changeTable.sessionNativeSessionConfirmedAt} END`,
           opencodeSessionId: intent.sessionID,
           sessionState: "starting",
           sessionActiveTurnId: turnID,
-          sessionActiveInboxId: null,
-          sessionLastError: null,
           sessionUpdatedAt: expression`now()`,
+          meta: expression`${changeTable.meta} || jsonb_build_object(
+            'sessionCreatedAt', COALESCE(${changeTable.meta}->>'sessionCreatedAt', now()::text),
+            'sessionImplementationSessionId', COALESCE(${implementationSessionID}::text, ${changeTable.meta}->>'sessionImplementationSessionId', ${changeTable.opencodeSessionId}),
+            'sessionImplementationSessionConfirmedAt', COALESCE(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt',
+              CASE WHEN (${changeTable.meta}->>'sessionImplementationSessionId') IS NULL THEN ${changeTable.meta}->>'sessionNativeSessionConfirmedAt' END),
+            'sessionNativeSessionConfirmedAt', CASE WHEN ${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${intent.sessionID}::text
+              THEN ${changeTable.meta}->>'sessionNativeSessionConfirmedAt' END,
+            'sessionActiveInboxId', NULL::text,
+            'sessionLastError', NULL::text
+          )`,
         })
         .where(eq(changeTable.id, changeID));
       return true;
@@ -289,13 +291,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           ),
         );
     }
+    const lastError = dispatched
+      ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
+      : summary;
     await database.db
       .update(changeTable)
       .set({
         sessionState: "failed",
-        sessionLastError: dispatched
-          ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
-          : summary,
+        meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${lastError}::text)`,
         sessionUpdatedAt: expression`now()`,
       })
       .where(
@@ -350,7 +353,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     const [waiting] = await database.db
       .select({ id: runtimeAttempt.id })
       .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, attemptID), isNotNull(runtimeAttempt.computeWaitReason)));
+      .where(
+        and(
+          eq(runtimeAttempt.id, attemptID),
+          expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NOT NULL`,
+        ),
+      );
     if (waiting) {
       await turns.releasePending(turnID, ownerToken);
       return null;
@@ -458,8 +466,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         .update(changeTable)
         .set({
           sessionState: "working",
-          sessionActiveInboxId: intent.promptID,
-          sessionLastError: null,
+          meta: expression`${changeTable.meta} || jsonb_build_object(
+            'sessionActiveInboxId', ${intent.promptID}::text,
+            'sessionLastError', NULL::text
+          )`,
           sessionUpdatedAt: expression`now()`,
         })
         .where(

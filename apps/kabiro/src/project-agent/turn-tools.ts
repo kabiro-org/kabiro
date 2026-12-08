@@ -110,9 +110,7 @@ async function recordLoadedSkills(
       await drizzleTransaction(tx)
         .update(agentTurn)
         .set({
-          loadedSkillRevisionIds: expression<
-            string[]
-          >`CASE WHEN ${agentTurn.loadedSkillRevisionIds} ? ${revisionID} THEN ${agentTurn.loadedSkillRevisionIds} ELSE ${agentTurn.loadedSkillRevisionIds} || to_jsonb(${revisionID}::text) END`,
+          meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) ? ${revisionID} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb) || to_jsonb(${revisionID}::text), true) END`,
         })
         .where(eq(agentTurn.id, ownerID));
     }

@@ -252,7 +252,7 @@ test("Autofix records delegated Delivery provenance and merges only the exact in
       monitoringIncidentId: monitoring.incidentID,
     });
     expect(
-      await f.sql`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND admitted_mcp <> '{}'::jsonb`,
+      await f.sql`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND COALESCE(meta->'admittedMcp', '{}'::jsonb) <> '{}'::jsonb`,
     ).toHaveLength(0);
     await f.controller.approve(f.changeID, f.userID, monitoring.incidentID);
     await waitMergeState(f, "succeeded");
@@ -449,7 +449,7 @@ test("Delivery rechecks Threads after waiting on the shared Change lock", () =>
 test("a settled Stop can resume submitted checks without repeating implementation or clearing a later Stop", () =>
   withSetup(async (f) => {
     const stopID = uid();
-    await f.sql`UPDATE kabiro.change SET session_state='stopped',session_stop_id=${stopID},session_stop_pending=false WHERE id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET session_state='stopped',meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=false WHERE id=${f.changeID}`;
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(0);
     expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ checksStopId: stopID });
@@ -474,10 +474,10 @@ test("a settled Stop can resume submitted checks without repeating implementatio
       )[0]?.state,
     ).toBe("completed");
     const laterStopID = uid();
-    await f.sql`UPDATE kabiro.change SET session_state='stopped',session_stop_id=${laterStopID},session_stop_pending=false WHERE id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET session_state='stopped',meta=meta || jsonb_build_object('sessionStopId', ${laterStopID}::text),session_stop_pending=false WHERE id=${f.changeID}`;
     await f.native("resumeVerification", resumeArgs);
     const [session] = await f.sql<{ state: string; stopID: string }[]>`
-      SELECT session_state AS state,session_stop_id AS "stopID" FROM kabiro.change WHERE id=${f.changeID}`;
+      SELECT session_state AS state,meta->>'sessionStopId' AS "stopID" FROM kabiro.change WHERE id=${f.changeID}`;
     expect(session).toMatchObject({ state: "stopped", stopID: laterStopID });
     await expect(
       f.native("resumeVerification", [
@@ -499,10 +499,11 @@ test.each([
   withSetup(async (f) => {
     const stopID = uid();
     await f.sql`UPDATE kabiro.change SET session_state='stopped',
-        session_stop_id=${stopID},session_stop_pending=${condition === "unconfirmed-stop"} WHERE id=${f.changeID}`;
+        meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_stop_pending=${condition === "unconfirmed-stop"} WHERE id=${f.changeID}`;
     if (condition === "human-writer") {
-      await f.sql`UPDATE kabiro.change SET writer_state='human',writer_turn_id=NULL,
-          writer_user_id=${f.userID},writer_fence_required=false,writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
+      await f.sql`UPDATE kabiro.change SET writer_state='human',
+          meta=meta || jsonb_build_object('writerTurnId', NULL::text, 'writerFenceRequired', false),
+          writer_user_id=${f.userID},writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
     }
     if (condition === "unfinished-source")
       await f.sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
@@ -603,10 +604,10 @@ test("a changed candidate needs new Verification and review, not the previous pa
     const newer = sha("e");
     f.setHead(newer);
     await f.sql`INSERT INTO kabiro.change_commit_operation(
-      id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
-      observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
-      SELECT ${uid()},id,runtime_attempt_id,2,branch_name,${f.commit},${newer},${newer},
-        'Owned correction',${uid()},'succeeded',created_by,now()
+      id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,created_by,completed_at,meta)
+      SELECT ${uid()},id,runtime_attempt_id,2,${newer},
+        ${uid()},'succeeded',created_by,now(),
+        jsonb_build_object('branchName',branch_name,'expectedParentSha',${f.commit}::text,'observedRemoteSha',${newer}::text,'commitMessage','Owned correction')
       FROM kabiro.change WHERE id=${f.changeID}`;
     await f.sql`INSERT INTO kabiro.verification(
       id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,completed_at)
@@ -618,7 +619,7 @@ test("a changed candidate needs new Verification and review, not the previous pa
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(1);
     const [fresh] = await f.sql<{ id: string; focus: string; prompt: string }[]>`
-      SELECT review.id,review.focus_review_id AS focus,turn.coding_prompt_text AS prompt
+      SELECT review.id,review.focus_review_id AS focus,turn.meta->>'codingPromptText' AS prompt
       FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
       WHERE review.change_id=${f.changeID} AND review.commit_sha=${newer} AND turn.coding_prompt_id IS NOT NULL`;
     expect(fresh?.focus).toBe(f.reviewID);
@@ -757,7 +758,7 @@ test("an unresolved finding check requests no repair and explicit retry stays fo
     await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
     await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
     const [retry] = await f.sql<{ source: string; supersedes: string; prompt: string }[]>`
-      SELECT review.finding_source_id AS source,review.supersedes_id AS supersedes,turn.coding_prompt_text AS prompt
+      SELECT review.finding_source_id AS source,review.supersedes_id AS supersedes,turn.meta->>'codingPromptText' AS prompt
       FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
       WHERE review.id=${commandID} AND turn.coding_prompt_id IS NOT NULL`;
     expect(retry).toMatchObject({ source: f.reviewID, supersedes: checkID });

@@ -70,9 +70,10 @@ export async function seedMonitoringDelegation(
   await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,source_ids,source_assignments)
     VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},${delegation},
       ARRAY[${connectionID}]::uuid[],${JSON.stringify([assignment])}::jsonb)`;
-  await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,policy_snapshot,hook_version,fingerprint,payload_digest,title,context,state,ticket_id)
-    VALUES(${incidentID},${hookID},${context.projectID},${policyID},${JSON.stringify(policySnapshot)}::jsonb,1,${monitoringDigest("owned-defect")},
-      ${monitoringDigest("owned-payload")},'Owned delegated defect','Owned diagnostic context','implementing',${context.ticketID})`;
+  await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,title,state,ticket_id,meta)
+    VALUES(${incidentID},${hookID},${context.projectID},${policyID},1,${monitoringDigest("owned-defect")},
+      'Owned delegated defect','implementing',${context.ticketID},
+      ${JSON.stringify({ policySnapshot, payloadDigest: monitoringDigest("owned-payload"), context: "Owned diagnostic context" })}::jsonb)`;
   return { incidentID, policyID, hookID, connectionID };
 }
 

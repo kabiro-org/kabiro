@@ -243,10 +243,12 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             state: "diagnosing",
             startedAt: query<Date>`now()`,
             modelId,
-            modelConnection: reference,
             ownerToken: token,
             ownerExpiresAt: query<Date>`now()+interval '2 minutes'`,
-            skillAssignment,
+            meta: query`${monitoringIncident.meta} || jsonb_build_object(
+              'modelConnection', ${JSON.stringify(reference ?? null)}::jsonb,
+              'skillAssignment', ${JSON.stringify(skillAssignment)}::jsonb
+            )`,
           })
           .where(
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
@@ -314,7 +316,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           .set({
             state: result.outcome,
             reason: result.explanation,
-            diagnosis: result,
+            meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`,
             ownerToken: null,
             ownerExpiresAt: null,
             settledAt: query<Date>`now()`,
@@ -336,7 +338,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         .set({
           state: automatic ? "implementing" : "prepared",
           ticketId,
-          diagnosis: result,
+          meta: query`${monitoringIncident.meta} || jsonb_build_object('diagnosis', ${JSON.stringify(result)}::jsonb)`,
           reason: null,
           ownerToken: null,
           ownerExpiresAt: null,

@@ -198,14 +198,14 @@ async function isolatedFixture() {
         expect(saved?.[key]).not.toBeNull();
       } else if (kind === "Actor") {
         const [saved] = await sql`
-          SELECT attempt.create_attempted_at,attempt.workspace_id,attempt.change_id,attempt.verification_id,
+          SELECT attempt.meta->>'createAttemptedAt' AS attempted_at,attempt.workspace_id,attempt.change_id,attempt.verification_id,
             attempt.isolated_kind::text=isolated.kind AS exact_kind,
             CASE WHEN isolated.kind='publication' THEN EXISTS(
               SELECT 1 FROM kabiro.operation WHERE id=isolated.owner_id AND kind='releases.attempt'
                 AND payload->>'runtimeAttemptId'=attempt.id::text)
-            WHEN attempt.binding_intent->>'promotionID' IS NOT NULL THEN EXISTS(
+            WHEN attempt.meta#>>'{bindingIntent,promotionID}' IS NOT NULL THEN EXISTS(
               SELECT 1 FROM kabiro.staging_promotion
-              WHERE id=(attempt.binding_intent->>'promotionID')::uuid
+              WHERE id=(attempt.meta#>>'{bindingIntent,promotionID}')::uuid
                 AND replacement_runtime_attempt_id=attempt.id AND state='starting')
             ELSE EXISTS(SELECT 1 FROM kabiro.project
               WHERE id=attempt.project_id AND (staging_preview->>'runtimeAttemptId')::uuid=attempt.id) END AS linked
@@ -213,7 +213,7 @@ async function isolatedFixture() {
           JOIN kabiro.substrate_provision isolated ON isolated.runtime_attempt_id=attempt.id
             AND isolated.kind IN ('staging','publication')
           WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL`;
-        expect(saved?.["create_attempted_at"]).not.toBeNull();
+        expect(saved?.["attempted_at"]).not.toBeNull();
         expect(saved).toMatchObject({
           workspace_id: null,
           change_id: null,
@@ -427,7 +427,7 @@ test(
       expect(await provisions(owned, attemptID)).toEqual(intent);
       expect(await rpcFacts(owned, attemptID)).toEqual(facts);
       expect(
-        await sql`SELECT * FROM kabiro.runtime_attempt WHERE compute_wait_reason IS NOT NULL`,
+        await sql`SELECT * FROM kabiro.runtime_attempt WHERE (meta->>'computeWaitReason') IS NOT NULL`,
       ).toHaveLength(0);
       expect(owned.creates.get("Actor")).toBe(1);
       expect(owned.counts()).toEqual({ resumes: 1, deletes: 0 });
@@ -530,7 +530,7 @@ test.each([
         expect(await rpcFacts(owned, attemptID)).toEqual(facts);
       }
       expect(
-        await sql`SELECT * FROM kabiro.runtime_attempt WHERE compute_wait_reason IS NOT NULL`,
+        await sql`SELECT * FROM kabiro.runtime_attempt WHERE (meta->>'computeWaitReason') IS NOT NULL`,
       ).toHaveLength(0);
       expect(owned.creates.get("Actor")).toBe(1);
       expect(owned.counts()).toEqual({ resumes: 1, deletes: 0 });
@@ -591,7 +591,7 @@ test.each([
         ]);
       };
       const binding = () =>
-        sql`SELECT atespace,actor_name,binding_intent AS intent,actor_uid,create_attempted_at,create_rejected,delete_intended_at,deleted_at,observation,checkpoint FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+        sql`SELECT atespace,meta->>'actorName' AS actor,NULLIF(meta->'bindingIntent', 'null'::jsonb) AS intent,actor_uid,meta->>'createAttemptedAt' AS attempted_at,COALESCE((meta->>'createRejected')::boolean, false) AS rejected,delete_intended_at,deleted_at,observation,NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
       const facts = () =>
         sql`SELECT * FROM kabiro.operation WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${attemptID} ORDER BY payload->>'action',payload->>'originKey'`;
       const source = () => sql.begin((tx) => substrateIsolatedSourceIn(tx, attemptID));
@@ -670,7 +670,7 @@ test.each([
           actor.status.snapshots = [checkpoint];
           owned.objects(attemptID).set("Actor", actor);
           if (scenario === "checkpoint without original Resume dispatch") {
-            await sql`UPDATE kabiro.runtime_attempt SET checkpoint=${JSON.stringify(checkpoint)}::jsonb WHERE id=${attemptID}`;
+            await sql`UPDATE kabiro.runtime_attempt SET meta=meta || jsonb_build_object('checkpoint',${JSON.stringify(checkpoint)}::jsonb) WHERE id=${attemptID}`;
             restoreCheckpoint = true;
             expectedBinding[0] = { ...originalBinding[0], checkpoint };
             expect(await source()).toBe(`file://${owned.repo}`);
@@ -702,7 +702,7 @@ test.each([
         if (originalActor) owned.objects(attemptID).set("Actor", originalActor);
         try {
           if (restoreCheckpoint)
-            await sql`UPDATE kabiro.runtime_attempt SET checkpoint=NULL WHERE id=${attemptID}`;
+            await sql`UPDATE kabiro.runtime_attempt SET meta=meta - 'checkpoint' WHERE id=${attemptID}`;
         } finally {
           held.release();
           await Promise.all([started, authorization]);
@@ -878,8 +878,8 @@ test(
           });
           expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_CONFIG).toContain(runnerUUID);
           const [environment] = await sql`
-          SELECT environment_intent->>'environment' AS environment,
-            (environment_intent->>'version')::float8 AS version,environment_intent->>'secretKey' AS "secretKey"
+          SELECT meta#>>'{environmentIntent,environment}' AS environment,
+            (meta#>>'{environmentIntent,version}')::float8 AS version,meta#>>'{environmentIntent,secretKey}' AS "secretKey"
           FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
           expect(environment).toEqual({ environment: "development", version: 0, secretKey: null });
           const [provision] =

@@ -1,14 +1,15 @@
 import { and, asc, eq, sql as query } from "drizzle-orm";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { attachment, attachmentReference } from "#db/schema";
 import {
   attachmentIDs,
   attachmentToolCallInput,
   attachmentToolCatalogue,
 } from "#domain/conversation/attachments";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
-import { type createDatabase, drizzleTransaction } from "#db/client";
-import { attachment, attachmentReference } from "#db/schema";
-import { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
+import { readTextBlob } from "../storage/objects";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { attachmentContextIn, createAttachmentStore, readableAttachmentIn } from "./store";
 
 export function createAttachmentTools(
@@ -61,14 +62,14 @@ export function createAttachmentTools(
         call.name === "attachment_read" ? call.arguments.id : undefined,
       );
       if (call.name === "attachment_list") {
-        const files = await database.db
+        const rows = await database.db
           .select({
             id: attachment.id,
             name: attachment.name,
             mediaType: attachment.mediaType,
             sha256: attachment.sha256,
             pages: query<number>`jsonb_array_length(${attachment.objects})-1`,
-            textCharacters: query<number>`length(${attachment.textContent})`,
+            textContent: attachment.textContent,
           })
           .from(attachment)
           .innerJoin(attachmentReference, eq(attachmentReference.attachmentId, attachment.id))
@@ -83,6 +84,12 @@ export function createAttachmentTools(
           .orderBy(asc(attachment.createdAt), asc(attachment.id))
           .limit(41)
           .offset(call.arguments.offset);
+        const files = await Promise.all(
+          rows.slice(0, 40).map(async ({ textContent, ...file }) => ({
+            ...file,
+            textCharacters: (await readTextBlob(textContent)).length,
+          })),
+        );
         const context = await database.client.begin((sql) => attachmentContextIn(sql, turnID));
         const offset = call.arguments.contextOffset;
         if (offset > context.length)
@@ -93,8 +100,8 @@ export function createAttachmentTools(
             {
               type: "text",
               text: JSON.stringify({
-                files: files.slice(0, 40),
-                nextOffset: files.length > 40 ? call.arguments.offset + 40 : null,
+                files,
+                nextOffset: rows.length > 40 ? call.arguments.offset + 40 : null,
                 context: context.slice(offset, offset + 16000),
                 nextContextOffset: context.length > offset + 16000 ? offset + 16000 : null,
               }),

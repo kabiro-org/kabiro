@@ -117,7 +117,7 @@ test("human feedback is idempotent, scoped, versioned and admits corrections onl
     const correction = outcome.parse(await native("sendReviewRevision", [f.changeID, selected]));
     expect(await native("sendReviewRevision", [f.changeID, selected])).toMatchObject(correction);
     const [intent] = await f.database.client<{ session: string; text: string }[]>`
-      SELECT coding_session_id AS session,coding_prompt_text AS text FROM kabiro.agent_turn
+      SELECT coding_session_id AS session,meta->>'codingPromptText' AS text FROM kabiro.agent_turn
       WHERE id=${fixtureValue(correction.turnId, "correction.turnId")} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.session).toBe(f.sessionID);
     expect(intent?.text).toContain(input.body);
@@ -200,7 +200,7 @@ test("one revision atomically takes all pending Threads and excludes notes, sent
       controller.dispatch(f.changeID, f.userID, { ...snapshot, commandId: uid() }, admit),
     ).rejects.toThrow("changed");
     const [intent] = await f.database.client<{ text: string }[]>`
-      SELECT coding_prompt_text AS text FROM kabiro.agent_turn WHERE id=${fixtureValue(revision.turnId, "revision.turnId")} AND coding_prompt_id IS NOT NULL`;
+      SELECT meta->>'codingPromptText' AS text FROM kabiro.agent_turn WHERE id=${fixtureValue(revision.turnId, "revision.turnId")} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.text).not.toContain("This is conversation");
     expect(intent?.text).not.toContain("Await my recheck");
     expect(intent?.text).toContain(firstID);

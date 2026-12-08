@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, libraryItem, libraryRevision } from "#db/schema";
 import { sampleLearningCase } from "#domain/conversation/learning";
@@ -13,7 +13,11 @@ export async function retainLearningArtifactsIn(
   if (!sampleLearningCase(`turn:${turn.id}`, "completed") || !artifacts.length) return;
   const db = drizzleTransaction(sql);
   const [turnRow] = await db
-    .select({ loadedSkillRevisionIds: agentTurn.loadedSkillRevisionIds })
+    .select({
+      loadedSkillRevisionIds: expression<
+        string[]
+      >`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`,
+    })
     .from(agentTurn)
     .where(eq(agentTurn.id, turn.id));
   const loadedIds = turnRow?.loadedSkillRevisionIds ?? [];
@@ -48,6 +52,8 @@ export async function retainLearningArtifactsIn(
   if (retained.length)
     await db
       .update(agentTurn)
-      .set({ learningArtifacts: retained })
+      .set({
+        meta: expression`${agentTurn.meta} || jsonb_build_object('learningArtifacts', ${JSON.stringify(retained)}::jsonb)`,
+      })
       .where(eq(agentTurn.id, turn.id));
 }

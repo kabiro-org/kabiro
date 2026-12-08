@@ -72,21 +72,27 @@ test.each(["same Workspace", "Stop"])(
       const [original] = await sql<Array<{ workspace: string; sha: string }>>`
         SELECT workspace_id AS workspace, revision AS sha FROM kabiro.runtime_attempt WHERE id = ${owned.attemptID}`;
       if (!original) throw new Error("Original Workspace missing");
-      await sql`UPDATE kabiro.change_commit_operation SET state = 'commit-intended', commit_sha = NULL, observed_remote_sha = NULL, completed_at = NULL WHERE id = ${turnID}`;
+      await sql`UPDATE kabiro.change_commit_operation SET state = 'commit-intended', commit_sha = NULL, meta = meta || jsonb_build_object('observedRemoteSha', NULL::text), completed_at = NULL WHERE id = ${turnID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state = 'failed' WHERE id = ${owned.attemptID}`;
       await sql.begin(async (tx) => {
         await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,
-          parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent)
+          created_by,atespace,meta)
           SELECT ${replacementID},project_id,change_id,${original.workspace}::uuid,2,revision,'create-intended',
-            parent_connector_token_hash,now(),created_by,
-            ${`fa-${replacementID.replaceAll("-", "")}`},${`runtime-${replacementID.replaceAll("-", "")}`},binding_intent
+            created_by,${`fa-${replacementID.replaceAll("-", "")}`},
+            jsonb_build_object(
+              'parentConnectorTokenHash', meta->>'parentConnectorTokenHash',
+              'createIntendedAt', now()::text,
+              'actorName', ${`runtime-${replacementID.replaceAll("-", "")}`}::text,
+              'bindingIntent', meta->'bindingIntent'
+            )
           FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
         await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacementID}`;
       });
       await sql`UPDATE kabiro.change
         SET runtime_attempt_id = ${replacementID},
           session_state = ${boundary === "Stop" ? "stopped" : "waiting"}::kabiro.change_agent_state,
-          session_stop_pending = ${boundary === "Stop"}, session_stop_id = ${boundary === "Stop" ? uid() : null}::uuid
+          session_stop_pending = ${boundary === "Stop"},
+          meta = meta || jsonb_build_object('sessionStopId', ${boundary === "Stop" ? uid() : null}::text)
         WHERE id = ${owned.changeID}`;
       const hub = new RuntimeHub(async () => {});
       openParentSocket(hub, replacementID, 2, (frame) => {
@@ -151,10 +157,10 @@ test.each([
     try {
       if (previousCommit) {
         await sql`INSERT INTO kabiro.change_commit_operation(
-          id, change_id, runtime_attempt_id, sequence, branch_name, expected_parent_sha,
-          commit_sha, observed_remote_sha, commit_message, idempotency_key, state, created_by, completed_at
-        ) SELECT ${uid()}, id, runtime_attempt_id, 1, branch_name, base_sha,
-          ${"e".repeat(40)}, ${"e".repeat(40)}, 'Earlier implementation', ${uid()}, 'succeeded', created_by, now()
+          id, change_id, runtime_attempt_id, sequence, commit_sha, idempotency_key, state, created_by, completed_at, meta
+        ) SELECT ${uid()}, id, runtime_attempt_id, 1,
+          ${"e".repeat(40)}, ${uid()}, 'succeeded', created_by, now(),
+          jsonb_build_object('branchName', branch_name, 'expectedParentSha', base_sha, 'observedRemoteSha', ${"e".repeat(40)}::text, 'commitMessage', 'Earlier implementation')
         FROM kabiro.change WHERE id = ${owned.changeID}`;
       }
       const accepted = await controller.prompt(
@@ -179,7 +185,7 @@ test.each([
       await controller.shutdown();
       if (recovering) {
         await sql`UPDATE kabiro.change_commit_operation SET state = 'commit-intended', completed_at = NULL,
-          last_error = 'Commit outcome not confirmed. New Build waits for recovery. workspace has no changes to commit'
+          meta = meta || jsonb_build_object('lastError', 'Commit outcome not confirmed. New Build waits for recovery. workspace has no changes to commit')
           WHERE id = ${accepted.turn?.id ?? ""}`;
         await sql`UPDATE kabiro.change SET session_state = 'waiting' WHERE id = ${owned.changeID}`;
         await recovery.recover();
@@ -216,11 +222,11 @@ test.each([
           admission.admit(owned.changeID, owned.userID, { ...nextInput, commandId: uid() }),
         ).rejects.toThrow();
         await sql`UPDATE kabiro.change_commit_operation SET state='failed',completed_at=now() WHERE id=${accepted.turn?.id ?? ""}`;
-        await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()} WHERE id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${owned.changeID}`;
         await expect(
           admission.admit(owned.changeID, owned.userID, { ...nextInput, commandId: uid() }),
         ).rejects.toThrow();
-        await sql`UPDATE kabiro.change SET session_state='waiting',session_stop_pending=false,session_stop_id=NULL WHERE id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='waiting',session_stop_pending=false,meta=meta || jsonb_build_object('sessionStopId', NULL::text) WHERE id=${owned.changeID}`;
         const next = await admission.admit(owned.changeID, owned.userID, {
           ...nextInput,
           commandId: uid(),
@@ -228,7 +234,7 @@ test.each([
         expect(next.turn.id).not.toBe(accepted.turn?.id);
         expect(next.turn.state).toBe("pending");
         const [writer] = await sql<{ turn: string; required: boolean; attempt: string }[]>`
-          SELECT writer_turn_id AS turn,writer_fence_required AS required,writer_fence_attempt_id AS attempt FROM kabiro.change WHERE id=${owned.changeID}`;
+          SELECT meta->>'writerTurnId' AS turn,COALESCE((meta->>'writerFenceRequired')::boolean, false) AS required,writer_fence_attempt_id AS attempt FROM kabiro.change WHERE id=${owned.changeID}`;
         expect(writer).toEqual({ turn: next.turn.id, required: true, attempt: owned.attemptID });
         const events: string[] = [];
         let stopped = false;
@@ -317,7 +323,7 @@ test.each(cases)(
       await controller.shutdown();
       const readOp = () =>
         sql<Array<{ id: string; state: string; error: string | null }>>`
-          SELECT id, state, last_error AS error FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
+          SELECT id, state, meta->>'lastError' AS error FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
       const [record] = await readOp();
       if (!record) throw new Error("Owned commit intent is missing");
       expect(record.state).toBe(lostAction === "git-push" ? "push-intended" : "commit-intended");
@@ -329,7 +335,7 @@ test.each(cases)(
         recovery.prompt(owned.changeID, "Do not overlap unresolved commit", owned.userID, uid()),
       ).rejects.toThrow("current commit operation");
       if (fault === "crash before outcome persistence")
-        await sql`UPDATE kabiro.change_commit_operation SET last_error = NULL WHERE id = ${record.id}`;
+        await sql`UPDATE kabiro.change_commit_operation SET meta = meta || jsonb_build_object('lastError', NULL::text) WHERE id = ${record.id}`;
       if (boundary === "Stop")
         await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
       if (boundary === "mode")
@@ -337,7 +343,7 @@ test.each(cases)(
       if (boundary === "runtime")
         await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       if (boundary === "Session") {
-        await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_owned_replacement', session_last_error = 'Retain replacement Session' WHERE id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_owned_replacement', meta = meta || jsonb_build_object('sessionLastError', 'Retain replacement Session'::text) WHERE id = ${owned.changeID}`;
       }
       const before = frames.length;
       losing = false;

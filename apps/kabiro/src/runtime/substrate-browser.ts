@@ -487,7 +487,7 @@ export function createSubstrateBrowsers(
         atespace: runtimeAttempt.atespace,
         projectID: runtimeAttempt.projectId,
         uid: runtimeAttempt.actorUid,
-        intent: runtimeAttempt.bindingIntent,
+        intent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
       })
       .from(runtimeAttempt)
       .where(

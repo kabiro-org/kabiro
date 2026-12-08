@@ -39,7 +39,7 @@ test("isolated Kabiro grants stay on its listener and refuse disconnected Apps",
     });
     const owned = { attemptID };
     const [binding] = await database.client<{ actorUID: string; created: boolean }[]>`
-      SELECT actor_uid AS "actorUID",create_attempted_at IS NOT NULL AS created
+      SELECT actor_uid AS "actorUID",(meta->>'createAttemptedAt') IS NOT NULL AS created
       FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
     expect(binding).toMatchObject({ actorUID: expect.any(String), created: true });
     const creates = native.calls.filter((call) => call.method.startsWith("Create"));

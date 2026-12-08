@@ -44,8 +44,8 @@ export async function nativeProjectEntryIn(
         inArray(attempt.state, ["starting", "ready"]),
         isNull(attempt.stopIntendedAt),
         isNotNull(attempt.actorUid),
-        isNotNull(attempt.createAttemptedAt),
-        eq(attempt.createRejected, false),
+        query`(${attempt.meta}->>'createAttemptedAt') IS NOT NULL`,
+        query`NOT COALESCE((${attempt.meta}->>'createRejected')::boolean, false)`,
         isNull(attempt.deleteIntendedAt),
         isNull(attempt.deletedAt),
         notExists(

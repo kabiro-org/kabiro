@@ -95,9 +95,15 @@ run(
     try {
       await sql`UPDATE kabiro.runtime_attempt SET state = 'failed' WHERE id = ${owned.attemptID}`;
       await sql.begin(async (tx) => {
-        await tx`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash, create_intended_at, created_by, atespace, actor_name, binding_intent)
-        SELECT ${replacementID}, project_id, change_id, workspace_id, generation + 1, revision, 'create-intended', parent_connector_token_hash, now(), created_by,
-          ${`fa-${replacementID.replaceAll("-", "")}`}, ${`runtime-${replacementID.replaceAll("-", "")}`}, binding_intent
+        await tx`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
+        SELECT ${replacementID}, project_id, change_id, workspace_id, generation + 1, revision, 'create-intended', created_by,
+          ${`fa-${replacementID.replaceAll("-", "")}`},
+          jsonb_build_object(
+            'parentConnectorTokenHash', meta->>'parentConnectorTokenHash',
+            'createIntendedAt', now()::text,
+            'actorName', ${`runtime-${replacementID.replaceAll("-", "")}`}::text,
+            'bindingIntent', meta->'bindingIntent'
+          )
         FROM kabiro.runtime_attempt WHERE id = ${owned.attemptID}`;
         await freezeRuntimeEnvironment(tx, replacementID);
         await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacementID}`;
@@ -350,11 +356,11 @@ test.each([true, false])(
         .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
       await owned.database.client`UPDATE kabiro.change SET session_state='working',
         session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
-        session_active_inbox_id=${matches ? intent.promptID : "msg_other"},session_last_error=NULL
+        meta=meta || jsonb_build_object('sessionActiveInboxId', ${matches ? intent.promptID : "msg_other"}::text, 'sessionLastError', NULL::text)
         WHERE id=${owned.changeID}`;
       await owned.controller().recover();
       const [session] = await owned.database.client<{ state: string; error: string | null }[]>`
-        SELECT session_state AS state,session_last_error AS error FROM kabiro.change WHERE id=${owned.changeID}`;
+        SELECT session_state AS state,meta->>'sessionLastError' AS error FROM kabiro.change WHERE id=${owned.changeID}`;
       expect(session).toEqual({
         state: matches ? "failed" : "working",
         error: matches ? "Prüfe 界 retained failure" : null,

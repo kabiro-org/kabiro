@@ -273,17 +273,21 @@ run(
       attemptID: f.attemptID,
     };
     await f.database.client`INSERT INTO kabiro.change_commit_operation(
-      id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
-      observed_remote_sha,commit_message,idempotency_key,state,source,created_by,created_at,completed_at)
-      SELECT gen_random_uuid(),change.id,${f.attemptID}::uuid,sequence,change.branch_name,change.base_sha,
+      id,change_id,runtime_attempt_id,sequence,commit_sha,idempotency_key,state,source,created_by,created_at,completed_at,meta)
+      SELECT gen_random_uuid(),change.id,${f.attemptID}::uuid,sequence,
         CASE WHEN sequence IN (2,38) THEN NULL WHEN sequence IN (34,35,36) THEN ${f.commit} ELSE ${"c".repeat(40)} END,
-        CASE WHEN sequence IN (2,38) THEN NULL WHEN sequence IN (34,35,36) THEN ${f.commit} ELSE ${"c".repeat(40)} END,
-        'Private receipt message',change.id::text || ':receipt:' || sequence::text,
+        change.id::text || ':receipt:' || sequence::text,
         CASE WHEN sequence=38 THEN 'commit-intended' WHEN sequence IN (2,36) THEN 'failed' ELSE 'succeeded' END::kabiro.change_commit_state,
         CASE WHEN sequence=4 THEN 'integration' WHEN sequence=5 THEN 'workspace' ELSE 'agent' END::kabiro.change_commit_source,
         change.created_by,
         CASE WHEN sequence IN (36,37) THEN '2050-01-01 00:00:00.000003+00' WHEN sequence=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz,
-        CASE WHEN sequence=38 THEN NULL WHEN sequence=34 THEN '2050-01-01 00:00:00.000004+00' WHEN sequence=36 THEN '2050-01-01 00:00:00.000006+00' WHEN sequence=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz
+        CASE WHEN sequence=38 THEN NULL WHEN sequence=34 THEN '2050-01-01 00:00:00.000004+00' WHEN sequence=36 THEN '2050-01-01 00:00:00.000006+00' WHEN sequence=35 THEN '2050-01-01 00:00:00.000002+00' ELSE '2050-01-01 00:00:00.000001+00' END::timestamptz,
+        jsonb_build_object(
+          'branchName', change.branch_name,
+          'expectedParentSha', change.base_sha,
+          'observedRemoteSha', CASE WHEN sequence IN (2,38) THEN NULL WHEN sequence IN (34,35,36) THEN ${f.commit} ELSE ${"c".repeat(40)} END,
+          'commitMessage', 'Private receipt message'
+        )
       FROM kabiro.change change CROSS JOIN generate_series(2,38) AS sequence WHERE change.id=${f.changeID}`;
     const first = await read(scope, actions({ section: "receipts" }));
     if (!("commits" in first)) throw new Error("Missing candidate receipts");

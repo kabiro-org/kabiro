@@ -2,6 +2,7 @@ import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-c
 import { pruneCompletedOperations } from "../installation/retention";
 import { pruneMastraStorage, shutdownMastraRuntime } from "../mastra/api";
 import { drainNativeOperations } from "../runtime/native-lock";
+import { sweepOrphanedBlobs } from "../storage/blob-gc";
 import type { KabiroApplication } from "./application";
 import { createBackgroundJobs } from "./background-jobs";
 
@@ -207,6 +208,13 @@ export function startKabiroLifecycle(
         failure: "Completed operation retention failed",
         run: async () => {
           await pruneCompletedOperations(application.database);
+        },
+        everyMs: 6 * 60 * 60_000,
+      },
+      {
+        failure: "Orphaned S3 blob cleanup failed",
+        run: async () => {
+          await sweepOrphanedBlobs(application.database);
         },
         everyMs: 6 * 60 * 60_000,
       },

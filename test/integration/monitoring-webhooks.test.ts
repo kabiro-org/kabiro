@@ -109,7 +109,7 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     expect(woken).toEqual([project]);
     expect((await controller.view(foreign, manager)).incidents).toEqual([]);
     const [incident] = await database.client<{ id: string; context: string; projectId: string }[]>`
-      SELECT id,context,project_id AS "projectId" FROM kabiro.monitoring_incident WHERE hook_id=${hook}`;
+      SELECT id,meta->>'context' AS context,project_id AS "projectId" FROM kabiro.monitoring_incident WHERE hook_id=${hook}`;
     const incidentId = fixtureValue(incident, "incident").id;
     expect(incident?.context).not.toContain("must-not-persist");
     expect(incident?.projectId).toBe(project);

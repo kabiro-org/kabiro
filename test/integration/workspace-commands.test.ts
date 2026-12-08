@@ -305,7 +305,7 @@ test.each(["paused", "starting"] as const)(
             command: "owned execution",
             env: {},
           });
-          await f.sql`UPDATE kabiro.runtime_attempt SET state=${state},compute_wait_reason=${state === "starting" ? "compute-capacity" : null} WHERE id=${f.attemptID}`;
+          await f.sql`UPDATE kabiro.runtime_attempt SET state=${state},meta=CASE WHEN ${state === "starting"} THEN meta || '{"computeWaitReason":"compute-capacity"}'::jsonb ELSE meta - 'computeWaitReason' END WHERE id=${f.attemptID}`;
           f.hub.connected = () => false;
           await commands.status(f.owner, id);
           expect(resumes).toBe(0);
@@ -346,7 +346,7 @@ run(
           "Initial controlled Connector readiness was not settled",
         );
         f.hub.ready = () => resumes > 0;
-        await f.sql`UPDATE kabiro.runtime_attempt SET state='starting',compute_wait_reason='compute-capacity' WHERE id=${f.attemptID}`;
+        await f.sql`UPDATE kabiro.runtime_attempt SET state='starting',meta=meta || '{"computeWaitReason":"compute-capacity"}'::jsonb WHERE id=${f.attemptID}`;
         f.hub.connected = () => false;
         await commands.start(f.owner, {
           requestID: uid(),

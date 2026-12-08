@@ -20,8 +20,8 @@ test("archive failure is independent of turn/commit settlement and retries retai
     const intents = await owned.database.client<
       { sessionID: string; promptID: string; text: string }[]
     >`
-      SELECT coding_session_id AS "sessionID",coding_prompt_id AS "promptID",coding_prompt_text AS text
-      FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL ORDER BY coding_intent_created_at,id`;
+      SELECT coding_session_id AS "sessionID",coding_prompt_id AS "promptID",meta->>'codingPromptText' AS text
+      FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL ORDER BY (meta->>'codingIntentCreatedAt')::timestamptz,id`;
     return Response.json({
       data: {
         info: {
@@ -91,7 +91,7 @@ test("archive failure is independent of turn/commit settlement and retries retai
       lastSaved: null,
     });
     const original = await owned.database
-      .client`SELECT a.id,a.atespace,a.actor_name,a.actor_uid,a.binding_intent AS intent FROM kabiro.runtime_attempt a
+      .client`SELECT a.id,a.atespace,a.meta->>'actorName' AS actor,a.actor_uid,a.meta->'bindingIntent' AS intent FROM kabiro.runtime_attempt a
         WHERE a.id=${owned.attemptID}`;
     fail = false;
     await owned.database
@@ -114,7 +114,7 @@ test("archive failure is independent of turn/commit settlement and retries retai
     });
     expect(
       await owned.database
-        .client`SELECT a.id,a.atespace,a.actor_name,a.actor_uid,a.binding_intent AS intent FROM kabiro.runtime_attempt a
+        .client`SELECT a.id,a.atespace,a.meta->>'actorName' AS actor,a.actor_uid,a.meta->'bindingIntent' AS intent FROM kabiro.runtime_attempt a
           WHERE a.id=${owned.attemptID}`,
     ).toEqual(original);
     const data = await owned.database.client<
@@ -169,10 +169,10 @@ test("native transcript checkpoint retains pinned recovery references without co
     };
     await f.database.client.begin(async (sql) => {
       await sql`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace',${JSON.stringify({ configuration: { workloadImage: image, provisioner: { tokenFile: "/must-never-archive-owner-credential" } } })}::jsonb)`;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},${JSON.stringify(intent)}::jsonb,${actorUID},now())`;
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actorUID},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(intent)}::jsonb,'createAttemptedAt',now()::text))`;
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-      await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_prompt_text='Owned checkpoint',coding_bootstrap=true,coding_session_title='Owned native archive',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now()) WHERE id=${turn.id} AND change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned checkpoint','codingBootstrap',true,'codingSessionTitle','Owned native archive','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
       await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;
       await sql`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
     });
@@ -259,7 +259,7 @@ test("native transcript checkpoint retains pinned recovery references without co
     const conversationID = await f.database.client.begin(async (sql) => {
       const conversation = await ensureConversationIn(sql, f.projectID, f.ticketID, f.userID);
       await sql`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conversation.id}`;
-      await sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
       return conversation.id;
     });
     const current = {

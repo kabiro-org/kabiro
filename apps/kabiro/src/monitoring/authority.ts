@@ -1,7 +1,14 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, libraryItem, monitoringHook, monitoringIncident, ticket } from "#db/schema";
+import {
+  change,
+  libraryItem,
+  type MonitoringPolicySnapshot,
+  monitoringHook,
+  monitoringIncident,
+  ticket,
+} from "#db/schema";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { resolveMCPChoice } from "#domain/conversation/mcp-library";
 import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
@@ -157,7 +164,7 @@ export async function inputTicketAssignmentsIn(
 ) {
   const [policy] = await drizzleTransaction(sql)
     .select({
-      policySnapshot: monitoringIncident.policySnapshot,
+      policySnapshot: query<MonitoringPolicySnapshot | null>`${monitoringIncident.meta}->'policySnapshot'`,
       sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringIncident)

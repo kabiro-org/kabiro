@@ -727,7 +727,8 @@ process.exit(exit);
     expect(paused?.state).toBe("paused");
     expect(paused?.native?.portable).toBe(false);
     expect(await denied({})).toBe(401);
-    const [saved] = await sql`SELECT checkpoint FROM kabiro.runtime_attempt WHERE id=${started.id}`;
+    const [saved] =
+      await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${started.id}`;
     const checkpoint = nativeSnapshot.parse(saved?.["checkpoint"]);
     expect(checkpoint.fidelity).toBe("SNAPSHOT_FIDELITY_ROOTFS");
     expect(checkpoint.durableSnapshot.state).toBe("SNAPSHOT_STORAGE_STATE_COMPLETED");
@@ -1231,14 +1232,14 @@ process.exit(exit);
         if (!savedTemplate && scope["template_attempted_at"])
           throw new Error("Unconfirmed template create retains the owned qualification database");
         const bindings =
-          await sql`SELECT actor_name,actor_uid,create_attempted_at FROM kabiro.runtime_attempt WHERE atespace=${savedSpace.metadata.name}`;
+          await sql`SELECT meta->>'actorName' AS actor,actor_uid,meta->>'createAttemptedAt' AS attempted_at FROM kabiro.runtime_attempt WHERE atespace=${savedSpace.metadata.name}`;
         for (const binding of bindings) {
           if (!binding["actor_uid"]) {
-            if (binding["create_attempted_at"])
+            if (binding["attempted_at"])
               throw new Error("Unconfirmed Actor create retains the qualification data");
             continue;
           }
-          const ref = { atespace: savedSpace.metadata.name, name: String(binding["actor_name"]) };
+          const ref = { atespace: savedSpace.metadata.name, name: String(binding["actor"]) };
           let actor: z.output<typeof nativeActor>;
           try {
             actor = nativeActor.parse(await control("GetActor", { actor: ref }));

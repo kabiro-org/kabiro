@@ -50,7 +50,7 @@ export async function advanceCandidateCommit<T extends CandidateCommit>(
       .set({
         state: "push-intended",
         commitSha: commitSHA,
-        updatedAt: query`now()`,
+        meta: query`${changeCommitOperation.meta} || jsonb_build_object('updatedAt', now()::text)`,
       })
       .where(
         and(
@@ -92,21 +92,25 @@ export async function recordWorkspaceCandidateIn(
       .select({ sequence: query<number>`COALESCE(max(${changeCommitOperation.sequence}),0)+1` })
       .from(changeCommitOperation)
       .where(eq(changeCommitOperation.changeId, intent.changeID))})`,
-    branchName: intent.branch,
-    expectedParentSha: intent.expectedHead,
-    integrationBaseSha: intent.base,
-    commitMessage: intent.message,
     idempotencyKey: `workspace:${intent.id}`,
     state: "commit-intended",
     createdBy: intent.actorID,
     source: "workspace",
+    meta: {
+      branchName: intent.branch,
+      expectedParentSha: intent.expectedHead,
+      integrationBaseSha: intent.base,
+      isMerge: false,
+      commitMessage: intent.message,
+      updatedAt: new Date().toISOString(),
+    },
   });
   await db
     .update(change)
     .set({
       writerState: "unassigned",
       writerUserId: null,
-      writerTurnId: null,
+      meta: query`${change.meta} || jsonb_build_object('writerTurnId', NULL::text)`,
       writerEpoch: query`${change.writerEpoch}+1`,
       writerUpdatedAt: query`now()`,
     })
@@ -180,11 +184,13 @@ export async function submitWorkspaceCandidate<T extends WorkspaceCandidate>(
           await db
             .update(changeCommitOperation)
             .set({
-              observedRemoteSha: prepared.commitSHA,
               state: "succeeded",
               completedAt: query`now()`,
-              updatedAt: query`now()`,
-              lastError: null,
+              meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+                'observedRemoteSha', ${prepared.commitSHA}::text,
+                'lastError', NULL::text,
+                'updatedAt', now()::text
+              )`,
             })
             .where(
               and(
@@ -223,9 +229,11 @@ export async function submitWorkspaceCandidate<T extends WorkspaceCandidate>(
           .update(changeCommitOperation)
           .set({
             state: "failed",
-            lastError: message,
             completedAt: query`now()`,
-            updatedAt: query`now()`,
+            meta: query`${changeCommitOperation.meta} || jsonb_build_object(
+              'lastError', ${message}::text,
+              'updatedAt', now()::text
+            )`,
           })
           .where(
             and(

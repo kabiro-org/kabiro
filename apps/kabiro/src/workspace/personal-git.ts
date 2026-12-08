@@ -126,7 +126,7 @@ export function createPersonalGit(
         attemptID: runtimeAttempt.id,
         authorName: authUser.name,
         authorEmail: authUser.email,
-        binding: runtimeAttempt.bindingIntent,
+        binding: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
       })
       .from(developmentWorkspace)
       .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
