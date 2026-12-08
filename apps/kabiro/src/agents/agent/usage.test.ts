@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { observeProjectUsage } from "../project-agent/usage";
+import { observeProjectUsage } from "../orchestrator/usage";
 import { observeOpenCodeUsage } from "./opencode-usage";
 import { createUsageObservations } from "./usage-observations";
 

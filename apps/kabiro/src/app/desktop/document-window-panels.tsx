@@ -28,10 +28,10 @@ const KnowledgeWorkspace = lazy(async () => ({
   default: (await import("../../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
 }));
 const AgentsWorkspace = lazy(async () => ({
-  default: (await import("../../agents/project-agents/agents-workspace")).AgentsWorkspace,
+  default: (await import("../../agents/studio/agents-workspace")).AgentsWorkspace,
 }));
 const SystemStudioWorkspace = lazy(async () => ({
-  default: (await import("../../planning/system-topology/system-studio-workspace"))
+  default: (await import("../../coding/system-topology/system-studio-workspace"))
     .SystemStudioWorkspace,
 }));
 

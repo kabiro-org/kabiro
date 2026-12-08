@@ -8,7 +8,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
 import { z } from "zod";
 import type { MCPDefinition } from "#domain/conversation/mcp-library";
-import { generateProjectResponse } from "../../agents/project-agent/adapter";
+import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { canonicalMCPJSON, mcpDigest } from "./controller";
 import { createExternalKabiroMCP } from "./external";
 import type { MCPEntry } from "./library-shared";

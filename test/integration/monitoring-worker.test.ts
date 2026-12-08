@@ -9,7 +9,7 @@ import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import type { diagnoseMonitoringIncident } from "../../apps/kabiro/src/integrations/monitoring/diagnosis";
 import { createMonitoringWorker } from "../../apps/kabiro/src/integrations/monitoring/worker";
-import type { clarifyProjectInput } from "../../apps/kabiro/src/agents/project-agent/input";
+import type { clarifyProjectInput } from "../../apps/kabiro/src/agents/orchestrator/input";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";

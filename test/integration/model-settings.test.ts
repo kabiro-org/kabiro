@@ -6,7 +6,7 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-st
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";

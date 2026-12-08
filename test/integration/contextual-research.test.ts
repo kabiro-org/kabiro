@@ -8,8 +8,8 @@ import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowle
 import {
   createEpicConfirmation,
   proposalIdentity,
-} from "../../apps/kabiro/src/agents/project-agent/epic-confirmation";
-import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/project-agent/research";
+} from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
+import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";

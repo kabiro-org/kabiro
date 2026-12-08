@@ -9,7 +9,7 @@ import {
   conversationObserveInput,
   conversationReadInput,
   conversationStopInput,
-} from "../../agents/project-agent/commands";
+} from "../../agents/orchestrator/commands";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

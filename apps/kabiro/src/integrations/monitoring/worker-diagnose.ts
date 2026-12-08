@@ -29,7 +29,7 @@ import {
   type inputSkillAssignment,
   ProjectAgentOutputError,
   ProjectContextLimitError,
-} from "../../agents/project-agent/api";
+} from "../../agents/orchestrator/api";
 import type { createSkillController } from "../../agents/skills/api";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { hasProjectDevelopmentAuthorityIn, monitoringAuthorityIn } from "./authority";

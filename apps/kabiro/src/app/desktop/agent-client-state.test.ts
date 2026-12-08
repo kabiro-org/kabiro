@@ -16,7 +16,7 @@ import {
 import { composerKeyDown, followConversation } from "./assistant-interaction";
 import { generateWiki } from "../../planning/knowledge/generation-agent";
 import { diagnoseMonitoringIncident } from "../../integrations/monitoring/diagnosis";
-import { generateProjectResponse } from "../../agents/project-agent/adapter";
+import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { inspectConfiguration } from "../../platform/setup/inspection-agent";
 
 const loaded: AgentView = {

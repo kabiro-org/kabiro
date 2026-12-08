@@ -41,7 +41,7 @@ import { createOpenBaoModelSecrets } from "../../agents/models/secrets";
 import { createModelService } from "../../agents/models/service";
 import { createUIPreferenceController } from "../../app/preferences/controller";
 import { createDesktopStateController } from "../../app/preferences/desktop-state";
-import { projectResearchTools } from "../../agents/project-agent/research-service";
+import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createReleaseController } from "../../coding/releases/controller";
 import { createReleaseSecrets } from "../../coding/releases/secrets";
 import { kabiroRequestURL } from "./request-origin";

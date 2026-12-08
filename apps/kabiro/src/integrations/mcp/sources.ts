@@ -7,7 +7,7 @@ import type { createBuildBrowserController } from "../../agents/agent/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import { CommandError } from "../../shared/command-error";
 import { json } from "../../platform/server/http";
-import type { projectResearchTools } from "../../agents/project-agent/research-service";
+import type { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import type { createMCPConnections } from "./connections";
 import { mcpDigest } from "./controller";

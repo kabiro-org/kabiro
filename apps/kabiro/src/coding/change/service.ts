@@ -16,7 +16,7 @@ import { sourceCitationInput } from "#domain/conversation/conversation";
 import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
 import type { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
 import type { createAgentController } from "../../agents/agent/api";
-import type { createProjectAgentController } from "../../agents/project-agent/api";
+import type { createProjectAgentController } from "../../agents/orchestrator/api";
 import {
   prepareTechnicalDesignRenders,
   saveTechnicalDesignIn,

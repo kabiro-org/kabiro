@@ -8,7 +8,7 @@ import type { createKnowledgeState } from "../../planning/knowledge/state";
 import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
 import { type KabiroLocation, kabiroPath } from "../navigation/location";
 import type { KabiroNavigation } from "../navigation/router";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";

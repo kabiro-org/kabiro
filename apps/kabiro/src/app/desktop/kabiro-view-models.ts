@@ -18,7 +18,7 @@ import type { InboxItem } from "../../planning/inbox/contracts";
 import type { createKnowledgeState } from "../../planning/knowledge/state";
 import type { KabiroNavigation } from "../navigation/router";
 import type { PersistedReceipt } from "../preferences/contracts";
-import type { createConversationSelection } from "../../agents/project-agent/selection";
+import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import { ticketReference } from "../../planning/projects/ticket-content";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";

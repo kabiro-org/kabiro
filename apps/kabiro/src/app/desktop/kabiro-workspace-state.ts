@@ -8,7 +8,7 @@ import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messa
 import { createKnowledgeState } from "../../planning/knowledge/state";
 import type { KabiroNavigation } from "../navigation/router";
 import type { PersistedReceipt } from "../preferences/contracts";
-import type { createConversationSelection } from "../../agents/project-agent/selection";
+import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";

@@ -42,7 +42,7 @@ import {
   createModelSettingsController,
   createOpenBaoModelSecrets,
 } from "../../agents/models/api";
-import type { clarifyProjectInput } from "../../agents/project-agent/api";
+import type { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createSkillController } from "../../agents/skills/api";
 import { createUsageJournal } from "../../platform/usage/api";
 import { monitoringAuthorityIn } from "./authority";

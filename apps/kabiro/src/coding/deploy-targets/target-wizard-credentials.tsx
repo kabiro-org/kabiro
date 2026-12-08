@@ -6,7 +6,7 @@ import {
   providerSupportsOidc,
 } from "#domain/project/deploy-targets";
 import { t } from "../../app/i18n/client";
-import { CodeSnippetBlock } from "../../agents/project-agents/code-snippet-block";
+import { CodeSnippetBlock } from "../../agents/studio/code-snippet-block";
 import { Input, Textarea } from "../../app/ui/input";
 import type { CredentialFieldsState } from "./target-wizard-state";
 

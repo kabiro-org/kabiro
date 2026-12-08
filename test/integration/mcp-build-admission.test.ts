@@ -9,7 +9,7 @@ import {
   createMCPSourceEndpoint,
   mcpSourceAlias,
 } from "../../apps/kabiro/src/integrations/mcp/sources";
-import { projectResearchTools } from "../../apps/kabiro/src/agents/project-agent/research-service";
+import { projectResearchTools } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMonitoringDelegation } from "../fixtures/monitoring";
 

@@ -7,7 +7,7 @@ import {
   appendConversationEntry,
   ensureConversationIn,
 } from "../../apps/kabiro/src/agents/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();
@@ -1065,7 +1065,7 @@ test.each(["input", "requests"] as const)(
   async (bound) => {
     await withFixture(answer, async (o) => {
       const commandID = uid();
-      const adapter = await import("../../apps/kabiro/src/agents/project-agent/adapter");
+      const adapter = await import("../../apps/kabiro/src/agents/orchestrator/adapter");
       const gen = spyOn(adapter, "generateProjectResponse").mockRejectedValue({
         name: "WrappedNativeError",
         message: "Private provider detail must not reach the caller",

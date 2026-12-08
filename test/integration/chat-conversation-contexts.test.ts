@@ -7,8 +7,8 @@ import {
   appendConversationEntry,
   ensureConversationIn,
 } from "../../apps/kabiro/src/agents/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
-import { persistProjectOutput } from "../../apps/kabiro/src/agents/project-agent/effects";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/effects";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 

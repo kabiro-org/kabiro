@@ -11,7 +11,7 @@ import {
   groupConversationActivities,
 } from "../../agents/conversations/client";
 import { t } from "../i18n/client";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { requirementContent } from "../../planning/projects/ticket-content";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import type { TicketDetail } from "./contracts";

@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
 import type { AgentView } from "../../agents/agent/contracts";
 import { splitInlineCode } from "../../agents/conversations/client";
-import type { ConversationView } from "../../agents/project-agent/contracts";
-import { createConversationSelection } from "../../agents/project-agent/selection";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
+import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createDesktopCommandState } from "./command-state";
 import {

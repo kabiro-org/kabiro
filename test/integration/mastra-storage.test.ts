@@ -7,8 +7,8 @@ import { createOrchestratorTriggerRouter } from "../../apps/kabiro/src/agents/ag
 import { createWorkerWatchdog } from "../../apps/kabiro/src/agents/agent/watchdog";
 import { createMastraRuntime } from "../../apps/kabiro/src/agents/mastra/runtime";
 import { MASTRA_PG_SCHEMA } from "../../apps/kabiro/src/agents/mastra/storage";
-import { generateProjectResponse } from "../../apps/kabiro/src/agents/project-agent/adapter";
-import { createProjectStreamRuntime } from "../../apps/kabiro/src/agents/project-agent/stream-runtime";
+import { generateProjectResponse } from "../../apps/kabiro/src/agents/orchestrator/adapter";
+import { createProjectStreamRuntime } from "../../apps/kabiro/src/agents/orchestrator/stream-runtime";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Mastra PostgresStore persists workflow snapshots exclusively inside the isolated mastra schema", async () => {

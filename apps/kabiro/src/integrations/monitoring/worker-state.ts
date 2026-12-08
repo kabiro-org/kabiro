@@ -2,7 +2,7 @@ import { and, eq, gt, inArray, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { monitoringIncident } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
-import type { InputClarification } from "../../agents/project-agent/api";
+import type { InputClarification } from "../../agents/orchestrator/api";
 import { readTextBlob } from "../../platform/storage/objects";
 import { ACTIVE_INCIDENT_STATES, monitoringAuthorityIn } from "./authority";
 

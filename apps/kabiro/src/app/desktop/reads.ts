@@ -3,7 +3,7 @@ import { createEffect, createMemo, onCleanup, untrack } from "solid-js";
 import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import { observeConversationStream } from "../../agents/conversations/client";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Change } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";

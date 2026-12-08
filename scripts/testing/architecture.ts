@@ -257,7 +257,7 @@ const commandContractEntries = new Set([
   "apps/kabiro/src/platform/access/commands.ts",
   "apps/kabiro/src/agents/agent/commands.ts",
   "apps/kabiro/src/integrations/mcp/commands.ts",
-  "apps/kabiro/src/agents/project-agent/commands.ts",
+  "apps/kabiro/src/agents/orchestrator/commands.ts",
   "apps/kabiro/src/agents/skills/commands.ts",
 ]);
 function featureContract(file: string) {

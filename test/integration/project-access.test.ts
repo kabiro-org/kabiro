@@ -11,7 +11,7 @@ import { createAccessController } from "../../apps/kabiro/src/platform/access/co
 import {
   searchProjectKnowledge,
   searchProjectTickets,
-} from "../../apps/kabiro/src/agents/project-agent/controller";
+} from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";

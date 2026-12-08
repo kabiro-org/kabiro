@@ -4,7 +4,7 @@ import type { Ticket } from "../../coding/change/contracts";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import type { InboxItem } from "../../planning/inbox/contracts";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { ticketReference } from "../../planning/projects/ticket-content";
 import {
   TriggerMenu,

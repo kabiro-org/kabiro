@@ -7,9 +7,9 @@ import { createChangeController } from "../../apps/kabiro/src/coding/change/cont
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { createTicketService } from "../../apps/kabiro/src/coding/change/service";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
-import { persistProjectOutput } from "../../apps/kabiro/src/agents/project-agent/effects";
-import { admittedTicketContext } from "../../apps/kabiro/src/agents/project-agent/ticket-context";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/effects";
+import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator/ticket-context";
 import { renderArchitectureDiagrams } from "../../apps/kabiro/src/planning/technical-design/diagrams";
 import {
   saveTechnicalDesignIn,

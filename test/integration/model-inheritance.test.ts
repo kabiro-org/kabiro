@@ -3,7 +3,7 @@ import { inheritedModelSettingsView } from "#domain/conversation/model-inheritan
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import {
   type ServerResult,
   serverCall,

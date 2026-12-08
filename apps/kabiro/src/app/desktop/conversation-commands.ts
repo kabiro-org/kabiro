@@ -14,7 +14,7 @@ import type { Change, Ticket } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { streamConversation } from "../../agents/conversations/client";
 import { t } from "../i18n/client";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import {
   answerConversationQuestion,
   sendConversationMessage as commissionConversationMessage,

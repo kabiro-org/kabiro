@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 

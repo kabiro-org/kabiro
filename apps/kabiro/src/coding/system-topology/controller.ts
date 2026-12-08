@@ -20,9 +20,9 @@ import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "../../integrations/mcp/api";
-import type { RuntimeHub } from "../../coding/runtime/api";
+import type { RuntimeHub } from "../runtime/api";
 import { readTextBlob } from "../../platform/storage/objects";
-import { readPersonalWorkspaceOverlay } from "../../coding/workspace/api";
+import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const MAX_REPO_SCAN_CACHE = 32;
 

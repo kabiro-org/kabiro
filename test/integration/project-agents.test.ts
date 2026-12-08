@@ -7,8 +7,8 @@ import {
 import { createDeployTargetsController } from "../../apps/kabiro/src/coding/deploy-targets/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
-import { createProjectAgentsController } from "../../apps/kabiro/src/agents/project-agents/controller";
-import { createSystemTopologyController } from "../../apps/kabiro/src/planning/system-topology/controller";
+import { createProjectAgentsController } from "../../apps/kabiro/src/agents/studio/controller";
+import { createSystemTopologyController } from "../../apps/kabiro/src/coding/system-topology/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

@@ -6,7 +6,7 @@ import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/chan
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import type { createKnowledgeState } from "../../planning/knowledge/state";
-import type { createConversationSelection } from "../../agents/project-agent/selection";
+import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { createWorkspaceState } from "../../coding/workspace/state";

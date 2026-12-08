@@ -7,11 +7,11 @@ import type {
   SystemTopologySnapshot,
 } from "#domain/project/system-topology";
 import { plainErrorMessage } from "../../shared/command-error";
-import { ProviderIcon } from "../../coding/deploy-targets/provider-icon";
+import { ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { MonitoringSettings } from "../../integrations/monitoring/settings";
-import { ReleaseSettings } from "../../coding/releases/settings";
+import { ReleaseSettings } from "../releases/settings";
 import {
   listProjectDeployTargets,
   planProjectDeployPromotion,

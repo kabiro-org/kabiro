@@ -6,10 +6,10 @@ import type {
   SystemTopologyNode,
   SystemTopologySnapshot,
 } from "#domain/project/system-topology";
-import { InfraBrandIcon, ProviderIcon } from "../../coding/deploy-targets/provider-icon";
+import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { AgentOrb } from "../../agents/project-agents/agent-orb";
+import { AgentOrb } from "../../agents/studio/agent-orb";
 import { Button } from "../../app/ui/button";
 import { nodeToStudioFocus } from "./system-canvas-state";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";

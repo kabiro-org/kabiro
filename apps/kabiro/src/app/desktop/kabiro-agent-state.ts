@@ -17,7 +17,7 @@ import type { Change, Ticket } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { ticketReference } from "../../planning/projects/ticket-content";
 import { runtimeStateLabel } from "../../coding/runtime/client";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";

@@ -6,7 +6,7 @@ import { plainErrorMessage } from "../../shared/command-error";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { ticketReference } from "../../planning/projects/ticket-content";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";
 import type { createWorkspaceState } from "../../coding/workspace/state";

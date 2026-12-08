@@ -7,7 +7,7 @@ import {
   type SystemComponentCatalogItem,
   type SystemTopologySnapshot,
 } from "#domain/project/system-topology";
-import { InfraBrandIcon, ProviderIcon } from "../../coding/deploy-targets/provider-icon";
+import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";

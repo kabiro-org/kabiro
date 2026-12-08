@@ -6,7 +6,7 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";

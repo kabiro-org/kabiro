@@ -4,7 +4,7 @@ import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/agent-c
 import {
   type ConversationView,
   conversationViewSchema,
-} from "../../apps/kabiro/src/agents/project-agent/contracts";
+} from "../../apps/kabiro/src/agents/orchestrator/contracts";
 
 // Each test runs this fixture in a separate process. Transport replacements must
 // never leak into another test or the live Kabiro.

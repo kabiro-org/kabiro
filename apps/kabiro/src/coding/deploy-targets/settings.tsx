@@ -9,7 +9,7 @@ import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
-import type { SystemDeployData } from "../../planning/system-topology/system-studio-workspace";
+import type { SystemDeployData } from "../system-topology/system-studio-workspace";
 import {
   deleteProjectDeployTarget,
   listProjectDeployTargets,

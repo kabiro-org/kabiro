@@ -63,10 +63,9 @@ type DockAppItem = {
 function prefetchDockAppChunk(id: DockAppId) {
   if (id === "ide") void loadDeveloperIDEWorkspace().catch(() => {});
   else if (id === "preview") void loadRuntimeWorkspace().catch(() => {});
-  else if (id === "agents")
-    void import("../../agents/project-agents/agents-workspace").catch(() => {});
+  else if (id === "agents") void import("../../agents/studio/agents-workspace").catch(() => {});
   else if (id === "system")
-    void import("../../planning/system-topology/system-canvas-workspace").catch(() => {});
+    void import("../../coding/system-topology/system-canvas-workspace").catch(() => {});
 }
 
 function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem> {

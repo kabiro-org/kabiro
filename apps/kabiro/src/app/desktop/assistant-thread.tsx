@@ -14,7 +14,7 @@ import { markdownHTML } from "../../planning/editor/client";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import { repositoryLink } from "../../planning/knowledge/source-link";
-import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { ticketReference } from "../../planning/projects/ticket-content";
 import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
