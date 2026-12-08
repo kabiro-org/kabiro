@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
-import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
-import { persistProjectOutput } from "../../apps/kabiro/src/project-agent/effects";
+import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
+import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/project-agent/effects";
 import {
   admittedProjectContext,
   admittedTicketContext,
-} from "../../apps/kabiro/src/project-agent/ticket-context";
+} from "../../apps/kabiro/src/agents/project-agent/ticket-context";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

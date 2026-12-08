@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import upstream from "../../upstream.json";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { controlledForgeProtection } from "../fixtures/forge-protection";

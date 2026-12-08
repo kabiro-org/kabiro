@@ -15,17 +15,17 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createUserSSHKeys } from "../../apps/kabiro/src/access/ssh-keys";
-import { createExternalKabiroMCP } from "../../apps/kabiro/src/mcp/external";
-import { createRuntimeWriterBoundary } from "../../apps/kabiro/src/runtime/browser-writer";
-import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
-import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/collaboration";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
-import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/workspace/ssh-gateway";
+import { createUserSSHKeys } from "../../apps/kabiro/src/platform/access/ssh-keys";
+import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
+import { createRuntimeWriterBoundary } from "../../apps/kabiro/src/coding/runtime/browser-writer";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { createWorkspaceCollaboration } from "../../apps/kabiro/src/coding/workspace/collaboration";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/coding/workspace/ssh-gateway";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization } from "../fixtures/mcp-authorization";

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
-import { RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
+import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually } from "../fixtures/kabiro-process";
 import {

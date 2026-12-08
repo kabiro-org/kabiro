@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { ForgeMirrorWriteError } from "#forge/mirrors";
 import type { RepositoryMirror } from "#domain/project/repository-mirror";
-import { createRepositoryMirrorController } from "../../apps/kabiro/src/repository-mirrors/controller";
+import { createRepositoryMirrorController } from "../../apps/kabiro/src/integrations/repository-mirrors/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("repository mirrors retain secret-free command intent, admin authority, exact retries and observed native recovery", async () => {

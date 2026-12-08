@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { nativeStarterImages } from "../../apps/kabiro/src/setup/starter";
+import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 
 // Exact authored source only; never recursively copy a checkout, generated output
 // or credentials into a live fixture. The catalog is explicit, never a fake default.

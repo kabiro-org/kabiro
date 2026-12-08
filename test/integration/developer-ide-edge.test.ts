@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import { chromium, expect as visible } from "@playwright/test";
-import { createAccountRevocation } from "../../apps/kabiro/src/access/account-revocation";
-import { createAccessRevocation } from "../../apps/kabiro/src/access/revocation";
-import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
+import { createAccountRevocation } from "../../apps/kabiro/src/platform/access/account-revocation";
+import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { createDeveloperIDEController } from "../../apps/kabiro/src/workspace/developer-ide-controller";
+import { createDeveloperIDEController } from "../../apps/kabiro/src/coding/workspace/developer-ide-controller";
 import {
   createDeveloperIDEEdge,
   type DeveloperEditorSocketData,
-} from "../../apps/kabiro/src/workspace/developer-ide-edge";
-import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
-import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
+} from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
+import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 

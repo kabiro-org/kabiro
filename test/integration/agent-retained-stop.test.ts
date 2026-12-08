@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { unknownCounters } from "#domain/conversation/usage";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
 test.each(["stopped", "paused"] as const)(

@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/conversation/skills";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,
   ensureConversationIn,
-} from "../../apps/kabiro/src/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import type { ServerResult } from "../../apps/kabiro/src/server-functions/result";
-import { createSkillController } from "../../apps/kabiro/src/skills/controller";
-import { requirementsInterviewSkill } from "../../apps/kabiro/src/skills/reviewed";
+} from "../../apps/kabiro/src/agents/conversations/store";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import type { ServerResult } from "../../apps/kabiro/src/platform/server-functions/result";
+import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
+import { requirementsInterviewSkill } from "../../apps/kabiro/src/agents/skills/reviewed";
 import {
   fixture as buildFixture,
   buildModelID,

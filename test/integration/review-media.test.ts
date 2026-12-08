@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createReviewMedia } from "../../apps/kabiro/src/review/media";
+import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { observe } from "../fixtures/pinned-opencode";
 import { memoryPrivateObjects } from "../fixtures/private-objects";

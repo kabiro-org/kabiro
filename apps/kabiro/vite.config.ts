@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
 import { defineConfig } from "vite";
 import { kabiroDevelopmentProxy } from "../../scripts/kabiro/dev-proxy.js";
-import { kabiroBuildDirectory } from "./src/server/build-directory.js";
+import { kabiroBuildDirectory } from "./src/platform/server/build-directory.js";
 
 export default defineConfig(() => ({
   root: import.meta.dirname,
@@ -45,15 +45,15 @@ export default defineConfig(() => ({
                   test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
                 },
                 { name: "ui-primitives", test: /node_modules\/@ui-sdk\// },
-                { name: "i18n-en", test: /apps\/kabiro\/src\/i18n\/locales\/en\// },
+                { name: "i18n-en", test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\// },
                 {
                   name: "tickets-workspace",
-                  test: /apps\/kabiro\/src\/tickets\//,
+                  test: /apps\/kabiro\/src\/planning\/tickets\//,
                   includeDependenciesRecursively: false,
                 },
                 {
                   name: "desktop-assistant",
-                  test: /apps\/kabiro\/src\/(?:desktop\/(?:assistant-|personal-coding-|orchestrator-|conversation-)|conversations\/)/,
+                  test: /apps\/kabiro\/src\/(?:app\/desktop\/(?:assistant-|personal-coding-|orchestrator-|conversation-)|agents\/conversations\/)/,
                   includeDependenciesRecursively: false,
                 },
               ],

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { DatabaseTransaction } from "#db/client";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { ensureConversationIn } from "../../apps/kabiro/src/conversations/store";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 

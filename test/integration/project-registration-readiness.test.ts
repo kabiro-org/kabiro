@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createProjectService } from "../../apps/kabiro/src/projects/service";
-import { requireSetupReady } from "../../apps/kabiro/src/setup/execution-gate";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
+import { requireSetupReady } from "../../apps/kabiro/src/platform/setup/execution-gate";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

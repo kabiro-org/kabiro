@@ -2,8 +2,8 @@ import { expect, type Page, type Route } from "@playwright/test";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
 import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { buildOtlpTracesPayload, insertStudioProject } from "../fixtures/agents-studio-fixtures";
 import { test } from "../fixtures/browser-test";
 import {

@@ -15,12 +15,12 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { createKabiroApplication } from "../../apps/kabiro/src/server/application";
-import { startKabiroLifecycle } from "../../apps/kabiro/src/server/lifecycle";
-import { startKabiroTransport } from "../../apps/kabiro/src/server/transport";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
+import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
+import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { ownedAttachmentS3 } from "../fixtures/attachment-s3";
 import { eventually } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization, ownedMCPAuthProvider } from "../fixtures/mcp-authorization";

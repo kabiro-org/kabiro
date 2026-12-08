@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import {
   knowledgeHistorySchema,
   knowledgeSaveSchema,
-} from "../../apps/kabiro/src/knowledge/contracts";
-import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
-import { createKnowledgeService } from "../../apps/kabiro/src/knowledge/service";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+} from "../../apps/kabiro/src/planning/knowledge/contracts";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
+import { createKnowledgeService } from "../../apps/kabiro/src/planning/knowledge/service";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {

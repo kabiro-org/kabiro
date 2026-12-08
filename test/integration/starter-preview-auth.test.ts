@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium, expect as visible } from "@playwright/test";
-import { appRuntimeHeaders, scopeAppCookies } from "../../apps/kabiro/src/runtime/hub";
+import { appRuntimeHeaders, scopeAppCookies } from "../../apps/kabiro/src/coding/runtime/hub";
 import { eventually } from "../fixtures/kabiro-process";
 import { starterApplication } from "../fixtures/starter-application";
 

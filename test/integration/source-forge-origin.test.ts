@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient } from "#forge/forge";
-import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
-import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
-import { createProjectService } from "../../apps/kabiro/src/projects/service";
+import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/previews";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

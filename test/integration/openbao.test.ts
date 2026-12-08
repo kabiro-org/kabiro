@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { createOpenBaoEnvironmentSecrets } from "../../apps/kabiro/src/environments/openbao";
-import { canonicalMCPJSON } from "../../apps/kabiro/src/mcp/controller";
-import { createMCPSecrets } from "../../apps/kabiro/src/mcp/secrets";
-import { createOpenBaoKV } from "../../apps/kabiro/src/secrets/openbao";
+import { createOpenBaoEnvironmentSecrets } from "../../apps/kabiro/src/coding/environments/openbao";
+import { canonicalMCPJSON } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { createMCPSecrets } from "../../apps/kabiro/src/integrations/mcp/secrets";
+import { createOpenBaoKV } from "../../apps/kabiro/src/platform/secrets/openbao";
 import { localOpenBao } from "../fixtures/openbao";
 
 test("pinned OpenBao encrypts persistent values, limits Kabiro credentials and survives a sealed restart", async () => {

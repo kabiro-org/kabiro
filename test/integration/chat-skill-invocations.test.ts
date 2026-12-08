@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
-import { createSkillController } from "../../apps/kabiro/src/skills/controller";
-import { createSkillService } from "../../apps/kabiro/src/skills/service";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
+import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
+import { createSkillService } from "../../apps/kabiro/src/agents/skills/service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   decodeKabiroResponse as decodeResponse,

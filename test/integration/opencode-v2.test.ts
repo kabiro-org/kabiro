@@ -8,7 +8,7 @@ import {
   ensureOpenCodeMessageBoundary,
   interruptOpenCodeSession,
   promptRecordedOpenCodeInput,
-} from "../../apps/kabiro/src/agent/opencode-adapter";
+} from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 

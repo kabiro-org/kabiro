@@ -1,6 +1,6 @@
 {{- /*
 Derived from the Kubernetes API and kubectl calls in packages/runtime-kubernetes,
-apps/kabiro/src/deploy-targets/pulumi-k8s.ts, and scripts/kubernetes/start.ts. Kabiro creates
+apps/kabiro/src/coding/deploy-targets/pulumi-k8s.ts, and scripts/kubernetes/start.ts. Kabiro creates
 developer-editor and isolated deploy-runner Namespaces, with names that are unknown until runtime,
 and its Namespace-scoped objects cannot be granted by a Role. It cannot create RoleBindings (no RBAC
 administration is granted), so a ClusterRole bound cluster-wide is the only available shape. That

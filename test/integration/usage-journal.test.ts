@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { drizzleTransaction } from "#db/client";
-import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
+import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
-import { createChangeController } from "../../apps/kabiro/src/change/controller";
-import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
-import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
-import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
-import { RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
+import { createDeliveryCoordination } from "../../apps/kabiro/src/coding/delivery/coordination";
+import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
+import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture as sharedCandidateReviewFixture } from "../fixtures/candidate-review";
 import { eventually } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";

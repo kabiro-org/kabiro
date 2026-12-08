@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
-import { type RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
+import {
+  type RuntimeHub,
+  RuntimeParentOperationError,
+} from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   createPersonalGit,
   personalGitRepository,
-} from "../../apps/kabiro/src/workspace/personal-git";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
+} from "../../apps/kabiro/src/coding/workspace/personal-git";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

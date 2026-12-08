@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { SkillContent } from "#domain/conversation/skills";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { ensureConversationIn } from "../../apps/kabiro/src/conversations/store";
-import { createSkillController } from "../../apps/kabiro/src/skills/controller";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
+import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

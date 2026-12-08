@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createForgeIdentityRoutes } from "../../apps/kabiro/src/access/forge-routes";
-import { createAccessRevocation } from "../../apps/kabiro/src/access/revocation";
+import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge-routes";
+import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("native Forge connection confirms independently while failed account reconciliation stays durable", async () => {

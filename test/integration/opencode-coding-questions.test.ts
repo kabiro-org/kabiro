@@ -7,7 +7,7 @@ import {
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
   promptRecordedOpenCodeInput,
-} from "../../apps/kabiro/src/agent/opencode-adapter";
+} from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import { docker, observe } from "../fixtures/pinned-opencode";
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

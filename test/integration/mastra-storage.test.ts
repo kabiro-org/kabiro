@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import { authUser } from "#db/schema";
-import { createOrchestratorTriggerRouter } from "../../apps/kabiro/src/agent/triggers";
-import { createWorkerWatchdog } from "../../apps/kabiro/src/agent/watchdog";
-import { createMastraRuntime } from "../../apps/kabiro/src/mastra/runtime";
-import { MASTRA_PG_SCHEMA } from "../../apps/kabiro/src/mastra/storage";
-import { generateProjectResponse } from "../../apps/kabiro/src/project-agent/adapter";
-import { createProjectStreamRuntime } from "../../apps/kabiro/src/project-agent/stream-runtime";
+import { createOrchestratorTriggerRouter } from "../../apps/kabiro/src/agents/agent/triggers";
+import { createWorkerWatchdog } from "../../apps/kabiro/src/agents/agent/watchdog";
+import { createMastraRuntime } from "../../apps/kabiro/src/agents/mastra/runtime";
+import { MASTRA_PG_SCHEMA } from "../../apps/kabiro/src/agents/mastra/storage";
+import { generateProjectResponse } from "../../apps/kabiro/src/agents/project-agent/adapter";
+import { createProjectStreamRuntime } from "../../apps/kabiro/src/agents/project-agent/stream-runtime";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Mastra PostgresStore persists workflow snapshots exclusively inside the isolated mastra schema", async () => {

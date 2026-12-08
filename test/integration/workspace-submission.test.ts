@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { createForgejoClient } from "#forge/forge";
-import { createAgentCandidates } from "../../apps/kabiro/src/agent/candidate-agent";
-import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
-import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
-import { createWorkspaceSubmission } from "../../apps/kabiro/src/workspace/submission";
+import { createAgentCandidates } from "../../apps/kabiro/src/agents/agent/candidate-agent";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
+import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
 import { fixture } from "../fixtures/change-agent-turns";
 
 type TurnFixture = Awaited<ReturnType<typeof fixture>>;

@@ -3,7 +3,7 @@ import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
 
 if (process.env["KABIRO_SKIP_PRECOMPRESS"] === "1") {
   console.log("Skipping asset precompression (KABIRO_SKIP_PRECOMPRESS=1)");

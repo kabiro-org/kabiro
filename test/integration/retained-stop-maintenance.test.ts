@@ -1,22 +1,22 @@
 import { expect, test } from "bun:test";
 import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
 import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import {
   beginInstallationMaintenance,
   finishInstallationMaintenance,
   installationInMaintenance,
-} from "../../apps/kabiro/src/installation/maintenance";
-import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
+} from "../../apps/kabiro/src/platform/installation/maintenance";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   dispatchActorRPCIn,
   intendActorRPCIn,
-} from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
+} from "../../apps/kabiro/src/coding/runtime/substrate-rpc-facts";
 import {
   createSubstrateWorkspaces,
   type SubstrateWorkspaceConfiguration,
-} from "../../apps/kabiro/src/runtime/substrate-workspaces";
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

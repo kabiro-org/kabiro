@@ -187,14 +187,14 @@ Map user actions directly to their owning code and focused regression checks (co
 
 | User action | Code owner | Focused check |
 | --- | --- | --- |
-| Manage access or register a Project | [Access](apps/kabiro/src/access/controller.ts), [Projects](apps/kabiro/src/projects/service.ts) | `bun run test:controllers project-registration-authority project-access` |
-| Save requirements & Implement exact revision | [Ticket documents](apps/kabiro/src/change/document.ts), [Change admission](apps/kabiro/src/change/controller.ts) | `bun run test:controllers change-document-drizzle implementation-admission technical-planning` |
-| Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/desktop/project-commands.ts), [Ticket editor](apps/kabiro/src/tickets/ticket-workspace.tsx) | `bun run test:browser requirements-entry.spec.ts ticket-autosave-ack.spec.ts board-navigation.spec.ts` |
-| Open Source, IDE, or shared Workspace | [Workspace](apps/kabiro/src/workspace/service.ts) | `bun run test:controllers developer-ide workspace-sharing workspace-commands`; native profile in [deploy/substrate/README.md](deploy/substrate/README.md) |
-| Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agent/controller.ts) | `bun run test:controllers implementation-admission`; `bun run test:native substrate-coding-stop` |
-| Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/delivery/controller.ts), [Review](apps/kabiro/src/agent/candidate-review.ts) | `bun run test:controllers candidate-review-delivery delivery-controller-drizzle parallel-delivery` |
-| Generate or update the Wiki | [Knowledge](apps/kabiro/src/knowledge/generation-workflow.ts) | `bun run test:unit plan-coverage generation-speed`; `bun run test:controllers wiki-generation wiki-human-edits wiki-resume` |
-| Review completed work & Learning proposals | [Learning](apps/kabiro/src/learning/service.ts) | `bun run test:unit apps/kabiro/src/learning/`; `bun run test:browser learning.spec.ts` |
+| Manage access or register a Project | [Access](apps/kabiro/src/platform/access/controller.ts), [Projects](apps/kabiro/src/planning/projects/service.ts) | `bun run test:controllers project-registration-authority project-access` |
+| Save requirements & Implement exact revision | [Ticket documents](apps/kabiro/src/coding/change/document.ts), [Change admission](apps/kabiro/src/coding/change/controller.ts) | `bun run test:controllers change-document-drizzle implementation-admission technical-planning` |
+| Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/project-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser requirements-entry.spec.ts ticket-autosave-ack.spec.ts board-navigation.spec.ts` |
+| Open Source, IDE, or shared Workspace | [Workspace](apps/kabiro/src/coding/workspace/service.ts) | `bun run test:controllers developer-ide workspace-sharing workspace-commands`; native profile in [deploy/substrate/README.md](deploy/substrate/README.md) |
+| Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers implementation-admission`; `bun run test:native substrate-coding-stop` |
+| Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts) | `bun run test:controllers candidate-review-delivery delivery-controller-drizzle parallel-delivery` |
+| Generate or update the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/generation-workflow.ts) | `bun run test:unit plan-coverage generation-speed`; `bun run test:controllers wiki-generation wiki-human-edits wiki-resume` |
+| Review completed work & Learning proposals | [Learning](apps/kabiro/src/agents/learning/service.ts) | `bun run test:unit apps/kabiro/src/agents/learning/`; `bun run test:browser learning.spec.ts` |
 | Qualify installation, backup & isolation | [Chart](deploy/helm/kabiro/README.md), [Substrate](deploy/substrate/README.md) | `bun run test:unit scripts/kubernetes/`; `bun run connector:check` |
 
 ## Install

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { runtimeIdentity } from "#domain/runtime/identity";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;

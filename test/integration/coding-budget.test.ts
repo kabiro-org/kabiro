@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { fixture } from "../fixtures/change-agent-turns";
 
 test.each(["retained session", "before session"] as const)(

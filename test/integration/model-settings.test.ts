@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { modelSettingsView } from "#domain/conversation/model-settings";
 import { runtimeModelToken } from "#domain/runtime/identity";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/server/http";
-import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
-import { createModelRelay } from "../../apps/kabiro/src/models/relay";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
+import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
+import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {

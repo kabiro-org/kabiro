@@ -1,10 +1,10 @@
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
-import { createAgentCommandIds } from "../../apps/kabiro/src/desktop/agent-command-ids";
+import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/agent-command-ids";
 import {
   type ConversationView,
   conversationViewSchema,
-} from "../../apps/kabiro/src/project-agent/contracts";
+} from "../../apps/kabiro/src/agents/project-agent/contracts";
 
 // Each test runs this fixture in a separate process. Transport replacements must
 // never leak into another test or the live Kabiro.
@@ -68,7 +68,7 @@ function switchContext() {
   current = { ...initial, contextId: otherContextID };
   key = `assistant:${projectID}:${ticketID}:${otherContextID}`;
 }
-mock.module("../../apps/kabiro/src/server-functions/conversations", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/conversations", () => ({
   sendConversationMessage: async (args: {
     data: [string, { contextId?: string; commandId: string }];
   }) => {
@@ -141,7 +141,7 @@ mock.module("../../apps/kabiro/src/server-functions/conversations", () => ({
   stopConversationTurn: async () => ({ ok: true, value: saved }),
 }));
 const { createConversationCommands } = await import(
-  "../../apps/kabiro/src/desktop/conversation-commands"
+  "../../apps/kabiro/src/app/desktop/conversation-commands"
 );
 const stored = new Map<string, string>();
 const commands = createConversationCommands({

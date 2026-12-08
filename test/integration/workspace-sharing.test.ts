@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { workspaceWriteAuthorityIn } from "../../apps/kabiro/src/access/change-writer";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { workspaceAuthorityIn } from "../../apps/kabiro/src/access/workspace";
-import { createWorkspaceService } from "../../apps/kabiro/src/workspace/service";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
+import { workspaceWriteAuthorityIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { workspaceAuthorityIn } from "../../apps/kabiro/src/platform/access/workspace";
+import { createWorkspaceService } from "../../apps/kabiro/src/coding/workspace/service";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

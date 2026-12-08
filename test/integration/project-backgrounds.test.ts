@@ -3,9 +3,12 @@ import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { desktopBackgroundKeys } from "#domain/interface/background";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
-import { createProjectService } from "../../apps/kabiro/src/projects/service";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   compiledKabiroEndpoint,

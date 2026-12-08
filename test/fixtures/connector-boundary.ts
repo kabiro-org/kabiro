@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
+import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { observe, type pinnedOpenCode } from "./pinned-opencode";
 
 type Loss = "none" | "stream-close" | "reconnect";

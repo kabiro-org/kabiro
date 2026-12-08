@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { controlledForgeProtection } from "../fixtures/forge-protection";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeBuildProcessFixture } from "../fixtures/native-build-process";

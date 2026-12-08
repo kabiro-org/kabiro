@@ -2,7 +2,7 @@ import {
   createPrivateObjects,
   objectDigest,
   type PrivateObjects,
-} from "../../apps/kabiro/src/storage/objects";
+} from "../../apps/kabiro/src/platform/storage/objects";
 
 // Explicit native lane only. Use the installation's existing private store,
 // with exact test-owned content keys. Never print or persist its credentials.

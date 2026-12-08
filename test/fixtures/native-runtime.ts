@@ -7,8 +7,8 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./env-forge-client";
 import { nativeProjectTemplate } from "./native-project";
 import { substrateFixture } from "./substrate";

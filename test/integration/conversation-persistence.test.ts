@@ -10,7 +10,7 @@ import {
   contextsIn,
   contextTranscriptIn,
   insertContextIn,
-} from "../../apps/kabiro/src/conversations/contexts";
+} from "../../apps/kabiro/src/agents/conversations/contexts";
 import {
   appendConversationEntry,
   ensureConversationIn,
@@ -18,7 +18,7 @@ import {
   lockConversation,
   readConversation,
   readConversationEntries,
-} from "../../apps/kabiro/src/conversations/store";
+} from "../../apps/kabiro/src/agents/conversations/store";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 
 const uid = () => crypto.randomUUID();

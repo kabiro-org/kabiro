@@ -4,16 +4,16 @@ import type { ServerWebSocket } from "bun";
 import type { DatabaseTransaction } from "#db/client";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { runtimeBuildBrowserToken, runtimeModelToken } from "#domain/runtime/identity";
-import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentController } from "../../apps/kabiro/src/agent/controller";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   RuntimeHub,
   RuntimeParentOperationError,
   type RuntimeSocketData,
-} from "../../apps/kabiro/src/runtime/hub";
+} from "../../apps/kabiro/src/coding/runtime/hub";
 import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";

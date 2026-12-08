@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { runtimeModelToken } from "#domain/runtime/identity";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createModelRelay } from "../../apps/kabiro/src/models/relay";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
 test("the admitted model can receive retained browser screenshots beyond the old text-only relay bound", async () => {

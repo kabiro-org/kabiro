@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
-import { monitoringDigest } from "../../apps/kabiro/src/monitoring/payload";
-import { createMonitoringWorker } from "../../apps/kabiro/src/monitoring/worker";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
+import { createMonitoringWorker } from "../../apps/kabiro/src/integrations/monitoring/worker";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

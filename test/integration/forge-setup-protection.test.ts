@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { forgeUsername } from "#forge/access";
-import { createForgeAccessReconciliation } from "../../apps/kabiro/src/access/forge";
+import { createForgeAccessReconciliation } from "../../apps/kabiro/src/platform/access/forge";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

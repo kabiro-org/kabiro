@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   dispatchActorRPCIn,
   intendActorRPCIn,
   observeActorRPCIn,
-} from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
-import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+} from "../../apps/kabiro/src/coding/runtime/substrate-rpc-facts";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

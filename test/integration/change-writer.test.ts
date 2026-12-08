@@ -3,13 +3,13 @@ import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   claimAgentWriterIn,
   workspaceWriteAuthorityIn,
-} from "../../apps/kabiro/src/access/change-writer";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentController } from "../../apps/kabiro/src/agent/controller";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+} from "../../apps/kabiro/src/platform/access/change-writer";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

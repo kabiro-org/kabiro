@@ -43,7 +43,7 @@ describe("Kabiro architecture boundaries", () => {
       "#db/nonexistent",
     ]) {
       const violations = architectureViolations(
-        "apps/kabiro/src/ui/view.tsx",
+        "apps/kabiro/src/app/ui/view.tsx",
         `import x from "${specifier}";\nexport const view = x;\n`,
       );
       expect(violations.length).toBeGreaterThan(0);
@@ -54,12 +54,12 @@ describe("Kabiro architecture boundaries", () => {
     const compiledRPC = analyzeArchitecture(
       new Map([
         [
-          "apps/kabiro/src/server-functions/demo.ts",
+          "apps/kabiro/src/platform/server-functions/demo.ts",
           'import { createServerFn } from "@tanstack/solid-start";\nimport postgres from "postgres";\nexport const run = createServerFn({ method: "POST" }).handler(() => postgres);\n',
         ],
         [
-          "apps/kabiro/src/ui/view.tsx",
-          'import { run } from "../server-functions/demo";\nexport const view = run;\n',
+          "apps/kabiro/src/app/ui/view.tsx",
+          'import { run } from "../../platform/server-functions/demo";\nexport const view = run;\n',
         ],
       ]),
     );
@@ -68,12 +68,12 @@ describe("Kabiro architecture boundaries", () => {
     const fakeRPC = analyzeArchitecture(
       new Map([
         [
-          "apps/kabiro/src/server-functions/leak.ts",
+          "apps/kabiro/src/platform/server-functions/leak.ts",
           'import postgres from "postgres";\nexport const leak = () => postgres;\n',
         ],
         [
-          "apps/kabiro/src/ui/view.tsx",
-          'import { leak } from "../server-functions/leak";\nexport const view = leak;\n',
+          "apps/kabiro/src/app/ui/view.tsx",
+          'import { leak } from "../../platform/server-functions/leak";\nexport const view = leak;\n',
         ],
       ]),
     );
@@ -103,9 +103,9 @@ describe("Kabiro architecture boundaries", () => {
   test("cross-feature imports must target public feature entrypoints", () => {
     const denied = analyzeArchitecture(
       new Map([
-        ["apps/kabiro/src/alpha/internal.ts", "export const secret = 1;\n"],
+        ["apps/kabiro/src/planning/alpha/internal.ts", "export const secret = 1;\n"],
         [
-          "apps/kabiro/src/beta/use.ts",
+          "apps/kabiro/src/planning/beta/use.ts",
           'import { secret } from "../alpha/internal";\nexport { secret };\n',
         ],
       ]),
@@ -114,10 +114,10 @@ describe("Kabiro architecture boundaries", () => {
 
     const allowed = analyzeArchitecture(
       new Map([
-        ["apps/kabiro/src/alpha/internal.ts", "export const ok = 1;\n"],
-        ["apps/kabiro/src/alpha/api.ts", 'export { ok } from "./internal";\n'],
+        ["apps/kabiro/src/planning/alpha/internal.ts", "export const ok = 1;\n"],
+        ["apps/kabiro/src/planning/alpha/api.ts", 'export { ok } from "./internal";\n'],
         [
-          "apps/kabiro/src/beta/use.ts",
+          "apps/kabiro/src/planning/beta/use.ts",
           'import { ok } from "../alpha/api";\nexport const v = ok;\n',
         ],
       ]),
@@ -128,23 +128,23 @@ describe("Kabiro architecture boundaries", () => {
   test("rejects new bidirectional runtime feature-directory cycles", () => {
     const mutual = analyzeArchitecture(
       new Map([
-        ["apps/kabiro/src/alpha/a.ts", "export const a = 1;\n"],
-        ["apps/kabiro/src/alpha/api.ts", 'export { a } from "./a";\n'],
+        ["apps/kabiro/src/planning/alpha/a.ts", "export const a = 1;\n"],
+        ["apps/kabiro/src/planning/alpha/api.ts", 'export { a } from "./a";\n'],
         [
-          "apps/kabiro/src/alpha/use-beta.ts",
+          "apps/kabiro/src/planning/alpha/use-beta.ts",
           'import { b } from "../beta/api";\nexport const ab = b;\n',
         ],
-        ["apps/kabiro/src/beta/b.ts", "export const b = 2;\n"],
-        ["apps/kabiro/src/beta/api.ts", 'export { b } from "./b";\n'],
+        ["apps/kabiro/src/planning/beta/b.ts", "export const b = 2;\n"],
+        ["apps/kabiro/src/planning/beta/api.ts", 'export { b } from "./b";\n'],
         [
-          "apps/kabiro/src/beta/use-alpha.ts",
+          "apps/kabiro/src/planning/beta/use-alpha.ts",
           'import { a } from "../alpha/api";\nexport const ba = a;\n',
         ],
       ]),
     );
     expect(
       mutual.violations.some((v) =>
-        v.includes("feature-directory runtime cycle forbidden: alpha <-> beta"),
+        v.includes("feature-directory runtime cycle forbidden: planning/alpha <-> planning/beta"),
       ),
     ).toBe(true);
   });

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import type { createForgejoClient } from "#forge/forge";
-import { createChangeController } from "../../apps/kabiro/src/change/controller";
+import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

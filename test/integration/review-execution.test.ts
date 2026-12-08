@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
 import { environmentMetadata } from "#domain/project/environment";
-import { createReviewExecutionReader } from "../../apps/kabiro/src/agent/review-execution";
+import { createReviewExecutionReader } from "../../apps/kabiro/src/agents/agent/review-execution";
 import type {
   EnvironmentSecrets,
   StoredEnvironment,
-} from "../../apps/kabiro/src/environments/openbao";
-import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
-import type { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
+} from "../../apps/kabiro/src/coding/environments/openbao";
+import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
+import type { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { eventually } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

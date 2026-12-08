@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

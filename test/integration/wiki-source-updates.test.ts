@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import {
   createWikiSourceUpdates,
   wikiHookSecret,
-} from "../../apps/kabiro/src/knowledge/source-updates";
+} from "../../apps/kabiro/src/planning/knowledge/source-updates";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

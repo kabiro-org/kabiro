@@ -7,15 +7,15 @@ import {
   runtimeIdentity,
   runtimeProjectEntryToken,
 } from "#domain/runtime/identity";
-import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
+import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type {
   EnvironmentSecrets,
   StoredEnvironment,
-} from "../../apps/kabiro/src/environments/openbao";
+} from "../../apps/kabiro/src/coding/environments/openbao";
 import {
   createRuntimeEnvironmentEndpoint,
   freezeRuntimeEnvironment,
-} from "../../apps/kabiro/src/environments/runtime";
+} from "../../apps/kabiro/src/coding/environments/runtime";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
 import { substrateFixture } from "../fixtures/substrate";

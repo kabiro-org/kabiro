@@ -4,15 +4,15 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
-import { attachmentDigest } from "../../apps/kabiro/src/attachments/objects";
+import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/objects";
 import {
   assertMessageAttachmentsIn,
   attachmentContextIn,
   createAttachmentStore,
   freezeAttachmentContextIn,
   freezeFeedbackAttachmentsIn,
-} from "../../apps/kabiro/src/attachments/store";
+} from "../../apps/kabiro/src/planning/attachments/store";
 import { attachmentReferenceCases } from "../fixtures/attachment-references";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { memoryPrivateObjects } from "../fixtures/private-objects";

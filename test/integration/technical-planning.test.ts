@@ -1,20 +1,20 @@
 import { expect, test } from "bun:test";
 import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
-import { createChangeController } from "../../apps/kabiro/src/change/controller";
-import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
-import { createTicketService } from "../../apps/kabiro/src/change/service";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { persistProjectOutput } from "../../apps/kabiro/src/project-agent/effects";
-import { admittedTicketContext } from "../../apps/kabiro/src/project-agent/ticket-context";
-import { renderArchitectureDiagrams } from "../../apps/kabiro/src/technical-design/diagrams";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
+import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
+import { createTicketService } from "../../apps/kabiro/src/coding/change/service";
+import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/project-agent/effects";
+import { admittedTicketContext } from "../../apps/kabiro/src/agents/project-agent/ticket-context";
+import { renderArchitectureDiagrams } from "../../apps/kabiro/src/planning/technical-design/diagrams";
 import {
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
-} from "../../apps/kabiro/src/technical-design/store";
+} from "../../apps/kabiro/src/planning/technical-design/store";
 import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";

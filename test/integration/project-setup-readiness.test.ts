@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
-import type { StoredEnvironment } from "../../apps/kabiro/src/environments/openbao";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { createSetupReadiness } from "../../apps/kabiro/src/setup/readiness";
-import { createSetupService } from "../../apps/kabiro/src/setup/service";
+import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
+import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
+import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readiness";
+import { createSetupService } from "../../apps/kabiro/src/platform/setup/service";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

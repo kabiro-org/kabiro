@@ -1,16 +1,19 @@
 import { expect, test } from "bun:test";
-import { workspaceWriteAuthorityIn } from "../../apps/kabiro/src/access/change-writer";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
+import { workspaceWriteAuthorityIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import {
   WriterActivity,
   writerIdleMilliseconds,
-} from "../../apps/kabiro/src/access/writer-activity";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { writerViewSchema } from "../../apps/kabiro/src/agent/contracts";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
-import { createWriterService } from "../../apps/kabiro/src/writer/writer-service";
+} from "../../apps/kabiro/src/platform/access/writer-activity";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { writerViewSchema } from "../../apps/kabiro/src/agents/agent/contracts";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
+import { createWriterService } from "../../apps/kabiro/src/coding/writer/writer-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   compiledKabiroEndpoint,

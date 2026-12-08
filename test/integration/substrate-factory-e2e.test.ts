@@ -3,20 +3,20 @@ import type { ServerWebSocket } from "bun";
 import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { parseTerminalCast } from "#domain/conversation/terminal-replay";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/api";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
 import {
   createDesktopVncHandler,
   type DesktopVncSocketData,
-} from "../../apps/kabiro/src/runtime/desktop-vnc";
-import { createIdleCompute } from "../../apps/kabiro/src/runtime/idle";
-import { classifyWorkspaceProvisionPhase } from "../../apps/kabiro/src/runtime/substrate-workspace-phase";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { computeAllocationIn } from "../../apps/kabiro/src/usage/allocation";
-import { createUsagePolicy } from "../../apps/kabiro/src/usage/policy";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+} from "../../apps/kabiro/src/coding/runtime/desktop-vnc";
+import { createIdleCompute } from "../../apps/kabiro/src/coding/runtime/idle";
+import { classifyWorkspaceProvisionPhase } from "../../apps/kabiro/src/coding/runtime/substrate-workspace-phase";
+import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/allocation";
+import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
 interface MockResource {

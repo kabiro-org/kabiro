@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { inheritedModelSettingsView } from "#domain/conversation/model-inheritance";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {

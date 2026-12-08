@@ -4,15 +4,18 @@ import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, libraryRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { claimAgentWriterIn, lockChangeWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentController } from "../../apps/kabiro/src/agent/controller";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { readTurnObservation } from "../../apps/kabiro/src/agent/turn-observation";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createModelConnections } from "../../apps/kabiro/src/models/connections";
-import type { StoredModelConnection } from "../../apps/kabiro/src/models/secrets";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import {
+  claimAgentWriterIn,
+  lockChangeWriterIn,
+} from "../../apps/kabiro/src/platform/access/change-writer";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
+import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";

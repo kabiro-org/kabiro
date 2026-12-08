@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import type { DatabaseTransaction } from "#db/client";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeAgentTransport } from "../../apps/kabiro/src/agent/change-transport";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createStopTransport } from "../../apps/kabiro/src/agent/stop-transport";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeAgentTransport } from "../../apps/kabiro/src/agents/agent/change-transport";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createStopTransport } from "../../apps/kabiro/src/agents/agent/stop-transport";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
 const promptReq = (body: BodyInit = "{}") =>

@@ -15,8 +15,8 @@ import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account
 import { runtimeVolumeClaimSpec } from "#runtime-kubernetes/storage";
 import { createSubstrateControl, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { finishInstallationMaintenance } from "../../apps/kabiro/src/installation/maintenance";
-import { requireObjectStorage } from "../../apps/kabiro/src/storage/bootstrap";
+import { finishInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
+import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import { runtimeArtifactEnvironment, runtimeArtifactsSchema } from "../kabiro/artifacts";
 import { ensureLocalForgeIdentity } from "../kabiro/forge-identity";
 import { installForgeBrowserLogout } from "../kabiro/forge-logout";

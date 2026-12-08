@@ -1,7 +1,7 @@
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
-import { createAgentCommandIds } from "../../apps/kabiro/src/desktop/agent-command-ids";
-import { deliveryViewSchema } from "../../apps/kabiro/src/delivery/contracts";
+import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/agent-command-ids";
+import { deliveryViewSchema } from "../../apps/kabiro/src/coding/delivery/contracts";
 
 // Separate process: replacements never affect another test or a running Kabiro.
 const scenario = process.argv[2] ?? "failed";
@@ -40,10 +40,10 @@ const delivery = deliveryViewSchema.parse({
 const unused = () => {
   throw new Error("Uncommissioned command");
 };
-mock.module("../../apps/kabiro/src/server-functions/conversations", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/conversations", () => ({
   confirmEpicProposal: unused,
 }));
-mock.module("../../apps/kabiro/src/server-functions/tickets", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/tickets", () => ({
   createTicketFollowUp: unused,
   getTicketDetail: unused,
   implementTicket: unused,
@@ -52,7 +52,7 @@ mock.module("../../apps/kabiro/src/server-functions/tickets", () => ({
   saveTicketTechnicalDesign: unused,
   trashTicket: unused,
 }));
-mock.module("../../apps/kabiro/src/server-functions/runtime", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/runtime", () => ({
   stopRuntimeAttempt: async ({ data }: { data: [string] }) => {
     assert.deepEqual(data, [replacementID]);
     assert.notEqual(data[0], implementationID);
@@ -68,7 +68,7 @@ mock.module("../../apps/kabiro/src/server-functions/runtime", () => ({
     };
   },
 }));
-mock.module("../../apps/kabiro/src/server-functions/delivery", () => ({
+mock.module("../../apps/kabiro/src/platform/server-functions/delivery", () => ({
   approveDelivery: unused,
   resumeVerification: unused,
   retryCandidateReview: unused,
@@ -87,7 +87,7 @@ mock.module("../../apps/kabiro/src/server-functions/delivery", () => ({
     return { ok: true, value: { ...delivery, promotionState: "starting" } };
   },
 }));
-const { createTicketCommands } = await import("../../apps/kabiro/src/desktop/ticket-commands");
+const { createTicketCommands } = await import("../../apps/kabiro/src/app/desktop/ticket-commands");
 const dependencies = {
   selectedChange: () => ({ id: selected, runtimeAttemptId: implementationID }),
   delivery: () => delivery,

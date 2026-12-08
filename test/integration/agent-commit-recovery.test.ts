@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { runtimeIdentity } from "#domain/runtime/identity";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/commit-transport";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { eventually } from "../fixtures/kabiro-process";
 

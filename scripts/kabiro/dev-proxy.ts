@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Plugin, ProxyOptions } from "vite";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory.js";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory.js";
 
 async function backendFunctionPaths() {
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { createAccountRevocation } from "../../apps/kabiro/src/access/account-revocation";
-import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
-import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
+import { createAccountRevocation } from "../../apps/kabiro/src/platform/access/account-revocation";
+import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/previews";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

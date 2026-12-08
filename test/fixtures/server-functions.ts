@@ -5,14 +5,14 @@ import {
   decodeResponse as decodeNativeResponse,
   serializeString,
 } from "@solidjs/web/server-functions/client";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
-import { streamConversation } from "../../apps/kabiro/src/conversations/client";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
+import { streamConversation } from "../../apps/kabiro/src/agents/conversations/client";
 import type {
   KabiroFunctionContext,
   KabiroServices,
-} from "../../apps/kabiro/src/server-functions/context";
-import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+} from "../../apps/kabiro/src/platform/server-functions/context";
+import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 
 const serviceFunctions = {
   repositoryMirrors: {
@@ -229,30 +229,30 @@ const serviceFunctions = {
 } as const;
 
 type ServiceDoubles = { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
-type Functions = typeof import("../../apps/kabiro/src/server-functions/releases") &
-  typeof import("../../apps/kabiro/src/server-functions/repository-mirrors") &
-  typeof import("../../apps/kabiro/src/server-functions/learning") &
-  typeof import("../../apps/kabiro/src/server-functions/inbox") &
-  typeof import("../../apps/kabiro/src/server-functions/models") &
-  typeof import("../../apps/kabiro/src/server-functions/runtime") &
-  typeof import("../../apps/kabiro/src/server-functions/agent") &
-  typeof import("../../apps/kabiro/src/server-functions/conversations") &
-  typeof import("../../apps/kabiro/src/server-functions/tickets") &
-  typeof import("../../apps/kabiro/src/server-functions/projects") &
-  typeof import("../../apps/kabiro/src/server-functions/delivery") &
-  typeof import("../../apps/kabiro/src/server-functions/knowledge") &
-  typeof import("../../apps/kabiro/src/server-functions/workspaces") &
-  typeof import("../../apps/kabiro/src/server-functions/attachments") &
-  typeof import("../../apps/kabiro/src/server-functions/writer") &
-  typeof import("../../apps/kabiro/src/server-functions/review") &
-  typeof import("../../apps/kabiro/src/server-functions/mcp") &
-  typeof import("../../apps/kabiro/src/server-functions/inputs") &
-  typeof import("../../apps/kabiro/src/server-functions/skills") &
-  typeof import("../../apps/kabiro/src/server-functions/setup") &
-  typeof import("../../apps/kabiro/src/server-functions/bootstrap") &
-  typeof import("../../apps/kabiro/src/server-functions/access") &
-  typeof import("../../apps/kabiro/src/server-functions/environments") &
-  typeof import("../../apps/kabiro/src/server-functions/usage");
+type Functions = typeof import("../../apps/kabiro/src/platform/server-functions/releases") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/repository-mirrors") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/learning") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/inbox") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/models") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/runtime") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/agent") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/conversations") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/tickets") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/projects") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/delivery") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/knowledge") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/workspaces") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/attachments") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/writer") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/review") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/mcp") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/inputs") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/skills") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/setup") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/bootstrap") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/access") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/environments") &
+  typeof import("../../apps/kabiro/src/platform/server-functions/usage");
 type FunctionName = {
   [K in keyof Functions]: Functions[K] extends (...args: never[]) => unknown ? K : never;
 }[keyof Functions];

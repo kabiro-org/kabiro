@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { previewSkillImport } from "../../../../apps/kabiro/src/skills/import";
-import * as N from "../../../../apps/kabiro/src/skills/native";
-import { requirementsInterviewSkill } from "../../../../apps/kabiro/src/skills/reviewed";
-import { starterSkills } from "../../../../apps/kabiro/src/skills/starters";
+import { previewSkillImport } from "../../../../apps/kabiro/src/agents/skills/import";
+import * as N from "../../../../apps/kabiro/src/agents/skills/native";
+import { requirementsInterviewSkill } from "../../../../apps/kabiro/src/agents/skills/reviewed";
+import { starterSkills } from "../../../../apps/kabiro/src/agents/skills/starters";
 import { fixtureValue } from "../../../../test/fixtures/value";
 import * as LC from "./library-covers";
 import * as M from "./mcp-library";

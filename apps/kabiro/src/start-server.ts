@@ -9,5 +9,5 @@ export {
   kabiroFunctions,
   functionIDs,
   publicFunctionIDs,
-} from "./server-functions/entry";
+} from "./platform/server-functions/entry";
 export default { fetch: createStartHandler(defaultStreamHandler) };

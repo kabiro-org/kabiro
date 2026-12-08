@@ -15,9 +15,9 @@ export const HYDRATION_TICKET_STORAGE_KEY =
 const ticketHydrationSurfaceSource = `
 import { render } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
-import { TicketWorkspace } from "../../apps/kabiro/src/tickets/ticket-workspace";
-import "../../apps/kabiro/src/styles/tokens.css";
-import "../../apps/kabiro/src/styles/style.css";
+import { TicketWorkspace } from "../../apps/kabiro/src/planning/tickets/ticket-workspace";
+import "../../apps/kabiro/src/app/styles/tokens.css";
+import "../../apps/kabiro/src/app/styles/style.css";
 import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";
 

@@ -71,11 +71,11 @@ const backendPlaywrightIntegrationFiles = new Set([
 
 // Local browser UI clock/timer ticks only (zero network polling).
 const allowedBrowserIntervalFiles = new Set([
-  "apps/kabiro/src/access/fresh-authentication.tsx",
-  "apps/kabiro/src/knowledge/workspace-generation.tsx",
-  "apps/kabiro/src/ui/wait-elapsed.ts",
-  "apps/kabiro/src/voice/voice-recorder.ts",
-  "apps/kabiro/src/voice/voice-stream-session.ts",
+  "apps/kabiro/src/platform/access/fresh-authentication.tsx",
+  "apps/kabiro/src/planning/knowledge/workspace-generation.tsx",
+  "apps/kabiro/src/app/ui/wait-elapsed.ts",
+  "apps/kabiro/src/integrations/voice/voice-recorder.ts",
+  "apps/kabiro/src/integrations/voice/voice-stream-session.ts",
 ]);
 
 // Go files inside services/runtime-connector/internal/browser/ that run inside the UID 0
@@ -172,7 +172,7 @@ async function checkUnitTestContracts(violations: string[]) {
 }
 
 async function checkI18nLocales(violations: string[]) {
-  const localeDir = resolve(root, "apps/kabiro/src/i18n/locales");
+  const localeDir = resolve(root, "apps/kabiro/src/app/i18n/locales");
   const enFiles = [...new Bun.Glob("en/*.ts").scanSync({ cwd: localeDir })]
     .filter((file) => file !== "en/index.ts")
     .sort();
@@ -236,7 +236,7 @@ async function checkI18nLocales(violations: string[]) {
 
 async function checkCSSTokenLiveness(violations: string[]) {
   const tokensCSS = stripComments(
-    await readFile(resolve(root, "apps/kabiro/src/styles/tokens.css"), "utf8"),
+    await readFile(resolve(root, "apps/kabiro/src/app/styles/tokens.css"), "utf8"),
   );
   const declared = new Set<string>();
   const tokenDeps = new Map<string, Set<string>>();
@@ -252,7 +252,10 @@ async function checkCSSTokenLiveness(violations: string[]) {
   }
   const usedExternal = new Set<string>();
   for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{css,ts,tsx}").scan({ cwd: root })) {
-    if (file === "apps/kabiro/src/styles/tokens.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file))
+    if (
+      file === "apps/kabiro/src/app/styles/tokens.css" ||
+      /\.(?:test|spec)\.[cm]?tsx?$/.test(file)
+    )
       continue;
     const content = stripComments(await readFile(resolve(root, file), "utf8"));
     for (const match of content.matchAll(/--[a-z0-9-]+/g)) {
@@ -277,18 +280,18 @@ async function checkCSSTokenLiveness(violations: string[]) {
 
 async function checkControlsCSSSingleImport(violations: string[]) {
   const styleContent = stripComments(
-    await readFile(resolve(root, "apps/kabiro/src/styles/style.css"), "utf8"),
+    await readFile(resolve(root, "apps/kabiro/src/app/styles/style.css"), "utf8"),
   );
   if (!/@import\s+["']\.\.\/ui\/controls\.css["']/.test(styleContent)) {
-    violations.push("apps/kabiro/src/styles/style.css must import ../ui/controls.css");
+    violations.push("apps/kabiro/src/app/styles/style.css must import ../ui/controls.css");
   }
   for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{css,ts,tsx}").scan({ cwd: root })) {
-    if (file === "apps/kabiro/src/styles/style.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file))
+    if (file === "apps/kabiro/src/app/styles/style.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file))
       continue;
     const clean = stripComments(await readFile(resolve(root, file), "utf8"));
     if (/(?:@import|from|import)\s+["'][^"']*ui\/controls\.css["']/.test(clean)) {
       violations.push(
-        `ui/controls.css must only be imported once by apps/kabiro/src/styles/style.css (found in ${file})`,
+        `ui/controls.css must only be imported once by apps/kabiro/src/app/styles/style.css (found in ${file})`,
       );
     }
   }
@@ -296,7 +299,7 @@ async function checkControlsCSSSingleImport(violations: string[]) {
 
 async function checkUnusedServerFunctions(violations: string[]) {
   const sfFiles = [
-    ...new Bun.Glob("apps/kabiro/src/server-functions/*.ts").scanSync({ cwd: root }),
+    ...new Bun.Glob("apps/kabiro/src/platform/server-functions/*.ts").scanSync({ cwd: root }),
   ].filter(
     (file) =>
       !/(?:context|entry|endpoint|result|shared-reads)\.ts$/.test(file) &&
@@ -305,7 +308,7 @@ async function checkUnusedServerFunctions(violations: string[]) {
   const corpusChunks: string[] = [];
   for (const pattern of ["apps/kabiro/src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]) {
     for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
-      if (file.startsWith("apps/kabiro/src/server-functions/")) continue;
+      if (file.startsWith("apps/kabiro/src/platform/server-functions/")) continue;
       corpusChunks.push(stripComments(await readFile(resolve(root, file), "utf8")));
     }
   }
@@ -368,13 +371,13 @@ async function checkTSProductHygiene(violations: string[]) {
         violations.push(...findUnsafeTokenCompareViolations(file, source));
         violations.push(...findOversizedClassAttributeViolations(file, source));
         violations.push(...findLifecycleTimerSprawlViolations(file, source));
-        if (file.startsWith("apps/kabiro/src/deploy-targets/")) {
+        if (file.startsWith("apps/kabiro/src/coding/deploy-targets/")) {
           violations.push(...findUnsafeShellRunnerViolations(file, source));
         }
-        if (file.startsWith("apps/kabiro/src/server/")) {
+        if (file.startsWith("apps/kabiro/src/platform/server/")) {
           violations.push(...findNonApiAuthorizeViolations(file, source));
         }
-        if (file.startsWith("apps/kabiro/src/server-functions/")) {
+        if (file.startsWith("apps/kabiro/src/platform/server-functions/")) {
           violations.push(...findFreshWriteAuthViolations(file, source));
         }
         if (/-api\.ts$/.test(file)) {
@@ -383,17 +386,17 @@ async function checkTSProductHygiene(violations: string[]) {
           );
         }
         if (
-          /^apps\/kabiro\/src\/[^/]+\/controller[^/]*\.ts$/.test(file) &&
+          /^apps\/kabiro\/src\/[^/]+\/[^/]+\/controller[^/]*\.ts$/.test(file) &&
           /\bcreateForgejoClient\s*\(/.test(clean)
         ) {
           violations.push(
             `controller must receive shared Forgejo client from server wiring instead of calling createForgejoClient(): ${file}`,
           );
         }
-        if (file.endsWith(".tsx") && !file.startsWith("apps/kabiro/src/ui/")) {
+        if (file.endsWith(".tsx") && !file.startsWith("apps/kabiro/src/app/ui/")) {
           if (hasRawTextInputElement(source)) {
             violations.push(
-              `raw <input> text/search control forbidden (use Input from apps/kabiro/src/ui/input): ${file}`,
+              `raw <input> text/search control forbidden (use Input from apps/kabiro/src/app/ui/input): ${file}`,
             );
           }
           if (hasRawSelectElement(source)) {
@@ -403,7 +406,7 @@ async function checkTSProductHygiene(violations: string[]) {
           }
           if (hasRawTextareaElement(source)) {
             violations.push(
-              `raw <textarea> forbidden (use Textarea from apps/kabiro/src/ui/input): ${file}`,
+              `raw <textarea> forbidden (use Textarea from apps/kabiro/src/app/ui/input): ${file}`,
             );
           }
           if (hasControlledInputOnInput(source)) {
@@ -414,8 +417,8 @@ async function checkTSProductHygiene(violations: string[]) {
         }
         const isBrowserFile =
           file.endsWith(".tsx") ||
-          file.startsWith("apps/kabiro/src/ui/") ||
-          file.startsWith("apps/kabiro/src/desktop/");
+          file.startsWith("apps/kabiro/src/app/ui/") ||
+          file.startsWith("apps/kabiro/src/app/desktop/");
         if (isBrowserFile && /\bsetInterval\s*\(/.test(clean)) {
           browserIntervals.add(file);
         }

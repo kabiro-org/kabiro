@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { createCodingContexts } from "../../apps/kabiro/src/agent/conversation-contexts";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
-import { readNativeSessionArchive } from "../../apps/kabiro/src/agent/session-archive";
-import { createSessionArchives } from "../../apps/kabiro/src/agent/session-archive-store";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { ensureConversationIn } from "../../apps/kabiro/src/conversations/store";
+import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
+import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { readNativeSessionArchive } from "../../apps/kabiro/src/agents/agent/session-archive";
+import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
 import upstream from "../../upstream.json";
 import { fixture } from "../fixtures/change-agent-turns";
 import { observe } from "../fixtures/pinned-opencode";

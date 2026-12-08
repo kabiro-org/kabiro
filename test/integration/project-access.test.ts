@@ -6,13 +6,13 @@ import { drizzleTransaction } from "#db/client";
 import { accountAccess, authUser, project, projectMembership } from "#db/schema";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
-import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/access/authority";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
+import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/platform/access/authority";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import {
   searchProjectKnowledge,
   searchProjectTickets,
-} from "../../apps/kabiro/src/project-agent/controller";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+} from "../../apps/kabiro/src/agents/project-agent/controller";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";

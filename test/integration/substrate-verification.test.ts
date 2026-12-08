@@ -9,13 +9,13 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
-import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/runtime/git-http";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runtime/git-http";
 import {
   substrateVerificationPrincipalIn,
   substrateVerificationSourceIn,
-} from "../../apps/kabiro/src/runtime/substrate-verification-grant";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+} from "../../apps/kabiro/src/coding/runtime/substrate-verification-grant";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
 import { substrateFixture } from "../fixtures/substrate";

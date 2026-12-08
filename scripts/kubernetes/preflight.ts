@@ -15,7 +15,7 @@ import {
   nativeRuntimeArchitecture,
   pinnedNativeSandboxSpec,
 } from "#runtime-kubernetes/substrate-profile";
-import { substrateResourceReservation } from "../../apps/kabiro/src/runtime/substrate-resources";
+import { substrateResourceReservation } from "../../apps/kabiro/src/coding/runtime/substrate-resources";
 import pins from "../../deploy/substrate/pins.json";
 import { requireNativeForgeOrigin, requireNativeInstallation } from "../kabiro/native-installation";
 

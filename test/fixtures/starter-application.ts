@@ -1,6 +1,6 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { starterFiles } from "../../apps/kabiro/src/setup/starter";
+import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 import { controlledStarterInput } from "./starter";
 

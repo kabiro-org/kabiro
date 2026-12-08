@@ -2,9 +2,9 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { waitForDatabase } from "#db/wait";
 import { createSubstrateControl, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import { beginInstallationMaintenance } from "../../apps/kabiro/src/installation/maintenance";
-import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
-import { createSubstrateWorkspaces } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import { beginInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createSubstrateWorkspaces } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { requireNativeInstallation } from "../kabiro/native-installation";
 
 const database = createDatabase(1);

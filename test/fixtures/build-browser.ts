@@ -1,7 +1,7 @@
 import type { createDatabase } from "#db/client";
-import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
-import type { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/api";
-import type { RuntimeHub } from "../../apps/kabiro/src/runtime/api";
+import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
+import type { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
+import type { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/api";
 
 // Product-controller tests use a controlled native owner. Reusing the existing
 // recorded Hub peer here does not retain a Parent browser execution path in Kabiro.

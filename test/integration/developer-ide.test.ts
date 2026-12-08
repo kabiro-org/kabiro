@@ -4,7 +4,7 @@ import type {
   DeveloperIDEObservation,
 } from "#runtime-kubernetes/developer-ide";
 import { DeveloperIDEIntentConflict } from "#runtime-kubernetes/developer-ide";
-import { createDeveloperIDEController } from "../../apps/kabiro/src/workspace/developer-ide-controller";
+import { createDeveloperIDEController } from "../../apps/kabiro/src/coding/workspace/developer-ide-controller";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

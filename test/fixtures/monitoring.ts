@@ -1,11 +1,11 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { DatabaseTransaction } from "#db/client";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/mcp/controller";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
-import { monitoringDigest } from "../../apps/kabiro/src/monitoring/payload";
-import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
+import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { kabiroProcess } from "./kabiro-process";
 
 // Exact synthetic authorization state for the existing native Build/reviewer

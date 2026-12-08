@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   calibrationCases,
   calibrationPassed,
-} from "../../../../apps/kabiro/src/learning/calibration";
+} from "../../../../apps/kabiro/src/agents/learning/calibration";
 import { calibratedResult } from "../../../../test/fixtures/learning";
 import {
   comparisonAfter,

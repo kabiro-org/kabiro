@@ -6,9 +6,9 @@ import {
   nativeActor,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { runtimeAttemptSchema } from "../../apps/kabiro/src/runtime/contracts";
-import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
-import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
+import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
+import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
 type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;

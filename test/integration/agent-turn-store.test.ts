@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AgentTurnAuthority, AgentTurnCommand } from "#domain/conversation/agent-turn";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 type TurnFixture = Awaited<ReturnType<typeof fixture>>;

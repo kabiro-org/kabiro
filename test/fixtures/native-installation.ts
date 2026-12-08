@@ -1,4 +1,4 @@
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import pins from "../../deploy/substrate/pins.json";
 
 /** Configuration data only. This fixture creates no native resources. */

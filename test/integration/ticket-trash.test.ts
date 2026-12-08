@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createTicketTrashController } from "../../apps/kabiro/src/change/trash";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";

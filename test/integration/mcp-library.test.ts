@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import { createMCPLibrary, mcpDigest } from "../../apps/kabiro/src/mcp/controller";
-import type { MCPSecret } from "../../apps/kabiro/src/mcp/secrets";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { createMCPLibrary, mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller";
+import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

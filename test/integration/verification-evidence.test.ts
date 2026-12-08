@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import type { VerificationDiagnosis } from "#domain/conversation/verification";
 import type { createForgejoClient } from "#forge/forge";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createVerificationTools } from "../../apps/kabiro/src/agent/verification-tools";
-import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/verification-tools";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { verificationReceipt } from "../fixtures/verification";

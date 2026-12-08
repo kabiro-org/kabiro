@@ -6,13 +6,13 @@ import {
   learningCase,
   sampleLearningCase,
 } from "#domain/conversation/learning";
-import { retainLearningArtifactsIn } from "../../apps/kabiro/src/learning/artifacts";
-import { learningEnabledIn } from "../../apps/kabiro/src/learning/authority";
-import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
-import { pendingReviewRequests } from "../../apps/kabiro/src/learning/requests";
-import { createLearningService } from "../../apps/kabiro/src/learning/service";
-import { collectLearningCases } from "../../apps/kabiro/src/learning/sources";
-import { createLearningWorker } from "../../apps/kabiro/src/learning/worker";
+import { retainLearningArtifactsIn } from "../../apps/kabiro/src/agents/learning/artifacts";
+import { learningEnabledIn } from "../../apps/kabiro/src/agents/learning/authority";
+import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
+import { pendingReviewRequests } from "../../apps/kabiro/src/agents/learning/requests";
+import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
+import { collectLearningCases } from "../../apps/kabiro/src/agents/learning/sources";
+import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/worker";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";

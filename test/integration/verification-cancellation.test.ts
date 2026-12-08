@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient } from "#forge/forge";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createTicketTrashController } from "../../apps/kabiro/src/change/trash";
-import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
-import { substrateVerificationAuthorityIn } from "../../apps/kabiro/src/runtime/substrate-verification-grant";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
+import { substrateVerificationAuthorityIn } from "../../apps/kabiro/src/coding/runtime/substrate-verification-grant";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually } from "../fixtures/kabiro-process";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";

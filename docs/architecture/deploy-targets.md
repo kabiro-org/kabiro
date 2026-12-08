@@ -6,7 +6,7 @@
 
 ## Context
 
-Kabiro owns the full software delivery lifecycle up to immutable releases (`apps/kabiro/src/releases/`) and bounded OpenTelemetry intake (`apps/kabiro/src/monitoring/`), plus native Apache-2.0 Agents Studio (`apps/kabiro/src/project-agents/`). Across both application projects and AI agent projects, teams hit the same last-mile gap between an immutable Release and a running production system — while needing a single visual mental model of what exists in an environment, what a release will change, and how it is behaving in production.
+Kabiro owns the full software delivery lifecycle up to immutable releases (`apps/kabiro/src/coding/releases/`) and bounded OpenTelemetry intake (`apps/kabiro/src/integrations/monitoring/`), plus native Apache-2.0 Agents Studio (`apps/kabiro/src/agents/project-agents/`). Across both application projects and AI agent projects, teams hit the same last-mile gap between an immutable Release and a running production system — while needing a single visual mental model of what exists in an environment, what a release will change, and how it is behaving in production.
 
 ## Decisions
 

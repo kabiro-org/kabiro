@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { drizzleTransaction } from "#db/client";
 import { createPlanningTicketIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

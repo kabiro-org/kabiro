@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { kabiroProtocolContext } from "../../server/request-context";
+import { kabiroProtocolContext } from "../../platform/server/request-context";
 
 export const Route = createFileRoute("/hooks/$")({
   server: {

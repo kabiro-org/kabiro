@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import {
   requireNativeForgeOrigin,

@@ -6,7 +6,7 @@ import { chromium } from "@playwright/test";
 import { z } from "zod";
 import { createForgejoAccess, forgeUsername } from "#forge/access";
 import { createForgejoClient } from "#forge/forge";
-import { createForgeAccessReconciliation } from "../../apps/kabiro/src/access/forge";
+import { createForgeAccessReconciliation } from "../../apps/kabiro/src/platform/access/forge";
 import { ensureLocalForgeIdentity } from "../../scripts/kabiro/forge-identity";
 import { installForgeBrowserLogout } from "../../scripts/kabiro/forge-logout";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";

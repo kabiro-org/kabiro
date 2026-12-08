@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import type { KabiroFunctionContext } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
 import { mockKabiroFunctions, mockUsageFunctions } from "../fixtures/server-functions";

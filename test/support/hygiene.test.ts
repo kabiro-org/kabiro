@@ -81,7 +81,7 @@ describe("Kabiro hygiene checks", () => {
     },
     {
       name: "rejects static CSS source-file grep test",
-      source: `const css = ${"readFileSync"}("apps/kabiro/src/styles/style.${"css"}", "utf8");`,
+      source: `const css = ${"readFileSync"}("apps/kabiro/src/app/styles/style.${"css"}", "utf8");`,
       expected: "static CSS/TSX source-file grep",
     },
     {
@@ -177,7 +177,7 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(
-      findUnsafeShellRunnerViolations("apps/kabiro/src/deploy-targets/runner.ts", source),
+      findUnsafeShellRunnerViolations("apps/kabiro/src/coding/deploy-targets/runner.ts", source),
     ).toHaveLength(expected);
   });
 
@@ -194,7 +194,7 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(
-      findNonApiAuthorizeViolations("apps/kabiro/src/server/transport.ts", source),
+      findNonApiAuthorizeViolations("apps/kabiro/src/platform/server/transport.ts", source),
     ).toHaveLength(expected);
   });
 
@@ -211,7 +211,7 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(
-      findFreshWriteAuthViolations("apps/kabiro/src/server-functions/models.ts", source),
+      findFreshWriteAuthViolations("apps/kabiro/src/platform/server-functions/models.ts", source),
     ).toHaveLength(expected);
   });
 
@@ -377,7 +377,7 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(
-      findSolidErroredAccessorViolations("apps/kabiro/src/ui/feedback.tsx", source),
+      findSolidErroredAccessorViolations("apps/kabiro/src/app/ui/feedback.tsx", source),
     ).toHaveLength(expected);
   });
 
@@ -398,9 +398,9 @@ describe("Kabiro hygiene checks", () => {
       expected: 0,
     },
   ])("$name", ({ source, expected }) => {
-    expect(findUnboundedFormDataViolations("apps/kabiro/src/voice/routes.ts", source)).toHaveLength(
-      expected,
-    );
+    expect(
+      findUnboundedFormDataViolations("apps/kabiro/src/integrations/voice/routes.ts", source),
+    ).toHaveLength(expected);
   });
 
   test.each([
@@ -416,7 +416,7 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(
-      findUnsafeTokenCompareViolations("apps/kabiro/src/models/relay.ts", source),
+      findUnsafeTokenCompareViolations("apps/kabiro/src/agents/models/relay.ts", source),
     ).toHaveLength(expected);
   });
 
@@ -507,7 +507,7 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(
-      findLifecycleTimerSprawlViolations("apps/kabiro/src/server/lifecycle.ts", source),
+      findLifecycleTimerSprawlViolations("apps/kabiro/src/platform/server/lifecycle.ts", source),
     ).toHaveLength(expected);
   });
 });

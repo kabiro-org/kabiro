@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { buildOtlpTracesPayload, insertStudioProject } from "../fixtures/agents-studio-fixtures";
 import { test } from "../fixtures/browser-test";
 import { browserBootstrap, browserFunction } from "../fixtures/server-functions";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;

@@ -1,4 +1,4 @@
-import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/storage/objects";
+import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/platform/storage/objects";
 
 export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();

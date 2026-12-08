@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createContractRates } from "../../apps/kabiro/src/usage/contract-rates";
-import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
-import { codingBudgetIn, createUsagePolicy } from "../../apps/kabiro/src/usage/policy";
-import { createUsageService } from "../../apps/kabiro/src/usage/service";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createContractRates } from "../../apps/kabiro/src/platform/usage/contract-rates";
+import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
+import { codingBudgetIn, createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
+import { createUsageService } from "../../apps/kabiro/src/platform/usage/service";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";

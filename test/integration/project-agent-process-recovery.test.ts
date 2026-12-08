@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,
   ensureConversationIn,
-} from "../../apps/kabiro/src/conversations/store";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+} from "../../apps/kabiro/src/agents/conversations/store";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { callKabiroFunction, conversationCommand } from "../fixtures/server-functions";
 

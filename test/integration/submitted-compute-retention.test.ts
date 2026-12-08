@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createIdleCompute } from "../../apps/kabiro/src/runtime/idle";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createIdleCompute } from "../../apps/kabiro/src/coding/runtime/idle";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";

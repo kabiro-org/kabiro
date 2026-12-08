@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { defaultLibraryCover, libraryCoverCatalog } from "#domain/conversation/library-covers";
-import { createMCPLibrary } from "../../apps/kabiro/src/mcp/controller";
-import { createSkillController } from "../../apps/kabiro/src/skills/controller";
+import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

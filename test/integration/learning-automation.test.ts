@@ -2,14 +2,17 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { createDatabase } from "#db/client";
 import type { LearningEdit } from "#domain/conversation/learning";
-import { createLearningAutomation } from "../../apps/kabiro/src/learning/automation";
-import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
-import type { WorkReviewInput } from "../../apps/kabiro/src/learning/judge-contract";
-import { priorProposalEvidence } from "../../apps/kabiro/src/learning/prior-proposals";
-import type { ReplayInput } from "../../apps/kabiro/src/learning/replay-contract";
-import { createLearningService } from "../../apps/kabiro/src/learning/service";
-import { createLearningTargets, learningEditDigest } from "../../apps/kabiro/src/learning/targets";
-import { createSkillController } from "../../apps/kabiro/src/skills/controller";
+import { createLearningAutomation } from "../../apps/kabiro/src/agents/learning/automation";
+import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
+import type { WorkReviewInput } from "../../apps/kabiro/src/agents/learning/judge-contract";
+import { priorProposalEvidence } from "../../apps/kabiro/src/agents/learning/prior-proposals";
+import type { ReplayInput } from "../../apps/kabiro/src/agents/learning/replay-contract";
+import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
+import {
+  createLearningTargets,
+  learningEditDigest,
+} from "../../apps/kabiro/src/agents/learning/targets";
+import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createRecordedOpenCodeUsage } from "../../apps/kabiro/src/usage/record-opencode";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createRecordedOpenCodeUsage } from "../../apps/kabiro/src/platform/usage/record-opencode";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { disableStarterSkillsIn } from "../fixtures/change-agent-turns";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 

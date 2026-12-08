@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { createRoot, createSignal, flush } from "solid-js";
-import { createDesktopNavigation, unavailableLink } from "../../apps/kabiro/src/navigation/desktop";
+import {
+  createDesktopNavigation,
+  unavailableLink,
+} from "../../apps/kabiro/src/app/navigation/desktop";
 import {
   type KabiroLocation,
   kabiroLocation,
   kabiroPath,
-} from "../../apps/kabiro/src/navigation/location";
-import { createWorkspaceState } from "../../apps/kabiro/src/workspace/state";
+} from "../../apps/kabiro/src/app/navigation/location";
+import { createWorkspaceState } from "../../apps/kabiro/src/coding/workspace/state";
 import { fixtureValue } from "./value";
 
 const projectID = "00000000-0000-4000-8000-000000000001";

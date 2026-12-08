@@ -2,24 +2,27 @@ import { expect, test } from "bun:test";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
 import { attachmentMarkdown } from "#domain/conversation/attachments";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   type AttachmentObjects,
   attachmentDigest,
-} from "../../apps/kabiro/src/attachments/objects";
-import { createAttachmentRoutes } from "../../apps/kabiro/src/attachments/routes";
+} from "../../apps/kabiro/src/planning/attachments/objects";
+import { createAttachmentRoutes } from "../../apps/kabiro/src/planning/attachments/routes";
 import {
   attachmentContextIn,
   createAttachmentStore,
   freezeAttachmentContextIn,
-} from "../../apps/kabiro/src/attachments/store";
-import { createAttachmentTools } from "../../apps/kabiro/src/attachments/tools";
-import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+} from "../../apps/kabiro/src/planning/attachments/store";
+import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
+import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { ownedBrowserJPEG } from "../fixtures/browser-image";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
-import { createProjectSetupController } from "../../apps/kabiro/src/setup/controller";
-import { starterFiles } from "../../apps/kabiro/src/setup/starter";
+import { createProjectSetupController } from "../../apps/kabiro/src/platform/setup/controller";
+import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { installControlledStarterCatalog } from "../fixtures/starter";
 

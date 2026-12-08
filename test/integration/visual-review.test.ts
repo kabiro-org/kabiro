@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { pendingReviewThreads, visualReviewSchema } from "#domain/conversation/visual-review";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
-import { createReviewMedia } from "../../apps/kabiro/src/review/media";
-import { createReviewService } from "../../apps/kabiro/src/review/service";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
+import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
+import { createReviewService } from "../../apps/kabiro/src/coding/review/service";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";

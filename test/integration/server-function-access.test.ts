@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
 import {
   decodeKabiroResponse as decodeResponse,
   kabiroFunctionRequest,

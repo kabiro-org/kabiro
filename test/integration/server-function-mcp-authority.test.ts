@@ -4,15 +4,18 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { mcpLibraryView } from "#domain/conversation/mcp-library";
 import { monitoringView } from "#domain/conversation/monitoring";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import { createMCPService } from "../../apps/kabiro/src/mcp/service";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
-import { createInputService } from "../../apps/kabiro/src/monitoring/service";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { createMCPService } from "../../apps/kabiro/src/integrations/mcp/service";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import { createInputService } from "../../apps/kabiro/src/integrations/monitoring/service";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   decodeKabiroResponse as decodeResponse,

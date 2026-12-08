@@ -4,11 +4,11 @@ import {
   type ProjectAgentCapabilities,
   projectAgentUpdateInput,
 } from "#domain/project/agents";
-import { createDeployTargetsController } from "../../apps/kabiro/src/deploy-targets/controller";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
-import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
-import { createProjectAgentsController } from "../../apps/kabiro/src/project-agents/controller";
-import { createSystemTopologyController } from "../../apps/kabiro/src/system-topology/controller";
+import { createDeployTargetsController } from "../../apps/kabiro/src/coding/deploy-targets/controller";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
+import { createProjectAgentsController } from "../../apps/kabiro/src/agents/project-agents/controller";
+import { createSystemTopologyController } from "../../apps/kabiro/src/planning/system-topology/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

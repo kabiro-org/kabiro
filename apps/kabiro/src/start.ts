@@ -1,7 +1,7 @@
 import { getRequestEvent } from "@solidjs/web";
 import { createMiddleware, createStart } from "@tanstack/solid-start";
-import type { KabiroProtocols } from "./server/protocols";
-import type { KabiroFunctionContext } from "./server-functions/context";
+import type { KabiroProtocols } from "./platform/server/protocols";
+import type { KabiroFunctionContext } from "./platform/server-functions/context";
 
 declare module "@tanstack/solid-router" {
   interface Register {

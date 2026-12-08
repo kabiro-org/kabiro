@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import { utf8TextPage } from "#domain/workspace/text-page";
-import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
-import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/workspace/container-files";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
-import { createWorkspaceTransferRoutes } from "../../apps/kabiro/src/workspace/transfer-routes";
+import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/coding/workspace/container-files";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
+import { createWorkspaceTransferRoutes } from "../../apps/kabiro/src/coding/workspace/transfer-routes";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
 type FileFixture = Awaited<ReturnType<typeof fileFixture>>;

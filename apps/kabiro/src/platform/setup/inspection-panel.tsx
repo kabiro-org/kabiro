@@ -1,0 +1,442 @@
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { z } from "zod";
+import { type SetupInspectionView, setupFeedbackKey } from "#domain/project/setup";
+import { APIRequestError } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
+import { t } from "../../app/i18n/client";
+import { serverCall } from "../server-functions/result";
+import {
+  confirmSetupInspection,
+  getSetupInspection,
+  startSetupInspection,
+  stopSetupInspection,
+} from "../server-functions/setup";
+import { Textarea } from "../../app/ui/input";
+import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { observeKabiroRead } from "../../app/zero/reads";
+
+const retainedCommand = z
+  .object({
+    operation: z.enum(["inspect", "confirm", "stop"]),
+    body: z
+      .object({
+        id: z.uuid(),
+        parentID: z.uuid().optional(),
+        answers: z.record(z.string().max(40), z.string().max(2000)).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+type RetainedCommand = z.infer<typeof retainedCommand>;
+
+function buildInspectionCommand(
+  operation: RetainedCommand["operation"],
+  current: SetupInspectionView | null | undefined,
+  currentAnswers: Record<string, string>,
+): RetainedCommand {
+  if (operation !== "inspect" && current) {
+    return { operation, body: { id: current.id } };
+  }
+  const hasProposalAnswers =
+    current?.state === "proposal" &&
+    Boolean(current.output?.questions.length || currentAnswers[setupFeedbackKey]);
+  const parentPatch = hasProposalAnswers
+    ? { parentID: current.id, answers: { ...currentAnswers } }
+    : current?.state === "failed"
+      ? { parentID: current.id }
+      : {};
+  return {
+    operation,
+    body: { id: crypto.randomUUID(), ...parentPatch },
+  };
+}
+
+function invokeInspectionCommand(projectID: string, command: RetainedCommand) {
+  if (command.operation === "inspect")
+    return serverCall(startSetupInspection({ data: [projectID, command.body] }));
+  if (command.operation === "confirm")
+    return serverCall(confirmSetupInspection({ data: [projectID, command.body.id] }));
+  return serverCall(stopSetupInspection({ data: [projectID, command.body.id] }));
+}
+
+function storeRetainedCommand(key: string, command: RetainedCommand) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(command));
+  } catch {
+    /* Retain in memory. */
+  }
+}
+
+export function SetupInspection(props: { projectID: string; storageKey: string }) {
+  const [value, setValue] = createSignal<SetupInspectionView | null>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [answers, setAnswers] = createSignal<Record<string, string>>({});
+  const [reading, setReading] = createSignal(false);
+  const [readFailed, setReadFailed] = createSignal(false);
+  const [pending, setPending] = createSignal<z.infer<typeof retainedCommand>>();
+  const [correcting, setCorrecting] = createSignal(false);
+  const [filesOpen, setFilesOpen] = createSignal(false);
+  let disposed = false;
+  let readVersion = 0;
+  let questionID: string | undefined;
+  const blocked = () => busy() || Boolean(pending()) || readFailed();
+  const commandKey = () => `${props.storageKey}:command`;
+  function clearPending() {
+    setPending(undefined);
+    try {
+      sessionStorage.removeItem(commandKey());
+    } catch {
+      /* Optional recovery storage. */
+    }
+  }
+  function receive(next: SetupInspectionView | null) {
+    setValue(next);
+    if (questionID === next?.id) return;
+    questionID = next?.id;
+    setCorrecting(false);
+    let retained: Record<string, string> = {};
+    try {
+      const saved = z
+        .object({ id: z.uuid(), answers: z.record(z.string().max(40), z.string().max(2000)) })
+        .parse(JSON.parse(sessionStorage.getItem(props.storageKey) ?? "null"));
+      if (saved.id === next?.id) retained = saved.answers;
+    } catch {
+      /* Optional local draft. */
+    }
+    setAnswers(retained);
+  }
+  function answer(id: string, text: string) {
+    if (busy() || pending()) return;
+    const next = { ...answers(), [id]: text };
+    setAnswers(next);
+    try {
+      sessionStorage.setItem(props.storageKey, JSON.stringify({ id: questionID, answers: next }));
+    } catch {
+      /* The current panel remains editable. */
+    }
+  }
+  async function load(projectID = props.projectID) {
+    const version = ++readVersion;
+    setReading(true);
+    try {
+      const next = await serverCall(getSetupInspection({ data: [projectID] }));
+      if (disposed || props.projectID !== projectID || version !== readVersion) return;
+      receive(next);
+      setReadFailed(false);
+      const command = pending();
+      if (
+        command &&
+        next?.id === command.body.id &&
+        (command.operation === "inspect" ||
+          (command.operation === "confirm" && ["confirming", "confirmed"].includes(next.state)) ||
+          (command.operation === "stop" && next.state === "superseded"))
+      )
+        clearPending();
+      if (!pending()) setError("");
+    } catch {
+      if (!disposed && version === readVersion) {
+        setReadFailed(true);
+        setError(t("settingsCore.setupInspectionUnavailable"));
+      }
+    } finally {
+      if (!disposed && version === readVersion) setReading(false);
+    }
+  }
+  createEffect(
+    () => ({ projectID: props.projectID, commandKey: commandKey() }),
+    ({ projectID, commandKey }) => {
+      try {
+        const saved = retainedCommand.safeParse(
+          JSON.parse(sessionStorage.getItem(commandKey) ?? "null"),
+        );
+        if (saved.success) setPending(saved.data);
+      } catch {
+        /* Current work remains available without local recovery storage. */
+      }
+      void load(projectID);
+    },
+  );
+  // Zero reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
+  observeKabiroRead(
+    () =>
+      props.projectID
+        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
+        : null,
+    async () => {
+      await load(props.projectID);
+    },
+  );
+  onCleanup(() => {
+    disposed = true;
+  });
+  async function handleActionError(cause: unknown) {
+    if (disposed) return;
+    // A rejected command can be corrected after re-reading authoritative
+    // state. Lost responses and 5xx outcomes retain the immutable command.
+    if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
+      clearPending();
+      await load();
+    }
+    setError(
+      cause instanceof Error
+        ? plainErrorMessage(cause.message)
+        : t("settingsCore.setupUnavailable"),
+    );
+  }
+
+  async function act(operation: "inspect" | "confirm" | "stop" = "inspect") {
+    if (busy() || (pending() && pending()?.operation !== operation)) return;
+    const projectID = props.projectID;
+    setBusy(true);
+    setError("");
+    ++readVersion;
+    setReading(false);
+    const command = pending() ?? buildInspectionCommand(operation, value(), answers());
+    setPending(command);
+    storeRetainedCommand(commandKey(), command);
+    try {
+      const next = await invokeInspectionCommand(projectID, command);
+      if (disposed || props.projectID !== projectID) return;
+      ++readVersion;
+      setReading(false);
+      receive(next);
+      clearPending();
+      setReadFailed(false);
+      if (next.state === "inspecting") void load();
+    } catch (cause) {
+      await handleActionError(cause);
+    } finally {
+      if (!disposed) setBusy(false);
+    }
+  }
+  return (
+    <section
+      class="setup-inspection [&>.quiet-button]:mt-3"
+      aria-label={t("settingsCore.setupProjectConfigAria")}
+    >
+      <Show when={value()?.state !== "complete" && value()?.state !== "confirmed"}>
+        <Show when={value()?.state === "inspecting"}>
+          <p role="status">{t("settingsCore.setupUnderstandingApp")}</p>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={blocked()}
+            onClick={() => void act("stop")}
+          >
+            {t("settingsCore.setupStopInspection")}
+          </button>
+        </Show>
+        <Show when={value()?.state !== "superseded" && value()?.output}>
+          {(output) => (
+            <>
+              <p class="m-0">{output().purpose}</p>
+              <ul class="m-0 pl-5 text-sm">
+                <For each={output().services}>
+                  {(service) => (
+                    <li>
+                      <strong>{service.name}</strong> {service.description}
+                      <Show when={service.port}>
+                        {(port) => t("settingsCore.setupServicePortSuffix", { port: port() })}
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+              <For each={output().uncertainty}>
+                {(note) => (
+                  <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
+                    {note}
+                  </p>
+                )}
+              </For>
+              <Show when={output().questions.length}>
+                <form
+                  class="grid gap-4"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void act();
+                  }}
+                >
+                  <For each={output().questions}>
+                    {(question) => (
+                      <label class="grid gap-3 [font:inherit] tracking-normal normal-case">
+                        {question.question}
+                        <Textarea
+                          class="w-full p-3 border border-line-default rounded-sm text-ink bg-input"
+                          required
+                          maxlength={2000}
+                          disabled={blocked()}
+                          value={answers()[question.id] ?? ""}
+                          onValueChange={(value) => answer(question.id, value)}
+                        />
+                      </label>
+                    )}
+                  </For>
+                  <button type="submit" class="primary-button" disabled={blocked()}>
+                    {busy()
+                      ? t("settingsCore.setupUnderstanding")
+                      : t("settingsCore.setupContinue")}
+                  </button>
+                </form>
+              </Show>
+              <Show when={output().files.length && !output().questions.length}>
+                <p>{t("settingsCore.setupFilesExplanation")}</p>
+                <div class="control-actions">
+                  <button type="button" class="quiet-button" onClick={() => setFilesOpen(true)}>
+                    {t("settingsCore.setupInspectFilesButton", { count: output().files.length })}
+                  </button>
+                </div>
+                <SettingsDialog
+                  open={filesOpen()}
+                  title={t("settingsCore.setupConfigFilesTitle")}
+                  subtitle={t("settingsCore.setupConfigFilesSubtitle")}
+                  wide
+                  onClose={() => setFilesOpen(false)}
+                  footer={
+                    <button
+                      type="button"
+                      class="primary-button"
+                      onClick={() => setFilesOpen(false)}
+                    >
+                      {t("common.done")}
+                    </button>
+                  }
+                >
+                  <For each={output().files}>
+                    {(file) => (
+                      <section class="setup-file-preview">
+                        <h4 class="m-0 mb-1.5 font-mono text-xs font-semibold text-ink">
+                          {file.path}
+                        </h4>
+                        <pre class="max-h-80 overflow-auto text-xs">{file.content}</pre>
+                      </section>
+                    )}
+                  </For>
+                </SettingsDialog>
+                <Show when={value()?.state === "proposal"}>
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    aria-expanded={correcting() ? "true" : "false"}
+                    onClick={() => setCorrecting((open) => !open)}
+                  >
+                    {t("settingsCore.setupRequestConfigChanges")}
+                  </button>
+                  <Show when={correcting()}>
+                    <form
+                      class="grid gap-4"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void act();
+                      }}
+                    >
+                      <label class="grid gap-3 [font:inherit] tracking-normal normal-case">
+                        {t("settingsCore.setupRequestedConfigChangesLabel")}
+                        <Textarea
+                          class="w-full p-3 border border-line-default rounded-sm text-ink bg-input"
+                          required
+                          maxlength={2000}
+                          disabled={blocked()}
+                          value={answers()[setupFeedbackKey] ?? ""}
+                          onValueChange={(value) => answer(setupFeedbackKey, value)}
+                        />
+                      </label>
+                      <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
+                        {t("settingsCore.setupRequestedChangesHint")}
+                      </p>
+                      <button type="submit" class="quiet-button" disabled={blocked()}>
+                        {busy() && pending()?.operation === "inspect"
+                          ? t("settingsCore.setupRevisingProposal")
+                          : t("settingsCore.setupRequestChangesButton")}
+                      </button>
+                    </form>
+                  </Show>
+                </Show>
+                <button
+                  type="button"
+                  class="primary-button"
+                  disabled={blocked()}
+                  onClick={() => void act("confirm")}
+                >
+                  {busy() && pending()?.operation === "confirm"
+                    ? t("settingsCore.setupApplyingConfig")
+                    : value()?.state === "confirming"
+                      ? t("settingsCore.setupCheckConfirmed")
+                      : t("settingsCore.setupConfirmButton")}
+                </button>
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={value()?.state === "proposal"}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={blocked()}
+            onClick={() => void act("stop")}
+          >
+            {t("settingsCore.setupDiscardProposal")}
+          </button>
+        </Show>
+        <Show
+          when={value() === null || value()?.state === "failed" || value()?.state === "superseded"}
+        >
+          <button
+            type="button"
+            class="primary-button"
+            disabled={blocked()}
+            onClick={() => void act()}
+          >
+            {busy()
+              ? t("settingsCore.setupInspecting")
+              : value()?.state === "failed"
+                ? t("settingsCore.setupRetryInspection")
+                : t("settingsCore.setupInspectProject")}
+          </button>
+        </Show>
+        <Show when={value()?.failure && pending()?.operation !== "inspect"}>
+          <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
+            {plainErrorMessage(value()?.failure ?? "")}
+          </p>
+        </Show>
+      </Show>
+      <Show when={pending() && !busy()}>
+        <div class="setup-submission-recovery flex flex-wrap gap-2 mt-3" role="status">
+          <p class="basis-full m-0">{t("settingsCore.setupSubmissionUnconfirmed")}</p>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={reading()}
+            onClick={() => void load()}
+          >
+            {t("settingsCore.setupCheckInspectionStatus")}
+          </button>
+          <button
+            type="button"
+            class="primary-button"
+            onClick={() => {
+              const command = pending();
+              if (command) void act(command.operation);
+            }}
+          >
+            {t("settingsCore.setupRetrySubmitted")}
+          </button>
+        </div>
+      </Show>
+      <Show when={error()}>
+        <p class="form-error" role="alert">
+          {error()}
+        </p>
+      </Show>
+      <Show when={readFailed() && !pending()}>
+        <button type="button" class="quiet-button" disabled={reading()} onClick={() => void load()}>
+          {reading()
+            ? t("settingsCore.setupCheckingInspection")
+            : t("settingsCore.setupRetryInspectionStatus")}
+        </button>
+      </Show>
+    </section>
+  );
+}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { createModelConnections } from "../../apps/kabiro/src/models/connections";
-import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
-import type { StoredModelConnection } from "../../apps/kabiro/src/models/secrets";
+import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
+import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
+import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap } from "../fixtures/server-functions";
 

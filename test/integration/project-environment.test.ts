@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { environmentManifest, environmentMetadata } from "#domain/project/environment";
-import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
+import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type {
   EnvironmentSecrets,
   StoredEnvironment,
-} from "../../apps/kabiro/src/environments/openbao";
+} from "../../apps/kabiro/src/coding/environments/openbao";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

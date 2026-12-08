@@ -6,9 +6,9 @@ import { releaseContract } from "#domain/project/release";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { createReleaseController } from "../../apps/kabiro/src/releases/controller";
-import type { ReleaseCredential } from "../../apps/kabiro/src/releases/secrets";
-import { publicationWorkflow } from "../../apps/kabiro/src/releases/workflow";
+import { createReleaseController } from "../../apps/kabiro/src/coding/releases/controller";
+import type { ReleaseCredential } from "../../apps/kabiro/src/coding/releases/secrets";
+import { publicationWorkflow } from "../../apps/kabiro/src/coding/releases/workflow";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 

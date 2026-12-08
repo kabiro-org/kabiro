@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createCodingContexts } from "../../apps/kabiro/src/agent/conversation-contexts";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,
   ensureConversationIn,
-} from "../../apps/kabiro/src/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { persistProjectOutput } from "../../apps/kabiro/src/project-agent/effects";
+} from "../../apps/kabiro/src/agents/conversations/store";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/project-agent/effects";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 

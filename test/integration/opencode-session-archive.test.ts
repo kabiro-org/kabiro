@@ -8,12 +8,12 @@ import {
   interruptOpenCodeSession,
   observeOpenCodeWork,
   promptRecordedOpenCodeInput,
-} from "../../apps/kabiro/src/agent/opencode-adapter";
+} from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import {
   importNativeSessionArchive,
   readNativeSessionArchive,
   saveNativeSessionArchive,
-} from "../../apps/kabiro/src/agent/session-archive";
+} from "../../apps/kabiro/src/agents/agent/session-archive";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { docker, observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 import { memoryPrivateObjects } from "../fixtures/private-objects";

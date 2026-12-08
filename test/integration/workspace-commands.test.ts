@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
-import { createWorkspaceCommands } from "../../apps/kabiro/src/workspace/commands";
-import { createWorkspaceComputeAccess } from "../../apps/kabiro/src/workspace/compute-access";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
+import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createWorkspaceCommands } from "../../apps/kabiro/src/coding/workspace/commands";
+import { createWorkspaceComputeAccess } from "../../apps/kabiro/src/coding/workspace/compute-access";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 

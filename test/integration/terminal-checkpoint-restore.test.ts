@@ -2,9 +2,9 @@ import { expect, spyOn, test } from "bun:test";
 import { createDatabase } from "#db/client";
 import { runtimeModelToken } from "#domain/runtime/identity";
 import { runCommand } from "#runtime-kubernetes/command";
-import { createAgentController } from "../../apps/kabiro/src/agent/controller";
-import { terminalOutcomeInput } from "../../apps/kabiro/src/agent/terminal-outcome";
-import { createModelRelay } from "../../apps/kabiro/src/models/relay";
+import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
+import { terminalOutcomeInput } from "../../apps/kabiro/src/agents/agent/terminal-outcome";
+import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   ownedPostgresServer,

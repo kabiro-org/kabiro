@@ -8,7 +8,7 @@ const { runtimeArtifactsSchema } = await import(resolve(root, "scripts/kabiro/ar
 await import(resolve(root, "scripts/kabiro/readiness.ts"));
 await import(resolve(root, "scripts/kabiro/native-installation.ts"));
 await import(resolve(root, "scripts/kubernetes/preflight.ts"));
-await import(resolve(root, "apps/kabiro/src/server/application.ts"));
+await import(resolve(root, "apps/kabiro/src/platform/server/application.ts"));
 
 // Loading every static bootstrap dependency must work in the installed image,
 // not just in the checkout. Deliberately omit credentials and installation

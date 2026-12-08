@@ -1,5 +1,5 @@
 import type { LearningResult, LearningView } from "#domain/conversation/learning";
-import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
+import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
 export function calibratedResult(): LearningResult {
   return {
     cases: calibrationCases.map((item) => ({

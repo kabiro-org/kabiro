@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { auditEvent, developmentWorkspace, workspaceSharedDocument } from "#db/schema";
-import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/collaboration";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
+import { createWorkspaceCollaboration } from "../../apps/kabiro/src/coding/workspace/collaboration";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 type CollabFixture = Awaited<ReturnType<typeof fixture>>;

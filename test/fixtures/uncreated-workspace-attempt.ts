@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeIdentity } from "#domain/runtime/identity";
-import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
+import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
 
 const admission = z.strictObject({
   workspaceID: z.uuid(),

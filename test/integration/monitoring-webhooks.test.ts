@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
-import { monitoringDigest, monitoringSignals } from "../../apps/kabiro/src/monitoring/payload";
-import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import {
+  monitoringDigest,
+  monitoringSignals,
+} from "../../apps/kabiro/src/integrations/monitoring/payload";
+import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";

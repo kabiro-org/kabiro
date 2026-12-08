@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
 import { type NativeActor, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { requireStoppedAgentInputsIn } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
-import { substrateActorSelector } from "../../apps/kabiro/src/runtime/substrate";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { requireStoppedAgentInputsIn } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import { substrateActorSelector } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
   actorRPCIn,
   dispatchActorRPCIn,
   intendActorRPCIn,
   observeActorRPCIn,
-} from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
-import { createWorkspaceLifecycle } from "../../apps/kabiro/src/workspace/lifecycle";
+} from "../../apps/kabiro/src/coding/runtime/substrate-rpc-facts";
+import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/lifecycle";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { nativeInstallationFixture } from "../fixtures/native-installation";

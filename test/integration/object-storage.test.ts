@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createAttachmentStore } from "../../apps/kabiro/src/attachments/store";
-import { createReviewMedia } from "../../apps/kabiro/src/review/media";
-import { requireObjectStorage } from "../../apps/kabiro/src/storage/bootstrap";
+import { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
+import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
+import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import {
   type BlobRef,
   isBlobRef,
@@ -13,7 +13,7 @@ import {
   readTextBlob,
   storeJsonBlob,
   storeTextBlob,
-} from "../../apps/kabiro/src/storage/objects";
+} from "../../apps/kabiro/src/platform/storage/objects";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";

@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
 import {

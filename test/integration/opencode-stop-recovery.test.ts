@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { ensureOpenCodeMessageBoundary } from "../../apps/kabiro/src/agent/opencode-adapter";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { ensureOpenCodeMessageBoundary } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { connectorBoundary } from "../fixtures/connector-boundary";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";

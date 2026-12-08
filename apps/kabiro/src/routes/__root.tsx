@@ -4,12 +4,12 @@ import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
-import { Kabiro } from "../desktop/kabiro-entry";
-import { PREPAINT_LOCALE_SCRIPT } from "../i18n/client";
-import { KabiroNavigationProvider } from "../navigation/router";
-import { PREPAINT_THEME_SCRIPT } from "../ui/theme";
-import "../styles/tokens.css";
-import "../styles/style.css";
+import { Kabiro } from "../app/desktop/kabiro-entry";
+import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
+import { KabiroNavigationProvider } from "../app/navigation/router";
+import { PREPAINT_THEME_SCRIPT } from "../app/ui/theme";
+import "../app/styles/tokens.css";
+import "../app/styles/style.css";
 
 export const Route = createRootRoute({
   ssr: false,

@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { hashConnectorToken } from "#domain/runtime/identity";
-import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
-import type { StoredEnvironment } from "../../apps/kabiro/src/environments/openbao";
+import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
+import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import {
   createRuntimeEnvironmentEndpoint,
   freezeRuntimeEnvironment,
-} from "../../apps/kabiro/src/environments/runtime";
+} from "../../apps/kabiro/src/coding/environments/runtime";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";

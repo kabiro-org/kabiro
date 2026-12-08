@@ -3,7 +3,7 @@ import { expect, type Page } from "@playwright/test";
 import type { ModelConnectionView } from "#domain/conversation/model-connection";
 import { modelSettingsView } from "#domain/conversation/model-settings";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";
 import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";

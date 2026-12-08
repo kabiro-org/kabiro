@@ -3,7 +3,7 @@ import type { Client } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { nativeActor } from "#runtime-kubernetes/substrate-control";
-import { runtimeAttemptSchema } from "../../apps/kabiro/src/runtime/contracts";
+import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 
 const starterRetainedObservationSchema = z.object({
   attemptID: z.uuid(),

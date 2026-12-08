@@ -4,7 +4,7 @@ import { zeroQueries, zeroSchema } from "#zero-schema";
 import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
-} from "../../apps/kabiro/src/zero/invalidation-hub";
+} from "../../apps/kabiro/src/app/zero/invalidation-hub";
 import { monitoringFixture } from "../fixtures/monitoring";
 
 async function waitForScope(

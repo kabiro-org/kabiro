@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/mcp/controller";
-import { createMCPSourceEndpoint, mcpSourceAlias } from "../../apps/kabiro/src/mcp/sources";
-import { projectResearchTools } from "../../apps/kabiro/src/project-agent/research-service";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller";
+import {
+  createMCPSourceEndpoint,
+  mcpSourceAlias,
+} from "../../apps/kabiro/src/integrations/mcp/sources";
+import { projectResearchTools } from "../../apps/kabiro/src/agents/project-agent/research-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMonitoringDelegation } from "../fixtures/monitoring";
 

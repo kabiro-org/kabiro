@@ -11,20 +11,20 @@ import {
   nativeSnapshot,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createRuntimeEnvironmentEndpoint } from "../../apps/kabiro/src/environments/runtime";
+import { createRuntimeEnvironmentEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
 import {
   prepareRuntimeRepository,
   readRepositoryFileAtRevision,
   removeRuntimeRepository,
   resolveRepositoryRevision,
   runtimeSourceCapability,
-} from "../../apps/kabiro/src/runtime/git-http";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
+} from "../../apps/kabiro/src/coding/runtime/git-http";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   substrateActorSelector,
   substrateTemplateSHA256,
-} from "../../apps/kabiro/src/runtime/substrate";
-import { createInternalProtocol } from "../../apps/kabiro/src/server/protocols/internal";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
+import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols/internal";
 import { substrateFixture } from "../fixtures/substrate";
 import { nativeAdapterTemplate } from "../fixtures/substrate-adapter-native";
 import { substrateTestTransport } from "../fixtures/substrate-transport";

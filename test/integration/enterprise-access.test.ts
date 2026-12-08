@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { createMembershipCommands } from "../../apps/kabiro/src/access/membership";
-import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/membership";
+import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/previews";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

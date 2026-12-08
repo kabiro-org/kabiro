@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   createOpenCodeClient,
   decodeOpenCodeAdmission,
   promptRecordedOpenCodeInput,
-} from "../../apps/kabiro/src/agent/opencode-adapter";
-import { classifyAgentTurn } from "../../apps/kabiro/src/agent/turn-outcome";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+} from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { classifyAgentTurn } from "../../apps/kabiro/src/agents/agent/turn-outcome";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import upstream from "../../upstream.json";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { pinnedOpenCode } from "../fixtures/pinned-opencode";

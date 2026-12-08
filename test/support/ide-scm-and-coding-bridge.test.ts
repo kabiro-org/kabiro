@@ -4,12 +4,12 @@ import {
   activeIDEFile,
   setActiveIDEContext,
   setActiveIDEFile,
-} from "../../apps/kabiro/src/desktop/ide-coding-bridge";
+} from "../../apps/kabiro/src/app/desktop/ide-coding-bridge";
 import {
   createDeveloperIDESession,
   handleEditorFrameMessage,
-} from "../../apps/kabiro/src/workspace/developer-ide-session";
-import { personalCodingPromptInput } from "../../apps/kabiro/src/workspace/personal-coding";
+} from "../../apps/kabiro/src/coding/workspace/developer-ide-session";
+import { personalCodingPromptInput } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import {
   KabiroGitClient,
   kabiroGitStatus,

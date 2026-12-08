@@ -1,0 +1,84 @@
+import { writerActivity } from "../../platform/access/api";
+import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
+import { confirmAgentSource, prepareAgentWriter } from "./writer-fencing";
+import {
+  type ChangeWriterControllerOptions,
+  findPendingViewContinuation,
+  type HumanTransfer,
+  readWriterView,
+  recordWriterActivity,
+  type WriterContext,
+  type WriterView,
+} from "./writer-state";
+import { releaseChangeWriter, takeOverChangeWriter } from "./writer-takeover";
+
+export function createChangeWriterController(options: ChangeWriterControllerOptions) {
+  const { database } = options;
+  const turns = createAgentTurnAuthority(database);
+  const activity = options.activity ?? writerActivity;
+  const context: WriterContext = { ...options, activity };
+
+  return {
+    async activity(
+      changeID: string,
+      userID: string,
+      expectedEpoch: number,
+      kind: "edit" | "heartbeat",
+    ) {
+      await recordWriterActivity(database, activity, changeID, userID, expectedEpoch, kind);
+    },
+    /** Pure observation: opening the shared chat must never acquire editing. */
+    async status(changeID: string, userID: string): Promise<WriterView> {
+      return readWriterView(database, activity, changeID, userID);
+    },
+    async takeIdle(changeID: string, userID: string, commandID: string, expectedEpoch: number) {
+      return this.takeOver(changeID, userID, commandID, undefined, { epoch: expectedEpoch });
+    },
+    async release(
+      changeID: string,
+      userID: string,
+      commandID: string,
+      expectedEpoch: number,
+    ): Promise<WriterView> {
+      return releaseChangeWriter(context, changeID, userID, commandID, expectedEpoch);
+    },
+    async view(changeID: string, userID: string): Promise<WriterView> {
+      const continuation = await findPendingViewContinuation(database, changeID, userID);
+      if (continuation?.kind === "takeover")
+        return this.takeOver(changeID, userID, continuation.commandID);
+      if (continuation?.kind === "release")
+        return this.release(changeID, userID, continuation.commandID, continuation.epoch);
+      return readWriterView(database, activity, changeID, userID);
+    },
+    async prepareAgent(changeID: string, turnID: string, ownerToken?: string) {
+      return prepareAgentWriter(context, turns, changeID, turnID, ownerToken);
+    },
+    async confirmSource(
+      changeID: string,
+      turnID: string,
+      ownerToken: string,
+      attemptID: string,
+      sessionID: string,
+    ) {
+      return confirmAgentSource(context, turns, changeID, turnID, ownerToken, attemptID, sessionID);
+    },
+    async takeOver(
+      changeID: string,
+      userID: string,
+      commandID: string,
+      completedEpoch?: string,
+      humanTransfer?: HumanTransfer,
+      observedEpoch?: number,
+    ): Promise<WriterView> {
+      return takeOverChangeWriter(
+        context,
+        changeID,
+        userID,
+        commandID,
+        completedEpoch,
+        humanTransfer,
+        observedEpoch,
+      );
+    },
+  };
+}

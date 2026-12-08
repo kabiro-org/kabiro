@@ -121,7 +121,7 @@
       }
     },
     {
-      "includes": ["apps/kabiro/src/**/*.{ts,tsx}", "!apps/kabiro/src/ui/**"],
+      "includes": ["apps/kabiro/src/**/*.{ts,tsx}", "!apps/kabiro/src/app/ui/**"],
       "linter": {
         "rules": {
           "style": {
@@ -130,43 +130,43 @@
               "options": {
                 "paths": {
                   "@ui-sdk/solid/button": {
-                    "message": "Use Kabiro's wrapped Button from apps/kabiro/src/ui/button."
+                    "message": "Use Kabiro's wrapped Button from apps/kabiro/src/app/ui/button."
                   },
                   "@ui-sdk/solid/checkbox": {
-                    "message": "Use Kabiro's wrapped Checkbox from apps/kabiro/src/ui/checkbox."
+                    "message": "Use Kabiro's wrapped Checkbox from apps/kabiro/src/app/ui/checkbox."
                   },
                   "@ui-sdk/solid/collapsible": {
-                    "message": "Use Kabiro's wrapped Collapsible from apps/kabiro/src/ui/collapsible."
+                    "message": "Use Kabiro's wrapped Collapsible from apps/kabiro/src/app/ui/collapsible."
                   },
                   "@ui-sdk/solid/command": {
-                    "message": "Use Kabiro's wrapped Command from apps/kabiro/src/ui/command."
+                    "message": "Use Kabiro's wrapped Command from apps/kabiro/src/app/ui/command."
                   },
                   "@ui-sdk/solid/dialog": {
-                    "message": "Use Kabiro's wrapped Dialog from apps/kabiro/src/ui/dialog."
+                    "message": "Use Kabiro's wrapped Dialog from apps/kabiro/src/app/ui/dialog."
                   },
                   "@ui-sdk/solid/input": {
-                    "message": "Use Kabiro's wrapped Input from apps/kabiro/src/ui/input."
+                    "message": "Use Kabiro's wrapped Input from apps/kabiro/src/app/ui/input."
                   },
                   "@ui-sdk/solid/menu": {
-                    "message": "Use Kabiro's wrapped Menu from apps/kabiro/src/ui/menu."
+                    "message": "Use Kabiro's wrapped Menu from apps/kabiro/src/app/ui/menu."
                   },
                   "@ui-sdk/solid/popover": {
-                    "message": "Use Kabiro's wrapped Popover from apps/kabiro/src/ui/popover."
+                    "message": "Use Kabiro's wrapped Popover from apps/kabiro/src/app/ui/popover."
                   },
                   "@ui-sdk/solid/select": {
-                    "message": "Use Kabiro's wrapped Select from apps/kabiro/src/ui/select."
+                    "message": "Use Kabiro's wrapped Select from apps/kabiro/src/app/ui/select."
                   },
                   "@ui-sdk/solid/tabs": {
-                    "message": "Use Kabiro's wrapped Tabs from apps/kabiro/src/ui/tabs."
+                    "message": "Use Kabiro's wrapped Tabs from apps/kabiro/src/app/ui/tabs."
                   },
                   "@ui-sdk/solid/textarea": {
-                    "message": "Use Kabiro's wrapped Textarea from apps/kabiro/src/ui/input."
+                    "message": "Use Kabiro's wrapped Textarea from apps/kabiro/src/app/ui/input."
                   },
                   "@ui-sdk/solid/toggle": {
-                    "message": "Use Kabiro's wrapped Toggle from apps/kabiro/src/ui/tabs."
+                    "message": "Use Kabiro's wrapped Toggle from apps/kabiro/src/app/ui/tabs."
                   },
                   "@ui-sdk/solid/trigger-menu": {
-                    "message": "Use Kabiro's wrapped TriggerMenu from apps/kabiro/src/ui/trigger-menu."
+                    "message": "Use Kabiro's wrapped TriggerMenu from apps/kabiro/src/app/ui/trigger-menu."
                   }
                 }
               }

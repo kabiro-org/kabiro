@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createChangeController } from "../../apps/kabiro/src/change/controller";
+import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { fixture } from "../fixtures/change-agent-turns";
 

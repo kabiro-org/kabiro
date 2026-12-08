@@ -9,7 +9,7 @@ const testModule = /\.(?:test|spec)\.[cm]?tsx?$/;
 const domain = /^packages\/domain\/src\//;
 const product = /^(?:apps\/kabiro\/src\/|packages\/[^/]+\/src\/)/;
 const browserEntry =
-  /^apps\/kabiro\/src\/(?:.*\.tsx$|(?:desktop|ui|navigation|shared)\/|[^/]+\/(?:contracts|client)\.[cm]?ts$)/;
+  /^apps\/kabiro\/src\/(?:.*\.tsx$|(?:app\/(?:desktop|ui|navigation)|shared)\/|[^/]+\/[^/]+\/(?:contracts|client)\.[cm]?ts$)/;
 const domainLibraries = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibraries = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const browserServerLibraries =
@@ -18,7 +18,7 @@ const browserServerLibraries =
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
 const serverImplementation =
-  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:secrets\/|storage\/|installation\/|server\/|(?:server|start-server)(?:\.|$)|zero\/server(?:\.|$)|server-functions\/(?:context|entry)(?:\.|$)|[^/]+\/(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)(?:\.|\/|$)))/;
+  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|app\/zero\/server(?:\.|$)|platform\/server-functions\/(?:context|entry)(?:\.|$)|[^/]+\/[^/]+\/(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)(?:\.|\/|$)))/;
 const serverRoute = /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//;
 const generatedRouteTree = "apps/kabiro/src/routeTree.gen.ts";
 
@@ -44,7 +44,7 @@ type Module = {
 type Options = { root?: string; compilerOptions?: ts.CompilerOptions };
 
 function serverFunctionModule(file: string, syntax: ts.SourceFile) {
-  if (!file.startsWith("apps/kabiro/src/server-functions/")) return false;
+  if (!file.startsWith("apps/kabiro/src/platform/server-functions/")) return false;
   const factories = new Set<string>();
   for (const statement of syntax.statements) {
     if (
@@ -216,20 +216,27 @@ function forbidden(edge: ImportEdge, boundary: string) {
 // wiring, server protocols, bootstrap and desktop assemble features; they are not features.
 // Only real compiled RPC modules and their exact request/dispatch owners compose
 // features inside server-functions. Other files in that directory get no exemption.
+const nonFeatureTopDirs = new Set(["routes", "shared"]);
+const wiringFeatureOwners = new Set([
+  "platform/server",
+  "app/bootstrap",
+  "app/desktop",
+  "app/styles",
+]);
 function featureOwner(file: string) {
-  const owner = /^apps\/kabiro\/src\/([^/]+)\//.exec(file)?.[1];
-  return owner && !["server", "bootstrap", "routes", "desktop", "shared", "styles"].includes(owner)
-    ? owner
-    : undefined;
+  const match = /^apps\/kabiro\/src\/([^/]+)\/([^/]+)\//.exec(file);
+  if (!match?.[1] || !match[2] || nonFeatureTopDirs.has(match[1])) return undefined;
+  const owner = `${match[1]}/${match[2]}`;
+  return wiringFeatureOwners.has(owner) ? undefined : owner;
 }
 const functionCompositionOwners = new Set([
-  "apps/kabiro/src/server-functions/context.ts",
-  "apps/kabiro/src/server-functions/entry.ts",
-  "apps/kabiro/src/server-functions/endpoint.ts",
+  "apps/kabiro/src/platform/server-functions/context.ts",
+  "apps/kabiro/src/platform/server-functions/entry.ts",
+  "apps/kabiro/src/platform/server-functions/endpoint.ts",
 ]);
 const canonicalAPIRole = /^(?:api|client|[^/]+-(?:api|client))$/;
 function canonicalFeatureAPI(file: string, module: Module | undefined) {
-  const name = /^apps\/kabiro\/src\/[^/]+\/([^/]+)\.[cm]?ts$/.exec(file)?.[1];
+  const name = /^apps\/kabiro\/src\/[^/]+\/[^/]+\/([^/]+)\.[cm]?ts$/.exec(file)?.[1];
   return (
     name !== undefined &&
     canonicalAPIRole.test(name) &&
@@ -242,18 +249,21 @@ const contractRole = /^(?:contracts|[^/]+-contracts?)$/;
 // module instead implements persisted shell/terminal execution and stays private.
 // A filename alone cannot make that implementation an independent contract.
 const commandContractEntries = new Set([
-  "apps/kabiro/src/access/commands.ts",
-  "apps/kabiro/src/agent/commands.ts",
-  "apps/kabiro/src/attachments/commands.ts",
-  "apps/kabiro/src/mcp/commands.ts",
-  "apps/kabiro/src/project-agent/commands.ts",
-  "apps/kabiro/src/skills/commands.ts",
+  "apps/kabiro/src/platform/access/commands.ts",
+  "apps/kabiro/src/agents/agent/commands.ts",
+  "apps/kabiro/src/planning/attachments/commands.ts",
+  "apps/kabiro/src/integrations/mcp/commands.ts",
+  "apps/kabiro/src/agents/project-agent/commands.ts",
+  "apps/kabiro/src/agents/skills/commands.ts",
 ]);
 function featureContract(file: string) {
   return (
     contractRole.test(file.slice(file.lastIndexOf("/") + 1).replace(/\.[cm]?ts$/, "")) ||
     commandContractEntries.has(file) ||
-    ["apps/kabiro/src/agent/turn-record.ts", "apps/kabiro/src/runtime/types.ts"].includes(file)
+    [
+      "apps/kabiro/src/agents/agent/turn-record.ts",
+      "apps/kabiro/src/coding/runtime/types.ts",
+    ].includes(file)
   );
 }
 // Existing non-conventional entrypoints with a specific public responsibility.
@@ -261,45 +271,46 @@ function featureContract(file: string) {
 // remain private unless exposed through an owned API, authority or contract.
 const publicFeatureEntries = new Set([
   // Shared access checks and admitted writer commands are authority APIs.
-  "access/change-writer",
-  "access/runtime",
-  "access/workspace",
-  "setup/execution-gate",
-  "installation/maintenance",
-  "usage/compute",
+  "platform/access/change-writer",
+  "platform/access/runtime",
+  "platform/access/workspace",
+  "platform/setup/execution-gate",
+  "platform/installation/maintenance",
+  "platform/usage/compute",
   // Bounded feature commands, source validation and rendering.
-  "projects/creation",
-  "knowledge/code-read",
-  "knowledge/forge-source",
-  "knowledge/edit",
-  "monitoring/instructions",
-  "technical-design/diagrams",
+  "planning/projects/creation",
+  "planning/knowledge/code-read",
+  "planning/knowledge/forge-source",
+  "planning/knowledge/edit",
+  "integrations/monitoring/instructions",
+  "planning/technical-design/diagrams",
   // Model/usage facades hide provider selection and the private accounting journal.
-  "models/native",
-  "models/resolver",
-  "models/execution-policy",
-  "usage/record-mastra",
-  "usage/record-opencode",
+  "agents/models/native",
+  "agents/models/resolver",
+  "agents/models/execution-policy",
+  "platform/usage/record-mastra",
+  "platform/usage/record-opencode",
   // The retained turn record is a declaration, not the persistence implementation.
-  "agent/turn-record",
-  "runtime/types",
+  "agents/agent/turn-record",
+  "coding/runtime/types",
   // Public browser state/input adapters and shared infrastructure ports.
-  "attachments/composer",
-  "attachments/mention-text",
-  "models/probe-result",
-  "library-covers/catalog",
-  "secrets/openbao",
-  "storage/objects",
-  "server-functions/result",
-  "server-functions/shared-reads",
-  "ui/theme",
-  "ui/wait-elapsed",
+  "planning/attachments/composer",
+  "planning/attachments/mention-text",
+  "agents/models/probe-result",
+  "integrations/library-covers/catalog",
+  "platform/secrets/openbao",
+  "platform/storage/objects",
+  "platform/server-functions/result",
+  "platform/server-functions/shared-reads",
+  "app/ui/theme",
+  "app/ui/wait-elapsed",
 ]);
 
 function featureEntry(file: string, module: Module | undefined) {
   if (module?.serverFunction) return true;
   const path = file.replace(/^apps\/kabiro\/src\//, "").replace(/\.[cm]?tsx?$/, "");
-  const name = path.slice(path.indexOf("/") + 1);
+  const parts = path.split("/");
+  const name = parts.length > 2 ? parts.slice(2).join("/") : path;
   // Top-level feature views are public UI components. Nested private components
   // are not entrypoints, and all JSX remains subject to the browser/server guard.
   return (
@@ -446,11 +457,11 @@ function featureDirectoryCycles(graph: ReadonlyMap<string, Module>) {
   const edges = new Map<string, Set<string>>();
   for (const [file, module] of graph) {
     const from = featureOwner(file);
-    if (!from || from === "server-functions") continue;
+    if (!from || from === "platform/server-functions") continue;
     for (const edge of module.edges) {
       if (edge.typeOnly || !edge.target) continue;
       const to = featureOwner(edge.target);
-      if (!to || to === from || to === "server-functions") continue;
+      if (!to || to === from || to === "platform/server-functions") continue;
       const set = edges.get(from) ?? new Set<string>();
       set.add(to);
       edges.set(from, set);

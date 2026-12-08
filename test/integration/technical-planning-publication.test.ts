@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
-import { codeReadInput } from "../../apps/kabiro/src/knowledge/contracts";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { technicalPlanningOutstandingIn } from "../../apps/kabiro/src/technical-design/store";
+import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
+import { codeReadInput } from "../../apps/kabiro/src/planning/knowledge/contracts";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { technicalPlanningOutstandingIn } from "../../apps/kabiro/src/planning/technical-design/store";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

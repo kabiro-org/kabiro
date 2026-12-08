@@ -8,28 +8,28 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
-import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
-import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
-import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
-import { substrateTemplateSHA256 } from "../../apps/kabiro/src/runtime/substrate";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/commit-transport";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createDeliveryCoordination } from "../../apps/kabiro/src/coding/delivery/coordination";
+import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
+import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
   substrateWorkspaceGrantIn,
   substrateWorkspaceSourceIn,
-} from "../../apps/kabiro/src/runtime/substrate-grant";
+} from "../../apps/kabiro/src/coding/runtime/substrate-grant";
 import {
   renderSubstrateTemplate,
   substrateBootstrapCA,
-} from "../../apps/kabiro/src/runtime/substrate-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
-import { computeAllocationIn } from "../../apps/kabiro/src/usage/api";
-import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+} from "../../apps/kabiro/src/coding/runtime/substrate-template";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
+import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/api";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import {
   nativeProjectBootstrap,

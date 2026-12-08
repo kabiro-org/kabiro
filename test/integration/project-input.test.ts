@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { mcpSourceAlias } from "../../apps/kabiro/src/mcp/sources";
-import { clarifyProjectInput } from "../../apps/kabiro/src/project-agent/input";
+import { mcpSourceAlias } from "../../apps/kabiro/src/integrations/mcp/sources";
+import { clarifyProjectInput } from "../../apps/kabiro/src/agents/project-agent/input";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 

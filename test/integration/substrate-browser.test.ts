@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
-import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/api";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { computeAllocationIn } from "../../apps/kabiro/src/usage/allocation";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
+import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createSubstrateBrowsers } from "../../apps/kabiro/src/coding/runtime/api";
+import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/allocation";
+import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
 type MockMetadata = {

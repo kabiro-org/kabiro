@@ -369,7 +369,7 @@ export function findAdvisoryLock32BitViolations(file: string, source: string): s
 }
 
 export function findLifecycleTimerSprawlViolations(file: string, source: string): string[] {
-  if (file !== "apps/kabiro/src/server/lifecycle.ts") return [];
+  if (file !== "apps/kabiro/src/platform/server/lifecycle.ts") return [];
   const clean = stripComments(source);
   const count = clean.match(/\bjobs\.(?:every|lane)\s*\(/g)?.length ?? 0;
   if (count > MAX_LIFECYCLE_TIMERS) {

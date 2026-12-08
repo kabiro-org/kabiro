@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import type { MCPSecret } from "../../apps/kabiro/src/mcp/secrets";
+import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
+import type { MCPSecret } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

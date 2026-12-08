@@ -7,7 +7,7 @@ import {
 import type { EnvironmentSettingsView, EnvironmentWrite } from "#domain/project/environment";
 import type { ReleaseSettingsView } from "#domain/project/release";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import type { KabiroFunctionContext } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
 import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";

@@ -4,8 +4,8 @@ import { createForgejoClient } from "#forge/forge";
 import {
   assertRepositoryIntentMutable,
   createProjectSetupController,
-} from "../../apps/kabiro/src/setup/controller";
-import type { ImportCredential } from "../../apps/kabiro/src/setup/secrets";
+} from "../../apps/kabiro/src/platform/setup/controller";
+import type { ImportCredential } from "../../apps/kabiro/src/platform/setup/secrets";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

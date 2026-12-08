@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { callKabiroFunction } from "../fixtures/server-functions";

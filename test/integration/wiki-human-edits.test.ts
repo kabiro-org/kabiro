@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { WikiPageSnapshot } from "#domain/knowledge/generation";
-import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
-import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
-import { publishWikiPackage } from "../../apps/kabiro/src/knowledge/publication";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
+import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
+import { publishWikiPackage } from "../../apps/kabiro/src/planning/knowledge/publication";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

@@ -9,7 +9,7 @@ import * as schema from "#db/schema";
 import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { desktopBackgroundKeys } from "#domain/interface/background";
 import { runtimeIdentity } from "#domain/runtime/identity";
-import { createUIPreferenceController } from "../../apps/kabiro/src/preferences/controller";
+import { createUIPreferenceController } from "../../apps/kabiro/src/app/preferences/controller";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 

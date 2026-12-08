@@ -91,7 +91,7 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
       ticket: typeof developer,
       body: NonNullable<
         Parameters<
-          typeof import("../../apps/kabiro/src/server-functions/tickets").implementTicket
+          typeof import("../../apps/kabiro/src/platform/server-functions/tickets").implementTicket
         >[0]
       >["data"][1],
     ) =>

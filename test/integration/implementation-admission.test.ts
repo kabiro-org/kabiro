@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createChangeController } from "../../apps/kabiro/src/change/controller";
-import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
+import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";

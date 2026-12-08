@@ -9,12 +9,12 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
-import { createSubstrateIsolated } from "../../apps/kabiro/src/runtime/substrate-isolated";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createSubstrateIsolated } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
 import {
   createSubstrateWorkspaces,
   substrateInstallationConfiguration,
-} from "../../apps/kabiro/src/runtime/substrate-workspaces";
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { eventually, type kabiroProcess, ownedKabiroSigningSecret } from "./kabiro-process";
 import { nativeProjectTemplate } from "./native-project";
 

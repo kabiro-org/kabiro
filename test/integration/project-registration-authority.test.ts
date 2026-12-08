@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
-import { createProjectService } from "../../apps/kabiro/src/projects/service";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 
 const uid = () => crypto.randomUUID();

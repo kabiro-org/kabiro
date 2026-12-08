@@ -8,16 +8,16 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agent/runtime-shutdown";
-import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
-import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
+import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/runtime-shutdown";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   createSubstrateExecution,
   type SubstrateConfiguration,
   substrateActorSelector,
   substrateTemplateSHA256,
-} from "../../apps/kabiro/src/runtime/substrate";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+} from "../../apps/kabiro/src/coding/runtime/substrate";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { envForgejoClient } from "./env-forge-client";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 

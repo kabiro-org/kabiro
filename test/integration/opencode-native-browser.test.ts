@@ -9,16 +9,16 @@ import {
   buildBrowserCallInput,
   buildBrowserToolCatalogue,
 } from "#domain/conversation/browser-tools";
-import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
+import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import {
   confirmSettledOpenCodeInput,
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
-} from "../../apps/kabiro/src/agent/opencode-adapter";
+} from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import {
   connectOpenCodeBrowser,
   connectOpenCodeSources,
-} from "../../apps/kabiro/src/agent/opencode-browser";
+} from "../../apps/kabiro/src/agents/agent/opencode-browser";
 import upstream from "../../upstream.json";
 import { ownedBrowserJPEG } from "../fixtures/browser-image";
 import { buildModelID } from "../fixtures/change-agent-turns";

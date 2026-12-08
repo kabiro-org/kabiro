@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { renderSubstrateTemplate } from "../../apps/kabiro/src/runtime/substrate-template";
+import { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { nativeProjectBootstrap } from "./native-project";
 
 // Pure declaration for the explicit native adapter proof. Production entrypoints,

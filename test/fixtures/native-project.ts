@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import type { renderSubstrateTemplate } from "../../apps/kabiro/src/runtime/substrate-template";
+import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import template from "./native-project/actor-template.json";
 
 const content = `${JSON.stringify(template, null, 2)}\n`;

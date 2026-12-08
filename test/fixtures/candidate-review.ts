@@ -1,9 +1,9 @@
 import type { createDatabase } from "#db/client";
 import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
-import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { buildModelID, fixture } from "./change-agent-turns";
 import { seedMonitoringDelegation } from "./monitoring";
 

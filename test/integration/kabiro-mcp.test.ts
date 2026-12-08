@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
-import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,
   ensureConversationIn,
-} from "../../apps/kabiro/src/conversations/store";
-import { connectKabiroMCP, createKabiroTicketCommand } from "../../apps/kabiro/src/mcp/kabiro";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { readResearch, searchResearch } from "../../apps/kabiro/src/project-agent/research";
+} from "../../apps/kabiro/src/agents/conversations/store";
+import {
+  connectKabiroMCP,
+  createKabiroTicketCommand,
+} from "../../apps/kabiro/src/integrations/mcp/kabiro";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/project-agent/controller";
+import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/project-agent/research";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 function toolOf(mcp: Awaited<ReturnType<typeof connectKabiroMCP>>, name: string) {

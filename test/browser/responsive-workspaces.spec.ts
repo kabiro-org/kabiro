@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { repositoryDocumentsSchema } from "../../apps/kabiro/src/knowledge/contracts";
+import { repositoryDocumentsSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
 import { kabiroFunctionMatcher, mockKabiroFunctions } from "../fixtures/server-functions";

@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import type { EpicProposal } from "#domain/conversation/epic-proposal";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import {
   createEpicConfirmation,
   proposalIdentity,
-} from "../../apps/kabiro/src/project-agent/epic-confirmation";
-import { readResearch, searchResearch } from "../../apps/kabiro/src/project-agent/research";
-import { serverCall } from "../../apps/kabiro/src/server-functions/result";
+} from "../../apps/kabiro/src/agents/project-agent/epic-confirmation";
+import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/project-agent/research";
+import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";

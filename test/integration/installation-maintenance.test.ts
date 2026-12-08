@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { unknownCounters } from "#domain/conversation/usage";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   assertInstallationAdmittingIn,
   assertUntrashedTicketIn,
   beginInstallationMaintenance,
   finishInstallationMaintenance,
   installationInMaintenance,
-} from "../../apps/kabiro/src/installation/maintenance";
-import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
+} from "../../apps/kabiro/src/platform/installation/maintenance";
+import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("upgrade admission serializes against real inference intent and never discards pending work", async () => {

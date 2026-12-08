@@ -1,15 +1,15 @@
 import { render } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { isDesktopBackgroundKey } from "#domain/interface/background";
-import "../../apps/kabiro/src/styles/tokens.css";
-import "../../apps/kabiro/src/styles/style.css";
+import "../../apps/kabiro/src/app/styles/tokens.css";
+import "../../apps/kabiro/src/app/styles/style.css";
 import "./ui-controls.css";
 import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";
-import { Button } from "../../apps/kabiro/src/ui/button";
-import { Checkbox } from "../../apps/kabiro/src/ui/checkbox";
-import { Input, Textarea } from "../../apps/kabiro/src/ui/input";
-import { ChoiceSelect } from "../../apps/kabiro/src/ui/select";
+import { Button } from "../../apps/kabiro/src/app/ui/button";
+import { Checkbox } from "../../apps/kabiro/src/app/ui/checkbox";
+import { Input, Textarea } from "../../apps/kabiro/src/app/ui/input";
+import { ChoiceSelect } from "../../apps/kabiro/src/app/ui/select";
 
 // Deliberately no ActionBar or feature stylesheet. A bare workspace action
 // must have the same appearance before and after another feature is loaded.

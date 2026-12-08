@@ -5,16 +5,19 @@ import {
   candidateReviewResultInput,
 } from "#domain/conversation/candidate-review";
 import type { createForgejoClient } from "#forge/forge";
-import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { createCandidateReviewController } from "../../apps/kabiro/src/agent/candidate-review";
-import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
-import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
-import { createDeliveryService } from "../../apps/kabiro/src/delivery/service";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
-import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
-import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
-import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
+import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
+import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
+import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
+import { createDeliveryService } from "../../apps/kabiro/src/coding/delivery/service";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import {
+  type ServerResult,
+  serverCall,
+} from "../../apps/kabiro/src/platform/server-functions/result";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { observe } from "../fixtures/pinned-opencode";
