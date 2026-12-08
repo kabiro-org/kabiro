@@ -31,7 +31,7 @@ RUN arch="x64"; if [ "$TARGETARCH" = "arm64" ]; then arch="arm64"; fi \
   && install -m 0755 "bin/agent-desktop-linux-clipboard-owner-linux-${arch}" /agent-desktop-linux-clipboard-owner \
   && /agent-desktop --version
 
-FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 AS browsers
+FROM mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5 AS browsers
 # Copy the unmodified, digest-pinned Chromium distribution, not the upstream
 # image's other browsers and development tools. Deleting inherited layers would
 # not reduce downloads.
