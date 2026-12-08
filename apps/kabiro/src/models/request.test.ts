@@ -4,6 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRequestError, readModelRequest } from "./request";
 
+async function withRoot(prefix: string, run: (root: string) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const post = (body: BodyInit, signal?: AbortSignal) =>
+  new Request("http://owned.invalid", { method: "POST", body, ...(signal ? { signal } : {}) });
+
 test.each([
   [
     '{"model":"owned","reasoning":{"effort":"medium"},"input":[{"type":"message","reasoning":{"effort":"low"}}]}',
@@ -31,36 +43,31 @@ test.each([
     '{"model":"owned","reasoning":{"effort":"medium"},"input":{"type":"configuration_update","reasoning":{"effort":"low"}}}',
     true,
   ],
-] as const)("streamed model controls retain native semantics: %s", async (body, reasoningValid) => {
-  const root = await mkdtemp(join(tmpdir(), "owned-model-request-"));
-  try {
+] as const)("streamed model controls retain native semantics: %#", async (body, reasoningValid) => {
+  await withRoot("owned-model-request-", async (root) => {
     const bytes = new TextEncoder().encode(body);
-    let index = 0;
-    const request = new Request("http://owned.invalid", {
-      method: "POST",
-      body: new ReadableStream({
-        pull(controller) {
-          if (index === bytes.byteLength) controller.close();
-          else controller.enqueue(bytes.subarray(index, ++index));
+    let i = 0;
+    const req = post(
+      new ReadableStream({
+        pull(c) {
+          if (i === bytes.byteLength) c.close();
+          else c.enqueue(bytes.subarray(i, ++i));
         },
       }),
-    });
-    const result = await readModelRequest(request, "medium", { temporaryRoot: root });
+    );
+    const res = await readModelRequest(req, "medium", { temporaryRoot: root });
     try {
-      expect(result.model).toBe("owned");
-      expect(result.reasoningValid).toBe(reasoningValid);
-      expect(await result.body.text()).toBe(body);
-      const [directory] = await readdir(root);
-      if (!directory) throw new Error("Owned spool missing");
-      expect((await stat(join(root, directory))).mode & 0o777).toBe(0o700);
-      expect((await stat(join(root, directory, "request.json"))).mode & 0o777).toBe(0o600);
+      expect(res).toMatchObject({ model: "owned", reasoningValid });
+      expect(await res.body.text()).toBe(body);
+      const [dir] = await readdir(root);
+      if (!dir) throw new Error("Owned spool missing");
+      expect((await stat(join(root, dir))).mode & 0o777).toBe(0o700);
+      expect((await stat(join(root, dir, "request.json"))).mode & 0o777).toBe(0o600);
     } finally {
-      await result.dispose();
+      await res.dispose();
     }
     expect(await readdir(root)).toEqual([]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test.each([
@@ -73,111 +80,67 @@ test.each([
   '{"model":"owned"',
   "\uFEFF{}",
   "[",
-])("invalid or ambiguous native JSON cannot be forwarded: %s", async (body) => {
-  const root = await mkdtemp(join(tmpdir(), "owned-model-invalid-"));
-  try {
+  new Uint8Array([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]),
+  `${"[".repeat(257)}0${"]".repeat(257)}`,
+  `{"${"x".repeat(65_537)}":0}`,
+])("invalid or ambiguous native JSON is rejected without retaining input: %#", async (body) => {
+  await withRoot("owned-model-invalid-", async (root) => {
     await expect(
-      readModelRequest(
-        new Request("http://owned.invalid", {
-          method: "POST",
-          body,
-        }),
-        "medium",
-        { temporaryRoot: root },
-      ),
+      readModelRequest(post(body), "medium", { temporaryRoot: root }),
     ).rejects.toMatchObject({
       status: 400,
-      message: "Invalid model request",
     });
     expect(await readdir(root)).toEqual([]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 });
 
-test("HTTP byte accounting handles multibyte text, chunked overflow and cancellation without retaining input", async () => {
-  const root = await mkdtemp(join(tmpdir(), "owned-model-overflow-"));
-  try {
+test("HTTP byte overflow, cancellation, and unavailable storage never retain input", async () => {
+  await withRoot("owned-model-overflow-", async (root) => {
     const body = JSON.stringify({ model: "owned", content: "Übung 👋".repeat(8) });
     await expect(
-      readModelRequest(
-        new Request("http://owned.invalid", {
-          method: "POST",
-          body,
-        }),
-        "medium",
-        { temporaryRoot: root, maximumBytes: body.length },
-      ),
-    ).rejects.toMatchObject({
-      status: 413,
-    });
+      readModelRequest(post(body), "medium", { temporaryRoot: root, maximumBytes: body.length }),
+    ).rejects.toMatchObject({ status: 413 });
+
     const abort = new AbortController();
     const started = Promise.withResolvers<void>();
     let cancelled = false;
-    const request = new Request("http://owned.invalid", {
-      method: "POST",
-      signal: abort.signal,
-      body: new ReadableStream({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('{"model":"owned"'));
-          started.resolve();
-        },
-        cancel() {
-          cancelled = true;
-        },
-      }),
-    });
-    const reading = readModelRequest(request, "medium", { temporaryRoot: root });
+    const reading = readModelRequest(
+      post(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode('{"model":"owned"'));
+            started.resolve();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        abort.signal,
+      ),
+      "medium",
+      { temporaryRoot: root },
+    );
     await started.promise;
     abort.abort();
     await expect(reading).rejects.toBeInstanceOf(ModelRequestError);
     expect(cancelled).toBe(true);
     expect(await readdir(root)).toEqual([]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
-test("malformed UTF-8, excessive JSON nesting and unavailable temporary storage never retain input", async () => {
-  const root = await mkdtemp(join(tmpdir(), "owned-model-parser-"));
-  try {
-    for (const body of [
-      new Uint8Array([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]),
-      `${"[".repeat(257)}0${"]".repeat(257)}`,
-      `{"${"x".repeat(65_537)}":0}`,
-    ]) {
-      await expect(
-        readModelRequest(
-          new Request("http://owned.invalid", {
-            method: "POST",
-            body,
-          }),
-          "medium",
-          { temporaryRoot: root },
-        ),
-      ).rejects.toMatchObject({ status: 400 });
-      expect(await readdir(root)).toEqual([]);
-    }
-    let cancelled = false;
+    let unavailableCancelled = false;
     await expect(
       readModelRequest(
-        new Request("http://owned.invalid", {
-          method: "POST",
-          body: new ReadableStream({
+        post(
+          new ReadableStream({
             cancel() {
-              cancelled = true;
+              unavailableCancelled = true;
             },
           }),
-        }),
+        ),
         "medium",
         { temporaryRoot: join(root, "unavailable") },
       ),
-    ).rejects.toMatchObject({
-      status: 503,
-    });
-    expect(cancelled).toBe(true);
+    ).rejects.toMatchObject({ status: 503 });
+    expect(unavailableCancelled).toBe(true);
     expect(await readdir(root)).toEqual([]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 });

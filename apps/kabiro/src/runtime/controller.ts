@@ -35,7 +35,6 @@ import {
   runProcessAction,
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
-import type { createSubstrateCapacity } from "./substrate-capacity";
 import { createSubstrateIsolated } from "./substrate-isolated";
 import { createSubstrateVerification } from "./substrate-verification";
 import {
@@ -53,7 +52,6 @@ export type RuntimeControllerOptions = {
   call?: SubstrateCall;
   provisionerCall?: SubstrateCall;
   sources?: SubstrateSourceHandoff;
-  capacity?: Pick<ReturnType<typeof createSubstrateCapacity>, "ensure" | "requireReady">;
   stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge: ReturnType<typeof createForgejoClient>;
@@ -112,7 +110,6 @@ export function createRuntimeController(
         options.provisionerCall,
         repository.readWorkspaceConfiguration,
         options.sources,
-        options.capacity,
         shutdownCoding,
       ),
       verification: createSubstrateVerification(
@@ -122,7 +119,6 @@ export function createRuntimeController(
         configuration,
         options.call,
         options.provisionerCall,
-        options.capacity,
         shutdownCoding,
         repository.readWorkspaceConfiguration,
       ),
@@ -134,7 +130,6 @@ export function createRuntimeController(
         repository.readContract,
         options.call,
         options.provisionerCall,
-        options.capacity,
         shutdownCoding,
         repository.readWorkspaceConfiguration,
       ),
@@ -182,9 +177,6 @@ export function createRuntimeController(
       } catch {
         return false;
       }
-    },
-    async admitNativeCapacity() {
-      await options.capacity?.ensure();
     },
     recover() {
       return createProjectRecoveryTrigger(database, (projectID) => {

@@ -87,6 +87,15 @@ export function createKnowledgePages(
     return documents;
   }
 
+  async function requirePage(pageID: string) {
+    const [page] = await database.db
+      .select({ projectId: knowledgePage.projectId, citations: knowledgePage.citations })
+      .from(knowledgePage)
+      .where(eq(knowledgePage.id, pageID));
+    if (!page) throw new CommandError("not-found", "Wiki page not found");
+    return page;
+  }
+
   return {
     edit,
     async archive(pageID: string, expectedVersion: number, userID: string) {
@@ -156,20 +165,12 @@ export function createKnowledgePages(
       );
     },
     async sources(pageID: string, userID: string) {
-      const [page] = await database.db
-        .select({ projectId: knowledgePage.projectId, citations: knowledgePage.citations })
-        .from(knowledgePage)
-        .where(eq(knowledgePage.id, pageID));
-      if (!page) throw new CommandError("not-found", "Wiki page not found");
+      const page = await requirePage(pageID);
       await access.requireDevelopment(userID, page.projectId);
       return { citations: page.citations };
     },
     async history(pageID: string, userID: string) {
-      const [page] = await database.db
-        .select({ projectId: knowledgePage.projectId })
-        .from(knowledgePage)
-        .where(eq(knowledgePage.id, pageID));
-      if (!page) throw new CommandError("not-found", "Wiki page not found");
+      const page = await requirePage(pageID);
       const develop = await access.canDevelop(userID, page.projectId);
       return database.db
         .select({

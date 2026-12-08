@@ -4,12 +4,12 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeConnectorTokens } from "#domain/runtime/identity";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import type { SystemContract } from "#domain/system-contract/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/runtime/substrate-isolated";
 import {
@@ -358,7 +358,6 @@ if (process.argv.includes("--serve")) {
           async () => contract,
           call,
           call,
-          undefined,
           undefined,
           async () => ({ systemContract: contract, actorTemplate: nativeProjectTemplate }),
         );

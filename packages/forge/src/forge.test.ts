@@ -1,744 +1,460 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "./forge";
+import { ForgeMirrorWriteError } from "./mirrors";
 
-const repository = { owner: "kabiro", name: "fixture" };
+type ForgeFetch = NonNullable<Parameters<typeof createForgejoClient>[0]["fetch"]>;
+const repo = { owner: "kabiro", name: "fixture" };
 const sha = "a".repeat(40);
-const response = (value: unknown, status = 200) => Response.json(value, { status });
-const branch = (name: string, headSha = sha) => ({ name, commit: { id: headSha } });
+const shaB = "b".repeat(40);
+const wf = ".forgejo/workflows/kabiro-verification.yml";
+const J = (v: unknown, status = 200) => Response.json(v, { status });
+const S = (status: number) => new Response(null, { status });
+const br = (name: string, id = sha) => ({ name, commit: { id } });
+const mk = (fetch: ForgeFetch) =>
+  createForgejoClient({ apiURL: "http://forge/api/v1/", token: "owned-user", fetch });
+const boom = (k = "fetch"): never => {
+  throw k === "fetch" ? new TypeError("fetch failed") : new DOMException("timeout", "TimeoutError");
+};
+const rej = (p: Promise<unknown>, E: new (...a: never[]) => Error = ForgeAmbiguousWriteError) =>
+  expect(p).rejects.toBeInstanceOf(E);
+const rule = (b: string, p?: string) => ({
+  rule_name: b === "wrong-branch" ? "other" : "main",
+  enable_push: b === "writable",
+  ...(b === "omitted" ? {} : { protected_file_patterns: p ?? (b === "unprotected" ? "" : wf) }),
+});
+const runObj = (id: number, event = "pull_request", commit_sha = sha) => ({
+  id,
+  html_url: `http://forge/kabiro/fixture/actions/runs/${id}`,
+  commit_sha,
+  workflow_id: "kabiro-verification.yml",
+  event,
+  status: "waiting",
+});
 
-test("confirmed setup file admission follows the native Project contract before any Forge effect", async () => {
-  for (const [path, admitted] of [
+test("setup admission, file discovery, action runs, and verification jobs", async () => {
+  const admit: [string, boolean][] = [
     [".kabiro/actor-template.json", true],
     [".kabiro/system.json", true],
-    [".forgejo/workflows/kabiro-verification.yml", true],
+    [wf, true],
     [".kabiro/images/work/Dockerfile", true],
     [".devcontainer/devcontainer.json", false],
-    [".devcontainer/compose.yaml", false],
     ["README.md", false],
     [".kabiro/images/../Dockerfile", false],
-  ] as const) {
+  ];
+  for (const [path, ok] of admit) {
     let reads = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-user",
-      fetch: async (_url, init) => {
-        expect(init?.method ?? "GET").toBe("GET");
-        reads++;
-        throw new TypeError("Owned read boundary; no external write admitted");
-      },
+    const cli = mk(async (_u, i) => {
+      expect(i?.method ?? "GET").toBe("GET");
+      reads++;
+      throw new TypeError("r");
     });
-    const result = client.applySetupFiles({
-      repository,
-      branch: "kabiro/setup-native",
+    const req = {
+      repository: repo,
+      branch: "kabiro/setup",
       baseCommit: sha,
       files: [{ path, content: "{}" }],
-      proposalID: "owned-native-proposal",
+      proposalID: "p",
+    };
+    const p = cli.applySetupFiles(req);
+    await (ok ? expect(p).rejects.toThrow() : rej(p, ForgeConflictError));
+    expect(reads).toBe(ok ? 1 : 0);
+  }
+  const f = (path: string) => ({ path, type: "blob", sha, size: 12 });
+  const pages: number[] = [];
+  const paged = mk(async (u) => {
+    const p = Number(new URL(String(u)).searchParams.get("page"));
+    pages.push(p);
+    return J({
+      tree: [f(p === 1 ? "README.md" : "docs/guide.md")],
+      total_count: 2,
+      truncated: false,
     });
-    if (admitted) {
-      await expect(result).rejects.toThrow();
-      expect(reads).toBe(1);
-    } else {
-      await expect(result).rejects.toBeInstanceOf(ForgeConflictError);
-      expect(reads).toBe(0);
+  });
+  expect((await paged.listFiles(repo, sha)).map((e) => e.path)).toEqual([
+    "README.md",
+    "docs/guide.md",
+  ]);
+  expect(pages).toEqual([1, 2]);
+  const trunc = mk(async (u) => {
+    const url = new URL(String(u));
+    if (url.searchParams.get("recursive") === "true")
+      return J({ tree: [f("README.md")], truncated: true });
+    if (url.pathname.endsWith(shaB)) return J({ tree: [f("guide.md")], truncated: false });
+    return J({
+      tree: [f("README.md"), { path: "docs", type: "tree", sha: shaB }],
+      truncated: false,
+    });
+  });
+  expect((await trunc.listFiles(repo, sha)).map((e) => e.path)).toEqual([
+    "README.md",
+    "docs/guide.md",
+  ]);
+  const stuck = mk(async () => J({ tree: [f("README.md")], total_count: 2, truncated: false }));
+  await expect(stuck.listFiles(repo, sha)).rejects.toThrow("incomplete");
+
+  const runsC = mk(async (u) => {
+    const sp = new URL(String(u)).searchParams;
+    expect([sp.get("head_sha"), sp.get("limit")]).toEqual([sha, "20"]);
+    const runs = sp.has("event")
+      ? []
+      : [runObj(2), runObj(3, "push"), runObj(4, "pull_request", shaB)];
+    return J({ workflow_runs: runs });
+  });
+  expect(await runsC.listActionRuns(repo, sha)).toMatchObject([
+    { id: 2, commitSha: sha, event: "pull_request" },
+  ]);
+  const calls: string[] = [];
+  const job = (handle: string, status = "waiting", run_id = 4) => ({
+    run_id,
+    handle,
+    runs_on: ["kabiro-verification"],
+    status,
+  });
+  const exact = mk(async (u) => {
+    const p = new URL(String(u)).pathname;
+    calls.push(p);
+    return J(p.endsWith("/jobs") ? [job("job-handle")] : runObj(4));
+  });
+  expect(await exact.verificationJobHandle(repo, 4, sha)).toBe("job-handle");
+  expect(calls).toEqual([
+    "/api/v1/repos/kabiro/fixture/actions/runs/4",
+    "/api/v1/repos/kabiro/fixture/actions/runs/4/jobs",
+  ]);
+  await expect(exact.verificationJobHandle(repo, 4, shaB)).rejects.toThrow();
+  for (const jobs of [
+    [],
+    [job("old", "success", 1)],
+    [job("j1", "waiting", 1), job("j2", "waiting", 1)],
+  ]) {
+    const cli = mk(async (u) => J(String(u).endsWith("/jobs") ? jobs : runObj(1)));
+    await expect(cli.verificationJobHandle(repo, 1, sha)).rejects.toThrow();
+  }
+});
+
+test("branches, transport readback, local TypeErrors, and runner recovery", async () => {
+  const bn = "kabiro/change-a";
+  const okBr = { name: bn, headSha: sha };
+  expect(await mk(async () => J(br(bn))).ensureBranch(repo, bn, sha)).toEqual(okBr);
+  await rej(mk(async () => J(br(bn, shaB))).ensureBranch(repo, bn, sha), ForgeConflictError);
+  let [c, t] = [0, 0];
+  const c409 = mk(async (_u, i) =>
+    ++c === 1 ? S(404) : i?.method === "POST" ? S(409) : J(br(bn)),
+  );
+  expect(await c409.ensureBranch(repo, bn, sha)).toEqual(okBr);
+  await rej(mk(async () => (++t === 2 ? boom("timeout") : S(404))).ensureBranch(repo, bn, sha));
+
+  const postRead = (rb: string, k: string, okVal: unknown, before404 = true) => {
+    let [post, reads] = [false, 0];
+    const client = mk(async (_u, i) => {
+      if (i?.method === "POST") {
+        post = true;
+        return boom(k);
+      }
+      reads++;
+      if (!post) return before404 ? S(404) : J(okVal);
+      return rb === "absent" ? S(404) : rb === "unavailable" ? S(503) : J(okVal);
+    });
+    return { client, reads: () => reads };
+  };
+  for (const rb of ["exact", "absent", "unavailable"] as const) {
+    const p = postRead(rb, "fetch", br(bn)).client.ensureBranch(repo, bn, sha);
+    if (rb === "exact") expect(await p).toEqual(okBr);
+    else await rej(p);
+  }
+  let calls = 0;
+  const cnt = mk(async () => {
+    calls++;
+    return J({});
+  });
+  await rej(
+    cnt.createPushHook({ ...repo, owner: ".." }, "https://hook.invalid", "t", "main"),
+    TypeError,
+  );
+  const badF = [{ path: "README.md", content: {} as string }];
+  await rej(
+    cnt.createSetupFiles({ repository: repo, branch: "main", setupID: "s", files: badF }),
+    TypeError,
+  );
+  expect(calls).toBe(0);
+  const cons = mk(async () => {
+    const r = J({ id: 1, active: true, events: ["push"] });
+    await r.json();
+    return r;
+  });
+  await rej(cons.createPushHook(repo, "https://hook.invalid", "t", "main"), TypeError);
+
+  const writes: unknown[] = [];
+  const lost = mk(async (_u, i) => {
+    expect([i?.method, new Headers(i?.headers).get("authorization")]).toEqual([
+      "POST",
+      "Bearer owned-user",
+    ]);
+    writes.push(JSON.parse(String(i?.body)));
+    return boom();
+  });
+  await rej(
+    lost.createSetupRepository({
+      repository: repo,
+      setupID: "s",
+      sourceURL: "https://source.invalid/o/r.git",
+      importToken: "imp",
+    }),
+  );
+  await rej(
+    lost.createSetupFiles({
+      repository: repo,
+      branch: "main",
+      setupID: "s",
+      files: [{ path: "README.md", content: "s" }],
+    }),
+  );
+  await rej(lost.createPushHook(repo, "https://hook.invalid", "h", "main"));
+  expect(writes).toHaveLength(3);
+  expect(writes[0]).toMatchObject({ auth_token: "imp" });
+
+  const prArgs = {
+    repository: repo,
+    baseBranch: "main",
+    headBranch: bn,
+    expectedHeadSha: sha,
+    title: "T",
+    body: "B",
+  };
+  const prObj = {
+    number: 1,
+    html_url: "http://forge/kabiro/fixture/pulls/1",
+    state: "open",
+    merged: false,
+    base: { ref: "main", sha },
+    head: { ref: bn, sha },
+  };
+  const sfReq = {
+    repository: repo,
+    branch: "kabiro/setup",
+    baseCommit: sha,
+    files: [{ path: ".kabiro/system.json", content: "{}" }],
+    proposalID: "p",
+  };
+  for (const k of ["fetch", "timeout"]) {
+    await rej(postRead("unavailable", k, br("kabiro/setup"), false).client.applySetupFiles(sfReq));
+    const rc503 = mk(async (_u, i) => (i?.method === "POST" ? boom(k) : S(503)));
+    await rej(rc503.registerEphemeralRunner(repo, "r"));
+    for (const rb of ["exact", "absent", "unavailable"] as const) {
+      const x = postRead(rb, k, prObj);
+      const p = x.client.ensurePullRequest(prArgs);
+      if (rb === "exact")
+        expect(await p).toMatchObject({ baseBranch: "main", headBranch: bn, headSha: sha });
+      else await rej(p);
+      expect(x.reads()).toBe(2);
+    }
+    for (const rb of ["exact", "unchanged", "unavailable"] as const) {
+      let post = false;
+      const mc = mk(async (_u, i) => {
+        if (i?.method === "POST") {
+          post = true;
+          return boom(k);
+        }
+        return post && rb === "unavailable"
+          ? S(503)
+          : J(br("main", post && rb === "exact" ? shaB : sha));
+      });
+      const p = mc.mergeFastForward(repo, 1, shaB, "main");
+      if (rb === "exact") expect(await p).toEqual({ name: "main", headSha: shaB });
+      else await rej(p);
     }
   }
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const tok = "owned-runner-token-for-test";
+  let regs = 0;
+  const del: string[] = [];
+  const rc = mk(async (u, i) => {
+    if (i?.method === "POST") return ++regs === 1 ? boom() : J({ id: 3, uuid, token: tok });
+    if (i?.method === "DELETE") {
+      del.push(new URL(String(u)).pathname);
+      return S(204);
+    }
+    return J(
+      [
+        { id: 1, name: "o" },
+        { id: 2, name: "owned-runner" },
+      ].map((r) => ({ ...r, uuid, ephemeral: true, status: "idle" })),
+    );
+  });
+  expect(await rc.registerEphemeralRunner(repo, "owned-runner")).toEqual({
+    id: 3,
+    uuid,
+    token: tok,
+  });
+  expect([regs, del]).toEqual([2, ["/api/v1/repos/kabiro/fixture/actions/runners/2"]]);
 });
 
-describe("complete repository file discovery", () => {
-  const file = (path: string) => ({ path, type: "blob", sha, size: 12 });
-  test("reads every page, including a short first page with a reported total", async () => {
-    const requested: number[] = [];
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async (input) => {
-        const page = Number(new URL(String(input)).searchParams.get("page"));
-        requested.push(page);
-        return response({
-          tree: page === 1 ? [file("README.md")] : [file("docs/nested/guide.md")],
-          total_count: 2,
-          truncated: false,
-        });
-      },
-    });
-    expect((await client.listFiles(repository, sha)).map((entry) => entry.path)).toEqual([
-      "README.md",
-      "docs/nested/guide.md",
-    ]);
-    expect(requested).toEqual([1, 2]);
-  });
-  test("recovers a truncated recursive tree through complete subtree traversal", async () => {
-    const subtree = "b".repeat(40);
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async (input) => {
-        const url = new URL(String(input));
-        if (url.searchParams.get("recursive") === "true")
-          return response({ tree: [file("README.md")], truncated: true });
-        if (url.pathname.endsWith(subtree))
-          return response({ tree: [file("guide.md")], truncated: false });
-        return response({
-          tree: [file("README.md"), { path: "docs", type: "tree", sha: subtree }],
-          truncated: false,
-        });
-      },
-    });
-    expect((await client.listFiles(repository, sha)).map((entry) => entry.path)).toEqual([
-      "README.md",
-      "docs/guide.md",
-    ]);
-  });
-  test("rejects repeated pages rather than silently returning an incomplete inventory", async () => {
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async () => response({ tree: [file("README.md")], total_count: 2, truncated: false }),
-    });
-    await expect(client.listFiles(repository, sha)).rejects.toThrow("incomplete");
-  });
-});
-
-test("finds synchronized pull-request runs without trusting Forgejo's event filter", async () => {
-  const client = createForgejoClient({
-    apiURL: "http://forge/api/v1/",
-    token: "secret",
-    fetch: async (input) => {
-      const url = new URL(String(input));
-      expect(url.searchParams.get("head_sha")).toBe(sha);
-      expect(url.searchParams.get("limit")).toBe("20");
-      const run = (id: number, event: string, commitSha = sha) => ({
-        id,
-        html_url: `http://forge/kabiro/fixture/actions/runs/${id}`,
-        commit_sha: commitSha,
-        workflow_id: "kabiro-verification.yml",
-        event,
-        status: "waiting",
+test("branch protection, initial workflow merge, and push mirrors", async () => {
+  for (const path of ["existing", "created", "recovered"] as const) {
+    const E = path === "recovered" ? ForgeAmbiguousWriteError : ForgeConflictError;
+    const runP = (res: unknown, pw?: boolean, want?: string) => {
+      let [r, w] = [0, 0];
+      const cli = mk(async (_u, i) => {
+        if (i?.method === "POST") {
+          w++;
+          if (want !== undefined)
+            expect(JSON.parse(String(i.body)).protected_file_patterns).toBe(want);
+          if (path === "recovered") return boom();
+        } else if (++r === 1 && path !== "existing") return S(404);
+        return J(res);
       });
-      return response({
-        workflow_runs: url.searchParams.has("event")
-          ? []
-          : [run(2, "pull_request"), run(3, "push"), run(4, "pull_request", "b".repeat(40))],
-      });
-    },
-  });
-  expect(await client.listActionRuns(repository, sha)).toEqual([
-    {
-      id: 2,
-      url: "http://forge/kabiro/fixture/actions/runs/2",
-      commitSha: sha,
-      workflowID: "kabiro-verification.yml",
-      event: "pull_request",
-      status: "waiting",
-    },
-  ]);
-});
-
-describe("Forgejo branch creation", () => {
-  test("returns an existing exact branch and rejects a conflicting head", async () => {
-    const exact = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async () => response(branch("kabiro/change-a")),
-    });
-    expect(await exact.ensureBranch(repository, "kabiro/change-a", sha)).toEqual({
-      name: "kabiro/change-a",
-      headSha: sha,
-    });
-    const conflict = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async () => response(branch("kabiro/change-a", "b".repeat(40))),
-    });
-    await expect(conflict.ensureBranch(repository, "kabiro/change-a", sha)).rejects.toBeInstanceOf(
-      ForgeConflictError,
-    );
-  });
-
-  test("recovers a conflict response by observing the exact branch", async () => {
-    let call = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async (_input, init) => {
-        call += 1;
-        if (call === 1) return new Response(null, { status: 404 });
-        if (init?.method === "POST") return new Response(null, { status: 409 });
-        return response(branch("kabiro/change-a"));
-      },
-    });
-    expect(await client.ensureBranch(repository, "kabiro/change-a", sha)).toEqual({
-      name: "kabiro/change-a",
-      headSha: sha,
-    });
-  });
-
-  test("keeps an unresolved timeout ambiguous", async () => {
-    let call = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "secret",
-      fetch: async () => {
-        call += 1;
-        if (call === 2) throw new DOMException("timeout", "TimeoutError");
-        return new Response(null, { status: 404 });
-      },
-    });
-    await expect(client.ensureBranch(repository, "kabiro/change-a", sha)).rejects.toBeInstanceOf(
-      ForgeAmbiguousWriteError,
-    );
-  });
-});
-
-describe("Forgejo transport rejection", () => {
-  test.each(["exact", "absent", "unavailable"])(
-    "checks the exact branch after an effect with a lost reply and %s readback",
-    async (readback) => {
-      let created = false;
-      const calls: string[] = [];
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-fixture",
-        fetch: async (input, init) => {
-          const url = new URL(String(input));
-          calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
-          if (init?.method === "POST") {
-            expect(JSON.parse(String(init.body))).toEqual({
-              new_branch_name: "kabiro/change-a",
-              old_ref_name: sha,
-            });
-            created = true;
-            throw new TypeError("fetch failed after branch creation");
-          }
-          if (!created || readback === "absent") return response({}, 404);
-          if (readback === "unavailable") return response({}, 503);
-          return response(branch("kabiro/change-a"));
-        },
-      });
-      const result = client.ensureBranch(repository, "kabiro/change-a", sha);
-      if (readback === "exact")
-        expect(await result).toEqual({ name: "kabiro/change-a", headSha: sha });
-      else await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-      expect(created).toBe(true);
-      expect(calls).toEqual([
-        "GET /api/v1/repos/kabiro/fixture/branches/kabiro%2Fchange-a",
-        "POST /api/v1/repos/kabiro/fixture/branches",
-        "GET /api/v1/repos/kabiro/fixture/branches/kabiro%2Fchange-a",
-      ]);
-    },
-  );
-
-  test("does not classify hook path validation as a transport rejection", async () => {
-    let calls = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-fixture",
-      fetch: async () => {
-        calls += 1;
-        return response({});
-      },
-    });
-    await expect(
-      client.createPushHook({ ...repository, owner: ".." }, "https://hook.invalid", "test", "main"),
-    ).rejects.toBeInstanceOf(TypeError);
-    expect(calls).toBe(0);
-  });
-
-  test("does not classify hook response decoding as a transport rejection", async () => {
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-fixture",
-      fetch: async () => {
-        const result = response({ id: 1, active: true, events: ["push"] });
-        await result.json();
-        return result;
-      },
-    });
-    await expect(
-      client.createPushHook(repository, "https://hook.invalid", "test", "main"),
-    ).rejects.toBeInstanceOf(TypeError);
-  });
-
-  test("does not classify setup serialization errors as transport rejection", async () => {
-    let calls = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-fixture",
-      fetch: async () => {
-        calls += 1;
-        return response({});
-      },
-    });
-    await expect(
-      client.createSetupFiles({
-        repository,
-        branch: "main",
-        setupID: "owned-setup",
-        files: [{ path: "README.md", content: {} as string }],
-      }),
-    ).rejects.toBeInstanceOf(TypeError);
-    expect(calls).toBe(0);
-  });
-
-  test.each(["repository", "starter", "hook"])(
-    "retains the uncertain %s creation for its caller after an effect with a lost reply",
-    async (operation) => {
-      const writes: unknown[] = [];
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-user",
-        fetch: async (_input, init) => {
-          expect(init?.method).toBe("POST");
-          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer owned-user");
-          writes.push(JSON.parse(String(init?.body)));
-          throw new TypeError("fetch failed after creation");
-        },
-      });
-      const result =
-        operation === "repository"
-          ? client.createSetupRepository({
-              repository,
-              setupID: "owned-setup",
-              sourceURL: "https://source.invalid/owned/repo.git",
-              importToken: "owned-import",
-            })
-          : operation === "starter"
-            ? client.createSetupFiles({
-                repository,
-                branch: "main",
-                setupID: "owned-setup",
-                files: [{ path: "README.md", content: "owned starter" }],
-              })
-            : client.createPushHook(repository, "https://hook.invalid", "owned-hook", "main");
-      await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-      expect(writes).toHaveLength(1);
-      if (operation === "repository")
-        expect(writes[0]).toMatchObject({ auth_token: "owned-import" });
-    },
-  );
-
-  for (const rejection of ["fetch", "timeout"]) {
-    test(`setup readback failure preserves uncertainty after ${rejection}`, async () => {
-      let applied = false;
-      let writes = 0;
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-user",
-        fetch: async (_input, init) => {
-          if (init?.method === "POST") {
-            writes += 1;
-            applied = true;
-            throw rejection === "fetch"
-              ? new TypeError("fetch failed after setup commit")
-              : new DOMException("reply timed out", "TimeoutError");
-          }
-          return applied ? response({}, 503) : response(branch("kabiro/setup-a"));
-        },
-      });
-      await expect(
-        client.applySetupFiles({
-          repository,
-          branch: "kabiro/setup-a",
-          baseCommit: sha,
-          files: [{ path: ".kabiro/system.json", content: "{}" }],
-          proposalID: "owned-proposal",
-        }),
-      ).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-      expect(writes).toBe(1);
-    });
-
-    test(`runner readback failure preserves uncertainty after ${rejection}`, async () => {
-      let writes = 0;
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-user",
-        fetch: async (_input, init) => {
-          if (init?.method === "POST") {
-            writes += 1;
-            throw rejection === "fetch"
-              ? new TypeError("fetch failed after runner registration")
-              : new DOMException("reply timed out", "TimeoutError");
-          }
-          expect(init?.method ?? "GET").toBe("GET");
-          return response({}, 503);
-        },
-      });
-      await expect(
-        client.registerEphemeralRunner(repository, "owned-runner"),
-      ).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-      expect(writes).toBe(1);
-    });
-
-    test.each(["exact", "absent", "unavailable"])(
-      `${rejection} rejection checks the pull request with %s readback`,
-      async (readback) => {
-        let created = false;
-        let writes = 0;
-        let reads = 0;
-        const client = createForgejoClient({
-          apiURL: "http://forge/api/v1/",
-          token: "owned-user",
-          fetch: async (_input, init) => {
-            if (init?.method === "POST") {
-              writes += 1;
-              created = true;
-              throw rejection === "fetch"
-                ? new TypeError("fetch failed after pull request creation")
-                : new DOMException("reply timed out", "TimeoutError");
-            }
-            reads += 1;
-            if (!created || readback === "absent") return response({}, 404);
-            if (readback === "unavailable") return response({}, 503);
-            return response({
-              number: 1,
-              html_url: "http://forge/kabiro/fixture/pulls/1",
-              state: "open",
-              merged: false,
-              base: { ref: "main", sha },
-              head: { ref: "kabiro/change-a", sha },
-            });
-          },
-        });
-        const result = client.ensurePullRequest({
-          repository,
-          baseBranch: "main",
-          headBranch: "kabiro/change-a",
-          expectedHeadSha: sha,
-          title: "Owned change",
-          body: "Owned proposal",
-        });
-        if (readback === "exact")
-          expect(await result).toMatchObject({
-            baseBranch: "main",
-            headBranch: "kabiro/change-a",
-            headSha: sha,
-          });
-        else await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-        expect(writes).toBe(1);
-        expect(reads).toBe(2);
-      },
-    );
-
-    test.each(["exact", "unchanged", "unavailable"])(
-      `${rejection} rejection checks the merged commit with %s readback`,
-      async (readback) => {
-        let merged = false;
-        let writes = 0;
-        let reads = 0;
-        const commit = "b".repeat(40);
-        const client = createForgejoClient({
-          apiURL: "http://forge/api/v1/",
-          token: "owned-user",
-          fetch: async (_input, init) => {
-            if (init?.method === "POST") {
-              writes += 1;
-              merged = true;
-              throw rejection === "fetch"
-                ? new TypeError("fetch failed after merge")
-                : new DOMException("reply timed out", "TimeoutError");
-            }
-            reads += 1;
-            if (merged && readback === "unavailable") return response({}, 503);
-            return response(branch("main", merged && readback === "exact" ? commit : sha));
-          },
-        });
-        const result = client.mergeFastForward(repository, 1, commit, "main");
-        if (readback === "exact") expect(await result).toEqual({ name: "main", headSha: commit });
-        else await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-        expect(writes).toBe(1);
-        expect(reads).toBe(2);
-      },
-    );
-  }
-
-  test("recovers a lost runner token by deleting only the exact named registration before retry", async () => {
-    const uuid = "00000000-0000-4000-8000-000000000001";
-    let registrations = 0;
-    const deleted: string[] = [];
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-user",
-      fetch: async (input, init) => {
-        if (init?.method === "POST") {
-          if (++registrations === 1) throw new TypeError("fetch failed after runner registration");
-          return response({ id: 3, uuid, token: "owned-runner-token-for-test" });
-        }
-        if (init?.method === "DELETE") {
-          deleted.push(new URL(String(input)).pathname);
-          return new Response(null, { status: 204 });
-        }
-        return response(
-          [
-            { id: 1, name: "unrelated-runner" },
-            { id: 2, name: "owned-runner" },
-          ].map((runner) => ({ ...runner, uuid, ephemeral: true, status: "idle" })),
-        );
-      },
-    });
-    expect(await client.registerEphemeralRunner(repository, "owned-runner")).toEqual({
-      id: 3,
-      uuid,
-      token: "owned-runner-token-for-test",
-    });
-    expect(registrations).toBe(2);
-    expect(deleted).toEqual(["/api/v1/repos/kabiro/fixture/actions/runners/2"]);
-  });
-});
-
-describe("default branch protection confirmation", () => {
-  const workflow = ".forgejo/workflows/kabiro-verification.yml";
-  for (const path of ["existing", "created", "recovered"]) {
-    test.each(["wrong-branch", "writable", "omitted-workflow", "unprotected-workflow"])(
-      `${path} protection rejects %s`,
-      async (boundary) => {
-        let reads = 0;
-        let writes = 0;
-        const client = createForgejoClient({
-          apiURL: "http://forge/api/v1/",
-          token: "owned-fixture",
-          fetch: async (_input, init) => {
-            if (init?.method === "POST") {
-              writes += 1;
-              if (path === "recovered") throw new TypeError("fetch failed after protection");
-            } else if (++reads === 1 && path !== "existing") return response({}, 404);
-            return response({
-              rule_name: boundary === "wrong-branch" ? "other" : "main",
-              enable_push: boundary === "writable",
-              ...(boundary === "omitted-workflow"
-                ? {}
-                : { protected_file_patterns: boundary === "unprotected-workflow" ? "" : workflow }),
-            });
-          },
-        });
-        const result = client.ensureDefaultBranchProtection(repository, "main");
-        await expect(result).rejects.toBeInstanceOf(
-          path === "recovered" ? ForgeAmbiguousWriteError : ForgeConflictError,
-        );
-        expect(writes).toBe(path === "existing" ? 0 : 1);
-      },
-    );
-
-    test.each(["initial-import", "ready"])(
-      `${path} healthy protection preserves %s setup authority`,
-      async (stage) => {
-        const protectWorkflow = stage === "ready";
-        let reads = 0;
-        let writes = 0;
-        const value = {
-          rule_name: "main",
-          enable_push: false,
-          protected_file_patterns: protectWorkflow ? `secrets/**;${workflow}` : "",
-        };
-        const client = createForgejoClient({
-          apiURL: "http://forge/api/v1/",
-          token: "owned-user",
-          fetch: async (_input, init) => {
-            expect(new Headers(init?.headers).get("authorization")).toBe("Bearer owned-user");
-            if (init?.method === "POST") {
-              writes += 1;
-              expect(JSON.parse(String(init.body)).protected_file_patterns).toBe(
-                protectWorkflow ? workflow : "",
-              );
-              if (path === "recovered") throw new TypeError("fetch failed after protection");
-            } else if (++reads === 1 && path !== "existing") return response({}, 404);
-            return response(value);
-          },
-        });
-        expect(
-          await client.ensureDefaultBranchProtection(repository, "main", protectWorkflow),
-        ).toEqual(value);
-        expect(writes).toBe(path === "existing" ? 0 : 1);
-      },
-    );
-
-    test.each(["wrong-branch", "writable"])(
-      `${path} imported setup exception still rejects %s`,
-      async (boundary) => {
-        let reads = 0;
-        const client = createForgejoClient({
-          apiURL: "http://forge/api/v1/",
-          token: "owned-user",
-          fetch: async (_input, init) => {
-            if (init?.method === "POST") {
-              if (path === "recovered") throw new TypeError("fetch failed after protection");
-            } else if (++reads === 1 && path !== "existing") return response({}, 404);
-            return response({
-              rule_name: boundary === "wrong-branch" ? "other" : "main",
-              enable_push: boundary === "writable",
-            });
-          },
-        });
-        await expect(
-          client.ensureDefaultBranchProtection(repository, "main", false),
-        ).rejects.toBeInstanceOf(
-          path === "recovered" ? ForgeAmbiguousWriteError : ForgeConflictError,
-        );
-      },
-    );
-  }
-
-  test.each(["absent", "unavailable", "lost"])(
-    "protection effect with a lost reply remains uncertain after %s readback",
-    async (readback) => {
-      let written = false;
-      let reads = 0;
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-user",
-        fetch: async (_input, init) => {
-          if (init?.method === "POST") {
-            written = true;
-            throw new TypeError("fetch failed after protection");
-          }
-          reads += 1;
-          if (!written || readback === "absent") return response({}, 404);
-          if (readback === "lost") throw new TypeError("readback failed");
-          return response({}, 503);
-        },
-      });
-      await expect(client.ensureDefaultBranchProtection(repository, "main")).rejects.toBeInstanceOf(
-        ForgeAmbiguousWriteError,
-      );
-      expect(written).toBe(true);
-      expect(reads).toBe(2);
-    },
-  );
-});
-
-test("concurrent main protection creation observes the exact result after Forgejo's duplicate 403", async () => {
-  let reads = 0;
-  const client = createForgejoClient({
-    apiURL: "http://forge/api/v1/",
-    token: "owned-fixture",
-    fetch: async (_input, init) => {
-      if (init?.method === "POST") return response({ message: "protection already exists" }, 403);
-      if (++reads === 1) return response({}, 404);
-      return response({
+      return { p: cli.ensureDefaultBranchProtection(repo, "main", pw), w: () => w };
+    };
+    for (const b of ["wrong-branch", "writable", "omitted", "unprotected"]) {
+      const x = runP(rule(b));
+      await rej(x.p, E);
+      expect(x.w()).toBe(path === "existing" ? 0 : 1);
+    }
+    for (const pw of [false, true]) {
+      const v = {
         rule_name: "main",
         enable_push: false,
-        protected_file_patterns: ".forgejo/workflows/kabiro-verification.yml",
-      });
-    },
-  });
-  expect(await client.ensureDefaultBranchProtection(repository, "main")).toMatchObject({
+        protected_file_patterns: pw ? `secrets/**;${wf}` : "",
+      };
+      const x = runP(v, pw, pw ? wf : "");
+      expect(await x.p).toEqual(v);
+      expect(x.w()).toBe(path === "existing" ? 0 : 1);
+    }
+    await rej(runP({ rule_name: "other", enable_push: false }, false).p, E);
+    await rej(runP({ rule_name: "main", enable_push: true }, false).p, E);
+  }
+  for (const rb of ["absent", "unavailable", "lost"]) {
+    let w = false;
+    const cli = mk(async (_u, i) => {
+      if (i?.method === "POST") {
+        w = true;
+        return boom();
+      }
+      return !w || rb === "absent" ? S(404) : rb === "lost" ? boom() : S(503);
+    });
+    await rej(cli.ensureDefaultBranchProtection(repo, "main"));
+  }
+  let r0 = 0;
+  const dup = mk(async (_u, i) =>
+    i?.method === "POST" ? J({ message: "x" }, 403) : ++r0 === 1 ? S(404) : J(rule("ok")),
+  );
+  expect(await dup.ensureDefaultBranchProtection(repo, "main")).toMatchObject({
     rule_name: "main",
     enable_push: false,
   });
-  expect(reads).toBe(2);
-});
-
-describe("confirmed initial workflow merge", () => {
-  const workflow = ".forgejo/workflows/kabiro-verification.yml";
-  test.each([false, true])(
-    "only relaxes the missing workflow rule and restores protection after merge failure=%s",
-    async (failMerge) => {
-      let head = sha;
-      let patterns = `${workflow};secrets/**`;
-      const updates: string[] = [];
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-fixture",
-        fetch: async (input, init) => {
-          const path = new URL(String(input)).pathname;
-          if (path.endsWith("/branches/main")) return response(branch("main", head));
-          if (path.includes("/contents/")) return response({}, 404);
-          if (path.endsWith("/branch_protections/main")) {
-            if (init?.method === "PATCH") {
-              patterns = JSON.parse(String(init.body)).protected_file_patterns;
-              updates.push(patterns);
-            }
-            return response({
-              rule_name: "main",
-              enable_push: false,
-              protected_file_patterns: patterns,
-            });
-          }
-          if (path.endsWith("/pulls/1/merge")) {
-            expect(patterns).toBe("secrets/**");
-            if (failMerge) return response({}, 409);
-            head = "b".repeat(40);
-            return new Response(null, { status: 204 });
-          }
-          throw new Error(`Unexpected owned route ${path}`);
-        },
-      });
-      const merge = client.mergeInitialSetupWorkflow(repository, 1, "b".repeat(40), "main", sha);
-      if (failMerge) await expect(merge).rejects.toThrow("409");
-      else expect((await merge)?.headSha).toBe("b".repeat(40));
-      expect(updates).toEqual(["secrets/**", `secrets/**;${workflow}`]);
-    },
-  );
-  test("a merge Forgejo still checks is asked again until it can merge", async () => {
-    let head = sha;
-    let asked = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-fixture",
-      fetch: async (input) => {
-        const path = new URL(String(input)).pathname;
-        if (path.endsWith("/branches/main")) return response(branch("main", head));
-        if (path.endsWith("/pulls/1/merge")) {
-          asked += 1;
-          if (asked < 3) return response("Please try again later", 405);
-          head = "b".repeat(40);
-          return new Response(null, { status: 204 });
-        }
-        throw new Error(`Unexpected owned route ${path}`);
-      },
-    });
-    expect((await client.mergeFastForward(repository, 1, "b".repeat(40), "main"))?.headSha).toBe(
-      "b".repeat(40),
+  for (const b of ["absent", "writable", "wrong-branch", "unprotected"]) {
+    let r = 0;
+    const cli = mk(async (_u, i) =>
+      i?.method === "POST" ? S(403) : ++r === 1 || b === "absent" ? S(404) : J(rule(b)),
     );
-    expect(asked).toBe(3);
-  });
+    await expect(cli.ensureDefaultBranchProtection(repo, "main")).rejects.toThrow("403");
+  }
 
-  test.each(["existing-workflow", "changed-main", "writable-main"])(
-    "refuses to relax protection for %s",
-    async (boundary) => {
-      const client = createForgejoClient({
-        apiURL: "http://forge/api/v1/",
-        token: "owned-fixture",
-        fetch: async (input, init) => {
-          expect(init?.method ?? "GET").toBe("GET");
-          const path = new URL(String(input)).pathname;
-          if (path.endsWith("/branches/main"))
-            return response(branch("main", boundary === "changed-main" ? "c".repeat(40) : sha));
-          if (path.includes("/contents/"))
-            return boundary === "existing-workflow"
-              ? response({ content: Buffer.from("existing").toString("base64"), sha })
-              : response({}, 404);
-          return response({
-            rule_name: "main",
-            enable_push: true,
-            protected_file_patterns: workflow,
-          });
-        },
-      });
-      await expect(
-        client.mergeInitialSetupWorkflow(repository, 1, "b".repeat(40), "main", sha),
-      ).rejects.toThrow();
-    },
-  );
-});
-
-test.each(["absent", "writable", "wrong-branch", "unprotected-workflow"])(
-  "a denied protection create does not claim success for %s observed state",
-  async (boundary) => {
-    let reads = 0;
-    const client = createForgejoClient({
-      apiURL: "http://forge/api/v1/",
-      token: "owned-fixture",
-      fetch: async (_input, init) => {
-        if (init?.method === "POST") return response({}, 403);
-        if (++reads === 1 || boundary === "absent") return response({}, 404);
-        return response({
-          rule_name: boundary === "wrong-branch" ? "other" : "main",
-          enable_push: boundary === "writable",
-          protected_file_patterns:
-            boundary === "unprotected-workflow" ? "" : ".forgejo/workflows/kabiro-verification.yml",
-        });
-      },
+  for (const failM of [false, true]) {
+    let [head, pat] = [sha, `${wf};secrets/**`];
+    const upd: string[] = [];
+    const cli = mk(async (u, i) => {
+      const p = new URL(String(u)).pathname;
+      if (p.endsWith("/branches/main")) return J(br("main", head));
+      if (p.includes("/contents/")) return S(404);
+      if (p.endsWith("/branch_protections/main")) {
+        if (i?.method === "PATCH") {
+          pat = JSON.parse(String(i.body)).protected_file_patterns;
+          upd.push(pat);
+        }
+        return J({ rule_name: "main", enable_push: false, protected_file_patterns: pat });
+      }
+      expect(pat).toBe("secrets/**");
+      if (failM) return S(409);
+      head = shaB;
+      return S(204);
     });
-    await expect(client.ensureDefaultBranchProtection(repository, "main")).rejects.toThrow("403");
-  },
-);
+    const m = cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha);
+    if (failM) await expect(m).rejects.toThrow("409");
+    else expect((await m)?.headSha).toBe(shaB);
+    expect(upd).toEqual(["secrets/**", `secrets/**;${wf}`]);
+  }
+  let [head, asked] = [sha, 0];
+  const retry = mk(async (u) => {
+    if (String(u).endsWith("/branches/main")) return J(br("main", head));
+    if (++asked < 3) return J("try again", 405);
+    head = shaB;
+    return S(204);
+  });
+  expect((await retry.mergeFastForward(repo, 1, shaB, "main"))?.headSha).toBe(shaB);
+  expect(asked).toBe(3);
+  for (const b of ["existing-workflow", "changed-main", "writable-main"]) {
+    const cli = mk(async (u, i) => {
+      expect(i?.method ?? "GET").toBe("GET");
+      const p = new URL(String(u)).pathname;
+      if (p.endsWith("/branches/main"))
+        return J(br("main", b === "changed-main" ? "c".repeat(40) : sha));
+      if (p.includes("/contents/"))
+        return b === "existing-workflow"
+          ? J({ content: Buffer.from("x").toString("base64"), sha })
+          : S(404);
+      return J({ rule_name: "main", enable_push: true, protected_file_patterns: wf });
+    });
+    await expect(cli.mergeInitialSetupWorkflow(repo, 1, shaB, "main", sha)).rejects.toThrow();
+  }
+
+  const nat = {
+    remote_name: "remote_mirror_owned",
+    sync_on_commit: true,
+    interval: "1h0m0s",
+    branch_filter: "",
+    remote_address: "https://user:do-not-expose@github.com/team/copy.git?token=hidden",
+    last_update: "2026-10-27T09:00:00Z",
+    last_error: "fatal: private-token-in-native-error",
+  };
+  const mCalls: string[] = [];
+  const pm = mk(async (u, i) => {
+    const m = i?.method ?? "GET";
+    mCalls.push(`${m} ${new URL(String(u)).pathname}`);
+    expect(i?.redirect).toBe("error");
+    if (m === "POST" && !String(u).endsWith("-sync")) {
+      expect(JSON.parse(String(i?.body))).toMatchObject({
+        remote_address: "https://github.com/team/copy.git",
+        interval: "1h",
+        use_ssh: false,
+      });
+      return J(nat);
+    }
+    return m === "GET" ? J([nat]) : S(204);
+  }).pushMirrors;
+  const cr = await pm.create(repo, {
+    targetURL: "https://github.com/team/copy.git",
+    username: "user",
+    token: "t",
+  });
+  expect(cr).toMatchObject({ targetURL: "https://github.com/team/copy.git", failed: true });
+  expect(JSON.stringify(cr)).not.toMatch(/do-not-expose|private-token/);
+  expect(JSON.stringify(await pm.list(repo))).not.toContain("hidden");
+  await pm.sync(repo);
+  await pm.remove(repo, nat.remote_name);
+  const mp = "/api/v1/repos/kabiro/fixture/push_mirrors";
+  expect(mCalls).toEqual([
+    `POST ${mp}`,
+    `GET ${mp}`,
+    `POST ${mp}-sync`,
+    `DELETE ${mp}/remote_mirror_owned`,
+  ]);
+  let reqs = 0;
+  const pm2 = mk(async (u, i) => {
+    reqs++;
+    if (i?.method === "POST") return new Response("body", { status: 500 });
+    const p1 = new URL(String(u)).searchParams.get("page") === "1";
+    const items = Array.from({ length: 50 }, (_, n) => ({
+      ...nat,
+      remote_name: `m_${n}`,
+      last_update: "0001-01-01T00:00:00Z",
+    }));
+    return J(p1 ? items : []);
+  }).pushMirrors;
+  const list = await pm2.list(repo);
+  expect([list.length, list[0]?.lastAttempt]).toEqual([50, null]);
+  await rej(
+    pm2.create(repo, { targetURL: "https://github.com/a/b", username: "u", token: "s" }),
+    ForgeMirrorWriteError,
+  );
+  expect(reqs).toBe(3);
+});

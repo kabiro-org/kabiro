@@ -5,14 +5,37 @@ import {
   sanitizeExecutionInput,
 } from "./review-execution";
 
-test("execution inputs remove protected values and standard credential syntax before chunking", () => {
-  const input = {
-    command:
-      "curl http://admin:private-url-password@localhost/path?token=private-query-token -H 'Authorization: Bearer private-bearer' -H 'Ocp-Apim-Subscription-Key: private-apim' && API_KEY='private-assignment' pnpm test",
-    nested: { password: "private-property", ordinary: "known-runtime-secret" },
-  };
-  const safe = sanitizeExecutionInput(input, ["known-runtime-secret"]);
-  for (const secret of [
+function unchunk(text: string, size: number, checkUTF8 = false) {
+  let out = "";
+  let offset = 0;
+  for (;;) {
+    const ch = executionInputChunk(text, offset, size);
+    if (checkUTF8) {
+      expect(Buffer.byteLength(ch.input)).toBeLessThanOrEqual(size);
+      expect(ch.input).not.toContain("\ufffd");
+    }
+    out += ch.input;
+    if (ch.nextInputOffset === null) return out;
+    if (checkUTF8) expect(ch.nextInputOffset).toBeGreaterThan(offset);
+    offset = ch.nextInputOffset;
+  }
+}
+
+const mkTool = (
+  id: string,
+  name: string,
+  state: Record<string, unknown>,
+  time?: { created: number; completed: number },
+) => ({ id, type: "tool", name, state, ...(time ? { time } : {}) });
+
+test("sanitizeExecutionInput redacts credentials, keys, overlaps, and chunks cleanly with UTF-8", () => {
+  const cmd =
+    "curl http://admin:private-url-password@localhost/path?token=private-query-token -H 'Authorization: Bearer private-bearer' -H 'Ocp-Apim-Subscription-Key: private-apim' && API_KEY='private-assignment' pnpm test";
+  const safe = sanitizeExecutionInput(
+    { command: cmd, nested: { password: "private-property", ordinary: "known-runtime-secret" } },
+    ["known-runtime-secret"],
+  );
+  const secrets = [
     "private-url-password",
     "private-query-token",
     "private-bearer",
@@ -20,40 +43,35 @@ test("execution inputs remove protected values and standard credential syntax be
     "private-assignment",
     "private-property",
     "known-runtime-secret",
-  ])
-    expect(safe.text).not.toContain(secret);
-  expect(safe.redacted).toBe(true);
-  expect(safe.text).toContain("pnpm test");
-  expect(safe.text).toContain("localhost");
-  expect(safe.omitted).toBe(false);
-  let restored = "";
-  let offset = 0;
-  for (;;) {
-    const chunk = executionInputChunk(safe.text, offset, 19);
-    restored += chunk.input;
-    if (chunk.nextInputOffset === null) break;
-    offset = chunk.nextInputOffset;
-  }
-  expect(restored).toBe(safe.text);
+  ];
+  for (const s of secrets) expect(safe.text).not.toContain(s);
+  expect([
+    safe.redacted,
+    safe.omitted,
+    safe.text.includes("pnpm test"),
+    safe.text.includes("localhost"),
+  ]).toEqual([true, false, true, true]);
+  expect(unchunk(safe.text, 19)).toBe(safe.text);
+  const utf8 = "ä🙂".repeat(4_000);
+  expect(unchunk(utf8, 1_024, true)).toBe(utf8);
+
+  const keyed = sanitizeExecutionInput(
+    { apiKey: "private-property", "opaque-configuration-value": "ordinary" },
+    ["opaque-configuration-value"],
+  );
+  expect([
+    keyed.redacted,
+    keyed.text.includes("ordinary"),
+    keyed.text.includes("private-property"),
+    keyed.text.includes("opaque-configuration-value"),
+  ]).toEqual([true, true, false, false]);
+  expect(sanitizeExecutionInput("prefix abcde suffix", ["a", "abcde", "D"]).text).toBe(
+    '"prefix <REDACTED> suffix"',
+  );
 });
 
-test("execution input chunks preserve UTF-8 and expose bounded, advancing offsets", () => {
-  const value = "ä🙂".repeat(4_000);
-  let offset = 0;
-  let restored = "";
-  for (;;) {
-    const chunk = executionInputChunk(value, offset, 1_024);
-    expect(Buffer.byteLength(chunk.input)).toBeLessThanOrEqual(1_024);
-    expect(chunk.input).not.toContain("\ufffd");
-    restored += chunk.input;
-    if (chunk.nextInputOffset === null) break;
-    expect(chunk.nextInputOffset).toBeGreaterThan(offset);
-    offset = chunk.nextInputOffset;
-  }
-  expect(restored).toBe(value);
-});
-
-test("native action projection retains IDs and failure states but omits prose, outputs and patch bodies", () => {
+test("projectExecutionActions redacts prose/outputs/patches, gates timestamps, and exposes selected helper patch", () => {
+  const t1 = { created: 1, completed: 2 };
   const page = {
     data: [
       { id: "prompt", type: "user", text: "private-prompt" },
@@ -62,76 +80,56 @@ test("native action projection retains IDs and failure states but omits prose, o
         type: "assistant",
         content: [
           { type: "reasoning", text: "private-reasoning" },
-          {
-            id: "shell",
-            type: "tool",
-            name: "shell",
-            state: {
-              status: "error",
-              input: { command: "pnpm test" },
-              content: [{ text: "private-native-output" }],
-              error: "private-native-error",
-            },
-          },
-          {
-            id: "patch",
-            type: "tool",
-            name: "patch",
-            state: {
-              status: "completed",
-              input: { patchText: "*** Update File: src/app.ts\n+private-patch-body" },
-            },
-          },
-          {
-            id: "fill",
-            type: "tool",
-            name: "kabiro_browser_browser_fill",
-            state: { status: "completed", input: { ref: "field", value: "private-typed-value" } },
-          },
+          mkTool("shell", "shell", {
+            status: "error",
+            input: { command: "pnpm test" },
+            content: [{ text: "private-native-output" }],
+            error: "private-native-error",
+          }),
+          mkTool("patch", "patch", {
+            status: "completed",
+            input: { patchText: "*** Update File: src/app.ts\n+private-patch-body" },
+          }),
+          mkTool("fill", "kabiro_browser_browser_fill", {
+            status: "completed",
+            input: { ref: "field", value: "private-typed-value" },
+          }),
           { type: "tool", name: "unknown tool", state: {} },
         ],
       },
     ],
     cursor: { next: "next-native-page" },
   };
-  const projected = projectExecutionActions(page, []);
-  expect(projected.actions).toHaveLength(3);
-  expect(projected.actions[0]).toMatchObject({
-    messageID: "message",
-    partID: "shell",
-    tool: "shell",
-    state: "error",
-  });
-  expect(projected.actions[0]?.inputSHA256).toMatch(/^[a-f0-9]{64}$/);
-  expect(projected.actions[1]?.input).toContain("src/app.ts");
-  expect(projected.actions[2]?.inputOmitted).toBe(true);
-  expect(JSON.stringify(projected)).not.toContain("private-");
+  const proj = projectExecutionActions(page, []);
+  const a0 = proj.actions[0];
+  expect([proj.actions.length, proj.unclassified, proj.nextCursor]).toEqual([
+    3,
+    1,
+    "next-native-page",
+  ]);
+  expect([a0?.messageID, a0?.partID, a0?.tool, a0?.state]).toEqual([
+    "message",
+    "shell",
+    "shell",
+    "error",
+  ]);
+  expect(a0?.inputSHA256).toMatch(/^[a-f0-9]{64}$/);
+  expect(proj.actions[1]?.input).toContain("src/app.ts");
+  expect(proj.actions[2]?.inputOmitted).toBe(true);
+  expect(JSON.stringify(proj)).not.toContain("private-");
   expect(
     JSON.stringify(projectExecutionActions(page, [], Number.POSITIVE_INFINITY, 2)),
   ).not.toContain("private-typed-value");
-  expect(projected.unclassified).toBe(1);
-  expect(projected.nextCursor).toBe("next-native-page");
-});
 
-test("candidate action history discloses missing timestamps and excludes later implementation", () => {
-  const action = (id: string, time?: { created: number; completed: number }) => ({
-    id,
-    type: "tool",
-    name: "shell",
-    state: { status: "completed", input: { command: `echo ${id}` } },
-    ...(time ? { time } : {}),
-  });
-  const projected = projectExecutionActions(
+  const sh = (id: string, time?: { created: number; completed: number }) =>
+    mkTool(id, "shell", { status: "completed", input: { command: `echo ${id}` } }, time);
+  const timed = projectExecutionActions(
     {
       data: [
         {
-          id: "owned",
+          id: "o",
           type: "assistant",
-          content: [
-            action("candidate", { created: 1, completed: 2 }),
-            action("later", { created: 4, completed: 5 }),
-            action("unknown"),
-          ],
+          content: [sh("candidate", t1), sh("later", { created: 4, completed: 5 }), sh("unknown")],
         },
       ],
       cursor: {},
@@ -139,12 +137,12 @@ test("candidate action history discloses missing timestamps and excludes later i
     [],
     3,
   );
-  expect(projected.actions.map((item) => item.partID)).toEqual(["candidate"]);
-  expect(projected.unclassified).toBe(1);
-  expect(projected.laterActions).toBe(1);
-});
+  expect([timed.actions.map((a) => a.partID), timed.unclassified, timed.laterActions]).toEqual([
+    ["candidate"],
+    1,
+    1,
+  ]);
 
-test("a selected recorded helper patch exposes its redacted body without expanding the action index", () => {
   const patchText = [
     "*** Begin Patch",
     "*** Add File: /tmp/opencode/qa-reader.mjs",
@@ -155,78 +153,48 @@ test("a selected recorded helper patch exposes its redacted body without expandi
     `+await sql\`INSERT INTO qa_viewers (id, role) VALUES (\${ownedID}, 'viewer')\`;`,
     "*** End Patch",
   ].join("\n");
-  const page = {
+  const patchPage = {
     data: [
       {
-        id: "owned-message",
+        id: "m",
         type: "assistant",
         content: [
-          {
-            id: "helper-patch",
-            type: "tool",
-            name: "patch",
-            state: { status: "completed", input: { patchText } },
-            time: { created: 1, completed: 2 },
-          },
-          {
-            id: "other-patch",
-            type: "tool",
-            name: "patch",
-            state: {
+          mkTool("helper-patch", "patch", { status: "completed", input: { patchText } }, t1),
+          mkTool(
+            "other-patch",
+            "patch",
+            {
               status: "completed",
               input: { patchText: "*** Add File: src/app.ts\n+unselected-body" },
             },
-            time: { created: 1, completed: 2 },
-          },
+            t1,
+          ),
         ],
       },
     ],
     cursor: {},
   };
-  const index = projectExecutionActions(page, ["historical protected value"], 3);
-  expect(index.actions[0]?.input).not.toContain("INSERT INTO qa_viewers");
-  const selected = projectExecutionActions(page, ["historical protected value"], 3, 0);
-  const body = selected.actions[0];
+  const idx = projectExecutionActions(patchPage, ["historical protected value"], 3);
+  expect([
+    idx.actions[0]?.input?.includes("INSERT INTO qa_viewers"),
+    idx.actions[0]?.input?.includes('"bodyAvailable":true'),
+  ]).toEqual([false, true]);
+  const sel = projectExecutionActions(patchPage, ["historical protected value"], 3, 0);
+  const body = sel.actions[0];
   if (!body) throw new Error("Missing selected helper patch");
-  expect(body?.input).toContain("INSERT INTO qa_viewers");
-  expect(index.actions[0]?.input).toContain('"bodyAvailable":true');
-  expect(body?.input).toContain("/tmp/opencode/qa-reader.mjs");
-  expect(body?.redacted).toBe(true);
-  expect(body?.inputOmitted).toBe(false);
-  for (const secret of [
+  expect([
+    body.redacted,
+    body.inputOmitted,
+    body.input?.includes("INSERT INTO qa_viewers"),
+    body.input?.includes("/tmp/opencode/qa-reader.mjs"),
+  ]).toEqual([true, false, true, true]);
+  for (const s of [
     "private-dsn-password",
     "private-generated-password",
     "private token with spaces",
     "historical protected value",
   ])
-    expect(body?.input).not.toContain(secret);
-  expect(selected.actions[1]?.input).not.toContain("unselected-body");
-  let restored = "";
-  let offset = 0;
-  for (;;) {
-    const chunk = executionInputChunk(body?.input ?? "", offset, 19);
-    restored += chunk.input;
-    if (chunk.nextInputOffset === null) break;
-    offset = chunk.nextInputOffset;
-  }
-  expect(restored).toBe(body?.input);
-});
-
-test("credential properties and keys themselves cannot bypass exact-value redaction", () => {
-  const safe = sanitizeExecutionInput(
-    {
-      apiKey: "private-property",
-      "opaque-configuration-value": "ordinary",
-    },
-    ["opaque-configuration-value"],
-  );
-  expect(safe.text).not.toContain("private-property");
-  expect(safe.text).not.toContain("opaque-configuration-value");
-  expect(safe.text).toContain("ordinary");
-  expect(safe.redacted).toBe(true);
-});
-
-test("overlapping protected values are fully masked without rewriting redaction markers", () => {
-  const safe = sanitizeExecutionInput("prefix abcde suffix", ["a", "abcde", "D"]);
-  expect(safe.text).toBe('"prefix <REDACTED> suffix"');
+    expect(body.input).not.toContain(s);
+  expect(sel.actions[1]?.input).not.toContain("unselected-body");
+  expect(unchunk(body.input ?? "", 19)).toBe(body.input);
 });

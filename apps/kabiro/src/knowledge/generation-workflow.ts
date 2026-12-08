@@ -5,6 +5,7 @@ import {
   type WikiGenerationProgress,
   wikiGenerationOutput,
 } from "#domain/knowledge/generation";
+import { documentationLanguage } from "#domain/knowledge/language";
 import { getKabiroMastraRuntime } from "../mastra/api";
 import { modelProviderOptions } from "../models/native";
 import { installationPlanningConnection } from "../models/resolver";
@@ -20,7 +21,6 @@ import {
   sourceScope,
 } from "./generation-planning";
 import { createPackagesStep } from "./generation-topic-runner";
-import { documentationLanguage } from "#domain/knowledge/language";
 import { repositoryMap } from "./repository-map";
 
 export {

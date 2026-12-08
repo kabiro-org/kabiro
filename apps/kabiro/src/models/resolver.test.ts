@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { Agent } from "@mastra/core/agent";
 import ts from "typescript";
 import { modelProvider } from "#domain/conversation/model-connection";
@@ -14,258 +14,206 @@ const keys = [
   "KABIRO_MODEL_PROVIDER",
 ] as const;
 
-async function withEnvironment<T>(
-  environment: Partial<Record<(typeof keys)[number], string>>,
-  operation: () => T | Promise<T>,
-) {
-  const previous = keys.map((key) => process.env[key]);
+const servers: ReturnType<typeof Bun.serve>[] = [];
+afterEach(async () => {
+  while (servers.length) await servers.pop()?.stop(true);
+});
+
+const mkEnv = (...vals: (string | undefined)[]) =>
+  Object.fromEntries(keys.map((k, i) => [k, vals[i]]).filter(([, v]) => v !== undefined));
+
+async function withEnv<T>(env: Record<string, string | undefined>, op: () => T | Promise<T>) {
+  const prev = keys.map((k) => process.env[k]);
   try {
-    for (const key of keys) {
-      if (environment[key] === undefined) delete process.env[key];
-      else process.env[key] = environment[key];
-    }
-    return await operation();
+    for (const k of keys)
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    return await op();
   } finally {
-    keys.forEach((key, index) => {
-      if (previous[index] === undefined) delete process.env[key];
-      else process.env[key] = previous[index];
+    keys.forEach((k, i) => {
+      if (prev[i] === undefined) delete process.env[k];
+      else process.env[k] = prev[i];
     });
   }
 }
 
 test.each([
-  { path: "../learning/worker.ts", resolutions: 2 },
-  { path: "../monitoring/worker-diagnose.ts", resolutions: 1 },
-])(
-  "$path background model resolution explicitly excludes personal configuration",
-  async (input) => {
-    const source = ts.createSourceFile(
-      input.path,
-      await Bun.file(new URL(input.path, import.meta.url)).text(),
+  ["../learning/worker.ts", 2],
+  ["../monitoring/worker-diagnose.ts", 1],
+] as const)(
+  "%s background model resolution explicitly excludes personal configuration",
+  async (path, resolutions) => {
+    const src = ts.createSourceFile(
+      path,
+      await Bun.file(new URL(path, import.meta.url)).text(),
       ts.ScriptTarget.Latest,
       true,
     );
     const calls: ts.CallExpression[] = [];
-    function visit(node: ts.Node) {
+    const visit = (n: ts.Node) => {
       if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === "resolve" &&
-        ((ts.isIdentifier(node.expression.expression) &&
-          node.expression.expression.text === "models") ||
-          (ts.isPropertyAccessExpression(node.expression.expression) &&
-            node.expression.expression.name.text === "models"))
+        ts.isCallExpression(n) &&
+        ts.isPropertyAccessExpression(n.expression) &&
+        n.expression.name.text === "resolve" &&
+        ((ts.isIdentifier(n.expression.expression) && n.expression.expression.text === "models") ||
+          (ts.isPropertyAccessExpression(n.expression.expression) &&
+            n.expression.expression.name.text === "models"))
       )
-        calls.push(node);
-      ts.forEachChild(node, visit);
-    }
-    visit(source);
-    expect(calls).toHaveLength(input.resolutions);
+        calls.push(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(src);
+    expect(calls).toHaveLength(resolutions);
     for (const call of calls) {
-      const context = call.arguments[2];
-      if (!context || !ts.isObjectLiteralExpression(context))
-        throw new Error("Background model context must be explicit");
-      const personal = context.properties.find(
-        (property) =>
-          ts.isPropertyAssignment(property) &&
-          ts.isIdentifier(property.name) &&
-          property.name.text === "personal",
+      const ctx = call.arguments[2];
+      if (!ctx || !ts.isObjectLiteralExpression(ctx)) throw new Error("Explicit context required");
+      const personal = ctx.properties.find(
+        (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "personal",
       );
-      if (!personal || !ts.isPropertyAssignment(personal))
-        throw new Error("Background model resolution must exclude personal settings");
+      if (!personal || !ts.isPropertyAssignment(personal)) throw new Error("Must exclude personal");
       expect(personal.initializer.kind).toBe(ts.SyntaxKind.FalseKeyword);
     }
   },
 );
 
-test("installation Planning uses role credentials and provider before shared defaults", async () => {
-  await withEnvironment(
-    {
-      KABIRO_PLANNING_MODEL_BASE_URL: " https://planning.kabiro.test/v1/ ",
-      KABIRO_PLANNING_MODEL_API_KEY: " owned-planning-key ",
-      KABIRO_PLANNING_MODEL_PROVIDER: " anthropic ",
-      KABIRO_MODEL_BASE_URL: "https://shared.kabiro.test/v1",
-      KABIRO_MODEL_API_KEY: "owned-shared-key",
-      KABIRO_MODEL_PROVIDER: "openai",
-    },
-    () => {
-      expect(installationPlanningConnection()).toEqual({
-        provider: "anthropic",
-        baseURL: "https://planning.kabiro.test/v1",
-        apiKey: "owned-planning-key",
-      });
-    },
-  );
+test.each([
+  [
+    mkEnv(" https://p.test/v1/ ", " p-key ", " anthropic ", "https://s.test/v1", "s-key", "openai"),
+    { provider: "anthropic", baseURL: "https://p.test/v1", apiKey: "p-key" },
+  ],
+  [
+    mkEnv(" ", "", " ", "https://s.test/v1/", "s-key", "deepseek"),
+    { provider: "deepseek", baseURL: "https://s.test/v1", apiKey: "s-key" },
+  ],
+  [
+    mkEnv(undefined, "p-key", undefined, "https://s.test/v1/", "s-key"),
+    { provider: "openai", baseURL: "https://s.test/v1", apiKey: "p-key" },
+  ],
+] as const)("installationPlanningConnection env precedence case %#", async (env, exp) => {
+  await withEnv(env, () => expect(installationPlanningConnection()).toEqual(exp));
 });
 
-test("blank Planning fields inherit the shared installation values independently", async () => {
-  await withEnvironment(
-    {
-      KABIRO_PLANNING_MODEL_BASE_URL: " ",
-      KABIRO_PLANNING_MODEL_API_KEY: "",
-      KABIRO_PLANNING_MODEL_PROVIDER: " ",
-      KABIRO_MODEL_BASE_URL: "https://shared.kabiro.test/v1/",
-      KABIRO_MODEL_API_KEY: "owned-shared-key",
-      KABIRO_MODEL_PROVIDER: "deepseek",
-    },
-    () => {
-      expect(installationPlanningConnection()).toEqual({
-        provider: "deepseek",
-        baseURL: "https://shared.kabiro.test/v1",
-        apiKey: "owned-shared-key",
-      });
-    },
-  );
-  await withEnvironment(
-    {
-      KABIRO_PLANNING_MODEL_API_KEY: "owned-planning-key",
-      KABIRO_MODEL_BASE_URL: "https://shared.kabiro.test/v1/",
-      KABIRO_MODEL_API_KEY: "owned-shared-key",
-    },
-    () => {
-      expect(installationPlanningConnection()).toEqual({
-        provider: "openai",
-        baseURL: "https://shared.kabiro.test/v1",
-        apiKey: "owned-planning-key",
-      });
-    },
-  );
-});
-
-test.each(modelProvider.options)(
-  "%s installation Planning permits the native endpoint without a relay URL",
-  async (provider) => {
-    await withEnvironment(
-      {
-        KABIRO_PLANNING_MODEL_API_KEY: "owned-native-key",
-        KABIRO_PLANNING_MODEL_PROVIDER: provider,
-      },
-      async () => {
-        const connection = installationPlanningConnection();
-        expect(connection).toEqual({ provider, apiKey: "owned-native-key" });
-        const modelId = provider === "openai" ? "gpt-6-luna" : "owned-model";
-        const model = await nativeModel(connection, modelId);
-        if (provider === "openai") {
-          if (typeof model !== "object" || model === null) throw new Error("Missing native model");
-          expect(Reflect.get(model, "provider")).toBe("openai.responses");
-          expect(modelProviderOptions(connection, modelId)).toEqual({
-            openai: { reasoningEffort: "low", store: false },
-          });
-        } else {
-          expect(model).toEqual({
-            id: `${provider}/${modelId}` as const,
-            apiKey: "owned-native-key",
-          });
-          expect(modelProviderOptions(connection, modelId)).toBeUndefined();
-        }
-      },
-    );
-  },
-);
-
-test.each(["", "   "])(
-  "missing or blank credentials %j report unavailable without disclosing configuration",
-  async (apiKey) => {
-    await withEnvironment(
-      {
-        KABIRO_MODEL_BASE_URL: "https://private-host.kabiro.test/v1",
-        KABIRO_MODEL_API_KEY: apiKey,
-        KABIRO_PLANNING_MODEL_API_KEY: apiKey,
-      },
-      () => {
-        expect(installationPlanningConnection).toThrow("The Planning model is not configured");
-        try {
-          installationPlanningConnection();
-        } catch (cause) {
-          expect(cause).toMatchObject({ code: "unavailable", status: 503 });
-          expect(String(cause)).not.toContain("private-host");
-        }
-      },
-    );
-  },
-);
-
-test("an unsupported installation provider is rejected rather than translated to OpenAI", async () => {
-  await withEnvironment(
-    {
-      KABIRO_PLANNING_MODEL_PROVIDER: "unsupported-provider",
-      KABIRO_PLANNING_MODEL_API_KEY: "owned-private-key",
-      KABIRO_MODEL_PROVIDER: "openai",
-    },
-    () => {
-      expect(installationPlanningConnection).toThrow();
+test.each([
+  [
+    mkEnv(undefined, "", undefined, "https://private-host.test/v1", ""),
+    "The Planning model is not configured",
+    true,
+    "private-host",
+  ],
+  [
+    mkEnv(undefined, "   ", undefined, "https://private-host.test/v1", "   "),
+    "The Planning model is not configured",
+    true,
+    "private-host",
+  ],
+  [
+    mkEnv(undefined, "owned-private-key", "unsupported", undefined, undefined, "openai"),
+    undefined,
+    false,
+    "owned-private-key",
+  ],
+] as const)(
+  "installationPlanningConnection rejects invalid config %# without leaking secrets",
+  async (env, msg, is503, secret) => {
+    await withEnv(env, () => {
+      if (msg) expect(installationPlanningConnection).toThrow(msg);
+      else expect(installationPlanningConnection).toThrow();
+      let cause: unknown;
       try {
         installationPlanningConnection();
-      } catch (cause) {
-        expect(String(cause)).not.toContain("owned-private-key");
+      } catch (c) {
+        cause = c;
       }
-    },
-  );
-});
+      if (is503) expect(cause).toMatchObject({ code: "unavailable", status: 503 });
+      expect(String(cause)).not.toContain(secret);
+    });
+  },
+);
 
 test.each(modelProvider.options)(
-  "resolved %s installation credentials retain native protocol and authentication",
+  "%s installation Planning permits native endpoint and retains native protocol/auth",
   async (provider) => {
-    let requests = 0;
-    const server = Bun.serve({
+    await withEnv(mkEnv(undefined, "owned-native-key", provider), async () => {
+      const conn = installationPlanningConnection();
+      expect(conn).toEqual({ provider, apiKey: "owned-native-key" });
+      const mid = provider === "openai" ? "gpt-6-luna" : "owned-model";
+      const model = await nativeModel(conn, mid);
+      if (provider === "openai") {
+        expect(typeof model === "object" && model !== null && Reflect.get(model, "provider")).toBe(
+          "openai.responses",
+        );
+        expect(modelProviderOptions(conn, mid)).toEqual({
+          openai: { reasoningEffort: "low", store: false },
+        });
+      } else {
+        expect(model).toEqual({ id: `${provider}/${mid}` as const, apiKey: "owned-native-key" });
+        expect(modelProviderOptions(conn, mid)).toBeUndefined();
+      }
+    });
+
+    let reqs = 0;
+    const isAnth = provider === "anthropic";
+    const srv = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      async fetch(request) {
-        requests++;
-        const body = (await request.json()) as { model: string };
-        expect(body.model).toBe("owned-model");
-        if (provider === "anthropic") {
-          expect(new URL(request.url).pathname).toBe("/v1/messages");
-          expect(request.headers.get("x-api-key")).toBe("owned-native-key");
-          expect(request.headers.get("authorization")).toBeNull();
-          return Response.json({
-            id: "msg_owned",
-            type: "message",
-            role: "assistant",
-            model: body.model,
-            content: [{ type: "text", text: "ok" }],
-            stop_reason: "end_turn",
-            stop_sequence: null,
-            usage: { input_tokens: 3, output_tokens: 1 },
-          });
-        }
-        expect(new URL(request.url).pathname).toBe("/v1/chat/completions");
-        expect(request.headers.get("authorization")).toBe("Bearer owned-native-key");
-        expect(request.headers.get("x-api-key")).toBeNull();
-        return Response.json({
-          id: "chat_owned",
-          object: "chat.completion",
-          created: 1,
-          model: body.model,
-          choices: [
-            { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
-          ],
-          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
-        });
+      async fetch(req) {
+        reqs++;
+        const b = (await req.json()) as { model: string };
+        expect(b.model).toBe("owned-model");
+        expect([
+          new URL(req.url).pathname,
+          req.headers.get(isAnth ? "x-api-key" : "authorization"),
+          req.headers.get(isAnth ? "authorization" : "x-api-key"),
+        ]).toEqual([
+          isAnth ? "/v1/messages" : "/v1/chat/completions",
+          isAnth ? "owned-native-key" : "Bearer owned-native-key",
+          null,
+        ]);
+        return Response.json(
+          isAnth
+            ? {
+                id: "m1",
+                type: "message",
+                role: "assistant",
+                model: b.model,
+                content: [{ type: "text", text: "ok" }],
+                stop_reason: "end_turn",
+                stop_sequence: null,
+                usage: { input_tokens: 3, output_tokens: 1 },
+              }
+            : {
+                id: "c1",
+                object: "chat.completion",
+                created: 1,
+                model: b.model,
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: "assistant", content: "ok" },
+                    finish_reason: "stop",
+                  },
+                ],
+                usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+              },
+        );
       },
     });
-    try {
-      await withEnvironment(
-        {
-          KABIRO_PLANNING_MODEL_BASE_URL: `http://127.0.0.1:${server.port}/v1`,
-          KABIRO_PLANNING_MODEL_API_KEY: "owned-native-key",
-          KABIRO_PLANNING_MODEL_PROVIDER: provider,
-        },
-        async () => {
-          const model = await nativeModel(installationPlanningConnection(), "owned-model");
-          const result = await new Agent({
-            id: "installation-planning-test",
-            name: "Installation Planning test",
-            instructions: "Answer briefly",
-            model,
-            maxRetries: 0,
-          }).generate("hi", { abortSignal: AbortSignal.timeout(2000) });
-          expect(result.text).toBe("ok");
-          expect(requests).toBe(1);
-        },
-      );
-    } finally {
-      await server.stop(true);
-    }
+    servers.push(srv);
+    await withEnv(
+      mkEnv(`http://127.0.0.1:${srv.port}/v1`, "owned-native-key", provider),
+      async () => {
+        const model = await nativeModel(installationPlanningConnection(), "owned-model");
+        const res = await new Agent({
+          id: "t",
+          name: "t",
+          instructions: "Brief",
+          model,
+          maxRetries: 0,
+        }).generate("hi", {
+          abortSignal: AbortSignal.timeout(2000),
+        });
+        expect([res.text, reqs]).toEqual(["ok", 1]);
+      },
+    );
   },
 );

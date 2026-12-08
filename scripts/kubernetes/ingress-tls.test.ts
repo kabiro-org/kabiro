@@ -22,37 +22,47 @@ import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account
 import { renewIngressTLS } from "./ingress-tls";
 
 const hosts = ["*.runtime.kabiro.example", "git.example", "kabiro.example"];
-const day = 24 * 60 * 60 * 1000;
-const environmentKeys = [
+const dnsHosts = hosts.map((h) => `DNS:${h}`);
+const day = 86_400_000;
+const envKeys = [
   "KUBERNETES_SERVICE_HOST",
   "KUBERNETES_SERVICE_PORT",
   "KUBECONFIG",
   "KABIRO_KUBERNETES_CONTEXT",
 ] as const;
-let environment: Record<string, string | undefined>;
+const b64 = (s: string) => Buffer.from(s).toString("base64");
+const unb64 = (s: string) => Buffer.from(s, "base64").toString();
+const x509 = (enc: string) => new X509Certificate(Buffer.from(enc, "base64"));
+const modeOf = async (p: string, mask = 0o777) => (await stat(p)).mode & mask;
+const split = (s: string) => s.split(" ");
+const flags = (obj: Record<string, string | number>) =>
+  Object.entries(obj).flatMap(([k, v]) => [k, String(v)]);
+const ecArgs = split(
+  "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -sha256",
+);
+const cmdOpts = { timeoutMS: 5_000, outputBytes: 1024 * 1024 };
+
+let savedEnv: Record<string, string | undefined>;
 const fixtures: string[] = [];
 beforeEach(() => {
-  environment = Object.fromEntries(environmentKeys.map((key) => [key, process.env[key]]));
+  savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   process.env["KUBERNETES_SERVICE_HOST"] = "10.43.0.1";
   process.env["KUBERNETES_SERVICE_PORT"] = "443";
   process.env["KUBECONFIG"] = "/operator/config-must-not-be-used";
   process.env["KABIRO_KUBERNETES_CONTEXT"] = "operator-must-not-be-used";
 });
 afterEach(async () => {
-  for (const key of environmentKeys) {
-    if (environment[key] === undefined) delete process.env[key];
-    else process.env[key] = environment[key];
+  for (const k of envKeys) {
+    if (savedEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = savedEnv[k];
   }
-  await Promise.all(fixtures.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await Promise.all(fixtures.splice(0).map((p) => rm(p, { recursive: true, force: true })));
 });
 
 async function openssl(args: readonly string[], input?: string) {
-  const result = await runCommand(["openssl", ...args], input, {
-    timeoutMS: 5_000,
-    outputBytes: 1024 * 1024,
-  });
-  if (result.exitCode !== 0) throw new Error("OpenSSL test fixture failed");
-  return result;
+  const res = await runCommand(["openssl", ...args], input, cmdOpts);
+  if (res.exitCode !== 0) throw new Error("OpenSSL test fixture failed");
+  return res;
 }
 
 type Authority = { certFile: string; keyFile: string; cert: string; key: string };
@@ -60,77 +70,63 @@ type Authority = { certFile: string; keyFile: string; cert: string; key: string 
 async function fixture() {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "kabiro-ingress-fixture-")));
   fixtures.push(directory);
-  let sequence = 0;
-  const file = async (name: string, value: string) => {
-    const path = join(directory, name);
-    await writeFile(path, value, { mode: 0o600, flag: "wx" });
-    return path;
+  let seq = 0;
+  const write = async (name: string, val: string) => {
+    const p = join(directory, name);
+    await writeFile(p, val, { mode: 0o600, flag: "wx" });
+    return p;
   };
+  const signX509 = (
+    csr: string,
+    signer: Authority,
+    id: number,
+    days: number,
+    ext: string,
+    sec: string,
+    out: string,
+  ) =>
+    openssl([
+      "x509",
+      "-req",
+      "-sha256",
+      ...flags({
+        "-in": csr,
+        "-CA": signer.certFile,
+        "-CAkey": signer.keyFile,
+        "-set_serial": id,
+        "-days": days,
+        "-extfile": ext,
+        "-extensions": sec,
+        "-out": out,
+      }),
+    ]);
+
   async function root(
     days = 400,
-    options: { ca?: boolean; signer?: Authority } = {},
+    opts: { ca?: boolean; signer?: Authority } = {},
   ): Promise<Authority> {
-    const id = ++sequence;
-    const config = await file(
+    const id = ++seq;
+    const caFlag = opts.ca === false ? "FALSE" : "TRUE";
+    const cfg = await write(
       `${id}-root.cnf`,
-      [
-        "[req]",
-        "prompt = no",
-        "distinguished_name = dn",
-        "x509_extensions = root",
-        "[dn]",
-        `CN = Kabiro test root ${id}`,
-        "[root]",
-        `basicConstraints = critical,CA:${options.ca === false ? "FALSE" : "TRUE"}`,
-        "keyUsage = critical,keyCertSign,cRLSign",
-        "",
-      ].join("\n"),
+      `[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = root\n[dn]\nCN = Kabiro test root ${id}\n[root]\nbasicConstraints = critical,CA:${caFlag}\nkeyUsage = critical,keyCertSign,cRLSign\n`,
     );
-    const keyFile = await file(`${id}-root.key`, "");
+    const keyFile = await write(`${id}-root.key`, "");
     const certFile = join(directory, `${id}-root.crt`);
     await openssl([
       "req",
       "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-pkeyopt",
-      "ec_param_enc:named_curve",
-      "-nodes",
-      "-sha256",
-      "-config",
-      config,
-      "-days",
-      String(days),
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
+      ...ecArgs,
+      ...flags({ "-config": cfg, "-days": days, "-keyout": keyFile, "-out": certFile }),
     ]);
-    if (options.signer) {
-      const request = join(directory, `${id}-root.csr`);
-      await openssl(["x509", "-x509toreq", "-in", certFile, "-signkey", keyFile, "-out", request]);
+    if (opts.signer) {
+      const csr = join(directory, `${id}-root.csr`);
       await openssl([
         "x509",
-        "-req",
-        "-in",
-        request,
-        "-CA",
-        options.signer.certFile,
-        "-CAkey",
-        options.signer.keyFile,
-        "-set_serial",
-        String(id),
-        "-days",
-        String(days),
-        "-extfile",
-        config,
-        "-extensions",
-        "root",
-        "-out",
-        certFile,
+        "-x509toreq",
+        ...flags({ "-in": certFile, "-signkey": keyFile, "-out": csr }),
       ]);
+      await signX509(csr, opts.signer, id, days, cfg, "root", certFile);
     }
     return {
       certFile,
@@ -139,81 +135,36 @@ async function fixture() {
       key: await readFile(keyFile, "utf8"),
     };
   }
+
   const ca = await root();
   async function leaf(
     days: number,
-    options: {
-      signer?: Authority;
-      sans?: string[];
-      ca?: boolean;
-      noSAN?: boolean;
-    } = {},
+    opts: { signer?: Authority; sans?: string[]; ca?: boolean; noSAN?: boolean } = {},
   ) {
-    const id = ++sequence;
-    const signer = options.signer ?? ca;
-    const requestConfig = await file(
-      `${id}-request.cnf`,
+    const id = ++seq;
+    const reqCfg = await write(
+      `${id}-req.cnf`,
       "[req]\nprompt = no\ndistinguished_name = dn\n[dn]\nCN = kabiro.example\n",
     );
-    const extensions = await file(
+    const san = opts.noSAN ? "" : `subjectAltName = ${(opts.sans ?? dnsHosts).join(",")}\n`;
+    const extCfg = await write(
       `${id}-leaf.cnf`,
-      [
-        "[leaf]",
-        `basicConstraints = critical,CA:${options.ca ? "TRUE" : "FALSE"}`,
-        `keyUsage = critical,digitalSignature${options.ca ? ",keyCertSign" : ""}`,
-        "extendedKeyUsage = serverAuth",
-        ...(options.noSAN
-          ? []
-          : [`subjectAltName = ${(options.sans ?? hosts.map((host) => `DNS:${host}`)).join(",")}`]),
-        "",
-      ].join("\n"),
+      `[leaf]\nbasicConstraints = critical,CA:${opts.ca ? "TRUE" : "FALSE"}\nkeyUsage = critical,digitalSignature${opts.ca ? ",keyCertSign" : ""}\nextendedKeyUsage = serverAuth\n${san}`,
     );
-    const keyFile = await file(`${id}-leaf.key`, "");
-    const request = join(directory, `${id}-leaf.csr`);
+    const keyFile = await write(`${id}-leaf.key`, "");
+    const csr = join(directory, `${id}-leaf.csr`);
     const certFile = join(directory, `${id}-leaf.crt`);
     await openssl([
       "req",
       "-new",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-pkeyopt",
-      "ec_param_enc:named_curve",
-      "-nodes",
-      "-sha256",
-      "-config",
-      requestConfig,
-      "-keyout",
-      keyFile,
-      "-out",
-      request,
+      ...ecArgs,
+      ...flags({ "-config": reqCfg, "-keyout": keyFile, "-out": csr }),
     ]);
-    await openssl([
-      "x509",
-      "-req",
-      "-in",
-      request,
-      "-CA",
-      signer.certFile,
-      "-CAkey",
-      signer.keyFile,
-      "-set_serial",
-      String(id),
-      "-days",
-      String(days),
-      "-sha256",
-      "-extfile",
-      extensions,
-      "-extensions",
-      "leaf",
-      "-out",
-      certFile,
-    ]);
+    await signX509(csr, opts.signer ?? ca, id, days, extCfg, "leaf", certFile);
     return { cert: await readFile(certFile, "utf8"), key: await readFile(keyFile, "utf8") };
   }
+
   const initial = await leaf(20);
-  const encode = (value: string) => Buffer.from(value).toString("base64");
   const secret = {
     apiVersion: "v1",
     kind: "Secret",
@@ -234,74 +185,68 @@ async function fixture() {
       } as Record<string, string>,
     },
     data: {
-      "ca.crt": encode(ca.cert),
-      "tls.crt": encode(initial.cert),
-      "tls.key": encode(initial.key),
-      unrelated: encode("must remain"),
+      "ca.crt": b64(ca.cert),
+      "tls.crt": b64(initial.cert),
+      "tls.key": b64(initial.key),
+      unrelated: b64("must remain"),
     },
   };
-  type Patch = { op: string; path: string; value: string }[];
   const calls: { args: string[]; input: string | undefined }[] = [];
-  const privateDirectories = new Set<string>();
+  const privateDirs = new Set<string>();
   const behavior = {
     getFails: false,
     getBody: undefined as string | undefined,
     opensslFails: undefined as string | undefined,
-    beforePatch: () => {},
+    beforePatch: (() => {}) as () => void | Promise<void>,
     patchFails: false,
     losePatchResponse: false,
   };
   async function execute(args: readonly string[], input?: string) {
     calls.push({ args: [...args], input });
     if (args[0] === "openssl") {
-      const keyIndex = args.indexOf("-keyout");
-      if (keyIndex >= 0)
-        expect((await stat(args[keyIndex + 1] as string)).mode & 0o777).toBe(0o600);
+      const keyIdx = args.indexOf("-keyout");
+      if (keyIdx >= 0) expect(await modeOf(args[keyIdx + 1] as string)).toBe(0o600);
       if (behavior.opensslFails === args[1])
         return { stdout: "", stderr: "private OpenSSL diagnostics", exitCode: 1 };
       return openssl(args.slice(1), input);
     }
     expect(args[0]).toBe("kubectl");
-    const config = args[2] as string;
-    privateDirectories.add(dirname(config));
-    expect((await stat(dirname(config))).mode & 0o777).toBe(0o700);
-    expect((await stat(config)).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(await readFile(config, "utf8"))).toEqual(serviceAccountConfiguration());
-    expect(args.slice(0, 8)).toEqual([
-      "kubectl",
-      "--kubeconfig",
-      config,
-      "--context",
-      "kabiro",
-      "--request-timeout=10s",
-      "--namespace",
-      "kabiro",
-    ]);
+    const cfg = args[2] as string;
+    privateDirs.add(dirname(cfg));
+    expect(await modeOf(dirname(cfg))).toBe(0o700);
+    expect(await modeOf(cfg)).toBe(0o600);
+    expect(JSON.parse(await readFile(cfg, "utf8"))).toEqual(serviceAccountConfiguration());
+    const baseArgs = split("--context kabiro --request-timeout=10s --namespace kabiro");
+    expect(args.slice(0, 8)).toEqual(["kubectl", "--kubeconfig", cfg, ...baseArgs]);
     if (args[8] === "get") {
-      expect(args.slice(8)).toEqual(["get", "secret", "kabiro-ingress-tls", "-o", "json"]);
-      if (behavior.getFails)
-        return { stdout: "", stderr: "private Secret diagnostics", exitCode: 1 };
-      return { stdout: behavior.getBody ?? JSON.stringify(secret), stderr: "", exitCode: 0 };
+      expect(args.slice(8)).toEqual(split("get secret kabiro-ingress-tls -o json"));
+      return behavior.getFails
+        ? { stdout: "", stderr: "private Secret diagnostics", exitCode: 1 }
+        : { stdout: behavior.getBody ?? JSON.stringify(secret), stderr: "", exitCode: 0 };
     }
-    expect(args.slice(8)).toEqual([
+    const patchFile = join(dirname(cfg), "patch.json");
+    const expPatch = [
       "patch",
       "secret",
       secret.metadata.name,
       "--type=json",
-      `--patch-file=${join(dirname(config), "patch.json")}`,
+      `--patch-file=${patchFile}`,
       "-o",
       "name",
-    ]);
+    ];
+    expect(args.slice(8)).toEqual(expPatch);
     expect(input).toBeUndefined();
-    for (const name of ["ca.key", "tls.key", "patch.json"])
-      expect((await stat(join(dirname(config), name))).mode & 0o777).toBe(0o600);
-    const patch = JSON.parse(await readFile(join(dirname(config), "patch.json"), "utf8")) as Patch;
-    expect(patch.map(({ op, path }) => ({ op, path }))).toEqual([
-      { op: "test", path: "/metadata/uid" },
-      { op: "test", path: "/metadata/resourceVersion" },
-      { op: "replace", path: "/data/tls.crt" },
-      { op: "replace", path: "/data/tls.key" },
-    ]);
+    for (const n of ["ca.key", "tls.key", "patch.json"])
+      expect(await modeOf(join(dirname(cfg), n))).toBe(0o600);
+    const patch = JSON.parse(await readFile(patchFile, "utf8")) as {
+      op: string;
+      path: string;
+      value: string;
+    }[];
+    const expOps = split(
+      "test:/metadata/uid test:/metadata/resourceVersion replace:/data/tls.crt replace:/data/tls.key",
+    );
+    expect(patch.map(({ op, path }) => `${op}:${path}`)).toEqual(expOps);
     await behavior.beforePatch();
     if (
       behavior.patchFails ||
@@ -325,75 +270,130 @@ async function fixture() {
     execute,
   };
   const useLeaf = (next: { cert: string; key: string }) => {
-    secret.data["tls.crt"] = encode(next.cert);
-    secret.data["tls.key"] = encode(next.key);
+    secret.data["tls.crt"] = b64(next.cert);
+    secret.data["tls.key"] = b64(next.key);
   };
+  const verbCalls = (verb: string) => calls.filter(({ args }) => args[8] === verb);
   async function cleaned() {
-    expect(privateDirectories.size).toBeGreaterThan(0);
-    for (const path of privateDirectories) await expect(access(path)).rejects.toThrow();
+    expect(privateDirs.size).toBeGreaterThan(0);
+    for (const p of privateDirs) await expect(access(p)).rejects.toThrow();
   }
-  return { directory, ca, root, leaf, secret, options, execute, calls, behavior, useLeaf, cleaned };
+  return {
+    directory,
+    ca,
+    root,
+    leaf,
+    secret,
+    options,
+    execute,
+    calls,
+    verbCalls,
+    behavior,
+    useLeaf,
+    cleaned,
+  };
 }
 
-function delayedSigning(f: Awaited<ReturnType<typeof fixture>>, started = Date.now()) {
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const renew = (f: Fixture, extra: Record<string, unknown> = {}) =>
+  renewIngressTLS({ ...f.options, ...extra });
+async function expectRejectsOnce(f: Fixture, msg: string, extra: Record<string, unknown> = {}) {
+  await expect(renew(f, extra)).rejects.toThrow(msg);
+  expect(f.calls).toHaveLength(1);
+  await f.cleaned();
+}
+
+function delayedSigning(f: Fixture, started = Date.now()) {
   return async (args: readonly string[], input?: string) => {
     if (args[0] !== "openssl" || args[1] !== "x509") return f.execute(args, input);
-    // Make the real signer's second-resolution notBefore later than the
-    // renewal's initial observation, without changing either clock.
     await Bun.sleep(1_100);
     const result = await f.execute(args, input);
     const path = args[args.indexOf("-out") + 1] as string;
     const cert = new X509Certificate(await readFile(path));
-    const root = new X509Certificate(f.ca.cert);
+    const rootCert = new X509Certificate(f.ca.cert);
     expect(Date.parse(cert.validFrom)).toBeGreaterThan(started);
     expect(Date.parse(cert.validFrom)).toBeLessThanOrEqual(Date.now());
     expect(cert.ca).toBe(false);
-    expect(cert.verify(root.publicKey)).toBe(true);
-    expect(cert.checkIssued(root)).toBe(true);
+    expect(cert.verify(rootCert.publicKey)).toBe(true);
+    expect(cert.checkIssued(rootCert)).toBe(true);
     expect(
       cert.checkPrivateKey(createPrivateKey(await readFile(join(dirname(path), "tls.key")))),
     ).toBe(true);
-    expect(cert.subjectAltName).toBe(hosts.map((host) => `DNS:${host}`).join(", "));
+    expect(cert.subjectAltName).toBe(dnsHosts.join(", "));
     return result;
   };
+}
+
+async function handshakes(cert: string, key: string, ca: string, wrongCA: string) {
+  const server = createServer({ cert, key }, (s) => s.end());
+  server.on("tlsClientError", () => {});
+  await new Promise<void>((res, rej) => {
+    server.once("error", rej);
+    server.listen(0, "127.0.0.1", res);
+  });
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("TLS test listener unavailable");
+    const handshake = (servername: string, trust = ca) =>
+      new Promise<void>((res, rej) => {
+        const client = connect({
+          host: "127.0.0.1",
+          port: addr.port,
+          servername,
+          ca: trust,
+          rejectUnauthorized: true,
+        });
+        const done = (err?: Error) => {
+          clearTimeout(timer);
+          client.destroy();
+          if (err) rej(err);
+          else res();
+        };
+        const timer = setTimeout(() => done(new Error("TLS test handshake timed out")), 2_000);
+        client.once("secureConnect", () =>
+          done(client.authorized ? undefined : new Error("not authorized")),
+        );
+        client.once("error", done);
+      });
+    for (const h of ["kabiro.example", "git.example", "app.runtime.kabiro.example"])
+      await handshake(h);
+    await expect(handshake("wrong.example")).rejects.toThrow();
+    await expect(handshake("nested.app.runtime.kabiro.example")).rejects.toThrow();
+    await expect(handshake("kabiro.example", wrongCA)).rejects.toThrow();
+  } finally {
+    await new Promise<void>((res, rej) => server.close((err?: Error) => (err ? rej(err) : res())));
+  }
 }
 
 test("real kubectl local patch reads the module-produced private patch through runCommand", async () => {
   const f = await fixture();
   const source = join(f.directory, "observed-secret.json");
   await writeFile(source, JSON.stringify(f.secret), { mode: 0o600, flag: "wx" });
-  const original = structuredClone(f.secret);
+  const orig = structuredClone(f.secret);
   let patched: typeof f.secret | undefined;
   let patchCalls = 0;
-  const result = await renewIngressTLS({
-    ...f.options,
-    execute: async (args, input) => {
+  const result = await renew(f, {
+    execute: async (args: readonly string[], input?: string) => {
       if (args[0] !== "kubectl" || args[8] !== "patch") return f.execute(args, input);
       patchCalls++;
-      const patchFile = args.find((arg) => arg.startsWith("--patch-file="));
+      const patchFile = args.find((a) => a.startsWith("--patch-file="));
       if (!patchFile) throw new Error("Missing module patch file");
-      const path = patchFile.slice("--patch-file=".length);
-      expect(path).toBe(join(dirname(args[2] as string), "patch.json"));
-      expect((await stat(path)).mode & 0o777).toBe(0o600);
+      const p = patchFile.slice("--patch-file=".length);
+      expect(p).toBe(join(dirname(args[2] as string), "patch.json"));
+      expect(await modeOf(p)).toBe(0o600);
       expect(input).toBeUndefined();
-      // Only replace the server target with a private local Secret. Preserve the
-      // module's patch-file choice and real command-runner stdin behavior.
-      const observed = await runCommand(
-        [
-          ...args.slice(0, 8),
-          "patch",
-          "--local",
-          "-f",
-          source,
-          "--type=json",
-          patchFile,
-          "-o",
-          "json",
-        ],
-        input,
-        { timeoutMS: 5_000, outputBytes: 1024 * 1024 },
-      );
-      // Never include stdout, stderr or a Secret body in a failed assertion.
+      const cmd = [
+        ...args.slice(0, 8),
+        "patch",
+        "--local",
+        "-f",
+        source,
+        "--type=json",
+        patchFile,
+        "-o",
+        "json",
+      ];
+      const observed = await runCommand(cmd, input, cmdOpts);
       expect(observed.exitCode).toBe(0);
       patched = JSON.parse(observed.stdout) as typeof f.secret;
       return { ...observed, stdout: `secret/${f.secret.metadata.name}` };
@@ -402,83 +402,31 @@ test("real kubectl local patch reads the module-produced private patch through r
   expect(result.status).toBe("renewed");
   expect(patchCalls).toBe(1);
   if (!patched) throw new Error("The real local patch did not return a Secret");
-  expect(patched.data["ca.crt"] === original.data["ca.crt"]).toBe(true);
-  expect(patched.data["tls.crt"] === original.data["tls.crt"]).toBe(false);
-  expect(patched.data["tls.key"] === original.data["tls.key"]).toBe(false);
-  expect(patched.data.unrelated === original.data.unrelated).toBe(true);
-  expect(patched.metadata).toEqual(original.metadata);
-  const leaf = new X509Certificate(Buffer.from(patched.data["tls.crt"], "base64"));
+  expect(patched.data["ca.crt"] === orig.data["ca.crt"]).toBe(true);
+  expect(patched.data["tls.crt"] !== orig.data["tls.crt"]).toBe(true);
+  expect(patched.data["tls.key"] !== orig.data["tls.key"]).toBe(true);
+  expect(patched.data.unrelated).toBe(orig.data.unrelated);
+  expect(patched.metadata).toEqual(orig.metadata);
+  const leaf = x509(patched.data["tls.crt"]);
   expect(leaf.fingerprint256).toBe(result.fingerprint256);
   expect(
     leaf.checkPrivateKey(createPrivateKey(Buffer.from(patched.data["tls.key"], "base64"))),
   ).toBe(true);
   expect(leaf.verify(new X509Certificate(f.ca.cert).publicKey)).toBe(true);
-  expect((await stat(source)).mode & 0o777).toBe(0o600);
+  expect(await modeOf(source)).toBe(0o600);
   await f.cleaned();
 });
-
-async function handshakes(cert: string, key: string, ca: string, wrongCA: string) {
-  const server = createServer({ cert, key }, (socket) => socket.end());
-  server.on("tlsClientError", () => {});
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("TLS test listener unavailable");
-    const port = address.port;
-    async function handshake(servername: string, trust = ca) {
-      return new Promise<void>((resolve, reject) => {
-        const client = connect({
-          host: "127.0.0.1",
-          port,
-          servername,
-          ca: trust,
-          rejectUnauthorized: true,
-        });
-        const timer = setTimeout(() => {
-          client.destroy();
-          reject(new Error("TLS test handshake timed out"));
-        }, 2_000);
-        client.once("secureConnect", () => {
-          clearTimeout(timer);
-          const authorized = client.authorized;
-          client.destroy();
-          if (authorized) resolve();
-          else reject(new Error("TLS test handshake was not authorized"));
-        });
-        client.once("error", (error: Error) => {
-          clearTimeout(timer);
-          client.destroy();
-          reject(error);
-        });
-      });
-    }
-    for (const host of ["kabiro.example", "git.example", "app.runtime.kabiro.example"])
-      await handshake(host);
-    await expect(handshake("wrong.example")).rejects.toThrow();
-    await expect(handshake("nested.app.runtime.kabiro.example")).rejects.toThrow();
-    await expect(handshake("kabiro.example", wrongCA)).rejects.toThrow();
-  } finally {
-    await new Promise<void>((resolve, reject) =>
-      server.close((error?: Error) => (error ? reject(error) : resolve())),
-    );
-  }
-}
 
 test("renews a real 90-day EC leaf under the fixed CA and rejects wrong trust/hosts over TLS", async () => {
   const f = await fixture();
   const retained = structuredClone(f.secret);
   const other = await f.root();
-  const result = await renewIngressTLS({
-    ...f.options,
-    hosts: ["git.example", "kabiro.example", hosts[0] as string, "kabiro.example"],
+  const result = await renew(f, {
+    hosts: ["git.example", "kabiro.example", hosts[0], "kabiro.example"],
   });
   expect(result.status).toBe("renewed");
   expect(f.calls.map(({ args }) => args[0])).toEqual(["kubectl", "openssl", "openssl", "kubectl"]);
-  const cert = Buffer.from(f.secret.data["tls.crt"], "base64").toString();
-  const key = Buffer.from(f.secret.data["tls.key"], "base64").toString();
+  const [cert, key] = [unb64(f.secret.data["tls.crt"]), unb64(f.secret.data["tls.key"])];
   const leaf = new X509Certificate(cert);
   expect(leaf.fingerprint256).toBe(result.fingerprint256);
   expect(new Date(leaf.validTo).toISOString()).toBe(result.expiresAt);
@@ -489,17 +437,20 @@ test("renews a real 90-day EC leaf under the fixed CA and rejects wrong trust/ho
   expect(leaf.checkPrivateKey(createPrivateKey(key))).toBe(true);
   expect(leaf.verify(new X509Certificate(f.ca.cert).publicKey)).toBe(true);
   expect(leaf.serialNumber).toMatch(/^[89A-F][0-9A-F]{31}$/);
-  expect(leaf.subjectAltName).toBe(hosts.map((host) => `DNS:${host}`).join(", "));
+  expect(leaf.subjectAltName).toBe(dnsHosts.join(", "));
   expect(leaf.keyUsage).toEqual(["1.3.6.1.5.5.7.3.1"]);
   const text = (await openssl(["x509", "-text", "-noout"], cert)).stdout;
-  expect(text).toContain("X509v3 Basic Constraints: critical");
-  expect(text).toContain("CA:FALSE");
-  expect(text).toContain("X509v3 Key Usage: critical");
-  expect(text).toContain("Digital Signature");
+  for (const s of [
+    "X509v3 Basic Constraints: critical",
+    "CA:FALSE",
+    "X509v3 Key Usage: critical",
+    "Digital Signature",
+  ])
+    expect(text).toContain(s);
   expect(text).not.toContain("Key Encipherment");
   expect(text).toMatch(/Signature Algorithm: ecdsa-with-SHA256/);
-  expect(f.secret.data["tls.crt"] === retained.data["tls.crt"]).toBe(false);
-  expect(f.secret.data["tls.key"] === retained.data["tls.key"]).toBe(false);
+  expect(f.secret.data["tls.crt"] !== retained.data["tls.crt"]).toBe(true);
+  expect(f.secret.data["tls.key"] !== retained.data["tls.key"]).toBe(true);
   expect(f.secret.data["ca.crt"] === retained.data["ca.crt"]).toBe(true);
   expect(f.secret.data.unrelated).toBe(retained.data.unrelated);
   expect(f.secret.metadata.labels).toEqual(retained.metadata.labels);
@@ -511,523 +462,387 @@ test("renews a real 90-day EC leaf under the fixed CA and rejects wrong trust/ho
   await handshakes(cert, key, f.ca.cert, other.cert);
 });
 
-test("a leaf signed after the observation second is validated at signing completion", async () => {
-  const f = await fixture();
-  const retainedCA = f.secret.data["ca.crt"];
-  const result = await renewIngressTLS({ ...f.options, execute: delayedSigning(f) });
-  expect(result.status).toBe("renewed");
-  expect(f.secret.data["ca.crt"]).toBe(retainedCA);
-  expect(f.calls.filter(({ args }) => args[8] === "get")).toHaveLength(1);
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(1);
-  await f.cleaned();
-});
+test("renewal timing: signing completion, future leaf, current no-op, annotation order, 30-day boundary, and expired leaf", async () => {
+  const f1 = await fixture();
+  const ca1 = f1.secret.data["ca.crt"];
+  expect((await renew(f1, { execute: delayedSigning(f1) })).status).toBe("renewed");
+  expect(f1.secret.data["ca.crt"]).toBe(ca1);
+  expect(f1.verbCalls("get")).toHaveLength(1);
+  expect(f1.verbCalls("patch")).toHaveLength(1);
+  await f1.cleaned();
 
-test("an explicit observation time still rejects a newly signed future leaf", async () => {
-  const f = await fixture();
-  const now = new Date(
-    new X509Certificate(Buffer.from(f.secret.data["tls.crt"], "base64")).validFrom,
-  );
-  const retained = { ...f.secret.data };
+  const f2 = await fixture();
+  const now2 = new Date(x509(f2.secret.data["tls.crt"]).validFrom);
+  const ret2 = { ...f2.secret.data };
   await expect(
-    renewIngressTLS({ ...f.options, now, execute: delayedSigning(f, now.getTime()) }),
+    renew(f2, { now: now2, execute: delayedSigning(f2, now2.getTime()) }),
   ).rejects.toThrow("without a future start date");
-  expect(f.secret.data).toEqual(retained);
-  expect(f.calls.filter(({ args }) => args[8] === "get")).toHaveLength(1);
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(0);
-  await f.cleaned();
-});
+  expect(f2.secret.data).toEqual(ret2);
+  expect(f2.verbCalls("get")).toHaveLength(1);
+  expect(f2.verbCalls("patch")).toHaveLength(0);
+  await f2.cleaned();
 
-test("a current leaf is observed once without OpenSSL, patching or host configuration changes", async () => {
-  const f = await fixture();
-  f.useLeaf(await f.leaf(90));
-  const retained = JSON.stringify(f.secret);
-  const result = await renewIngressTLS(f.options);
-  expect(result.status).toBe("current");
-  expect(f.calls).toHaveLength(1);
-  expect(JSON.stringify(f.secret) === retained).toBe(true);
+  const f3 = await fixture();
+  f3.useLeaf(await f3.leaf(90));
+  const snap3 = JSON.stringify(f3.secret);
+  expect((await renew(f3)).status).toBe("current");
+  expect(f3.calls).toHaveLength(1);
+  expect(JSON.stringify(f3.secret)).toBe(snap3);
   expect(process.env["KUBECONFIG"]).toBe("/operator/config-must-not-be-used");
   expect(process.env["KABIRO_KUBERNETES_CONTEXT"]).toBe("operator-must-not-be-used");
-  await f.cleaned();
+  const reordered = ["kabiro.example", "git.example", "*.runtime.kabiro.example"];
+  f3.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(reordered, null, 2);
+  expect((await renew(f3)).status).toBe("current");
+  await f3.cleaned();
+
+  const f4 = await fixture();
+  f4.useLeaf(await f4.leaf(31));
+  const boundary = Date.parse(x509(f4.secret.data["tls.crt"]).validTo) - 30 * day;
+  expect((await renew(f4, { now: new Date(boundary - 1) })).status).toBe("current");
+  expect((await renew(f4, { now: new Date(boundary) })).status).toBe("renewed");
+  expect(f4.verbCalls("get")).toHaveLength(2);
+  expect(f4.verbCalls("patch")).toHaveLength(1);
+  await f4.cleaned();
+
+  const f5 = await fixture();
+  f5.useLeaf(await f5.leaf(1));
+  const afterExp = new Date(Date.parse(x509(f5.secret.data["tls.crt"]).validTo) + day);
+  expect((await renew(f5, { now: afterExp })).status).toBe("renewed");
+  expect(f5.verbCalls("patch")).toHaveLength(1);
+  await f5.cleaned();
 });
 
-test("annotation JSON permits chart order and whitespace but still requires the exact DNS set", async () => {
+test.each<[string, (f: Fixture) => void]>([
+  ["type", (f) => (f.secret.type = "Opaque")],
+  ["name", (f) => (f.secret.metadata.name = "other")],
+  ["namespace", (f) => (f.secret.metadata.namespace = "other")],
+  ["uid", (f) => (f.secret.metadata.uid = "")],
+  ["resourceVersion", (f) => (f.secret.metadata.resourceVersion = "")],
+  ["app.kubernetes.io/name", (f) => (f.secret.metadata.labels["app.kubernetes.io/name"] = "other")],
+  [
+    "app.kubernetes.io/instance",
+    (f) => (f.secret.metadata.labels["app.kubernetes.io/instance"] = "other"),
+  ],
+  [
+    "app.kubernetes.io/component",
+    (f) => (f.secret.metadata.labels["app.kubernetes.io/component"] = "other"),
+  ],
+  ["hosts missing", (f) => delete f.secret.metadata.annotations["kabiro.dev/tls-hosts"]],
+  ["hosts malformed", (f) => (f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = "{invalid")],
+  [
+    "hosts duplicate",
+    (f) =>
+      (f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify([
+        ...hosts,
+        hosts[0],
+      ])),
+  ],
+])("refuses a Secret with wrong ownership: %s", async (_name, mutate) => {
   const f = await fixture();
-  f.useLeaf(await f.leaf(90));
-  f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(
-    ["kabiro.example", "git.example", "*.runtime.kabiro.example"],
-    null,
-    2,
-  );
-  expect((await renewIngressTLS(f.options)).status).toBe("current");
-  await f.cleaned();
+  mutate(f);
+  await expectRejectsOnce(f, "ownership");
 });
 
-test("the 30-day renewal boundary is inclusive", async () => {
-  const f = await fixture();
-  f.useLeaf(await f.leaf(31));
-  const cert = new X509Certificate(Buffer.from(f.secret.data["tls.crt"], "base64"));
-  const boundary = Date.parse(cert.validTo) - 30 * day;
-  expect((await renewIngressTLS({ ...f.options, now: new Date(boundary - 1) })).status).toBe(
-    "current",
-  );
-  expect((await renewIngressTLS({ ...f.options, now: new Date(boundary) })).status).toBe("renewed");
-  expect(f.calls.filter(({ args }) => args[8] === "get")).toHaveLength(2);
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(1);
-  await f.cleaned();
-});
-
-test.each([
-  "type",
-  "name",
-  "namespace",
-  "uid",
-  "resourceVersion",
-  "app.kubernetes.io/name",
-  "app.kubernetes.io/instance",
-  "app.kubernetes.io/component",
-  "hosts missing",
-  "hosts malformed",
-  "hosts duplicate",
-])("refuses a Secret with wrong ownership: %s", async (field) => {
-  const f = await fixture();
-  if (field === "type") f.secret.type = "Opaque";
-  else if (field === "name" || field === "namespace") f.secret.metadata[field] = "other";
-  else if (field === "uid" || field === "resourceVersion") f.secret.metadata[field] = "";
-  else if (field.startsWith("app.")) f.secret.metadata.labels[field] = "other";
-  else if (field === "hosts missing") delete f.secret.metadata.annotations["kabiro.dev/tls-hosts"];
-  else if (field === "hosts malformed")
-    f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = "{invalid";
-  else f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify([...hosts, hosts[0]]);
-  await expect(renewIngressTLS(f.options)).rejects.toThrow("ownership");
-  expect(f.calls).toHaveLength(1);
-  await f.cleaned();
+test("rejects unsafe input hosts and installation identities before Kubernetes or OpenSSL", async () => {
+  const calls: string[][] = [];
+  const base = {
+    namespace: "kabiro",
+    release: "kabiro",
+    secretName: "kabiro-ingress-tls",
+    hosts,
+    execute: async (args: readonly string[]) => {
+      calls.push([...args]);
+      throw new Error("must not execute");
+    },
+  };
+  const badHosts = [
+    ...split(
+      "https://kabiro.example kabiro.example,other.example kabiro.example. Kabiro.example bad_name.example -bad.example bad-.example a..example * *.*.example a*.example a.*.example 127.0.0.1 ::1",
+    ),
+    "kabiro.example\nDNS.2=other.example",
+    "kabiro.example\0",
+    `${"a".repeat(64)}.example`,
+    Array(5).fill("a".repeat(60)).join("."),
+  ];
+  await expect(renewIngressTLS({ ...base, hosts: [] })).rejects.toThrow("DNS hosts");
+  for (const h of badHosts)
+    await expect(renewIngressTLS({ ...base, hosts: [h] })).rejects.toThrow("DNS hosts");
+  const badIds: Array<[string, string]> = [
+    ["namespace", "--all-namespaces"],
+    ["namespace", "kabiro.other"],
+    ["release", "kabiro\nother"],
+    ["release", "x".repeat(54)],
+    ["secretName", "kabiro/other"],
+  ];
+  for (const [k, v] of badIds)
+    await expect(renewIngressTLS({ ...base, [k]: v })).rejects.toThrow("exact Namespace");
+  expect(calls).toHaveLength(0);
 });
 
 test.each(
-  [
-    [],
-    ["https://kabiro.example"],
-    ["kabiro.example\nDNS.2=other.example"],
-    ["kabiro.example,other.example"],
-    ["kabiro.example\0"],
-    ["kabiro.example."],
-    ["Kabiro.example"],
-    ["bad_name.example"],
-    ["-bad.example"],
-    ["bad-.example"],
-    ["a..example"],
-    ["*"],
-    ["*.*.example"],
-    ["a*.example"],
-    ["a.*.example"],
-    ["127.0.0.1"],
-    ["::1"],
-    [`${"a".repeat(64)}.example`],
-    [Array(5).fill("a".repeat(60)).join(".")],
-  ].map((invalid) => ({ invalid })),
-)("rejects unsafe input hosts before Kubernetes or OpenSSL: %j", async ({ invalid }) => {
-  const calls: string[][] = [];
-  await expect(
-    renewIngressTLS({
-      namespace: "kabiro",
-      release: "kabiro",
-      secretName: "kabiro-ingress-tls",
-      hosts: invalid,
-      execute: async (args) => {
-        calls.push([...args]);
-        throw new Error("must not execute");
-      },
-    }),
-  ).rejects.toThrow("DNS hosts");
-  expect(calls).toHaveLength(0);
-});
-
-test.each([
-  ["namespace", "--all-namespaces"],
-  ["namespace", "kabiro.other"],
-  ["release", "kabiro\nother"],
-  ["release", "x".repeat(54)],
-  ["secretName", "kabiro/other"],
-])("rejects unsafe installation identity %s=%s", async (field, value) => {
-  const calls: string[][] = [];
-  await expect(
-    renewIngressTLS({
-      namespace: "kabiro",
-      release: "kabiro",
-      secretName: "kabiro-ingress-tls",
-      hosts,
-      [field]: value,
-      execute: async (args) => {
-        calls.push([...args]);
-        throw new Error("must not execute");
-      },
-    }),
-  ).rejects.toThrow("exact Namespace");
-  expect(calls).toHaveLength(0);
-});
-
-test.each([
-  "mounted key",
-  "Secret root",
-  "leaf key",
-  "leaf signer",
-  "root is not CA",
-  "root is not self-signed",
-  "root expired",
-  "leaf not yet valid",
-  "leaf is CA",
-  "leaf chain",
-  "malformed root",
-  "malformed leaf",
-  "malformed base64",
-])("refuses invalid retained TLS material: %s", async (failure) => {
+  split(
+    "mounted-key secret-root leaf-key leaf-signer root-non-ca root-not-self root-expired root-short leaf-future leaf-ca leaf-chain bad-root bad-leaf bad-b64",
+  ),
+)("refuses invalid retained TLS material: %s", async (failure) => {
   const f = await fixture();
   const other = await f.root();
   let now: Date | undefined;
-  if (failure === "mounted key") f.options.caKeyFile = other.keyFile;
-  if (failure === "Secret root")
-    f.secret.data["ca.crt"] = Buffer.from(other.cert).toString("base64");
-  if (failure === "leaf key") f.secret.data["tls.key"] = Buffer.from(other.key).toString("base64");
-  if (failure === "leaf signer") f.useLeaf(await f.leaf(20, { signer: other }));
-  if (failure === "root is not CA" || failure === "root is not self-signed") {
-    const invalid = await f.root(400, {
-      ...(failure === "root is not CA" ? { ca: false } : { signer: other }),
-    });
-    f.options.caFile = invalid.certFile;
-    f.options.caKeyFile = invalid.keyFile;
-    f.secret.data["ca.crt"] = Buffer.from(invalid.cert).toString("base64");
-  }
-  if (failure === "root expired")
+  let msg = "";
+  if (failure === "mounted-key") f.options.caKeyFile = other.keyFile;
+  else if (failure === "secret-root") f.secret.data["ca.crt"] = b64(other.cert);
+  else if (failure === "leaf-key") f.secret.data["tls.key"] = b64(other.key);
+  else if (failure === "leaf-signer") f.useLeaf(await f.leaf(20, { signer: other }));
+  else if (failure === "root-non-ca" || failure === "root-not-self") {
+    const inv = await f.root(400, failure === "root-non-ca" ? { ca: false } : { signer: other });
+    Object.assign(f.options, { caFile: inv.certFile, caKeyFile: inv.keyFile });
+    f.secret.data["ca.crt"] = b64(inv.cert);
+  } else if (failure === "root-expired")
     now = new Date(Date.parse(new X509Certificate(f.ca.cert).validTo));
-  if (failure === "leaf not yet valid")
-    now = new Date(
-      Date.parse(new X509Certificate(Buffer.from(f.secret.data["tls.crt"], "base64")).validFrom) -
-        1,
-    );
-  if (failure === "leaf is CA") f.useLeaf(await f.leaf(20, { ca: true }));
-  if (failure === "leaf chain")
-    f.secret.data["tls.crt"] = Buffer.from(
-      Buffer.from(f.secret.data["tls.crt"], "base64").toString() + f.ca.cert,
-    ).toString("base64");
-  if (failure === "malformed root") await writeFile(f.ca.certFile, "not a certificate");
-  if (failure === "malformed leaf")
-    f.secret.data["tls.crt"] = Buffer.from("invalid").toString("base64");
-  if (failure === "malformed base64") f.secret.data["tls.key"] = "not base64";
-  await expect(renewIngressTLS({ ...f.options, ...(now ? { now } : {}) })).rejects.toThrow();
-  expect(f.calls).toHaveLength(1);
-  await f.cleaned();
+  else if (failure === "root-short") {
+    const shortCA = await f.root(99);
+    Object.assign(f.options, { caFile: shortCA.certFile, caKeyFile: shortCA.keyFile });
+    f.secret.data["ca.crt"] = b64(shortCA.cert);
+    f.useLeaf(await f.leaf(20, { signer: shortCA }));
+    msg = "less than 100 days";
+  } else if (failure === "leaf-future")
+    now = new Date(Date.parse(x509(f.secret.data["tls.crt"]).validFrom) - 1);
+  else if (failure === "leaf-ca") f.useLeaf(await f.leaf(20, { ca: true }));
+  else if (failure === "leaf-chain")
+    f.secret.data["tls.crt"] = b64(unb64(f.secret.data["tls.crt"]) + f.ca.cert);
+  else if (failure === "bad-root") await writeFile(f.ca.certFile, "not a certificate");
+  else if (failure === "bad-leaf") f.secret.data["tls.crt"] = b64("invalid");
+  else f.secret.data["tls.key"] = "not base64";
+  await expectRejectsOnce(f, msg, now ? { now } : {});
 });
 
-test.each(
+test.each<[{ sans?: string[]; noSAN?: boolean }]>([
+  [{ sans: ["DNS:kabiro.example", "DNS:git.example"] }],
+  [{ sans: [...dnsHosts, "DNS:other.example"] }],
+  [{ sans: [...dnsHosts, "DNS:kabiro.example"] }],
+  [{ sans: [...dnsHosts, "IP:127.0.0.1"] }],
+  [{ sans: [...dnsHosts, "URI:https://kabiro.example"] }],
+  [{ sans: ["DNS:*.*.kabiro.example", "DNS:kabiro.example", "DNS:git.example"] }],
   [
-    ["DNS:kabiro.example", "DNS:git.example"],
-    [...hosts.map((host) => `DNS:${host}`), "DNS:other.example"],
-    [...hosts.map((host) => `DNS:${host}`), "DNS:kabiro.example"],
-    [...hosts.map((host) => `DNS:${host}`), "IP:127.0.0.1"],
-    [...hosts.map((host) => `DNS:${host}`), "URI:https://kabiro.example"],
-    ["DNS:*.*.kabiro.example", "DNS:kabiro.example", "DNS:git.example"],
-    ["DNS:*.runtime.kabiro.example", "DNS:kabiro.example", "DNS:git.example, DNS:injected.example"],
-  ].map((sans) => ({ sans })),
-)("rejects missing, extra, duplicate, non-DNS or malformed SANs: %j", async ({ sans }) => {
+    {
+      sans: [
+        "DNS:*.runtime.kabiro.example",
+        "DNS:kabiro.example",
+        "DNS:git.example, DNS:injected.example",
+      ],
+    },
+  ],
+  [{ noSAN: true }],
+])("rejects bad SANs or CN-only fallback: %j", async (opts) => {
   const f = await fixture();
-  f.useLeaf(await f.leaf(20, { sans }));
-  await expect(renewIngressTLS(f.options)).rejects.toThrow("exact DNS hosts");
-  expect(f.calls).toHaveLength(1);
-  await f.cleaned();
+  f.useLeaf(await f.leaf(20, opts));
+  await expectRejectsOnce(f, "exact DNS hosts");
 });
 
-test("rejects CN fallback without SANs", async () => {
+test("backup identity persists private identity before renewal, preserves initial leaf, and restores expired leaf under fixed CA", async () => {
   const f = await fixture();
-  f.useLeaf(await f.leaf(20, { noSAN: true }));
-  await expect(renewIngressTLS(f.options)).rejects.toThrow("exact DNS hosts");
-  expect(f.calls).toHaveLength(1);
-  await f.cleaned();
-});
-
-test("a retained root with less than 100 days cannot sign a replacement", async () => {
-  const f = await fixture();
-  const ca = await f.root(99);
-  f.options.caFile = ca.certFile;
-  f.options.caKeyFile = ca.keyFile;
-  f.secret.data["ca.crt"] = Buffer.from(ca.cert).toString("base64");
-  f.useLeaf(await f.leaf(20, { signer: ca }));
-  await expect(renewIngressTLS(f.options)).rejects.toThrow("less than 100 days");
-  expect(f.calls).toHaveLength(1);
-  await f.cleaned();
-});
-
-test("an expired but otherwise correct leaf renews before application startup", async () => {
-  const f = await fixture();
-  f.useLeaf(await f.leaf(1));
-  const expired = new X509Certificate(Buffer.from(f.secret.data["tls.crt"], "base64"));
-  const now = new Date(Date.parse(expired.validTo) + day);
-  expect((await renewIngressTLS({ ...f.options, now })).status).toBe("renewed");
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(1);
-  await f.cleaned();
-});
-
-test("init persists a private complete identity before renewal and never overwrites the initial leaf", async () => {
-  const f = await fixture();
-  const stateDirectory = join(f.directory, "state");
-  const path = join(stateDirectory, "identity.json");
+  const stateDir = join(f.directory, "state");
+  const path = join(stateDir, "identity.json");
   const initial = { ...f.secret.data };
   let witnessed = false;
   f.behavior.beforePatch = async () => {
     const saved = JSON.parse(await readFile(path, "utf8"));
-    expect(saved["tls.crt"] === initial["tls.crt"]).toBe(true);
-    expect(saved["tls.key"] === initial["tls.key"]).toBe(true);
+    expect(saved["tls.crt"]).toBe(initial["tls.crt"]);
+    expect(saved["tls.key"]).toBe(initial["tls.key"]);
     witnessed = true;
   };
-  expect((await renewIngressTLS({ ...f.options, stateDirectory })).status).toBe("renewed");
+  expect((await renew(f, { stateDirectory: stateDir })).status).toBe("renewed");
   expect(witnessed).toBe(true);
-  expect((await lstat(stateDirectory)).mode & 0o7777).toBe(0o700);
+  expect((await lstat(stateDir)).mode & 0o7777).toBe(0o700);
   expect((await lstat(path)).mode & 0o7777).toBe(0o600);
   expect((await lstat(path)).uid === process.getuid?.()).toBe(true);
-  expect(await readdir(stateDirectory)).toEqual(["identity.json"]);
-  const original = await readFile(path, "utf8");
-  const saved = JSON.parse(original);
+  expect(await readdir(stateDir)).toEqual(["identity.json"]);
+  const orig = await readFile(path, "utf8");
+  const saved = JSON.parse(orig);
   expect(Object.keys(saved).sort()).toEqual(
-    [
-      "schema",
-      "namespace",
-      "release",
-      "secretName",
-      "hosts",
-      "ca.crt",
-      "ca.key",
-      "tls.crt",
-      "tls.key",
-    ].sort(),
+    split("ca.crt ca.key hosts namespace release schema secretName tls.crt tls.key"),
   );
-  expect(saved.schema).toBe(1);
-  expect(saved.namespace).toBe(f.options.namespace);
-  expect(saved.release).toBe(f.options.release);
-  expect(saved.secretName).toBe(f.options.secretName);
-  expect(saved.hosts).toEqual(hosts);
-  expect(Buffer.from(saved["ca.crt"], "base64").toString() === f.ca.cert).toBe(true);
-  expect(Buffer.from(saved["ca.key"], "base64").toString() === f.ca.key).toBe(true);
-  expect((await renewIngressTLS({ ...f.options, stateDirectory })).status).toBe("current");
-  expect((await readFile(path, "utf8")) === original).toBe(true);
+  expect(saved).toMatchObject({
+    schema: 1,
+    namespace: "kabiro",
+    release: "kabiro",
+    secretName: "kabiro-ingress-tls",
+    hosts,
+  });
+  expect(unb64(saved["ca.crt"]) === f.ca.cert).toBe(true);
+  expect(unb64(saved["ca.key"]) === f.ca.key).toBe(true);
+  expect((await renew(f, { stateDirectory: stateDir })).status).toBe("current");
+  expect(await readFile(path, "utf8")).toBe(orig);
   await f.cleaned();
-});
 
-test("a current leaf is backed up too, and an expired restored initial leaf reissues under that CA", async () => {
-  const f = await fixture();
-  const stateDirectory = join(f.directory, "state");
-  const path = join(stateDirectory, "identity.json");
-  f.useLeaf(await f.leaf(31));
-  const cert = new X509Certificate(Buffer.from(f.secret.data["tls.crt"], "base64"));
-  expect((await renewIngressTLS({ ...f.options, stateDirectory })).status).toBe("current");
-  const original = await readFile(path, "utf8");
-  const saved = JSON.parse(original);
-  // Restore exactly the saved CA and leaf. No new root is adopted after downtime.
-  await writeFile(f.ca.certFile, Buffer.from(saved["ca.crt"], "base64"));
-  await writeFile(f.ca.keyFile, Buffer.from(saved["ca.key"], "base64"));
-  f.secret.data["ca.crt"] = saved["ca.crt"];
-  f.secret.data["tls.crt"] = saved["tls.crt"];
-  f.secret.data["tls.key"] = saved["tls.key"];
-  const now = new Date(Date.parse(cert.validTo) + day);
-  expect((await renewIngressTLS({ ...f.options, stateDirectory, now })).status).toBe("renewed");
-  expect((await readFile(path, "utf8")) === original).toBe(true);
-  const renewed = new X509Certificate(Buffer.from(f.secret.data["tls.crt"], "base64"));
-  expect(renewed.verify(new X509Certificate(f.ca.cert).publicKey)).toBe(true);
-  await f.cleaned();
-});
-
-test("a retained backup identity refuses a different otherwise valid mounted CA and Secret", async () => {
-  const f = await fixture();
-  const stateDirectory = join(f.directory, "state");
-  f.useLeaf(await f.leaf(90));
-  await renewIngressTLS({ ...f.options, stateDirectory });
-  const original = await readFile(join(stateDirectory, "identity.json"), "utf8");
-  const other = await f.root();
-  f.secret.data["ca.crt"] = Buffer.from(other.cert).toString("base64");
-  f.useLeaf(await f.leaf(90, { signer: other }));
-  await expect(
-    renewIngressTLS({
-      ...f.options,
-      caFile: other.certFile,
-      caKeyFile: other.keyFile,
-      stateDirectory,
-    }),
-  ).rejects.toThrow("backup identity");
-  expect((await readFile(join(stateDirectory, "identity.json"), "utf8")) === original).toBe(true);
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(0);
-  await f.cleaned();
-});
-
-test("a retained backup identity refuses a changed otherwise valid host set", async () => {
-  const f = await fixture();
-  const stateDirectory = join(f.directory, "state");
-  f.useLeaf(await f.leaf(90));
-  await renewIngressTLS({ ...f.options, stateDirectory });
-  const changed = ["kabiro.example", "other.example"];
-  f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(changed);
-  f.useLeaf(await f.leaf(90, { sans: changed.map((host) => `DNS:${host}`) }));
-  await expect(renewIngressTLS({ ...f.options, hosts: changed, stateDirectory })).rejects.toThrow(
-    "backup identity",
+  const f2 = await fixture();
+  const state2 = join(f2.directory, "state");
+  const path2 = join(state2, "identity.json");
+  f2.useLeaf(await f2.leaf(31));
+  const cert2 = x509(f2.secret.data["tls.crt"]);
+  expect((await renew(f2, { stateDirectory: state2 })).status).toBe("current");
+  const orig2 = await readFile(path2, "utf8");
+  const saved2 = JSON.parse(orig2);
+  await writeFile(f2.ca.certFile, Buffer.from(saved2["ca.crt"], "base64"));
+  await writeFile(f2.ca.keyFile, Buffer.from(saved2["ca.key"], "base64"));
+  Object.assign(f2.secret.data, {
+    "ca.crt": saved2["ca.crt"],
+    "tls.crt": saved2["tls.crt"],
+    "tls.key": saved2["tls.key"],
+  });
+  expect(
+    (await renew(f2, { stateDirectory: state2, now: new Date(Date.parse(cert2.validTo) + day) }))
+      .status,
+  ).toBe("renewed");
+  expect(await readFile(path2, "utf8")).toBe(orig2);
+  expect(x509(f2.secret.data["tls.crt"]).verify(new X509Certificate(f2.ca.cert).publicKey)).toBe(
+    true,
   );
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(0);
-  await f.cleaned();
+  await f2.cleaned();
 });
 
-test.each(["namespace", "release", "secretName", "schema", "ca.key", "invalid JSON"])(
-  "an existing backup identity cannot silently change %s",
-  async (field) => {
-    const f = await fixture();
-    const stateDirectory = join(f.directory, "state");
-    const path = join(stateDirectory, "identity.json");
-    f.useLeaf(await f.leaf(90));
-    await renewIngressTLS({ ...f.options, stateDirectory });
-    const saved = JSON.parse(await readFile(path, "utf8"));
-    saved[field] = field === "schema" ? 2 : "other";
-    const content = field === "invalid JSON" ? "{private backup contents" : JSON.stringify(saved);
-    await writeFile(path, content);
-    await expect(renewIngressTLS({ ...f.options, stateDirectory })).rejects.toThrow(
-      "backup identity",
-    );
-    expect((await readFile(path, "utf8")) === content).toBe(true);
-    expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(0);
-    await f.cleaned();
-  },
-);
-
-test.each([
-  "directory mode",
-  "file mode",
-  "directory symlink",
-  "file symlink",
-  "file hardlink",
-  "parent mode",
-  "parent symlink",
-])("backup identity rejects unsafe storage: %s", async (failure) => {
+test.each(
+  split("different-CA changed-hosts namespace release secretName schema ca.key invalid-JSON"),
+)("retained backup identity refuses %s", async (mode) => {
   const f = await fixture();
   const stateDirectory = join(f.directory, "state");
   const path = join(stateDirectory, "identity.json");
   f.useLeaf(await f.leaf(90));
-  await renewIngressTLS({ ...f.options, stateDirectory });
-  if (failure === "directory mode") await chmod(stateDirectory, 0o750);
-  if (failure === "file mode") await chmod(path, 0o640);
-  if (failure === "file hardlink") await link(path, join(f.directory, "linked-identity"));
-  if (failure === "parent mode") await chmod(f.directory, 0o777);
-  if (failure === "file symlink") {
+  await renew(f, { stateDirectory });
+  let expectedFile = await readFile(path, "utf8");
+  let extra: Record<string, unknown> = {};
+  if (mode === "different-CA") {
+    const other = await f.root();
+    f.secret.data["ca.crt"] = b64(other.cert);
+    f.useLeaf(await f.leaf(90, { signer: other }));
+    extra = { caFile: other.certFile, caKeyFile: other.keyFile };
+  } else if (mode === "changed-hosts") {
+    const changed = ["kabiro.example", "other.example"];
+    f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(changed);
+    f.useLeaf(await f.leaf(90, { sans: changed.map((h) => `DNS:${h}`) }));
+    extra = { hosts: changed };
+  } else {
+    const saved = JSON.parse(expectedFile);
+    saved[mode] = mode === "schema" ? 2 : "other";
+    expectedFile = mode === "invalid-JSON" ? "{private backup contents" : JSON.stringify(saved);
+    await writeFile(path, expectedFile);
+  }
+  await expect(renew(f, { ...extra, stateDirectory })).rejects.toThrow("backup identity");
+  expect(await readFile(path, "utf8")).toBe(expectedFile);
+  expect(f.verbCalls("patch")).toHaveLength(0);
+  await f.cleaned();
+});
+
+test.each(
+  split("dir-mode file-mode dir-symlink file-symlink file-hardlink parent-mode parent-symlink"),
+)("backup identity rejects unsafe storage: %s", async (failure) => {
+  const f = await fixture();
+  const stateDir = join(f.directory, "state");
+  const path = join(stateDir, "identity.json");
+  f.useLeaf(await f.leaf(90));
+  await renew(f, { stateDirectory: stateDir });
+  let selected = stateDir;
+  if (failure === "dir-mode") await chmod(stateDir, 0o750);
+  else if (failure === "file-mode") await chmod(path, 0o640);
+  else if (failure === "file-hardlink") await link(path, join(f.directory, "linked-identity"));
+  else if (failure === "parent-mode") await chmod(f.directory, 0o777);
+  else if (failure === "file-symlink") {
     const target = join(f.directory, "identity-target");
     await writeFile(target, await readFile(path), { mode: 0o600 });
     await rm(path);
     await symlink(target, path);
-  }
-  let selected = stateDirectory;
-  if (failure === "directory symlink" || failure === "parent symlink") {
+  } else {
     selected = join(f.directory, "linked-state");
-    await symlink(failure === "directory symlink" ? stateDirectory : f.directory, selected);
-    if (failure === "parent symlink") selected = join(selected, "state");
+    await symlink(failure === "dir-symlink" ? stateDir : f.directory, selected);
+    if (failure === "parent-symlink") selected = join(selected, "state");
   }
-  await expect(renewIngressTLS({ ...f.options, stateDirectory: selected })).rejects.toThrow(
-    "backup identity",
-  );
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(0);
+  await expect(renew(f, { stateDirectory: selected })).rejects.toThrow("backup identity");
+  expect(f.verbCalls("patch")).toHaveLength(0);
   await f.cleaned();
 });
 
 test.each(["uid", "resourceVersion"] as const)(
-  "a concurrent %s change fences the JSON Patch without retry",
+  "concurrent %s change fences JSON Patch without retry",
   async (field) => {
     const f = await fixture();
     const retained = { ...f.secret.data };
     f.behavior.beforePatch = () => {
       f.secret.metadata[field] = "replaced";
     };
-    await expect(renewIngressTLS({ ...f.options, execute: delayedSigning(f) })).rejects.toThrow(
-      "not confirmed",
-    );
-    expect(f.secret.data["tls.crt"] === retained["tls.crt"]).toBe(true);
-    expect(f.secret.data["tls.key"] === retained["tls.key"]).toBe(true);
-    expect(f.secret.data["ca.crt"] === retained["ca.crt"]).toBe(true);
-    expect(f.calls.filter(({ args }) => args[8] === "get")).toHaveLength(1);
-    expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(1);
+    await expect(renew(f, { execute: delayedSigning(f) })).rejects.toThrow("not confirmed");
+    for (const k of ["tls.crt", "tls.key", "ca.crt"] as const)
+      expect(f.secret.data[k]).toBe(retained[k]);
+    expect(f.verbCalls("get")).toHaveLength(1);
+    expect(f.verbCalls("patch")).toHaveLength(1);
     await f.cleaned();
   },
 );
 
-test("a lost patch response is not retried; the next invocation observes the renewed leaf", async () => {
+test("lost patch response is not retried; next invocation observes the renewed leaf", async () => {
   const f = await fixture();
   const retainedCA = f.secret.data["ca.crt"];
   f.behavior.losePatchResponse = true;
-  await expect(renewIngressTLS(f.options)).rejects.toThrow("not confirmed");
-  expect(f.calls.filter(({ args }) => args[8] === "patch")).toHaveLength(1);
+  await expect(renew(f)).rejects.toThrow("not confirmed");
+  expect(f.verbCalls("patch")).toHaveLength(1);
   await f.cleaned();
   const count = f.calls.length;
   const renewed = f.secret.data["tls.crt"];
-  const result = await renewIngressTLS(f.options);
-  expect(result.status).toBe("current");
+  expect((await renew(f)).status).toBe("current");
   expect(f.calls.slice(count).map(({ args }) => args[8])).toEqual(["get"]);
-  expect(f.secret.data["tls.crt"] === renewed).toBe(true);
-  expect(f.secret.data["ca.crt"] === retainedCA).toBe(true);
+  expect(f.secret.data["tls.crt"]).toBe(renewed);
+  expect(f.secret.data["ca.crt"]).toBe(retainedCA);
   await f.cleaned();
 });
 
-test.each(["observation", "malformed JSON", "request", "signing", "patch"])(
-  "private temporary files are removed and command diagnostics redacted after %s failure",
+test.each(split("observation malformed-JSON request signing patch"))(
+  "temp files removed and diagnostics redacted after %s failure",
   async (failure) => {
     const f = await fixture();
     if (failure === "observation") f.behavior.getFails = true;
-    if (failure === "malformed JSON") f.behavior.getBody = "{private Secret body";
-    if (failure === "request") f.behavior.opensslFails = "req";
-    if (failure === "signing") f.behavior.opensslFails = "x509";
-    if (failure === "patch") f.behavior.patchFails = true;
+    else if (failure === "malformed-JSON") f.behavior.getBody = "{private Secret body";
+    else if (failure === "request") f.behavior.opensslFails = "req";
+    else if (failure === "signing") f.behavior.opensslFails = "x509";
+    else f.behavior.patchFails = true;
     let message = "";
     try {
-      await renewIngressTLS(f.options);
-    } catch (error) {
-      message = String(error);
+      await renew(f);
+    } catch (e) {
+      message = String(e);
     }
     expect(message).toContain("Ingress TLS");
-    expect(message).not.toContain("private");
-    expect(message).not.toContain("BEGIN");
-    expect(message).not.toContain(f.secret.data["tls.key"]);
+    for (const leaked of ["private", "BEGIN", f.secret.data["tls.key"]])
+      expect(message).not.toContain(leaked);
     await f.cleaned();
   },
 );
 
-test("a missing projected API address cannot fall back to an operator connection and cleans temp", async () => {
+test("missing API address does not fall back, and CLI diagnostics stay bounded and redacted", async () => {
   const f = await fixture();
   delete process.env["KUBERNETES_SERVICE_HOST"];
-  const before = (await readdir(tmpdir())).filter((name) => name.startsWith("kabiro-ingress-tls-"));
-  await expect(renewIngressTLS(f.options)).rejects.toThrow("in-cluster API address");
+  const temps = async () =>
+    (await readdir(tmpdir())).filter((n) => n.startsWith("kabiro-ingress-tls-"));
+  const before = await temps();
+  await expect(renew(f)).rejects.toThrow("in-cluster API address");
   expect(f.calls).toHaveLength(0);
-  expect(
-    (await readdir(tmpdir())).filter((name) => name.startsWith("kabiro-ingress-tls-")),
-  ).toEqual(before);
-});
+  expect(await temps()).toEqual(before);
 
-test("CLI exposes bounded ownership diagnostics without contacting a cluster", async () => {
-  const child = await runCommand(
-    [process.execPath, "--no-env-file", resolve(import.meta.dir, "ingress-tls.ts")],
-    undefined,
-    { timeoutMS: 5_000, outputBytes: 1024 * 1024 },
-  );
-  expect(child.exitCode).toBe(1);
-  expect(child.stdout).toBe("");
-  expect(child.stderr).toBe(
+  const cmd = [process.execPath, "--no-env-file", resolve(import.meta.dir, "ingress-tls.ts")];
+  const r1 = await runCommand(cmd, undefined, cmdOpts);
+  expect(r1.exitCode).toBe(1);
+  expect(r1.stdout).toBe("");
+  expect(r1.stderr).toBe(
     "Ingress TLS renewal failed; verify the retained CA, Secret ownership and access: Ingress TLS requires an exact Namespace, Helm release and Secret name\n",
   );
-});
-
-test("CLI does not echo malformed host configuration or parser input", async () => {
-  const child = await runEnvironmentCommand(
-    [process.execPath, "--no-env-file", resolve(import.meta.dir, "ingress-tls.ts")],
-    {
-      ...process.env,
-      KABIRO_NAMESPACE: "kabiro",
-      KABIRO_HELM_RELEASE: "kabiro",
-      KABIRO_INGRESS_TLS_SECRET: "kabiro-ingress-tls",
-      KABIRO_INGRESS_TLS_HOSTS: "private-configuration-must-not-appear-in-diagnostics",
-    },
-    { timeoutMS: 5_000, outputBytes: 1024 * 1024 },
-  );
-  expect(child.exitCode).toBe(1);
-  expect(child.stdout).toBe("");
-  expect(child.stderr).toBe(
+  const env = {
+    ...process.env,
+    KABIRO_NAMESPACE: "kabiro",
+    KABIRO_HELM_RELEASE: "kabiro",
+    KABIRO_INGRESS_TLS_SECRET: "kabiro-ingress-tls",
+    KABIRO_INGRESS_TLS_HOSTS: "private-configuration-must-not-appear-in-diagnostics",
+  };
+  const r2 = await runEnvironmentCommand(cmd, env, cmdOpts);
+  expect(r2.exitCode).toBe(1);
+  expect(r2.stdout).toBe("");
+  expect(r2.stderr).toBe(
     "Ingress TLS renewal failed; verify the retained CA, Secret ownership and access\n",
   );
 });

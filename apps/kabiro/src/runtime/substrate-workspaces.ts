@@ -12,7 +12,6 @@ import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../work
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateConfiguration } from "./substrate";
 import { readProvisionResources } from "./substrate-bound-provisioning";
-import type { SubstrateCapacity } from "./substrate-capacity-contract";
 import {
   configuredSubstrateInstallation,
   retainedSubstrateConfiguration,
@@ -28,7 +27,6 @@ import {
   verifyRetainedWorkspaceResources,
   withSubstrateAdvisoryLock,
 } from "./substrate-provisioning-shared";
-import { substrateResourceReservation } from "./substrate-resources";
 import {
   classifyWorkspaceProvisionPhase,
   resolveWorkspaceTarget,
@@ -60,7 +58,6 @@ export function createSubstrateWorkspaces(
     actorTemplatePath: string,
   ) => Promise<SourceStartupConfiguration>,
   sources?: SubstrateSourceHandoff,
-  capacity?: SubstrateCapacity,
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
 ) {
   const config = substrateWorkspaceConfiguration(input);
@@ -195,7 +192,6 @@ export function createSubstrateWorkspaces(
             desiredConfiguration,
             editor,
             sources,
-            capacity,
             workspaceID,
             userID,
             changeID,
@@ -241,8 +237,6 @@ export function createSubstrateWorkspaces(
             sources,
             recordStart,
           });
-          if (phase.phase === "fresh-generation" && recordStart)
-            await capacity?.requireReady(substrateResourceReservation(phase.config));
           const persisted = await saved(workspaceID, phase.generation, sql);
           if (!isDeepStrictEqual(persisted.intent, plan.intent))
             throw new Error("Native Workspace inputs differ from immutable provisioning intent");

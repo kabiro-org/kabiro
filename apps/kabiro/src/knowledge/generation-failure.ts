@@ -1,5 +1,5 @@
-import { modelProbeFailure } from "../models/probe-result";
 import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
+import { modelProbeFailure } from "../models/probe-result";
 
 export class WikiHumanEditConflict extends Error {
   constructor() {

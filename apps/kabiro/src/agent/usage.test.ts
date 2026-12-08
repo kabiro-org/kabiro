@@ -3,110 +3,84 @@ import { observeProjectUsage } from "../project-agent/usage";
 import { observeOpenCodeUsage } from "./opencode-usage";
 import { createUsageObservations } from "./usage-observations";
 
-const tokens = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
-const user = (id: string) => ({ id, type: "user", time: { created: 1 } });
-const assistant = (id: string, usage: unknown = tokens) => ({
+const tok = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
+const usr = (id: string) => ({ id, type: "user", time: { created: 1 } });
+const asst = (id: string, tokens: unknown = tok) => ({
   id,
   type: "assistant",
   time: { created: 2, completed: 3 },
-  tokens: usage,
+  tokens,
 });
-const projectStep = (usage: unknown) => ({ usage: { raw: { raw: usage } } });
+const step = (usage: unknown) => ({ usage: { raw: { raw: usage } } });
+const pick = (u: ReturnType<typeof observeOpenCodeUsage>) => [
+  u.source,
+  u.coverage,
+  u.inputTokens,
+  u.outputTokens,
+  u.reasoningTokens,
+  u.cacheReadTokens,
+  u.cacheWriteTokens,
+];
 
-test("OpenCode usage belongs to the exact input interval, never another turn or Session total", () => {
-  const messages = [
-    assistant("new"),
-    user("new-input"),
-    assistant("old-a"),
-    assistant("old-b"),
-    user("old-input"),
-    assistant("previous"),
-  ];
-  expect(observeOpenCodeUsage(messages, "old-input")).toMatchObject({
-    source: "opencode-provider",
-    coverage: "complete",
-    inputTokens: 20,
-    outputTokens: 10,
-    reasoningTokens: 4,
-    cacheReadTokens: 6,
-    cacheWriteTokens: 0,
-  });
-  expect(observeOpenCodeUsage(messages, "new-input").inputTokens).toBe(10);
-  expect(observeOpenCodeUsage(messages, "outside-page")).toMatchObject({
-    source: "unavailable",
-    inputTokens: null,
-    outputTokens: null,
-  });
-});
-
-test("OpenCode missing, initialized, invalid and unfinished usage is not fabricated zero", () => {
-  const missing = { id: "missing", type: "assistant", time: { created: 2, completed: 3 } };
-  for (const message of [
+test("OpenCode usage scopes to exact input interval and rejects missing/zero/invalid/unfinished", () => {
+  const msgs = [asst("new"), usr("new-in"), asst("a"), asst("b"), usr("old-in"), asst("prev")];
+  expect(pick(observeOpenCodeUsage(msgs, "old-in"))).toEqual([
+    "opencode-provider",
+    "complete",
+    20,
+    10,
+    4,
+    6,
+    0,
+  ]);
+  expect(observeOpenCodeUsage(msgs, "new-in").inputTokens).toBe(10);
+  expect(pick(observeOpenCodeUsage(msgs, "outside")).slice(0, 4)).toEqual([
+    "unavailable",
+    "unavailable",
+    null,
+    null,
+  ]);
+  const missing = { id: "m", type: "assistant", time: { created: 2, completed: 3 } };
+  const bad = [
     missing,
-    assistant("zero", { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }),
-    assistant("invalid", { ...tokens, input: -1 }),
-    { ...assistant("running"), time: { created: 2 } },
-  ]) {
-    expect(observeOpenCodeUsage([message, user("input")], "input").inputTokens).toBeNull();
-  }
-  expect(observeOpenCodeUsage([assistant("known"), missing, user("input")], "input")).toMatchObject(
-    { coverage: "partial", inputTokens: 10 },
-  );
+    asst("z", { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }),
+    asst("neg", { ...tok, input: -1 }),
+    { ...asst("run"), time: { created: 2 } },
+  ];
+  for (const m of bad) expect(observeOpenCodeUsage([m, usr("in")], "in").inputTokens).toBeNull();
+  const partial = observeOpenCodeUsage([asst("ok"), missing, usr("in")], "in");
+  expect([partial.coverage, partial.inputTokens]).toEqual(["partial", 10]);
 });
 
-test("Mastra reports actual step measurements, unknown absent counters and partial coverage", () => {
-  expect(
-    observeProjectUsage([
-      projectStep({ prompt_tokens: 12, completion_tokens: 4 }),
-      projectStep({ prompt_tokens: 3, completion_tokens: 2 }),
-    ]),
-  ).toMatchObject({
-    source: "mastra-provider",
-    coverage: "complete",
-    inputTokens: 15,
-    outputTokens: 6,
-    reasoningTokens: null,
-    cacheReadTokens: null,
-    cacheWriteTokens: null,
-  });
-  for (const usage of [
-    {},
-    { prompt_tokens: 0, completion_tokens: 0 },
-    { prompt_tokens: NaN, completion_tokens: 1 },
-    { prompt_tokens: -1, completion_tokens: 1 },
-  ]) {
-    expect(observeProjectUsage([projectStep(usage)])).toMatchObject({
-      source: "unavailable",
-      inputTokens: null,
-    });
-  }
-  expect(
-    observeProjectUsage([
-      projectStep({ prompt_tokens: 10, completion_tokens: 2 }),
-      projectStep({}),
-    ]),
-  ).toMatchObject({ coverage: "partial", inputTokens: null, outputTokens: null });
-});
-
-test("Mastra does not trust SDK-synthesized zero counters", () => {
-  expect(
-    observeProjectUsage([
-      projectStep({
+test.each([
+  [
+    "multi-step sum",
+    [
+      step({ prompt_tokens: 12, completion_tokens: 4 }),
+      step({ prompt_tokens: 3, completion_tokens: 2 }),
+    ],
+    ["mastra-provider", "complete", 15, 6, null, null, null],
+  ],
+  [
+    "partial step",
+    [step({ prompt_tokens: 10, completion_tokens: 2 }), step({})],
+    ["mastra-provider", "partial", null, null, null, null, null],
+  ],
+  [
+    "Responses details",
+    [
+      step({
         input_tokens: 20,
         output_tokens: 10,
         input_tokens_details: { cached_tokens: 0 },
         output_tokens_details: { reasoning_tokens: 2 },
       }),
-    ]),
-  ).toMatchObject({
-    inputTokens: 20,
-    outputTokens: 10,
-    reasoningTokens: 2,
-    cacheReadTokens: 0,
-    cacheWriteTokens: null,
-  });
-  expect(
-    observeProjectUsage([
+    ],
+    ["mastra-provider", "complete", 20, 10, 2, 0, null],
+  ],
+  [
+    "ignores SDK zeros when raw omits",
+    [
       {
         usage: {
           inputTokens: 12,
@@ -116,41 +90,44 @@ test("Mastra does not trust SDK-synthesized zero counters", () => {
           raw: { raw: { prompt_tokens: 12 } },
         },
       },
-    ]),
-  ).toMatchObject({
-    source: "mastra-provider",
-    inputTokens: 12,
-    outputTokens: null,
-    reasoningTokens: null,
-    cacheReadTokens: null,
-    cacheWriteTokens: null,
-  });
-  expect(
-    observeProjectUsage([
-      projectStep({
+    ],
+    ["mastra-provider", "complete", 12, null, null, null, null],
+  ],
+  [
+    "retains explicit raw zeros",
+    [
+      step({
         prompt_tokens: 12,
         completion_tokens: 0,
         prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
         completion_tokens_details: { reasoning_tokens: 0 },
       }),
-    ]),
-  ).toMatchObject({
-    inputTokens: 12,
-    outputTokens: 0,
-    reasoningTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-  });
+    ],
+    ["mastra-provider", "complete", 12, 0, 0, 0, 0],
+  ],
+] as const)("observeProjectUsage: %s", (_name, steps, exp) => {
+  expect(pick(observeProjectUsage([...steps]))).toEqual([...exp]);
 });
 
-test("usage observations expire, are bounded, and do not survive a new owner", () => {
+test("Mastra unavailable usage and bounded expiring observations", () => {
+  for (const raw of [
+    {},
+    { prompt_tokens: 0, completion_tokens: 0 },
+    { prompt_tokens: Number.NaN, completion_tokens: 1 },
+    { prompt_tokens: -1, completion_tokens: 1 },
+  ]) {
+    const u = observeProjectUsage([step(raw)]);
+    expect([u.source, u.inputTokens]).toEqual(["unavailable", null]);
+  }
   let now = 0;
-  const observations = createUsageObservations(() => now);
-  const usage = observeProjectUsage([projectStep({ prompt_tokens: 3, completion_tokens: 2 })]);
-  for (let index = 0; index < 129; index++) observations.record(String(index), usage);
-  expect(observations.get("0").inputTokens).toBeNull();
-  expect(observations.get("128").inputTokens).toBe(3);
-  expect(createUsageObservations().get("128").inputTokens).toBeNull();
+  const obs = createUsageObservations(() => now);
+  const usage = observeProjectUsage([step({ prompt_tokens: 3, completion_tokens: 2 })]);
+  for (let i = 0; i < 129; i++) obs.record(String(i), usage);
+  expect([
+    obs.get("0").inputTokens,
+    obs.get("128").inputTokens,
+    createUsageObservations().get("128").inputTokens,
+  ]).toEqual([null, 3, null]);
   now = 30 * 60_000;
-  expect(observations.get("128").inputTokens).toBeNull();
+  expect(obs.get("128").inputTokens).toBeNull();
 });

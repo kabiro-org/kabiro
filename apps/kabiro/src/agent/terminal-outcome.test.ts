@@ -30,129 +30,75 @@ const work = {
   shells: [{ id: "sh_owned", metadata: { sessionID: input.sessionID } }],
 };
 
-function capture() {
-  const result = captureTerminalOutcome(input, [final, user], work, "7");
-  if (!result) throw new Error("Owned successful terminal evidence was not captured");
-  return result;
-}
+test("checkpoint binds evidence without transcript, survives cleanup/reordering, and rejects tampering", () => {
+  const cp = captureTerminalOutcome(input, [final, user], work, "7");
+  if (!cp) throw new Error("Missing checkpoint");
+  expect([cp.turnID, cp.promptID, cp.assistantID, cp.modelRequestEpoch, cp.outcome.state]).toEqual([
+    input.turnID,
+    input.promptID,
+    final.id,
+    "7",
+    "succeeded",
+  ]);
+  const raw = JSON.stringify(cp);
+  expect([raw.includes(input.text), raw.includes("Owned finished source")]).toEqual([false, false]);
+  expect(readTerminalOutcome(JSON.parse(raw), input)).toEqual(cp);
 
-test("the compact checkpoint binds exact native terminal evidence without retaining a transcript", () => {
-  const checkpoint = capture();
-  expect(checkpoint).toMatchObject({
-    turnID: input.turnID,
-    promptID: input.promptID,
-    assistantID: final.id,
-    modelRequestEpoch: "7",
-    outcome: { state: "succeeded" },
-  });
-  expect(JSON.stringify(checkpoint)).not.toContain(input.text);
-  expect(JSON.stringify(checkpoint)).not.toContain(final.content[0]?.text ?? "missing");
-  expect(readTerminalOutcome(JSON.parse(JSON.stringify(checkpoint)), input)).toEqual(checkpoint);
-});
-
-test("a persisted checkpoint, not a global aborted-error rule, preserves success across cleanup", () => {
-  const checkpoint = capture();
   const cleanup = {
-    id: "msg_cleanup",
+    id: "c",
     type: "assistant",
     time: { created: 5, completed: 6 },
     finish: "error",
     error: { type: "aborted", message: "Step interrupted" },
   };
-  const notification = {
-    id: "msg_shell_notification",
-    type: "synthetic",
-    time: { created: 4 },
-    text: "Owned shell was removed",
-  };
-  expect(
-    validateTerminalMessages(JSON.parse(JSON.stringify(checkpoint)), input, [
-      cleanup,
-      notification,
-      final,
-      user,
-    ]),
-  ).toEqual({ state: "succeeded" });
-});
-
-for (const error of [
-  { type: "aborted", message: "Step interrupted" },
-  { type: "provider.internal", message: "Owned provider failure" },
-])
-  test(`pre-cleanup ${error.type} remains failed`, () => {
-    const checkpoint = captureTerminalOutcome(
-      input,
-      [{ ...final, finish: "error", error }, user],
-      work,
-      "7",
-    );
-    expect(checkpoint?.outcome).toEqual({ state: "failed", error: error.message });
-  });
-
-test("active inference, unknown shells and later user messages cannot create a checkpoint", () => {
-  expect(
-    captureTerminalOutcome(input, [final, user], { ...work, sessionsRunning: true }, "7"),
-  ).toBeNull();
-  expect(
-    captureTerminalOutcome(input, [final, user], { ...work, unknownShell: true }, "7"),
-  ).toBeNull();
-  expect(
-    captureTerminalOutcome(
-      input,
-      [{ ...user, id: "msg_new_user", time: { created: 4 } }, final, user],
-      work,
-      "7",
-    ),
-  ).toBeNull();
-});
-
-test("a newer native user input or changed/missing final invalidates checkpoint settlement", () => {
-  const checkpoint = capture();
-  expect(() =>
-    validateTerminalMessages(checkpoint, input, [
-      { ...user, id: "msg_new_user", time: { created: 4 } },
-      final,
-      user,
-    ]),
-  ).toThrow("newer native user input");
-  expect(() => validateTerminalMessages(checkpoint, input, [user])).toThrow(
-    "changed or is unavailable",
-  );
-  expect(() =>
-    validateTerminalMessages(checkpoint, input, [
-      { ...final, error: { type: "provider.internal", message: "Changed original terminal" } },
-      user,
-    ]),
-  ).toThrow("changed or is unavailable");
-  expect(() => readTerminalOutcome(checkpoint, { ...input, text: "Different input" })).toThrow(
-    "does not match",
-  );
-  expect(() =>
-    readTerminalOutcome(checkpoint, { ...input, attemptID: crypto.randomUUID() }),
-  ).toThrow("does not match");
-});
-
-test("equivalent restored native JSON property order does not change the terminal proof", () => {
-  const checkpoint = capture();
-  const reordered = {
-    content: final.content.map((part) => ({ text: part.text, type: part.type })),
-    finish: final.finish,
-    time: { completed: 3, created: 2 },
-    type: final.type,
-    id: final.id,
-  };
-  expect(validateTerminalMessages(checkpoint, input, [reordered, user])).toEqual({
+  const notif = { id: "n", type: "synthetic", time: { created: 4 }, text: "Removed" };
+  expect(validateTerminalMessages(JSON.parse(raw), input, [cleanup, notif, final, user])).toEqual({
     state: "succeeded",
   });
-});
 
-test("checkpoint validation rejects extra transcript fields and duplicate shell ownership", () => {
-  const checkpoint = capture();
-  expect(() => terminalOutcomeInput.parse({ ...checkpoint, transcript: "not retained" })).toThrow();
+  const reordered = {
+    content: [{ text: "Owned finished source and checks", type: "text" }],
+    finish: "stop",
+    time: { completed: 3, created: 2 },
+    type: "assistant",
+    id: final.id,
+  };
+  expect(validateTerminalMessages(cp, input, [reordered, user])).toEqual({ state: "succeeded" });
+  expect(() => terminalOutcomeInput.parse({ ...cp, transcript: "x" })).toThrow();
   expect(() =>
-    terminalOutcomeInput.parse({
-      ...checkpoint,
-      shells: [...checkpoint.shells, ...checkpoint.shells],
-    }),
+    terminalOutcomeInput.parse({ ...cp, shells: [...cp.shells, ...cp.shells] }),
   ).toThrow();
+
+  for (const error of [
+    { type: "aborted", message: "Step interrupted" },
+    { type: "provider.internal", message: "Provider failure" },
+  ])
+    expect(
+      captureTerminalOutcome(input, [{ ...final, finish: "error", error }, user], work, "7")
+        ?.outcome,
+    ).toEqual({
+      state: "failed",
+      error: error.message,
+    });
+
+  const later = { ...user, id: "msg_new_user", time: { created: 4 } };
+  expect([
+    captureTerminalOutcome(input, [final, user], { ...work, sessionsRunning: true }, "7"),
+    captureTerminalOutcome(input, [final, user], { ...work, unknownShell: true }, "7"),
+    captureTerminalOutcome(input, [later, final, user], work, "7"),
+  ]).toEqual([null, null, null]);
+
+  for (const [msgs, msg] of [
+    [[later, final, user], "newer native user input"],
+    [[user], "changed or is unavailable"],
+    [
+      [{ ...final, error: { type: "provider.internal", message: "Changed" } }, user],
+      "changed or is unavailable",
+    ],
+  ] as const)
+    expect(() => validateTerminalMessages(cp, input, [...msgs])).toThrow(msg);
+  expect(() => readTerminalOutcome(cp, { ...input, text: "Different" })).toThrow("does not match");
+  expect(() => readTerminalOutcome(cp, { ...input, attemptID: crypto.randomUUID() })).toThrow(
+    "does not match",
+  );
 });

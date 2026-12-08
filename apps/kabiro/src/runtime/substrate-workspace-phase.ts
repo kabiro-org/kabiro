@@ -15,7 +15,6 @@ import {
   absentBoundNativeResource,
   type BoundNativeProvisioningFacts,
 } from "./substrate-bound-provisioning";
-import type { SubstrateCapacity } from "./substrate-capacity-contract";
 import {
   retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
@@ -31,7 +30,6 @@ import {
   type SubstrateDatabase,
   substrateAtespaceName,
 } from "./substrate-provisioning-shared";
-import { substrateResourceReservation } from "./substrate-resources";
 
 export type WorkspaceProvision = BoundNativeProvisioningFacts & {
   generation: number;
@@ -206,7 +204,6 @@ export async function classifyWorkspaceProvisionPhase(options: {
   desiredConfiguration: SubstrateWorkspaceConfiguration;
   editor: SubstrateCall;
   sources: SubstrateSourceHandoff | undefined;
-  capacity: SubstrateCapacity | undefined;
   workspaceID: string;
   userID: string;
   changeID: string | undefined;
@@ -273,8 +270,6 @@ export async function classifyWorkspaceProvisionPhase(options: {
     ? retainedSubstrateConfiguration(desiredConfiguration, prior.intent.configuration)
     : await resolveFreshWorkspaceConfiguration(sql, desiredConfiguration);
   const atespace = substrateAtespaceName(attemptID, config.atespace);
-  if (!prior && !recordStart)
-    await options.capacity?.requireReady(substrateResourceReservation(config));
   const [workspace] = await db
     .select({
       owner: developmentWorkspace.ownerUserId,

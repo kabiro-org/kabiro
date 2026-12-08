@@ -2,28 +2,29 @@ import { expect, test } from "bun:test";
 import { createOpenCodeClient } from "./opencode-adapter";
 import { createActivityWake, createOpenCodeEvents } from "./opencode-events";
 
-async function until(accepts: () => boolean) {
+async function until(ok: () => boolean) {
   for (let i = 0; i < 100; i++) {
-    if (accepts()) return;
+    if (ok()) return;
     await Bun.sleep(10);
   }
   throw new Error("Native observation did not arrive");
 }
 
-function controlledEvents() {
+function controlled() {
+  const g = () => Promise.withResolvers<void>();
   const sources: {
     signal: AbortSignal;
-    started: ReturnType<typeof Promise.withResolvers<void>>;
-    eventReady: ReturnType<typeof Promise.withResolvers<void>>;
-    delivered: ReturnType<typeof Promise.withResolvers<void>>;
-    cleanupStarted: ReturnType<typeof Promise.withResolvers<void>>;
-    cleanupRelease: ReturnType<typeof Promise.withResolvers<void>>;
-    cleaned: ReturnType<typeof Promise.withResolvers<void>>;
+    started: ReturnType<typeof g>;
+    eventReady: ReturnType<typeof g>;
+    delivered: ReturnType<typeof g>;
+    cleanupStarted: ReturnType<typeof g>;
+    cleanupRelease: ReturnType<typeof g>;
+    cleaned: ReturnType<typeof g>;
   }[] = [];
   const native = createOpenCodeClient(
     async () =>
       new Response(
-        `data: ${JSON.stringify({ id: "evt_controlled", type: "server.connected", data: {} })}\n\n`,
+        `data: ${JSON.stringify({ id: "evt_c", type: "server.connected", data: {} })}\n\n`,
         { headers: { "content-type": "text/event-stream" } },
       ),
   );
@@ -31,41 +32,38 @@ function controlledEvents() {
     ...native,
     event: {
       ...native.event,
-      subscribe(options) {
-        const { signal, ...selection } = options ?? {};
-        if (!signal) throw new Error("Event source must have an abort signal");
-        const source = {
+      subscribe(opts) {
+        const { signal, ...sel } = opts ?? {};
+        if (!signal) throw new Error("Missing AbortSignal");
+        const src = {
           signal,
-          started: Promise.withResolvers<void>(),
-          eventReady: Promise.withResolvers<void>(),
-          delivered: Promise.withResolvers<void>(),
-          cleanupStarted: Promise.withResolvers<void>(),
-          cleanupRelease: Promise.withResolvers<void>(),
-          cleaned: Promise.withResolvers<void>(),
+          started: g(),
+          eventReady: g(),
+          delivered: g(),
+          cleanupStarted: g(),
+          cleanupRelease: g(),
+          cleaned: g(),
         };
-        sources.push(source);
-        // Use the official typed parser, then control delivery of its queued event
-        // independently of cancellation to exercise the reader's shutdown fence.
-        const queued = native.event.subscribe(selection)[Symbol.asyncIterator]();
+        sources.push(src);
+        const queued = native.event.subscribe(sel)[Symbol.asyncIterator]();
         return (async function* () {
-          const aborted = Promise.withResolvers<void>();
-          const abort = () => aborted.resolve();
-          signal.addEventListener("abort", abort, { once: true });
+          const aborted = g();
+          const onAbort = () => aborted.resolve();
+          signal.addEventListener("abort", onAbort, { once: true });
           try {
-            source.started.resolve();
-            const event = await queued.next();
-            if (event.done) throw new Error("Controlled native event was not queued");
-            await Promise.race([source.eventReady.promise, aborted.promise]);
-            // Model an already queued event arriving after cancellation.
-            yield event.value;
-            source.delivered.resolve();
+            src.started.resolve();
+            const ev = await queued.next();
+            if (ev.done) throw new Error("Missing queued event");
+            await Promise.race([src.eventReady.promise, aborted.promise]);
+            yield ev.value;
+            src.delivered.resolve();
             await aborted.promise;
           } finally {
             await queued.return?.();
-            source.cleanupStarted.resolve();
-            await source.cleanupRelease.promise;
-            signal.removeEventListener("abort", abort);
-            source.cleaned.resolve();
+            src.cleanupStarted.resolve();
+            await src.cleanupRelease.promise;
+            signal.removeEventListener("abort", onAbort);
+            src.cleaned.resolve();
           }
         })();
       },
@@ -74,146 +72,129 @@ function controlledEvents() {
   return { sources, events: createOpenCodeEvents(() => client) };
 }
 
-test("shutdown waits for unsubscribed async iterator cleanup, including repeated shutdown", async () => {
-  const { events, sources } = controlledEvents();
-  const off = events.subscribe("owned", () => {});
-  const source = sources[0];
-  if (!source) throw new Error("Native stream was not created");
-  await source.started.promise;
-  off();
-  const completed: string[] = [];
-  const firstShutdown = events.shutdown().then(() => completed.push("first"));
-  const secondShutdown = events.shutdown().then(() => completed.push("second"));
+test("shutdown waits for cleanup, suppresses queued events, and stops listener fanout", async () => {
+  const c1 = controlled();
+  const off1 = c1.events.subscribe("owned", () => {});
+  const s1 = c1.sources[0];
+  if (!s1) throw new Error("Missing stream");
+  await s1.started.promise;
+  off1();
+  const done: string[] = [];
+  const ps = [
+    c1.events.shutdown().then(() => done.push("first")),
+    c1.events.shutdown().then(() => done.push("second")),
+  ];
   try {
-    await source.cleanupStarted.promise;
+    await s1.cleanupStarted.promise;
     await Promise.resolve();
-    expect(source.signal.aborted).toBe(true);
-    expect(completed).toEqual([]);
-    source.cleanupRelease.resolve();
-    await Promise.all([firstShutdown, secondShutdown]);
-    await source.cleaned.promise;
-    expect(completed).toEqual(["first", "second"]);
+    expect([s1.signal.aborted, done]).toEqual([true, []]);
+    s1.cleanupRelease.resolve();
+    await Promise.all(ps);
+    await s1.cleaned.promise;
+    expect(done).toEqual(["first", "second"]);
   } finally {
-    source.cleanupRelease.resolve();
-    await events.shutdown();
+    s1.cleanupRelease.resolve();
+    await c1.events.shutdown();
+  }
+
+  const c2 = controlled();
+  const n2: string[] = [];
+  c2.events.subscribe("owned", (t) => n2.push(t));
+  const s2 = c2.sources[0];
+  if (!s2) throw new Error("Missing stream");
+  await s2.started.promise;
+  s2.eventReady.resolve();
+  const shut2 = c2.events.shutdown();
+  try {
+    c2.events.subscribe("owned", (t) => n2.push(t));
+    c2.events.subscribe("new", (t) => n2.push(t));
+    await s2.cleanupStarted.promise;
+    expect([n2, c2.sources.length]).toEqual([[], 1]);
+    s2.cleanupRelease.resolve();
+    await shut2;
+    c2.events.subscribe("new", (t) => n2.push(t));
+    expect([c2.sources.length, n2]).toEqual([1, []]);
+  } finally {
+    s2.cleanupRelease.resolve();
+    await shut2;
+  }
+
+  const c3 = controlled();
+  const n3: string[] = [];
+  let shut3: Promise<void> | undefined;
+  c3.events.subscribe("owned", () => {
+    n3.push("first");
+    shut3 = c3.events.shutdown();
+  });
+  c3.events.subscribe("owned", () => n3.push("second"));
+  const s3 = c3.sources[0];
+  if (!s3) throw new Error("Missing stream");
+  try {
+    await s3.started.promise;
+    s3.eventReady.resolve();
+    await s3.cleanupStarted.promise;
+    expect([n3, Boolean(shut3)]).toEqual([["first"], true]);
+    s3.cleanupRelease.resolve();
+    await shut3;
+  } finally {
+    s3.cleanupRelease.resolve();
+    await c3.events.shutdown();
   }
 });
 
-test("an attempt can resubscribe while its old source drains without losing the replacement", async () => {
-  const { events, sources } = controlledEvents();
-  const oldNotifications: string[] = [];
-  const replacementNotifications: string[] = [];
-  const sharedNotifications: string[] = [];
-  const offOld = events.subscribe("owned", (type) => oldNotifications.push(type));
+test("resubscription while draining, single connection reconnect, cancel, and activity wake", async () => {
+  const { events, sources } = controlled();
+  const oldN: string[] = [];
+  const repN: string[] = [];
+  const shN: string[] = [];
+  const offOld = events.subscribe("owned", (t) => oldN.push(t));
   const old = sources[0];
-  if (!old) throw new Error("Native stream was not created");
+  if (!old) throw new Error("Missing stream");
   await old.started.promise;
   offOld();
-  const offReplacement = events.subscribe("owned", (type) => replacementNotifications.push(type));
-  const replacement = sources[1];
-  if (!replacement) throw new Error("Replacement stream was not created");
+  const offRep = events.subscribe("owned", (t) => repN.push(t));
+  const rep = sources[1];
+  if (!rep) throw new Error("Missing replacement");
   try {
-    await old.cleanupStarted.promise;
-    await replacement.started.promise;
+    await Promise.all([old.cleanupStarted.promise, rep.started.promise]);
     old.cleanupRelease.resolve();
     await old.cleaned.promise;
     await Promise.resolve();
     await Promise.resolve();
     offOld();
-    const offShared = events.subscribe("owned", (type) => sharedNotifications.push(type));
-    expect(sources).toHaveLength(2);
-    expect(replacement.signal.aborted).toBe(false);
-    replacement.eventReady.resolve();
-    await replacement.delivered.promise;
-    expect(oldNotifications).toEqual([]);
-    expect(replacementNotifications).toEqual(["server.connected"]);
-    expect(sharedNotifications).toEqual(["server.connected"]);
-    offReplacement();
-    expect(replacement.signal.aborted).toBe(false);
-    offShared();
-    expect(replacement.signal.aborted).toBe(true);
+    const offSh = events.subscribe("owned", (t) => shN.push(t));
+    expect([sources.length, rep.signal.aborted]).toEqual([2, false]);
+    rep.eventReady.resolve();
+    await rep.delivered.promise;
+    expect([oldN, repN, shN]).toEqual([[], ["server.connected"], ["server.connected"]]);
+    offRep();
+    expect(rep.signal.aborted).toBe(false);
+    offSh();
+    expect(rep.signal.aborted).toBe(true);
   } finally {
     offOld();
-    offReplacement();
-    for (const source of sources) source.cleanupRelease.resolve();
+    offRep();
+    for (const s of sources) s.cleanupRelease.resolve();
     await events.shutdown();
   }
-});
 
-test("shutdown suppresses queued notifications and refuses new subscriptions while draining", async () => {
-  const { events, sources } = controlledEvents();
-  const notifications: string[] = [];
-  events.subscribe("owned", (type) => notifications.push(type));
-  const source = sources[0];
-  if (!source) throw new Error("Native stream was not created");
-  await source.started.promise;
-  source.eventReady.resolve();
-  const shutdown = events.shutdown();
-  try {
-    events.subscribe("owned", (type) => notifications.push(type));
-    events.subscribe("new", (type) => notifications.push(type));
-    await source.cleanupStarted.promise;
-    expect(notifications).toEqual([]);
-    expect(sources).toHaveLength(1);
-    source.cleanupRelease.resolve();
-    await shutdown;
-    events.subscribe("new", (type) => notifications.push(type));
-    expect(sources).toHaveLength(1);
-    expect(notifications).toEqual([]);
-  } finally {
-    source.cleanupRelease.resolve();
-    await shutdown;
-  }
-});
-
-test("shutdown from a listener stops delivery to the remaining subscribers", async () => {
-  const { events, sources } = controlledEvents();
-  const notifications: string[] = [];
-  let shutdown: Promise<void> | undefined;
-  events.subscribe("owned", () => {
-    notifications.push("first");
-    shutdown = events.shutdown();
-  });
-  events.subscribe("owned", () => notifications.push("second"));
-  const source = sources[0];
-  if (!source) throw new Error("Native stream was not created");
-  try {
-    await source.started.promise;
-    source.eventReady.resolve();
-    await source.cleanupStarted.promise;
-    expect(notifications).toEqual(["first"]);
-    expect(shutdown).toBeDefined();
-    source.cleanupRelease.resolve();
-    await shutdown;
-  } finally {
-    source.cleanupRelease.resolve();
-    await events.shutdown();
-  }
-});
-
-test("one native connection per attempt, read-only reconnect and last-reader cancellation", async () => {
   const paths: string[] = [];
   const canceled: string[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const events = createOpenCodeEvents((attemptID) =>
-    createOpenCodeClient(async (request, path) => {
-      paths.push(`${attemptID} ${request.method} ${path}`);
+  const live = createOpenCodeEvents((id) =>
+    createOpenCodeClient(async (req, path) => {
+      paths.push(`${id} ${req.method} ${path}`);
       return new Response(
         new ReadableStream<Uint8Array>({
-          start(controller) {
-            streams.push(controller);
-            controller.enqueue(
-              new TextEncoder().encode(
-                `data: ${JSON.stringify({ id: `evt_${streams.length}`, type: "server.connected", data: {} })}\n\n`,
-              ),
-            );
-            request.signal.addEventListener("abort", () => {
-              canceled.push(attemptID);
+          start(c) {
+            streams.push(c);
+            const ev = { id: `evt_${streams.length}`, type: "server.connected", data: {} };
+            c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(ev)}\n\n`));
+            req.signal.addEventListener("abort", () => {
+              canceled.push(id);
               try {
-                controller.close();
-              } catch {
-                // A completed upstream stream is already closed.
-              }
+                c.close();
+              } catch {}
             });
           },
         }),
@@ -221,49 +202,47 @@ test("one native connection per attempt, read-only reconnect and last-reader can
       );
     }),
   );
-  const first: string[] = [];
-  const second: string[] = [];
-  const offFirst = events.subscribe("owned", (type) => first.push(type));
-  const offSecond = events.subscribe("owned", (type) => second.push(type));
+  const f1: string[] = [];
+  const f2: string[] = [];
+  const u1 = live.subscribe("owned", (t) => f1.push(t));
+  const u2 = live.subscribe("owned", (t) => f2.push(t));
   try {
-    await until(() => first.includes("server.connected") && second.includes("server.connected"));
+    await until(() => f1.includes("server.connected") && f2.includes("server.connected"));
     expect(paths).toEqual(["owned GET /api/event"]);
-    const stream = streams[0];
-    if (!stream) throw new Error("Native stream was not created");
-    stream.close();
+    streams[0]?.close();
     await until(
-      () => paths.length === 2 && second.filter((v) => v === "server.connected").length === 2,
+      () => paths.length === 2 && f2.filter((v) => v === "server.connected").length === 2,
     );
-    expect(first).toContain("kabiro.disconnected");
-    expect(paths.every((path) => path === "owned GET /api/event")).toBe(true);
-    const completedCancellations = canceled.length;
-    offFirst();
-    expect(canceled).toHaveLength(completedCancellations);
-    offSecond();
-    await until(() => canceled.length === completedCancellations + 1);
-    const count = paths.length;
+    expect([
+      f1.includes("kabiro.disconnected"),
+      paths.every((p) => p === "owned GET /api/event"),
+    ]).toEqual([true, true]);
+    const done = canceled.length;
+    u1();
+    expect(canceled).toHaveLength(done);
+    u2();
+    await until(() => canceled.length === done + 1);
+    const n = paths.length;
     await Bun.sleep(300);
-    expect(paths).toHaveLength(count);
+    expect(paths).toHaveLength(n);
   } finally {
-    offFirst();
-    offSecond();
-    await events.shutdown();
+    u1();
+    u2();
+    await live.shutdown();
   }
-});
 
-test("events during a snapshot read are retained without building a delta queue", async () => {
-  const controller = new AbortController();
-  const wake = createActivityWake(controller.signal);
-  const revision = wake.revision();
+  const ctrl = new AbortController();
+  const wake = createActivityWake(ctrl.signal);
+  const rev = wake.revision();
   for (let i = 0; i < 1000; i++) wake.notify();
   await Promise.race([
-    wake.wait(revision, 60_000),
+    wake.wait(rev, 60_000),
     Bun.sleep(100).then(() => {
-      throw new Error("Lost notification");
+      throw new Error("Lost");
     }),
   ]);
-  const pending = wake.wait(wake.revision(), 60_000);
-  controller.abort();
-  await pending;
+  const wait = wake.wait(wake.revision(), 60_000);
+  ctrl.abort();
+  await wait;
   wake.dispose();
 });

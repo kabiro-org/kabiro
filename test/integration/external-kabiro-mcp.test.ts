@@ -117,7 +117,7 @@ async function mcpFirstStartFixture(
       previewGrants: [] as Array<{ attemptID: string; appChannel: string }>,
       released: [] as Array<{ changeID: string; userID: string; requestID: string; epoch: number }>,
     };
-    async function retainedIntent(requireNativeIntent = true) {
+    async function retainedIntent() {
       const commands = await f.database
         .client`SELECT scope_id AS workspace_id,created_by AS actor_id,
           payload->>'action' AS action,payload->>'dispatchAttemptedAt' AS dispatch_attempted_at
@@ -132,11 +132,10 @@ async function mcpFirstStartFixture(
         });
         expect(command["dispatch_attempted_at"]).not.toBeNull();
       }
-      if (requireNativeIntent)
-        expect(
-          await f.database
-            .client`SELECT owner_id FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`,
-        ).toHaveLength(1);
+      expect(
+        await f.database
+          .client`SELECT owner_id FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`,
+      ).toHaveLength(1);
     }
     const call: SubstrateCall = async (method, input) => {
       // Check from another connection before *every* native dispatch, including reads.
@@ -194,17 +193,6 @@ async function mcpFirstStartFixture(
       call,
       provisionerCall: call,
       forge: envForgejoClient(),
-      capacity: {
-        async ensure() {
-          throw new Error("Unexpected background capacity admission");
-        },
-        async requireReady() {
-          probe.calls.push("requireReady");
-          // Existing Workspace capacity preflight can precede native intent.
-          // Every actual native RPC above still requires both persisted intents.
-          await retainedIntent(false);
-        },
-      },
     });
     const principals = new Map<string, { userID: string; scopes: string[] }>();
     // Controlled authenticated principal only. SQL Project/Workspace authority, the MCP
@@ -315,7 +303,7 @@ test.each(["project", "workspace", "unopened project"])(
         code: "invalid",
         message: expect.stringContaining("immutable OCI image digest"),
       });
-      expect(f.probe.calls.filter((method) => method !== "requireReady")).toEqual([]);
+      expect(f.probe.calls).toEqual([]);
       for (const table of ["runtime_attempt", "substrate_provision"])
         expect(await f.database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
       const [command] = await f.database.client`

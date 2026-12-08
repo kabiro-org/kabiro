@@ -140,10 +140,6 @@ export function startKabiroLifecycle(
   jobs.lane(
     30_000,
     [
-      {
-        failure: "Native worker capacity admission is unavailable",
-        run: () => runtimeController.admitNativeCapacity(),
-      },
       { failure: "Editor access refresh failed", run: () => developerIDEEdge.sweep() },
       {
         failure: "Editor recovery observation is unavailable",

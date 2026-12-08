@@ -2,12 +2,12 @@ import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
+import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { type modelProviderOptions, nativeModel } from "../models/native";
-import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { createMastraUsage } from "../usage/api";
 import { findReadableCodePaths } from "./code-read";
 import type { WikiGenerationInput } from "./generation-contracts";
@@ -291,16 +291,17 @@ async function runAskRepair<T extends z.ZodType>(params: {
   const refusal = isStructuredOutputFailure(cause) ? structuredFailure(cause) : undefined;
   // A cut-off or empty answer ran out of output budget: allow more and ask for less.
   const outOfBudget = refusal?.kind === "truncated" || refusal?.kind === "empty";
-  const bounds = structuredCorrectionBounds(id);
   const shorter = outOfBudget
     ? " Your previous answer ended before it was complete. Return a shorter result: fewer, tighter sentences, no repeated points, and finish the JSON."
     : "";
-  const retryTokens = outOfBudget ? Math.min(baseTokens * 2, outputTokens.maximum) : baseTokens;
+  const tokenLimit = (larger: boolean) =>
+    larger ? Math.min(baseTokens * 2, outputTokens.maximum) : baseTokens;
   const firstRepair = await attemptStructuredRepair({
     id,
     schema,
-    correction: `Your result did not pass this task's local validation. ${bounds} ${cause instanceof Error ? cause.message : "Respect every declared array/string bound."} Correct the rejectedResult using the original input and inspected source. For unread citations, use readSource to inspect those files before verifying their claims, or remove unsupported claims. Do not invent content or omit useful facts merely to satisfy the format.${shorter}`,
-    retry: { tokens: retryTokens },
+    stage: "repair",
+    correction: `Your result did not pass this task's local validation. ${structuredCorrectionBounds(id)} ${cause instanceof Error ? cause.message : "Respect every declared array/string bound."} Correct the rejectedResult using the original input and inspected source. For unread citations, use readSource to inspect those files before verifying their claims, or remove unsupported claims. Do not invent content or omit useful facts merely to satisfy the format.${shorter}`,
+    retry: { tokens: tokenLimit(outOfBudget) },
     generate,
     validate,
   });
@@ -308,74 +309,47 @@ async function runAskRepair<T extends z.ZodType>(params: {
 
   // One last attempt with a minimal instruction, no tools and the larger budget.
   activeSignal.throwIfAborted();
-  const lastTokens =
-    firstRepair.failure.kind === "truncated" || firstRepair.failure.kind === "empty" || outOfBudget
-      ? Math.min(baseTokens * 2, outputTokens.maximum)
-      : baseTokens;
-  return attemptFinalStructuredRepair({
+  const needLarger =
+    firstRepair.failure.kind === "truncated" || firstRepair.failure.kind === "empty" || outOfBudget;
+  const finalRepair = await attemptStructuredRepair({
     id,
     schema,
-    tokens: lastTokens,
+    stage: "final attempt",
+    correction:
+      "Return only the JSON for this schema. No tools, no commentary, no code fence. Keep every string within its bound and keep pages short.",
+    retry: { tokens: tokenLimit(needLarger), tools: false },
     generate,
     validate,
   });
+  if (!finalRepair.ok) throw new WikiStructuredResultError();
+  return finalRepair.value;
 }
 
 async function attemptStructuredRepair<T extends z.ZodType>(params: {
   id: string;
   schema: T;
+  stage: string;
   correction: string;
   retry: { tokens?: number; tools?: boolean };
   generate: AskGenerateFn;
   validate?: ((value: z.output<T>) => void | Promise<void>) | undefined;
 }): Promise<{ ok: true; value: z.output<T> } | { ok: false; failure: StructuredFailure }> {
-  const { id, schema, correction, retry, generate, validate } = params;
+  const { id, schema, stage, correction, retry, generate, validate } = params;
   try {
-    const repaired = (await generate(correction, retry)).object;
-    const checked = schema.safeParse(repaired);
+    const checked = schema.safeParse((await generate(correction, retry)).object);
     if (checked.success) {
       await validate?.(checked.data);
       return { ok: true, value: checked.data };
     }
     // Paths and codes only: never the model's prose.
     const failure = structuredFailure(checked.error);
-    logAskRefusal(id, schema, "repair", failure);
+    logAskRefusal(id, schema, stage, failure);
     return { ok: false, failure };
   } catch (failure) {
     if (!isStructuredOutputFailure(failure)) throw failure;
     const repairFailure = structuredFailure(failure);
-    logAskRefusal(id, schema, "repair", repairFailure, failure);
+    logAskRefusal(id, schema, stage, repairFailure, failure);
     return { ok: false, failure: repairFailure };
-  }
-}
-
-async function attemptFinalStructuredRepair<T extends z.ZodType>(params: {
-  id: string;
-  schema: T;
-  tokens: number;
-  generate: AskGenerateFn;
-  validate?: ((value: z.output<T>) => void | Promise<void>) | undefined;
-}): Promise<z.output<T>> {
-  const { id, schema, tokens, generate, validate } = params;
-  try {
-    const last = (
-      await generate(
-        "Return only the JSON for this schema. No tools, no commentary, no code fence. Keep every string within its bound and keep pages short.",
-        { tokens, tools: false },
-      )
-    ).object;
-    const checked = schema.safeParse(last);
-    if (!checked.success) {
-      logAskRefusal(id, schema, "final attempt", structuredFailure(checked.error));
-      throw new WikiStructuredResultError();
-    }
-    await validate?.(checked.data);
-    return checked.data;
-  } catch (failure) {
-    if (failure instanceof WikiStructuredResultError) throw failure;
-    if (!isStructuredOutputFailure(failure)) throw failure;
-    logAskRefusal(id, schema, "final attempt", structuredFailure(failure), failure);
-    throw new WikiStructuredResultError();
   }
 }
 
@@ -588,6 +562,14 @@ export function createPlanningStep(context: PlanningStepContext) {
   const validateCurrentPlan = (plan: WikiPlan) =>
     validatePlan(plan, { pages: getPages(), known, completedPageIDs });
 
+  const basePlanPrompt = () => ({
+    project: input.name,
+    repository,
+    changedPaths: input.changedPaths,
+    currentPages: getPages(),
+    completedPageIDs: [...completedPageIDs],
+  });
+
   async function checkCoverage(
     plan: WikiPlan,
     previous?: { topics: Topic[]; findings: CoverageFinding[] },
@@ -596,11 +578,7 @@ export function createPlanningStep(context: PlanningStepContext) {
       "topic-plan-checker",
       wikiPlanReviewSchema,
       {
-        project: input.name,
-        repository,
-        changedPaths: input.changedPaths,
-        currentPages: getPages(),
-        completedPageIDs: [...completedPageIDs],
+        ...basePlanPrompt(),
         proposedTopics: plan.topics,
         sources: promptSources(planSources.read.values(), planCheckSources),
         ...(previous
@@ -629,11 +607,7 @@ export function createPlanningStep(context: PlanningStepContext) {
       "topic-planner",
       planSchema,
       {
-        project: input.name,
-        repository,
-        changedPaths: input.changedPaths,
-        currentPages: getPages(),
-        completedPageIDs: [...completedPageIDs],
+        ...basePlanPrompt(),
         plannedTopics: plan.topics,
         documentedAreas: documentedAreas.slice(0, 24),
         findings,
@@ -666,11 +640,7 @@ export function createPlanningStep(context: PlanningStepContext) {
           "topic-planner",
           planSchema,
           {
-            project: input.name,
-            repository,
-            changedPaths: input.changedPaths,
-            currentPages: getPages(),
-            completedPageIDs: [...completedPageIDs],
+            ...basePlanPrompt(),
             documentedAreas: documentedAreas.slice(0, 24),
             initialSources: input.sources.map(sourcePreview),
           },

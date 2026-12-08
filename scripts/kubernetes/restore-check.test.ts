@@ -5,25 +5,29 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { checkDump, checkSet, checkSnapshot } from "./restore-check";
 
-async function tar(directory: string, name: string, files: Record<string, string>) {
-  const source = await mkdtemp(join(tmpdir(), "restore-source-"));
-  for (const [path, content] of Object.entries(files)) {
-    await mkdir(join(source, path, ".."), { recursive: true });
-    await writeFile(join(source, path), content);
+async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
-  const child = Bun.spawn(["tar", "-czf", join(directory, name), "-C", source, "."]);
-  expect(await child.exited).toBe(0);
-  await rm(source, { recursive: true });
 }
 
-function sha256(content: string) {
-  return new Bun.CryptoHasher("sha256").update(content).digest("hex");
-}
+const tar = (directory: string, name: string, files: Record<string, string>) =>
+  withTempDir("restore-source-", async (source) => {
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(join(source, path, ".."), { recursive: true });
+      await writeFile(join(source, path), content);
+    }
+    expect(await Bun.spawn(["tar", "-czf", join(directory, name), "-C", source, "."]).exited).toBe(
+      0,
+    );
+  });
 
-// The layout OpenBao 2.7 writes for `bao operator raft snapshot save`.
+const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 function snapshotFiles(overrides: Record<string, string> = {}) {
   const meta = '{"Version":1,"ID":"bolt-snapshot","Index":145,"Term":4}';
-  // Incompressible, so the gzip size is the same on every platform.
   const state = randomBytes(2048).toString("hex");
   return {
     "meta.json": meta,
@@ -33,9 +37,8 @@ function snapshotFiles(overrides: Record<string, string> = {}) {
   };
 }
 
-// Stands in for pg_restore: it accepts only files that start like a custom-format archive.
-async function fakePgRestore(directory: string) {
-  const file = join(directory, "pg_restore");
+async function fakePgRestore(dir: string) {
+  const file = join(dir, "pg_restore");
   await writeFile(
     file,
     '#!/bin/sh\nhead -c 5 "$2" | grep -q PGDMP || { echo "pg_restore: error: unsupported version" >&2; exit 1; }\nprintf ";\\n; Selected TOC Entries:\\n215; 1259 16385 TABLE public t kabiro\\n"\n',
@@ -44,73 +47,52 @@ async function fakePgRestore(directory: string) {
   return file;
 }
 
-async function waitingPgRestore(directory: string) {
-  const ready = join(directory, "ready"),
-    joined = join(directory, "joined"),
-    pgRestore = join(directory, "pg_restore");
+async function waitingPgRestore(dir: string) {
+  const [ready, joined, pgRestore] = ["ready", "joined", "pg_restore"].map((n) => join(dir, n)) as [
+    string,
+    string,
+    string,
+  ];
   await writeFile(
     pgRestore,
     `#!${process.execPath}
-    const parent = process.ppid;
-    let stopping = false;
-    async function finish(mode, code) {
-      if (stopping) return;
-      stopping = true;
-      await Bun.write(${JSON.stringify(joined)}, mode);
-      process.stdout.write("215; TABLE public owned kabiro\\n");
-      process.exit(code);
-    }
-    process.once("SIGTERM", () => { void finish("joined", 0); });
-    await Bun.write(${JSON.stringify(ready)}, "ready");
-    setInterval(() => {
-      try { process.kill(parent, 0); }
-      catch { void finish("orphaned", 1); }
-    }, 20);
-    `,
+const parent = process.ppid; let stopping = false;
+async function finish(mode, code) { if (stopping) return; stopping = true; await Bun.write(${JSON.stringify(joined)}, mode); process.stdout.write("215; TABLE public owned kabiro\\n"); process.exit(code); }
+process.once("SIGTERM", () => { void finish("joined", 0); });
+await Bun.write(${JSON.stringify(ready)}, "ready");
+setInterval(() => { try { process.kill(parent, 0); } catch { void finish("orphaned", 1); } }, 20);
+`,
     { mode: 0o700 },
   );
   return { ready, joined, pgRestore };
 }
 
-async function waitForFile(file: string) {
+async function waitFor(check: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 5000;
-  while (!(await Bun.file(file).exists()) && Date.now() < deadline) await Bun.sleep(5);
-  expect(await Bun.file(file).exists()).toBe(true);
+  while (!(await check()) && Date.now() < deadline) await Bun.sleep(5);
+  expect(await check()).toBe(true);
 }
 
-async function waitForCalls(spawn: { mock: { calls: unknown[] } }, count: number) {
-  const deadline = Date.now() + 5000;
-  while (spawn.mock.calls.length < count && Date.now() < deadline) await Bun.sleep(5);
-  expect(spawn.mock.calls).toHaveLength(count);
-}
-
-test("a readable pg_dump archive passes and a truncated one fails", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "restore-check-"));
-  try {
-    const pgRestore = await fakePgRestore(directory);
-    await writeFile(join(directory, "good.dump"), "PGDMP-archive");
-    await writeFile(join(directory, "bad.dump"), "garbage");
-    await writeFile(join(directory, "empty.dump"), "");
-    expect(await checkDump(join(directory, "good.dump"), pgRestore)).toMatchObject({ ok: true });
-    expect(await checkDump(join(directory, "bad.dump"), pgRestore)).toMatchObject({
+test("pg_dump archive, full backup set completeness, and raft snapshot validation", () =>
+  withTempDir("restore-check-", async (dir) => {
+    const pgRestore = await fakePgRestore(dir);
+    await writeFile(join(dir, "good.dump"), "PGDMP-archive");
+    await writeFile(join(dir, "bad.dump"), "garbage");
+    await writeFile(join(dir, "empty.dump"), "");
+    expect(await checkDump(join(dir, "good.dump"), pgRestore)).toMatchObject({ ok: true });
+    expect(await checkDump(join(dir, "bad.dump"), pgRestore)).toMatchObject({
       ok: false,
       detail: expect.stringContaining("unsupported version"),
     });
-    expect(await checkDump(join(directory, "empty.dump"), pgRestore)).toMatchObject({ ok: false });
-    expect(await checkDump(join(directory, "none.dump"), pgRestore)).toMatchObject({ ok: false });
-    expect(await checkDump(join(directory, "good.dump"), join(directory, "absent"))).toMatchObject({
-      ok: false,
-    });
-  } finally {
-    await rm(directory, { recursive: true });
-  }
-});
+    for (const [f, bin] of [
+      ["empty.dump", pgRestore],
+      ["none.dump", pgRestore],
+      ["good.dump", join(dir, "absent")],
+    ] as const)
+      expect(await checkDump(join(dir, f), bin)).toMatchObject({ ok: false });
 
-test("a backup set is complete only with every part and the completion marker", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "restore-check-"));
-  try {
-    const pgRestore = await fakePgRestore(directory);
-    const set = join(directory, "20261104T021700Z");
+    // Backup set completeness
+    const set = join(dir, "20261104T021700Z");
     await mkdir(set);
     await writeFile(join(set, "postgres.dump"), "PGDMP-archive");
     await tar(set, "forgejo.tar.gz", {
@@ -120,232 +102,174 @@ test("a backup set is complete only with every part and the completion marker", 
     });
     await tar(set, "state.tar.gz", { "openbao/bootstrap.json": "{}" });
     await tar(set, "openbao.snap", snapshotFiles());
-    const partial = await checkSet(set, pgRestore);
-    expect(partial.filter((result) => !result.ok).map((result) => result.name)).toEqual([
-      "COMPLETE",
-    ]);
+    const failed = async () =>
+      (await checkSet(set, pgRestore)).filter((r) => !r.ok).map((r) => r.name);
+    expect(await failed()).toEqual(["COMPLETE"]);
     await writeFile(join(set, "COMPLETE"), "");
-    expect((await checkSet(set, pgRestore)).every((result) => result.ok)).toBe(true);
-    expect(
-      (await checkSet(set, pgRestore)).find((result) => result.name === "forgejo.tar.gz"),
-    ).toMatchObject({
+    const complete = await checkSet(set, pgRestore);
+    expect(complete.every((r) => r.ok)).toBe(true);
+    expect(complete.find((r) => r.name === "forgejo.tar.gz")).toMatchObject({
       ok: true,
       detail: expect.stringContaining("full restore rehearsal still required"),
     });
     await tar(set, "forgejo.tar.gz", { "forgejo-db.sql": "select 1;", "data/git": "" });
-    expect(
-      (await checkSet(set, pgRestore)).find((result) => result.name === "forgejo.tar.gz"),
-    ).toMatchObject({ ok: false, detail: expect.stringContaining("forgejo.sqlite3") });
-    await tar(set, "forgejo.tar.gz", { "forgejo.sqlite3": "snapshot presence only" });
-    await rm(join(set, "openbao.snap"));
-    expect(
-      (await checkSet(set, pgRestore)).filter((result) => !result.ok).map((result) => result.name),
-    ).toEqual(["openbao.snap"]);
-    await writeFile(join(set, "openbao.skipped"), "");
-    expect((await checkSet(set, pgRestore)).every((result) => result.ok)).toBe(true);
-    await rm(join(set, "postgres.dump"));
-    expect(
-      (await checkSet(set, pgRestore)).filter((result) => !result.ok).map((result) => result.name),
-    ).toEqual(["postgres.dump"]);
-    await writeFile(join(set, "postgres.skipped"), "");
-    expect((await checkSet(set, pgRestore)).every((result) => result.ok)).toBe(true);
-    await tar(set, "forgejo.tar.gz", { "other.txt": "x" });
-    expect(
-      (await checkSet(set, pgRestore)).filter((result) => !result.ok).map((result) => result.name),
-    ).toEqual(["forgejo.tar.gz"]);
-  } finally {
-    await rm(directory, { recursive: true });
-  }
-});
-
-test("backup cancellation joins pg_restore even when its signal handler exits successfully", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "restore-check-cancel-"));
-  const { ready, joined, pgRestore } = await waitingPgRestore(directory);
-  const dump = join(directory, "postgres.dump");
-  await writeFile(dump, "PGDMP-owned-archive");
-  const child = Bun.spawn([pgRestore, "--list", dump], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const controller = new AbortController();
-  const reason = new Error("Owned backup check interrupted");
-  let spawn: ReturnType<typeof spyOn> | undefined;
-  let completion: Promise<unknown> | undefined;
-  try {
-    await waitForFile(ready);
-    spawn = spyOn(Bun, "spawn").mockImplementationOnce(() => child);
-    completion = checkSet(directory, pgRestore, controller.signal).then(
-      () => ({ status: "resolved" }),
-      (error: unknown) => ({ status: "rejected", error }),
+    expect((await checkSet(set, pgRestore)).find((r) => r.name === "forgejo.tar.gz")).toMatchObject(
+      { ok: false, detail: expect.stringContaining("forgejo.sqlite3") },
     );
-    // Let checkSet enter its actual subprocess boundary before cancellation.
-    await waitForCalls(spawn, 1);
-    controller.abort(reason);
-    expect(
-      await Promise.race([completion, Bun.sleep(2000).then(() => ({ status: "pending" }))]),
-    ).toEqual({ status: "rejected", error: reason });
-    expect(await Bun.file(joined).text()).toBe("joined");
-    expect(child.exitCode).toBe(0);
-    expect(spawn.mock.calls).toHaveLength(1);
-  } finally {
-    controller.abort(reason);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await child.exited;
-    await completion;
-    spawn?.mockRestore();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
+    await tar(set, "forgejo.tar.gz", { "forgejo.sqlite3": "snapshot presence only" });
+    for (const [removed, skipped] of [
+      ["openbao.snap", "openbao.skipped"],
+      ["postgres.dump", "postgres.skipped"],
+    ] as const) {
+      await rm(join(set, removed));
+      expect(await failed()).toEqual([removed]);
+      await writeFile(join(set, skipped), "");
+      expect(await failed()).toEqual([]);
+    }
+    await tar(set, "forgejo.tar.gz", { "other.txt": "x" });
+    expect(await failed()).toEqual(["forgejo.tar.gz"]);
+
+    // Raft snapshot gzip header, size, members, and checksums
+    const snapCases: Array<[string, () => Promise<void>, Record<string, unknown>]> = [
+      [
+        "good.snap",
+        () => tar(dir, "good.snap", snapshotFiles()),
+        { ok: true, detail: expect.stringContaining("match SHA256SUMS") },
+      ],
+      [
+        "corrupt.snap",
+        () =>
+          tar(
+            dir,
+            "corrupt.snap",
+            snapshotFiles({ "state.bin": randomBytes(2048).toString("hex") }),
+          ),
+        { ok: false, detail: "state.bin does not match SHA256SUMS" },
+      ],
+      [
+        "nosums.snap",
+        () => tar(dir, "nosums.snap", { ...snapshotFiles(), SHA256SUMS: "" }),
+        { ok: false },
+      ],
+      [
+        "nostate.snap",
+        () =>
+          tar(dir, "nostate.snap", {
+            "meta.json": Buffer.from(crypto.getRandomValues(new Uint8Array(2048))).toString("hex"),
+          }),
+        { ok: false, detail: "state.bin is missing" },
+      ],
+      [
+        "tiny.snap",
+        () => writeFile(join(dir, "tiny.snap"), "\x1f\x8b"),
+        { ok: false, detail: expect.stringContaining("too small") },
+      ],
+      [
+        "plain.snap",
+        () => writeFile(join(dir, "plain.snap"), "x".repeat(2048)),
+        { ok: false, detail: "does not start with a gzip header" },
+      ],
+      ["absent.snap", async () => {}, { ok: false }],
+    ];
+    for (const [name, setup, exp] of snapCases) {
+      await setup();
+      expect(await checkSnapshot(join(dir, name))).toMatchObject(exp);
+    }
+
+    // Already-cancelled check performs no external validation
+    const ctrl = new AbortController();
+    const reason = new Error("Already interrupted");
+    ctrl.abort(reason);
+    await expect(checkSet(dir, "missing-pg-restore", ctrl.signal)).rejects.toBe(reason);
+    await expect(checkDump(join(dir, "missing.dump"), undefined, ctrl.signal)).rejects.toBe(reason);
+    await expect(checkSnapshot(join(dir, "missing.snap"), ctrl.signal)).rejects.toBe(reason);
+  }));
+
+test.each(["set", "snapshot-list", "snapshot-extract"] as const)(
+  "cancellation joins the actual %s validation client even when its signal handler exits successfully",
+  (mode) =>
+    withTempDir("restore-check-cancel-", async (dir) => {
+      const { ready, joined, pgRestore } = await waitingPgRestore(dir);
+      const stdio = { stdin: "ignore", stdout: "pipe", stderr: "pipe" } as const;
+      const [dump, snapshot] = [join(dir, "postgres.dump"), join(dir, "openbao.snap")];
+      if (mode === "set") await writeFile(dump, "PGDMP-owned-archive");
+      else await tar(dir, "openbao.snap", snapshotFiles());
+      const waiting = Bun.spawn(mode === "set" ? [pgRestore, "--list", dump] : [pgRestore], stdio);
+      const children = [
+        ...(mode === "snapshot-extract" ? [Bun.spawn(["tar", "-tzf", snapshot], stdio)] : []),
+        waiting,
+      ];
+      const ctrl = new AbortController();
+      const reason = new Error(`Owned ${mode} validation interrupted`);
+      let spawn: ReturnType<typeof spyOn> | undefined;
+      let completion: Promise<unknown> | undefined;
+      try {
+        await waitFor(() => Bun.file(ready).exists());
+        spawn = spyOn(Bun, "spawn");
+        for (const c of children) spawn.mockImplementationOnce(() => c);
+        const target =
+          mode === "set"
+            ? checkSet(dir, pgRestore, ctrl.signal)
+            : checkSnapshot(snapshot, ctrl.signal);
+        completion = target.then(
+          () => ({ status: "resolved" }),
+          (error: unknown) => ({ status: "rejected", error }),
+        );
+        await waitFor(() => (spawn?.mock.calls.length ?? 0) >= children.length);
+        ctrl.abort(reason);
+        expect(
+          await Promise.race([completion, Bun.sleep(2000).then(() => ({ status: "pending" }))]),
+        ).toEqual({ status: "rejected", error: reason });
+        expect([await Bun.file(joined).text(), waiting.exitCode, spawn.mock.calls.length]).toEqual([
+          "joined",
+          0,
+          children.length,
+        ]);
+      } finally {
+        ctrl.abort(reason);
+        for (const c of children)
+          if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
+        await Promise.all(children.map((c) => c.exited));
+        await completion;
+        spawn?.mockRestore();
+      }
+    }),
+);
 
 test.each(["SIGINT", "SIGTERM"] as const)(
   "the real backup CLI joins its validation client on %s and never exits successfully",
-  async (signal) => {
-    const directory = await mkdtemp(join(tmpdir(), "restore-check-cli-"));
-    const { ready, joined, pgRestore } = await waitingPgRestore(directory);
-    const dump = join(directory, "postgres.dump");
-    await writeFile(dump, "PGDMP-owned-archive");
-    const checker = Bun.spawn(
-      [process.execPath, "--no-env-file", resolve(import.meta.dir, "restore-check.ts"), dump],
-      {
-        env: { ...process.env, PG_RESTORE: pgRestore },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const result = Promise.all([
-      new Response(checker.stdout).text(),
-      new Response(checker.stderr).text(),
-      checker.exited,
-    ]);
-    try {
-      await waitForFile(ready);
-      checker.kill(signal);
-      const completed = await Promise.race([result, Bun.sleep(2000).then(() => null)]);
-      expect(completed).not.toBeNull();
-      expect(completed?.[2]).toBe(signal === "SIGINT" ? 130 : 143);
-      expect(completed?.[1]).toContain("Backup validation interrupted");
-      expect(await Bun.file(joined).text()).toBe("joined");
-      expect(completed?.[0]).not.toContain("ok  ");
-    } finally {
-      if (checker.exitCode === null && checker.signalCode === null) checker.kill("SIGKILL");
-      await result;
-      // The fixture also self-terminates if a broken CLI orphaned it.
-      if (await Bun.file(ready).exists()) await waitForFile(joined);
-      await rm(directory, { recursive: true, force: true });
-    }
-  },
-);
-
-test.each(["list", "extract"] as const)(
-  "snapshot cancellation joins the actual %s client before returning",
-  async (phase) => {
-    const directory = await mkdtemp(join(tmpdir(), "restore-check-cancel-"));
-    const { ready, joined, pgRestore } = await waitingPgRestore(directory);
-    const snapshot = join(directory, "openbao.snap");
-    await tar(directory, "openbao.snap", snapshotFiles());
-    const waiting = Bun.spawn([pgRestore], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const children = [
-      ...(phase === "extract"
-        ? [
-            Bun.spawn(["tar", "-tzf", snapshot], {
-              stdin: "ignore",
-              stdout: "pipe",
-              stderr: "pipe",
-            }),
-          ]
-        : []),
-      waiting,
-    ];
-    const controller = new AbortController();
-    const reason = new Error("Owned snapshot validation interrupted");
-    let spawn: ReturnType<typeof spyOn> | undefined;
-    let completion: Promise<unknown> | undefined;
-    try {
-      await waitForFile(ready);
-      spawn = spyOn(Bun, "spawn");
-      for (const child of children) spawn.mockImplementationOnce(() => child);
-      completion = checkSnapshot(snapshot, controller.signal).then(
-        () => ({ status: "resolved" }),
-        (error: unknown) => ({ status: "rejected", error }),
+  (signal) =>
+    withTempDir("restore-check-cli-", async (dir) => {
+      const { ready, joined, pgRestore } = await waitingPgRestore(dir);
+      const dump = join(dir, "postgres.dump");
+      await writeFile(dump, "PGDMP-owned-archive");
+      const checker = Bun.spawn(
+        [process.execPath, "--no-env-file", resolve(import.meta.dir, "restore-check.ts"), dump],
+        {
+          env: { ...process.env, PG_RESTORE: pgRestore },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
       );
-      await waitForCalls(spawn, children.length);
-      controller.abort(reason);
-      expect(
-        await Promise.race([completion, Bun.sleep(2000).then(() => ({ status: "pending" }))]),
-      ).toEqual({ status: "rejected", error: reason });
-      expect(await Bun.file(joined).text()).toBe("joined");
-      expect(waiting.exitCode).toBe(0);
-      expect(spawn.mock.calls).toHaveLength(children.length);
-    } finally {
-      controller.abort(reason);
-      for (const child of children)
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await Promise.all(children.map((child) => child.exited));
-      await completion;
-      spawn?.mockRestore();
-      await rm(directory, { recursive: true, force: true });
-    }
-  },
+      const result = Promise.all([
+        new Response(checker.stdout).text(),
+        new Response(checker.stderr).text(),
+        checker.exited,
+      ]);
+      try {
+        await waitFor(() => Bun.file(ready).exists());
+        checker.kill(signal);
+        const completed = await Promise.race([result, Bun.sleep(2000).then(() => null)]);
+        expect(completed).not.toBeNull();
+        expect(completed?.[2]).toBe(signal === "SIGINT" ? 130 : 143);
+        expect(completed?.[1]).toContain("Backup validation interrupted");
+        expect(await Bun.file(joined).text()).toBe("joined");
+        expect(completed?.[0]).not.toContain("ok  ");
+      } finally {
+        if (checker.exitCode === null && checker.signalCode === null) checker.kill("SIGKILL");
+        await result;
+        if (await Bun.file(ready).exists()) await waitFor(() => Bun.file(joined).exists());
+      }
+    }),
 );
-
-test("an already cancelled backup check performs no external validation", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "restore-check-cancel-"));
-  const controller = new AbortController();
-  const reason = new Error("Already interrupted");
-  controller.abort(reason);
-  try {
-    await expect(checkSet(directory, "missing-pg-restore", controller.signal)).rejects.toBe(reason);
-    await expect(
-      checkDump(join(directory, "missing.dump"), undefined, controller.signal),
-    ).rejects.toBe(reason);
-    await expect(checkSnapshot(join(directory, "missing.snap"), controller.signal)).rejects.toBe(
-      reason,
-    );
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("a raft snapshot needs its gzip header, size, members and matching checksums", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "restore-check-"));
-  try {
-    await tar(directory, "good.snap", snapshotFiles());
-    expect(await checkSnapshot(join(directory, "good.snap"))).toMatchObject({
-      ok: true,
-      detail: expect.stringContaining("match SHA256SUMS"),
-    });
-    await tar(
-      directory,
-      "corrupt.snap",
-      snapshotFiles({ "state.bin": randomBytes(2048).toString("hex") }),
-    );
-    expect(await checkSnapshot(join(directory, "corrupt.snap"))).toMatchObject({
-      ok: false,
-      detail: "state.bin does not match SHA256SUMS",
-    });
-    await tar(directory, "nosums.snap", { ...snapshotFiles(), SHA256SUMS: "" });
-    expect(await checkSnapshot(join(directory, "nosums.snap"))).toMatchObject({ ok: false });
-    await tar(directory, "nostate.snap", {
-      "meta.json": Buffer.from(crypto.getRandomValues(new Uint8Array(2048))).toString("hex"),
-    });
-    expect(await checkSnapshot(join(directory, "nostate.snap"))).toMatchObject({
-      ok: false,
-      detail: "state.bin is missing",
-    });
-    await writeFile(join(directory, "tiny.snap"), "\x1f\x8b");
-    expect(await checkSnapshot(join(directory, "tiny.snap"))).toMatchObject({
-      ok: false,
-      detail: expect.stringContaining("too small"),
-    });
-    await writeFile(join(directory, "plain.snap"), "x".repeat(2048));
-    expect(await checkSnapshot(join(directory, "plain.snap"))).toMatchObject({
-      ok: false,
-      detail: "does not start with a gzip header",
-    });
-    expect(await checkSnapshot(join(directory, "absent.snap"))).toMatchObject({ ok: false });
-  } finally {
-    await rm(directory, { recursive: true });
-  }
-});

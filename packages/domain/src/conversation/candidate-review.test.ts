@@ -1,264 +1,163 @@
 import { expect, test } from "bun:test";
-import {
-  candidateReviewCallInput,
-  candidateReviewInstructions,
-  candidateReviewPermissions,
-  candidateReviewResultInput,
-  candidateReviewToolCatalogue,
-  checkedReviewResult,
-  findingCheckInstructions,
-  findingCheckResultInput,
-  reviewNeedsBrowser,
-} from "./candidate-review";
+import * as C from "./candidate-review";
 
-test("review receives exact successful CI evidence without claiming shell execution or replacing App inspection", () => {
-  const verificationID = crypto.randomUUID();
-  const policy = candidateReviewInstructions({
-    commitSHA: "d".repeat(40),
-    baseSHA: "a".repeat(40),
-    verificationID,
-    specification: "Run the normal repository checks and inspect the actual App.",
-  });
-  expect(policy).toContain(`Successful protected Forgejo Verification ${verificationID}`);
-  expect(policy).toContain("Inspect the immutable protected workflow");
-  expect(policy).toContain("do not claim you ran those commands");
-  expect(policy).toContain("CI alone");
-  expect(policy).toContain("exercise the declared App");
-  expect(policy).toContain("no shell");
-  expect(policy).toContain("Group duplicate symptoms under their shared cause");
-  expect(policy).toContain("Do not repeat the full specification");
-});
-
-const result = {
+const cOk = (name: string, a: unknown) =>
+  C.candidateReviewCallInput.safeParse({ name, arguments: a }).success;
+const rOk = (v: unknown) => C.candidateReviewResultInput.safeParse(v).success;
+const has = (t: string, ps: string[]) => {
+  for (const s of ps) expect(t).toContain(s);
+};
+const baseRes = {
   verdict: "passed",
-  summary: "The requested behavior works.",
-  criteria: [{ criterion: 1, status: "passed", evidence: "Observed the requested outcome." }],
+  summary: "Works.",
+  criteria: [{ criterion: 1, status: "passed", evidence: "Observed." }],
   findings: [],
   ui: "not-applicable",
 };
-test("execution evidence accepts bounded paging but cannot select arbitrary native identities", () => {
-  const call = (arguments_: unknown) => ({
-    name: "review_execution",
-    arguments: arguments_,
+const proposal = C.candidateReviewResultInput.parse({
+  ...baseRes,
+  verdict: "changes-requested",
+  findings: [
+    { severity: "blocking", title: "Defect", explanation: "Claim.", reproduction: "Input." },
+    { severity: "advisory", title: "Naming", explanation: "Pref.", reproduction: "Read." },
+  ],
+});
+const mkChk = (status: "confirmed" | "dismissed" | "unresolved") =>
+  C.findingCheckResultInput.parse({
+    summary: `Claim ${status}.`,
+    checks: [{ finding: 1, status, evidence: "Guard.", evidenceIds: ["source:string:guard"] }],
   });
-  expect(candidateReviewCallInput.parse(call({}))).toMatchObject({
+
+test("candidate review instructions, tools, calls, refs, and verdict invariants", () => {
+  const vid = crypto.randomUUID();
+  const base = { commitSHA: "d".repeat(40), baseSHA: "a".repeat(40), verificationID: vid };
+  has(C.candidateReviewInstructions({ ...base, specification: "Run checks." }), [
+    `Successful protected Forgejo Verification ${vid}`,
+    "Inspect the immutable protected workflow",
+    "do not claim you ran those commands",
+    "CI alone",
+    "exercise the declared App",
+    "no shell",
+    "Group duplicate symptoms under their shared cause",
+    "Do not repeat the full specification",
+  ]);
+  const tool = (n: string) => C.candidateReviewToolCatalogue.find((t) => t.name === n);
+  has(tool("review_finding_report")?.description ?? "", [
+    "Do not cite review_files inventory IDs",
+    "even beside valid references",
+  ]);
+  expect(tool("review_read")?.inputSchema.required).toEqual(["path"]);
+  has(C.findingCheckInstructions({ ...base, specification: "Approved.", proposal }), [
+    "Do not cite review_files inventory IDs",
+    "already observed App actions need not be repeated",
+    "rechecked criterion",
+    "Try to disprove",
+    "Do not repeat the full review",
+    "original one-based position",
+    "source-level argument",
+    "own evidence",
+  ]);
+  expect(C.candidateReviewPermissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
+  expect(
+    C.candidateReviewPermissions.slice(1).every((r) => r.action.startsWith("kabiro_browser_")),
+  ).toBe(true);
+  expect(C.reviewNeedsBrowser(["src/server.ts", "test/server.test.ts"])).toBe(false);
+  for (const p of "src/app.tsx styles/main.css index.html App.vue".split(" "))
+    expect(C.reviewNeedsBrowser([p])).toBe(true);
+
+  expect(
+    C.candidateReviewCallInput.parse({ name: "review_execution", arguments: {} }),
+  ).toMatchObject({
     arguments: { section: "receipts", session: 0, offset: 0, inputOffset: 0 },
   });
   expect(
-    candidateReviewCallInput.safeParse(
-      call({ section: "actions", session: 1, cursor: "opaque", action: 2, inputOffset: 8_000 }),
-    ).success,
+    cOk("review_execution", {
+      section: "actions",
+      session: 1,
+      cursor: "x",
+      action: 2,
+      inputOffset: 8000,
+    }),
   ).toBe(true);
-  expect(
-    candidateReviewCallInput.safeParse(call({ section: "inventory", session: 1, cursor: "opaque" }))
-      .success,
-  ).toBe(true);
-  for (const args of [
-    { sessionID: "foreign-session" },
+  expect(cOk("review_execution", { section: "inventory", session: 1, cursor: "x" })).toBe(true);
+  const badEx = [
+    { sessionID: "x" },
     { runtimeID: crypto.randomUUID() },
     { section: "actions", session: -1 },
     { section: "actions", cursor: "" },
     { section: "actions", offset: 1.5 },
-    { section: "actions", inputOffset: 8_000 },
+    { section: "actions", inputOffset: 8000 },
     { section: "actions", action: 1, offset: 12 },
-    { section: "receipts", cursor: "native-cursor" },
+    { section: "receipts", cursor: "c" },
     { section: "receipts", action: 1 },
     { section: "receipts", session: 1 },
     { section: "inventory", action: 1 },
     { section: "inventory", offset: 12 },
-    { section: "inventory", inputOffset: 8_000 },
-  ])
-    expect(candidateReviewCallInput.safeParse(call(args)).success).toBe(false);
-});
-const proposal = candidateReviewResultInput.parse({
-  ...result,
-  verdict: "changes-requested",
-  findings: [
-    {
-      severity: "blocking",
-      title: "Suspected defect",
-      explanation: "A concrete claim.",
-      reproduction: "Use the affected input.",
-    },
-    {
-      severity: "advisory",
-      title: "Optional naming",
-      explanation: "A preference.",
-      reproduction: "Read the name.",
-    },
-  ],
-});
-function findingCheck(status: "confirmed" | "dismissed" | "unresolved") {
-  return findingCheckResultInput.parse({
-    summary: `The claim was ${status}.`,
-    checks: [
-      {
-        finding: 1,
-        status,
-        evidence: "Inspected the relevant guard.",
-        evidenceIds: ["source:string:guard"],
-      },
-    ],
-  });
-}
-test("finding check guidance distinguishes inventory from its own candidate decision evidence", () => {
-  const tool = candidateReviewToolCatalogue.find((item) => item.name === "review_finding_report");
-  expect(tool?.description).toContain("Do not cite review_files inventory IDs");
-  expect(tool?.description).toContain("even beside valid references");
-  const instructions = findingCheckInstructions({
-    commitSHA: "d".repeat(40),
-    baseSHA: "a".repeat(40),
-    verificationID: crypto.randomUUID(),
-    specification: "Inspect the exact candidate.",
-    proposal,
-  });
-  expect(instructions).toContain("Do not cite review_files inventory IDs");
-  expect(instructions).toContain("already observed App actions need not be repeated");
-  expect(instructions).toContain("rechecked criterion");
-});
-test("confirmed findings alone commission correction, false alarms pass and material uncertainty stays incomplete", () => {
-  expect(checkedReviewResult(proposal, findingCheck("confirmed")).verdict).toBe(
-    "changes-requested",
-  );
-  const dismissed = checkedReviewResult(proposal, findingCheck("dismissed"));
-  expect(dismissed.verdict).toBe("passed");
-  expect(dismissed.findings.map((finding) => finding.title)).toEqual(["Optional naming"]);
-  expect(checkedReviewResult(proposal, findingCheck("unresolved")).verdict).toBe("incomplete");
-  expect(proposal.findings[0]?.explanation).toBe("A concrete claim.");
-});
-test("a finding check accounts for every blocker exactly once and cannot invent findings or rewrite passed criteria", () => {
-  const check = findingCheck("dismissed");
-  for (const changed of [
-    { checks: [] },
-    { checks: [...check.checks, ...check.checks] },
-    { checks: check.checks.map((item) => ({ ...item, finding: 2 })) },
-    { checks: check.checks.map((item) => ({ ...item, finding: 3 })) },
-    {
-      criteria: [
-        {
-          criterion: 1,
-          status: "passed" as const,
-          evidence: "Unnecessary repetition.",
-          evidenceIds: [],
-        },
-      ],
-    },
-  ])
-    expect(() => checkedReviewResult(proposal, { ...check, ...changed })).toThrow();
-});
-test("dismissing a blocker cannot silently pass failed criteria or unavailable App QA", () => {
-  const failed = {
-    ...proposal,
-    criteria: [{ criterion: 1, status: "failed" as const, evidence: "Claimed failure." }],
-  };
-  expect(checkedReviewResult(failed, findingCheck("dismissed")).verdict).toBe("incomplete");
-  const rechecked = findingCheckResultInput.parse({
-    ...findingCheck("dismissed"),
-    criteria: [
-      {
-        criterion: 1,
-        status: "passed",
-        evidence: "The guard establishes the requirement.",
-        evidenceIds: ["source:string:guard"],
-      },
-    ],
-  });
-  expect(checkedReviewResult(failed, rechecked).verdict).toBe("passed");
-  expect(checkedReviewResult({ ...failed, ui: "unverified" }, rechecked).verdict).toBe(
-    "incomplete",
-  );
-});
-test("finding checks receive a focused counter-investigation, not another full review", () => {
-  const policy = findingCheckInstructions({
-    commitSHA: "d".repeat(40),
-    baseSHA: "a".repeat(40),
-    verificationID: "owned-ci",
-    specification: "Approved behavior.",
-    proposal,
-  });
-  expect(policy).toContain("Try to disprove");
-  expect(policy).toContain("Do not repeat the full review");
-  expect(policy).toContain("original one-based position");
-  expect(policy).toContain("source-level argument");
-  expect(policy).toContain("own evidence");
-});
+    { section: "inventory", inputOffset: 8000 },
+  ];
+  for (const a of badEx) expect(cOk("review_execution", a)).toBe(false);
+  for (const n of "shell subagent edit write eval".split(" ")) expect(cOk(n, {})).toBe(false);
+  for (const path of ["../secrets", "/etc/passwd", "src/../s", "src\\s", "src/\0"])
+    expect(cOk("review_read", { path })).toBe(false);
 
-test("review cannot approve missing proof, duplicate coverage or a blocking defect", () => {
-  expect(candidateReviewResultInput.safeParse(result).success).toBe(true);
-  for (const changed of [
-    { criteria: [{ criterion: 1, status: "unverified", evidence: "Not checked." }] },
-    { criteria: [...result.criteria, ...result.criteria] },
-    { ui: "unverified" },
-    {
-      findings: [
-        {
-          severity: "blocking",
-          title: "Wrong result",
-          explanation: "Expected 3, received 4.",
-          reproduction: "Add 1 and 2.",
-        },
-      ],
-    },
-    { verdict: "changes-requested" },
-  ])
-    expect(candidateReviewResultInput.safeParse({ ...result, ...changed }).success).toBe(false);
-});
-test("review only exposes fixed immutable source/report tools, not arbitrary execution", () => {
-  for (const name of ["shell", "subagent", "edit", "write", "eval"])
-    expect(candidateReviewCallInput.safeParse({ name, arguments: {} }).success).toBe(false);
-  for (const path of ["../secrets", "/etc/passwd", "src/../secret", "src\\secret", "src/\0"]) {
-    expect(
-      candidateReviewCallInput.safeParse({ name: "review_read", arguments: { path } }).success,
-    ).toBe(false);
-  }
-  expect(candidateReviewPermissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
-  expect(
-    candidateReviewPermissions.slice(1).every((rule) => rule.action.startsWith("kabiro_browser_")),
-  ).toBe(true);
-});
-test("frontend source needs a real browser review, not only code inspection", () => {
-  expect(reviewNeedsBrowser(["src/server.ts", "test/server.test.ts"])).toBe(false);
-  for (const path of ["src/app.tsx", "styles/main.css", "index.html", "App.vue"])
-    expect(reviewNeedsBrowser([path])).toBe(true);
-});
-
-test("MCP input schemas keep defaulted source-read arguments optional", () => {
-  const read = candidateReviewToolCatalogue.find((tool) => tool.name === "review_read");
-  expect(read?.inputSchema.required).toEqual(["path"]);
-});
-
-test("review source references admit full immutable commits only within the assigned repository", () => {
-  const commit = "9b2bfe41945557d6e0a260d91090579d7504e3f5";
-  for (const [name, field] of [
+  const sha = "9b2bfe41945557d6e0a260d91090579d7504e3f5";
+  const refs = [
     ["review_read", "revision"],
     ["review_search", "revision"],
     ["review_diff", "comparison"],
     ["review_files", "comparison"],
-  ] as const) {
-    const argumentsFor = (revision: string) => ({
-      ...(name === "review_read" || name === "review_diff" ? { path: "src/sum.ts" } : {}),
-      ...(name === "review_search" ? { query: "sum" } : {}),
-      [field]: revision,
+  ] as const;
+  for (const [n, f] of refs) {
+    const mk = (v: string) => ({
+      ...(n === "review_read" || n === "review_diff" ? { path: "src/sum.ts" } : {}),
+      ...(n === "review_search" ? { query: "sum" } : {}),
+      [f]: v,
     });
-    expect(
-      candidateReviewCallInput.safeParse({ name, arguments: argumentsFor(commit) }).success,
-    ).toBe(true);
-    for (const ref of [
-      "main",
-      "HEAD",
-      commit.slice(0, 7),
-      `${commit}~1`,
-      `${commit}:src`,
-      `../${commit}`,
-    ])
-      expect(
-        candidateReviewCallInput.safeParse({ name, arguments: argumentsFor(ref) }).success,
-      ).toBe(false);
-    expect(
-      candidateReviewCallInput.safeParse({
-        name,
-        arguments: { ...argumentsFor(commit), repository: "another/private-repository" },
-      }).success,
-    ).toBe(false);
+    expect(cOk(n, mk(sha))).toBe(true);
+    for (const bad of ["main", "HEAD", sha.slice(0, 7), `${sha}~1`, `${sha}:src`, `../${sha}`])
+      expect(cOk(n, mk(bad))).toBe(false);
+    expect(cOk(n, { ...mk(sha), repository: "other/repo" })).toBe(false);
   }
+
+  expect(C.checkedReviewResult(proposal, mkChk("confirmed")).verdict).toBe("changes-requested");
+  const dis = C.checkedReviewResult(proposal, mkChk("dismissed"));
+  expect([dis.verdict, dis.findings.map((f) => f.title)]).toEqual(["passed", ["Naming"]]);
+  expect([
+    C.checkedReviewResult(proposal, mkChk("unresolved")).verdict,
+    proposal.findings[0]?.explanation,
+  ]).toEqual(["incomplete", "Claim."]);
+
+  const c = mkChk("dismissed");
+  const badC = [
+    { checks: [] },
+    { checks: [...c.checks, ...c.checks] },
+    { checks: c.checks.map((i) => ({ ...i, finding: 2 })) },
+    { checks: c.checks.map((i) => ({ ...i, finding: 3 })) },
+    { criteria: [{ criterion: 1, status: "passed" as const, evidence: "x", evidenceIds: [] }] },
+  ];
+  for (const ch of badC) expect(() => C.checkedReviewResult(proposal, { ...c, ...ch })).toThrow();
+
+  const failP = {
+    ...proposal,
+    criteria: [{ criterion: 1, status: "failed" as const, evidence: "x" }],
+  };
+  expect(C.checkedReviewResult(failP, c).verdict).toBe("incomplete");
+  const rech = C.findingCheckResultInput.parse({
+    ...c,
+    criteria: [
+      { criterion: 1, status: "passed", evidence: "ok", evidenceIds: ["source:string:g"] },
+    ],
+  });
+  expect(C.checkedReviewResult(failP, rech).verdict).toBe("passed");
+  expect(C.checkedReviewResult({ ...failP, ui: "unverified" }, rech).verdict).toBe("incomplete");
+
+  expect(rOk(baseRes)).toBe(true);
+  const badR = [
+    { criteria: [{ criterion: 1, status: "unverified", evidence: "x" }] },
+    { criteria: [...baseRes.criteria, ...baseRes.criteria] },
+    { ui: "unverified" },
+    { findings: [{ severity: "blocking", title: "B", explanation: "x", reproduction: "y" }] },
+    { verdict: "changes-requested" },
+  ];
+  for (const ch of badR) expect(rOk({ ...baseRes, ...ch })).toBe(false);
 });

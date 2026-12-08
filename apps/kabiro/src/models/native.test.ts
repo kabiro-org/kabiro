@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { Agent } from "@mastra/core/agent";
+import { ModelRouterLanguageModel } from "@mastra/core/llm";
+import { createTool } from "@mastra/core/tools";
+import { z } from "zod";
 import { fakeResponsesOutput } from "../../../../test/support/fake-openai-responses";
+import { modelEnvironment } from "./controller";
 import {
   modelProviderOptions,
   nativeEndpoints,
@@ -8,126 +12,63 @@ import {
   providerCatalogue,
   validateModelEndpoint,
 } from "./native";
-import { probeModel } from "./probe";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
-test("native catalogue comes from pinned Mastra and contains only Kabiro-supported providers", async () => {
-  const catalogue = await providerCatalogue();
-  expect(catalogue.map((entry) => entry.provider)).toEqual(["openai", "anthropic", "deepseek"]);
-  expect(catalogue.every((entry) => entry.models.length > 0)).toBe(true);
+const servers: ReturnType<typeof Bun.serve>[] = [];
+afterEach(async () => {
+  while (servers.length) await servers.pop()?.stop(true);
+});
+
+const serve = (fn: (req: Request, step: number) => Response | Promise<Response>) => {
+  let hits = 0;
+  const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (r) => fn(r, ++hits) });
+  servers.push(s);
+  return { url: `http://127.0.0.1:${s.port}/v1`, hits: () => hits };
+};
+const respOk = (model: string, item: unknown) =>
+  Response.json({
+    id: "r1",
+    created_at: 1,
+    status: "completed",
+    model,
+    output: [item],
+    error: null,
+    incomplete_details: null,
+    usage: { input_tokens: 3, output_tokens: 2 },
+  });
+const chatOk = (model: string, message: Record<string, unknown>, finish = "stop") =>
+  Response.json({
+    id: "c1",
+    created: 1,
+    model,
+    choices: [{ index: 0, message, finish_reason: finish }],
+    usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+  });
+const runAgent = (
+  model: ConstructorParameters<typeof Agent>[0]["model"],
+  opts: Record<string, unknown> = {},
+  tools?: ConstructorParameters<typeof Agent>[0]["tools"],
+) =>
+  new Agent({
+    id: "t",
+    name: "t",
+    instructions: "Brief.",
+    model,
+    maxRetries: 0,
+    ...(tools ? { tools } : {}),
+  }).generate("hi", { abortSignal: AbortSignal.timeout(2000), ...opts });
+
+test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, and env defaults", async () => {
+  const cat = await providerCatalogue();
+  expect(cat.map((e) => e.provider)).toEqual(["openai", "anthropic", "deepseek"]);
+  expect(cat.every((e) => e.models.length > 0)).toBe(true);
   expect(await nativeModel({ provider: "anthropic", apiKey: "test" }, "claude-haiku-4-5")).toEqual({
     id: "anthropic/claude-haiku-4-5",
     apiKey: "test",
   });
-});
-
-test.each(["gpt-6-luna", "gpt-6.1-sol"])(
-  "native %s reasoning uses the Responses SDK without an enterprise URL override too",
-  async (modelID) => {
-    const model = await nativeModel({ provider: "openai", apiKey: "unused-native-model" }, modelID);
-    if (typeof model !== "object" || model === null) throw new Error("Missing native SDK model");
-    expect(Reflect.get(model, "provider")).toBe("openai.responses");
-  },
-);
-
-test("the qualified Sol snapshot shares Responses/privacy policy without guessing other IDs", async () => {
-  const modelID = "gpt-6.1-sol-2026-09-29";
-  const model = await nativeModel({ provider: "openai", apiKey: "unused" }, modelID);
-  if (typeof model !== "object" || model === null) throw new Error("Missing native SDK model");
-  expect(Reflect.get(model, "provider")).toBe("openai.responses");
-  expect(modelProviderOptions({ apiKey: "unused" }, modelID)).toEqual({
-    openai: { store: false },
-  });
-  expect(modelProviderOptions({ apiKey: "unused" }, "gpt-6-luna")).toEqual({
-    openai: { reasoningEffort: "low", store: false },
-  });
-  for (const id of [
-    "gpt-6.1-sol-2026-09-30",
-    "gpt-6-luna-2026-09-29",
-    "custom-sol-deployment",
-    "gpt-6.1-sol-latest",
-    "unknown-model",
-    "toString",
-  ])
-    expect(modelProviderOptions({ apiKey: "unused" }, id)).toBeUndefined();
-  expect(
-    modelProviderOptions({ provider: "anthropic", apiKey: "unused" }, modelID),
-  ).toBeUndefined();
-});
-
-test("Planning uses the exact qualified Sol snapshot on both stateless Responses steps", async () => {
-  let requests = 0;
-  const modelID = "gpt-6.1-sol-2026-09-29";
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      requests++;
-      expect(new URL(request.url).pathname).toBe("/v1/responses");
-      const body = await request.json();
-      expect(body.model).toBe(modelID);
-      expect(body.store).toBe(false);
-      if (requests === 2) expect(JSON.stringify(body.input)).toContain("kabiro-connection-ok");
-      const item =
-        requests === 1
-          ? {
-              type: "function_call" as const,
-              id: "owned-probe-item",
-              call_id: "owned-probe-call",
-              name: "probe",
-              arguments: "{}",
-            }
-          : {
-              type: "message" as const,
-              id: "owned-probe-answer",
-              role: "assistant" as const,
-              content: [
-                {
-                  type: "output_text" as const,
-                  annotations: [] as never[],
-                  text: JSON.stringify({ verified: true, value: "kabiro-connection-ok" }),
-                },
-              ],
-            };
-      if (body.stream) return fakeResponsesOutput(item);
-      return Response.json({
-        id: "resp_owned_probe",
-        created_at: 1,
-        status: "completed",
-        model: modelID,
-        output: [item],
-        error: null,
-        incomplete_details: null,
-        usage: { input_tokens: 3, output_tokens: 2 },
-      });
-    },
-  });
-  try {
-    const result = await probeModel({
-      connection: {
-        provider: "openai",
-        apiKey: "owned-key",
-        baseURL: `http://127.0.0.1:${server.port}/v1`,
-      },
-      modelId: modelID,
-      signal: AbortSignal.timeout(3000),
-    });
-    expect(result).toMatchObject({
-      status: "ready",
-      modelId: modelID,
-      toolCall: true,
-      structuredOutput: true,
-    });
-    expect(requests).toBe(2);
-  } finally {
-    await server.stop(true);
-  }
-});
-
-test("conversation model choices omit known non-conversation OpenAI model families", async () => {
-  const models = (await providerCatalogue()).find((entry) => entry.provider === "openai")?.models;
-  expect(models).toContain("gpt-4.1");
-  for (const id of [
+  const oai = cat.find((e) => e.provider === "openai")?.models;
+  expect(oai).toContain("gpt-4.1");
+  const excluded = [
     "chatgpt-image-latest",
     "gpt-image-1",
     "gpt-image-2",
@@ -135,22 +76,46 @@ test("conversation model choices omit known non-conversation OpenAI model famili
     "text-embedding-3-large",
     "text-embedding-3-small",
     "text-embedding-ada-002",
-  ])
-    expect(models).not.toContain(id);
-});
+  ];
+  for (const id of excluded) expect(oai).not.toContain(id);
 
-test("endpoint policy rejects credentials, plaintext, native path spoofing and unapproved origins", () => {
+  for (const id of ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"]) {
+    const m = await nativeModel({ provider: "openai", apiKey: "u" }, id);
+    expect(typeof m === "object" && m !== null && Reflect.get(m, "provider")).toBe(
+      "openai.responses",
+    );
+  }
+  expect(modelProviderOptions({ apiKey: "u" }, "gpt-6.1-sol-2026-09-29")).toEqual({
+    openai: { store: false },
+  });
+  expect(modelProviderOptions({ apiKey: "u" }, "gpt-6-luna")).toEqual({
+    openai: { reasoningEffort: "low", store: false },
+  });
+  const unmapped = [
+    "gpt-6.1-sol-2026-09-30",
+    "gpt-6-luna-2026-09-29",
+    "custom-sol-deployment",
+    "gpt-6.1-sol-latest",
+    "unknown-model",
+    "toString",
+  ];
+  for (const id of unmapped) expect(modelProviderOptions({ apiKey: "u" }, id)).toBeUndefined();
+  expect(
+    modelProviderOptions({ provider: "anthropic", apiKey: "u" }, "gpt-6.1-sol-2026-09-29"),
+  ).toBeUndefined();
+
   expect(validateModelEndpoint({ provider: "anthropic", endpoint: null })).toBe(
     nativeEndpoints.anthropic,
   );
-  for (const endpoint of [
+  const badEps = [
     "http://provider.test/v1",
     "https://key@provider.test/v1",
     "https://provider.test/v1?key=test",
     "https://provider.test/v1#key",
     "https://api.anthropic.com/proxy",
     "https://provider.test/%2e%2e/v1",
-  ])
+  ];
+  for (const endpoint of badEps)
     expect(() => validateModelEndpoint({ provider: "anthropic", endpoint })).toThrow();
   expect(() =>
     validateModelEndpoint({ provider: "openai", endpoint: "https://private.test/v1" }),
@@ -160,82 +125,195 @@ test("endpoint policy rejects credentials, plaintext, native path spoofing and u
       "https://private.test",
     ]),
   ).toBe("https://private.test/v1");
-});
 
-test("reported limits remain unknown when absent, invalid or outside safe integer range", () => {
-  expect(reportedModelLimits(undefined)).toEqual({
-    requests: null,
-    tokens: null,
-    remainingRequests: null,
-    remainingTokens: null,
-  });
+  const lim = (h?: Record<string, string>) => {
+    const l = reportedModelLimits(h);
+    return [l.requests, l.tokens, l.remainingRequests, l.remainingTokens];
+  };
+  expect(lim(undefined)).toEqual([null, null, null, null]);
   expect(
-    reportedModelLimits({
+    lim({
       "X-RateLimit-Limit-Tokens": "2000",
       "x-ratelimit-remaining-tokens": "0",
       "x-ratelimit-limit-requests": "-1",
       "x-ratelimit-remaining-requests": "9007199254740992",
     }),
-  ).toEqual({ requests: null, tokens: 2000, remainingRequests: null, remainingTokens: 0 });
+  ).toEqual([null, 2000, null, 0]);
   expect(reportedModelLimits({ "anthropic-ratelimit-requests-limit": "50" }).requests).toBe(50);
-});
 
-test("probe errors expose only safe classification including nested native SDK errors and Stop", () => {
-  expect(modelProbeFailure({ cause: { statusCode: 401, message: "provider-secret" } })).toBe(
-    "invalid-credentials",
-  );
-  expect(modelProbeFailure({ statusCode: 403 })).toBe("model-denied");
-  expect(modelProbeFailure({ statusCode: 429 })).toBe("rate-limited");
-  expect(modelProbeFailure({ statusCode: 400 })).toBe("unsupported");
-  expect(modelProbeFailure(new Error("provider-secret"))).toBe("unavailable");
-  expect(modelProbeFailure({}, AbortSignal.abort())).toBe("stopped");
-  expect(
-    modelProbeFailure({}, AbortSignal.abort(new DOMException("expired", "TimeoutError"))),
-  ).toBe("timeout");
-});
+  const timeoutSig = AbortSignal.abort(new DOMException("expired", "TimeoutError"));
+  const failures = [
+    [{ cause: { statusCode: 401, message: "secret" } }, undefined, "invalid-credentials"],
+    [{ statusCode: 403 }, undefined, "model-denied"],
+    [{ statusCode: 429 }, undefined, "rate-limited"],
+    [{ statusCode: 400 }, undefined, "unsupported"],
+    [new Error("secret"), undefined, "unavailable"],
+    [{}, AbortSignal.abort(), "stopped"],
+    [{}, timeoutSig, "timeout"],
+  ] as const;
+  for (const [err, sig, exp] of failures) expect(modelProbeFailure(err, sig)).toBe(exp);
 
-test("enterprise Anthropic endpoint uses native Messages SDK and x-api-key, not chat translation", async () => {
-  let requestCount = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      requestCount++;
-      expect(new URL(request.url).pathname).toBe("/v1/messages");
-      expect(request.headers.get("x-api-key")).toBe("test-native-key");
-      expect(request.headers.get("authorization")).toBeNull();
-      const body = (await request.json()) as { model: string };
-      expect(body.model).toBe("claude-haiku-4-5");
-      return Response.json({
-        id: "msg_test",
-        type: "message",
-        role: "assistant",
-        model: body.model,
-        content: [{ type: "text", text: "ok" }],
-        stop_reason: "end_turn",
-        stop_sequence: null,
-        usage: { input_tokens: 3, output_tokens: 1 },
-      });
-    },
-  });
+  const envKeys = [
+    "KABIRO_PROJECT_AGENT_MODEL",
+    "KABIRO_AGENT_MODEL_ID",
+    "KABIRO_MODEL_BASE_URL",
+    "KABIRO_MODEL_API_KEY",
+  ] as const;
+  const prev = envKeys.map((k) => process.env[k]);
   try {
-    const model = await nativeModel(
-      {
-        provider: "anthropic",
-        baseURL: `http://127.0.0.1:${server.port}/v1`,
-        apiKey: "test-native-key",
-      },
-      "claude-haiku-4-5",
-    );
-    await new Agent({
-      id: "native-request-test",
-      name: "Native request test",
-      instructions: "Answer briefly",
-      model,
-      maxRetries: 0,
-    }).generate("hi", { abortSignal: AbortSignal.timeout(2000) });
-    expect(requestCount).toBe(1);
+    for (const v of ["", "   "]) {
+      for (const k of envKeys) process.env[k] = v;
+      const e = modelEnvironment();
+      expect([e.planningModelId, e.buildModelId, e.baseURL, e.apiKey]).toEqual([
+        "kabiro-planning-model",
+        "kabiro-coding-model",
+        undefined,
+        undefined,
+      ]);
+    }
   } finally {
-    await server.stop(true);
+    envKeys.forEach((k, i) => {
+      if (prev[i] === undefined) delete process.env[k];
+      else process.env[k] = prev[i];
+    });
   }
+});
+
+test("Mastra URL overrides select compatible Chat and keep credentials out of spans", async () => {
+  for (const p of ["anthropic", "deepseek", "openai"] as const) {
+    const r = new ModelRouterLanguageModel({
+      id: `${p}/m`,
+      url: "https://owned.invalid/v1",
+      apiKey: "owned-key",
+      headers: { "x-h": "owned-secret" },
+    });
+    expect(await r.resolveApiProviderId()).toBe(`${p}.chat`);
+    expect(r.serializeForSpan()).not.toHaveProperty("config");
+    const s = JSON.stringify(r.serializeForSpan());
+    for (const bad of ["owned.invalid", "owned-key", "owned-secret"]) expect(s).not.toContain(bad);
+  }
+});
+
+test.each(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])(
+  "Mastra explicit Responses sends %s tools, options and headers privately",
+  async (modelID) => {
+    const s = serve(async (req) => {
+      const b = await req.json();
+      expect([
+        new URL(req.url).pathname,
+        req.headers.get("authorization"),
+        req.headers.get("x-h"),
+        b.model,
+        b.store,
+        b.reasoning.effort,
+        b.tools[0].name,
+      ]).toEqual([
+        "/v1/responses",
+        "Bearer owned-router-key",
+        "owned-header",
+        modelID,
+        false,
+        "low",
+        "owned_tool",
+      ]);
+      const item = {
+        id: "i1",
+        call_id: "c1",
+        type: "function_call" as const,
+        name: "owned_tool",
+        arguments: "{}",
+      };
+      return b.stream ? fakeResponsesOutput(item) : respOk(modelID, item);
+    });
+    const router = new ModelRouterLanguageModel({
+      id: `openai/${modelID}`,
+      url: s.url,
+      api: "responses",
+      apiKey: "owned-router-key",
+      headers: { "x-h": "owned-header" },
+    });
+    expect(await router.resolveApiProviderId()).toBe("openai.responses");
+    const tools = {
+      owned_tool: createTool({
+        id: "owned_tool",
+        description: "t",
+        inputSchema: z.object({}).strict(),
+      }),
+    };
+    const res = await runAgent(
+      router,
+      { maxSteps: 1, providerOptions: { openai: { reasoningEffort: "low", store: false } } },
+      tools,
+    );
+    expect([res.toolCalls.length, s.hits()]).toEqual([1, 1]);
+  },
+);
+
+test("Mastra compatible Chat vs native OpenAI limits and DeepSeek V4 reasoning history", async () => {
+  const chatBodies: Record<string, unknown>[] = [];
+  const chat = serve(async (req) => {
+    const b = await req.json();
+    chatBodies.push(b);
+    expect([
+      new URL(req.url).pathname,
+      req.headers.get("authorization"),
+      b.store,
+      b.reasoning_effort,
+    ]).toEqual(["/v1/chat/completions", "Bearer k", false, "low"]);
+    return chatOk(b.model, { role: "assistant", content: "ok" });
+  });
+  for (const m of [
+    { id: "openai/gpt-5.6-terra" as const, url: chat.url, apiKey: "k" },
+    await nativeModel({ provider: "openai", baseURL: chat.url, apiKey: "k" }, "gpt-5.6-terra"),
+  ])
+    await runAgent(m, {
+      modelSettings: { maxOutputTokens: 64 },
+      providerOptions: { openai: { store: false, reasoningEffort: "low" } },
+    });
+  expect([
+    chatBodies.length,
+    chatBodies[0]?.["max_tokens"],
+    chatBodies[0]?.["max_completion_tokens"],
+    chatBodies[1]?.["max_completion_tokens"],
+    chatBodies[1]?.["max_tokens"],
+  ]).toEqual([2, 64, undefined, 64, undefined]);
+
+  const dsBodies: { messages: { role: string; reasoning_content?: string }[] }[] = [];
+  const ds = serve(async (req) => {
+    const b = await req.json();
+    dsBodies.push(b);
+    expect([new URL(req.url).pathname, req.headers.get("authorization")]).toEqual([
+      "/v1/chat/completions",
+      "Bearer k",
+    ]);
+    const tc = dsBodies.length % 2 === 1;
+    const tool_calls = [
+      { id: "t1", type: "function", function: { name: "owned_tool", arguments: "{}" } },
+    ];
+    return chatOk(
+      "deepseek-v4-pro",
+      { role: "assistant", content: tc ? "" : "ok", ...(tc ? { tool_calls } : {}) },
+      tc ? "tool_calls" : "stop",
+    );
+  });
+  const dsTool = {
+    owned_tool: createTool({
+      id: "owned_tool",
+      description: "t",
+      inputSchema: z.object({}).strict(),
+      execute: async () => ({ value: "v" }),
+    }),
+  };
+  for (const m of [
+    { id: "deepseek/deepseek-v4-pro" as const, url: ds.url, apiKey: "k" },
+    await nativeModel({ provider: "deepseek", baseURL: ds.url, apiKey: "k" }, "deepseek-v4-pro"),
+  ])
+    expect((await runAgent(m, { maxSteps: 2 }, dsTool)).text).toBe("ok");
+  expect(dsBodies).toHaveLength(4);
+  expect(dsBodies[1]?.messages.find((m) => m.role === "assistant")).not.toHaveProperty(
+    "reasoning_content",
+  );
+  expect(dsBodies[3]?.messages.find((m) => m.role === "assistant")).toMatchObject({
+    reasoning_content: "",
+  });
 });

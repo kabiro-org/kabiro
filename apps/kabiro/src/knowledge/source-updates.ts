@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, isNull, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, isNull, lt, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
@@ -11,6 +11,13 @@ import { kabiroForgeSource } from "./forge-source";
 const SOURCE_UPDATE_KIND = "knowledge.source_update";
 const SOURCE_UPDATE_SCOPE_TYPE = "project";
 const sourceUpdateKey = (projectID: string) => `${SOURCE_UPDATE_KIND}:${projectID}`;
+const sourceUpdateWhere = (projectID: string, ...extra: Array<SQL | undefined>) =>
+  and(
+    eq(operation.kind, SOURCE_UPDATE_KIND),
+    eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
+    eq(operation.idempotencyKey, sourceUpdateKey(projectID)),
+    ...extra,
+  );
 
 type Database = ReturnType<typeof createDatabase>;
 type Forge = Pick<
@@ -151,15 +158,14 @@ export function createWikiSourceUpdates(options: {
       .update(operation)
       .set({ leaseOwner: lease, leaseExpiresAt: expression`now()+interval '60 seconds'` })
       .where(
-        and(
-          eq(operation.kind, SOURCE_UPDATE_KIND),
-          eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-          eq(operation.idempotencyKey, key),
+        sourceUpdateWhere(
+          projectID,
           or(isNull(operation.leaseExpiresAt), lt(operation.leaseExpiresAt, expression`now()`)),
         ),
       )
       .returning({ projectId: operation.scopeId });
     if (!claimed.length) return;
+    const ownedLease = sourceUpdateWhere(projectID, eq(operation.leaseOwner, lease));
     try {
       const matches = (await options.forge.listPushHooks(current.repository)).filter(
         (hook) => hook.targetURL === target,
@@ -191,39 +197,15 @@ export function createWikiSourceUpdates(options: {
           error: null,
           payload: expression`${operation.payload} || jsonb_build_object('hookId', ${id}::bigint)`,
         })
-        .where(
-          and(
-            eq(operation.kind, SOURCE_UPDATE_KIND),
-            eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-            eq(operation.idempotencyKey, key),
-            eq(operation.leaseOwner, lease),
-          ),
-        );
+        .where(ownedLease);
     } catch {
       // Never blind-retry an ambiguous create. The next ensure discovers the exact target first.
       await db
         .update(operation)
         .set({ state: "failed", error: "Wiki source hook setup needs retry." })
-        .where(
-          and(
-            eq(operation.kind, SOURCE_UPDATE_KIND),
-            eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-            eq(operation.idempotencyKey, key),
-            eq(operation.leaseOwner, lease),
-          ),
-        );
+        .where(ownedLease);
     } finally {
-      await db
-        .update(operation)
-        .set({ leaseOwner: null, leaseExpiresAt: null })
-        .where(
-          and(
-            eq(operation.kind, SOURCE_UPDATE_KIND),
-            eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-            eq(operation.idempotencyKey, key),
-            eq(operation.leaseOwner, lease),
-          ),
-        );
+      await db.update(operation).set({ leaseOwner: null, leaseExpiresAt: null }).where(ownedLease);
     }
   }
   async function handleRepositoryEvent(
@@ -269,13 +251,7 @@ export function createWikiSourceUpdates(options: {
         )`,
         updatedAt: expression`now()`,
       })
-      .where(
-        and(
-          eq(operation.kind, SOURCE_UPDATE_KIND),
-          eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-          eq(operation.idempotencyKey, sourceUpdateKey(projectID)),
-        ),
-      )
+      .where(sourceUpdateWhere(projectID))
       .returning({ projectId: operation.scopeId });
     if (!rows.length) return new Response(null, { status: 503 });
     // This wake-up is expendable. Persisted versions recover after restart and before acknowledgement.
@@ -347,13 +323,7 @@ export function createWikiSourceUpdates(options: {
               .set({
                 payload: expression`${operation.payload} || jsonb_build_object('nextAttemptAt', now()+interval '15 seconds')`,
               })
-              .where(
-                and(
-                  eq(operation.kind, SOURCE_UPDATE_KIND),
-                  eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-                  eq(operation.idempotencyKey, sourceUpdateKey(row.id)),
-                ),
-              );
+              .where(sourceUpdateWhere(row.id));
             continue;
           }
           await db
@@ -364,13 +334,7 @@ export function createWikiSourceUpdates(options: {
               )`,
               error: null,
             })
-            .where(
-              and(
-                eq(operation.kind, SOURCE_UPDATE_KIND),
-                eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-                eq(operation.idempotencyKey, sourceUpdateKey(row.id)),
-              ),
-            );
+            .where(sourceUpdateWhere(row.id));
         } catch {
           await db
             .update(operation)
@@ -378,13 +342,7 @@ export function createWikiSourceUpdates(options: {
               payload: expression`${operation.payload} || jsonb_build_object('nextAttemptAt', now()+interval '30 seconds')`,
               error: "Wiki source update will retry.",
             })
-            .where(
-              and(
-                eq(operation.kind, SOURCE_UPDATE_KIND),
-                eq(operation.scopeType, SOURCE_UPDATE_SCOPE_TYPE),
-                eq(operation.idempotencyKey, sourceUpdateKey(row.id)),
-              ),
-            );
+            .where(sourceUpdateWhere(row.id));
         }
       }
     })();

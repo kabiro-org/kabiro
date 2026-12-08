@@ -13,66 +13,54 @@ import {
   runPreflight,
 } from "./preflight";
 
+const meta = (name: string, namespace?: string, labels: Record<string, string> = {}) => ({
+  name,
+  uid: crypto.randomUUID(),
+  creationTimestamp: new Date().toISOString(),
+  labels,
+  annotations: {},
+  ...(namespace ? { namespace } : {}),
+});
+
 function clusterFixture() {
   const configuration = nativeInstallationFixture();
-  const metadata = (name: string, namespace?: string) => ({
-    name,
-    uid: crypto.randomUUID(),
-    creationTimestamp: new Date().toISOString(),
-    labels: {},
-    annotations: {},
-    ...(namespace ? { namespace } : {}),
-  });
-  const sandbox = {
-    metadata: metadata(configuration.profile),
-    spec: pinnedNativeSandboxSpec(),
+  const nodeLabels: Record<string, string> = {
+    "kubernetes.io/os": "linux",
+    "kubernetes.io/arch": "amd64",
+    "kubernetes.io/hostname": "owned-node",
   };
+  const sandbox = { metadata: meta(configuration.profile), spec: pinnedNativeSandboxSpec() };
   const pool = {
-    metadata: { ...metadata("native-base", "ate-workers"), labels: configuration.workerSelector },
+    metadata: meta("native-base", "ate-workers", configuration.workerSelector),
     spec: {
       replicas: 1,
       workerImage: pins.substrate.workerImage,
       sandboxClasses: [{ name: "gvisor", configRef: { name: configuration.profile } }],
       template: {
-        nodeSelector: {
-          "kubernetes.io/os": "linux",
-          "kubernetes.io/arch": "amd64",
-          "kubernetes.io/hostname": "owned-node",
-        },
+        nodeSelector: { ...nodeLabels },
         resources: { requests: { cpu: "4", memory: "8Gi" }, limits: { cpu: "4", memory: "8Gi" } },
       },
     },
     status: { readyReplicas: 1, replicas: 1 },
   };
   const node = {
-    metadata: {
-      ...metadata("owned-node"),
-      labels: {
-        "kubernetes.io/os": "linux",
-        "kubernetes.io/arch": "amd64",
-        "kubernetes.io/hostname": "owned-node",
-      },
-    },
+    metadata: meta("owned-node", undefined, { ...nodeLabels }),
     spec: {},
     status: {
       nodeInfo: { bootID: crypto.randomUUID(), architecture: "amd64", operatingSystem: "linux" },
       conditions: [{ type: "Ready", status: "True" }],
     },
   };
-  const workerLabels: Record<string, string> = { "ate.dev/worker-pool": pool.metadata.name };
   const worker = {
-    metadata: { ...metadata("owned-worker", "ate-workers"), labels: workerLabels },
+    metadata: meta("owned-worker", "ate-workers", { "ate.dev/worker-pool": pool.metadata.name }),
     spec: { nodeName: node.metadata.name, containers: [{ image: pool.spec.workerImage }] },
     status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
   };
   const namespace = {
-    metadata: {
-      ...metadata("kabiro"),
-      labels: {
-        "pod-security.kubernetes.io/enforce": "baseline",
-        "ate.dev/api-access": "true",
-      } as Record<string, string>,
-    },
+    metadata: meta("kabiro", undefined, {
+      "pod-security.kubernetes.io/enforce": "baseline",
+      "ate.dev/api-access": "true",
+    }),
   };
   const storage = {
     items: [
@@ -85,143 +73,156 @@ function clusterFixture() {
       },
     ],
   };
-  const recorded: string[][] = [];
-  const run: Kubectl = async (args) => {
-    recorded.push([...args]);
-    expect(args[0]).toBe("get");
-    const resources: Record<string, unknown> = {
-      sandboxconfig: sandbox,
-      workerpools: { items: [pool] },
-      nodes: { items: [node] },
-      pods: {
-        items: [worker].filter((pod) => {
-          const index = args.indexOf("-l");
-          if (index < 0) return true;
-          return args[index + 1]?.split(",").every((entry) => {
-            const [key, value] = entry.split("=");
-            return key && pod.metadata.labels[key] === value;
-          });
-        }),
-      },
-      namespace,
-      storageclasses: storage,
-    };
-    const value = resources[args[1] ?? ""];
-    if (!value) throw new Error("Unexpected preflight resource");
-    return { exitCode: 0, stdout: JSON.stringify(value), stderr: "" };
+  const resources = {
+    sandboxconfig: sandbox,
+    workerpools: { items: [pool] },
+    nodes: { items: [node] },
+    pods: { items: [worker] },
+    namespace,
+    storageclasses: storage,
   };
-  return { configuration, sandbox, pool, node, worker, namespace, storage, run, calls: recorded };
+  const calls: string[][] = [];
+  const run: Kubectl = async (args) => {
+    calls.push([...args]);
+    expect(args[0]).toBe("get");
+    const kind = args[1] ?? "";
+    const val =
+      kind === "pods"
+        ? {
+            items: [worker].filter((pod) => {
+              const i = args.indexOf("-l");
+              return (
+                i < 0 ||
+                Boolean(
+                  args[i + 1]?.split(",").every((e) => {
+                    const [k, v] = e.split("=");
+                    return k && pod.metadata.labels[k] === v;
+                  }),
+                )
+              );
+            }),
+          }
+        : resources[kind as keyof typeof resources];
+    if (!val) throw new Error("Unexpected preflight resource");
+    return { exitCode: 0, stdout: JSON.stringify(val), stderr: "" };
+  };
+  return { configuration, sandbox, pool, node, worker, namespace, storage, resources, run, calls };
 }
 
-test("native preflight reads the exact profile, Ready amd64 pool and StorageClass without creating any resources", async () => {
-  const f = clusterFixture();
+type Fixture = ReturnType<typeof clusterFixture>;
+
+async function runReadOnly(f: Fixture) {
   const checks = await runPreflight(
     { configuration: f.configuration, releaseNamespace: "kabiro" },
     f.run,
   );
+  expect(f.calls.every((a) => a[0] === "get")).toBe(true);
+  return checks;
+}
+
+async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("native amd64 and ARM preflight pass only for matching ready pools, nodes, and workers without writes", async () => {
+  const f = clusterFixture();
+  const checks = await runReadOnly(f);
   expect(preflightExitCode(checks)).toBe(0);
-  expect(checks.filter((check) => check.status === "PASS")).toHaveLength(4);
-  expect(checks.find((check) => check.id === "native.assignment")?.status).toBe("WARN");
+  expect(checks.filter((c) => c.status === "PASS")).toHaveLength(4);
+  expect(checks.find((c) => c.id === "native.assignment")?.status).toBe("WARN");
   expect(formatPreflight(checks)).toContain("4 passed, 1 warnings, 0 failed");
-  expect(f.calls.every((args) => args[0] === "get")).toBe(true);
-  expect(f.calls.some((args) => args.includes("secrets") || args.includes("pods/log"))).toBe(false);
-});
+  expect(f.calls.some((a) => a.includes("secrets") || a.includes("pods/log"))).toBe(false);
 
-test("ARM preflight requires its selected ARM pool, node and Ready worker without accepting an amd64 replacement", async () => {
-  const f = clusterFixture();
-  for (const attribute of f.configuration.runtime.version.attributes)
-    if (attribute.key === "architecture") attribute.value = "arm64";
-  f.pool.spec.template.nodeSelector["kubernetes.io/arch"] = "arm64";
-  f.node.metadata.labels["kubernetes.io/arch"] = "arm64";
-  f.node.status.nodeInfo.architecture = "arm64";
-  const options = { configuration: f.configuration, releaseNamespace: "kabiro" };
-  expect(preflightExitCode(await runPreflight(options, f.run))).toBe(0);
-  f.node.status.nodeInfo.architecture = "amd64";
-  expect(preflightExitCode(await runPreflight(options, f.run))).toBe(1);
-  f.node.status.nodeInfo.architecture = "arm64";
-  f.pool.spec.template.nodeSelector["kubernetes.io/arch"] = "amd64";
-  expect(preflightExitCode(await runPreflight(options, f.run))).toBe(1);
-  expect(f.calls.every((args) => args[0] === "get")).toBe(true);
-});
+  // ARM64 requires matching node & pool architecture
+  const arm = clusterFixture();
+  for (const attr of arm.configuration.runtime.version.attributes)
+    if (attr.key === "architecture") attr.value = "arm64";
+  arm.pool.spec.template.nodeSelector["kubernetes.io/arch"] = "arm64";
+  arm.node.metadata.labels["kubernetes.io/arch"] = "arm64";
+  arm.node.status.nodeInfo.architecture = "arm64";
+  expect(preflightExitCode(await runReadOnly(arm))).toBe(0);
+  arm.node.status.nodeInfo.architecture = "amd64";
+  expect(preflightExitCode(await runReadOnly(arm))).toBe(1);
+  arm.node.status.nodeInfo.architecture = "arm64";
+  arm.pool.spec.template.nodeSelector["kubernetes.io/arch"] = "amd64";
+  expect(preflightExitCode(await runReadOnly(arm))).toBe(1);
 
-test("a Ready worker from another native pool cannot satisfy the original pool preflight", async () => {
-  const f = clusterFixture();
-  f.worker.metadata.labels["ate.dev/worker-pool"] = "another-pool";
-  const checks = await runPreflight(
-    { configuration: f.configuration, releaseNamespace: "kabiro" },
-    f.run,
+  // Unavailable native API observations fail closed
+  const failed = await runPreflight(
+    { configuration: nativeInstallationFixture(), releaseNamespace: "kabiro" },
+    async () => ({ exitCode: 1, stdout: "", stderr: "forbidden" }),
   );
-  expect(checks.find((check) => check.id === "native.capacity")?.status).toBe("FAIL");
-  expect(f.calls.every((args) => args[0] === "get")).toBe(true);
+  expect(preflightExitCode(failed)).toBe(1);
+  expect(failed.filter((c) => c.status === "FAIL")).toHaveLength(4);
 });
 
-test.each([
-  "profile",
-  "pool not ready",
-  "architecture",
-  "worker image",
-  "capacity",
-  "storage",
-  "release policy",
-])("native preflight fails closed on %s without a privileged fallback", async (boundary) => {
-  const f = clusterFixture();
-  if (boundary === "profile") f.sandbox.spec.defaultVersion = "unqualified";
-  else if (boundary === "pool not ready") f.pool.status.readyReplicas = 0;
-  else if (boundary === "architecture") f.node.status.nodeInfo.architecture = "arm64";
-  else if (boundary === "worker image") {
-    const worker = f.worker.spec.containers[0];
-    if (!worker) throw new Error("Missing owned worker");
-    worker.image = `registry.example/foreign@sha256:${"f".repeat(64)}`;
-  } else if (boundary === "capacity") f.pool.spec.template.resources.limits.memory = "1Gi";
-  else if (boundary === "storage") f.storage.items = [];
-  else f.namespace.metadata.labels["pod-security.kubernetes.io/enforce"] = "restricted";
-  const checks = await runPreflight(
-    { configuration: f.configuration, releaseNamespace: "kabiro" },
-    f.run,
-  );
-  expect(preflightExitCode(checks)).toBe(1);
-  expect(checks.some((check) => check.status === "FAIL")).toBe(true);
-  expect(f.calls.every((args) => args[0] === "get")).toBe(true);
-});
-
-test("unavailable native API observations are failures, not another runtime or a passing skipped probe", async () => {
-  const configuration = nativeInstallationFixture();
-  const checks = await runPreflight({ configuration, releaseNamespace: "kabiro" }, async () => ({
-    exitCode: 1,
-    stdout: "",
-    stderr: "forbidden",
-  }));
-  expect(preflightExitCode(checks)).toBe(1);
-  expect(checks.filter((check) => check.status === "FAIL")).toHaveLength(4);
-});
-
-test.each([undefined, "false"])(
-  "native preflight rejects missing or disabled official API Namespace admission: %s",
-  async (admission) => {
+test.each<[string, (f: Fixture) => void, string, number]>([
+  ["profile", (f) => (f.sandbox.spec.defaultVersion = "unqualified"), "", -1],
+  ["pool not ready", (f) => (f.pool.status.readyReplicas = 0), "", -1],
+  ["architecture", (f) => (f.node.status.nodeInfo.architecture = "arm64"), "", -1],
+  [
+    "worker image",
+    (f) => {
+      const w = f.worker.spec.containers[0];
+      if (!w) throw new Error("Missing worker");
+      w.image = `registry.example/foreign@sha256:${"f".repeat(64)}`;
+    },
+    "",
+    -1,
+  ],
+  ["capacity", (f) => (f.pool.spec.template.resources.limits.memory = "1Gi"), "", -1],
+  ["storage", (f) => (f.storage.items = []), "", -1],
+  [
+    "release policy",
+    (f) => (f.namespace.metadata.labels["pod-security.kubernetes.io/enforce"] = "restricted"),
+    "",
+    -1,
+  ],
+  [
+    "other pool worker",
+    (f) => (f.worker.metadata.labels["ate.dev/worker-pool"] = "another-pool"),
+    "native.capacity",
+    -1,
+  ],
+  [
+    "missing API admission",
+    (f) => delete f.namespace.metadata.labels["ate.dev/api-access"],
+    "release.namespace",
+    3,
+  ],
+  [
+    "disabled API admission",
+    (f) => (f.namespace.metadata.labels["ate.dev/api-access"] = "false"),
+    "release.namespace",
+    3,
+  ],
+])(
+  "native preflight fails closed on %s without a privileged fallback",
+  async (_name, mutate, failId, passCount) => {
     const f = clusterFixture();
-    if (admission === undefined) delete f.namespace.metadata.labels["ate.dev/api-access"];
-    else f.namespace.metadata.labels["ate.dev/api-access"] = admission;
-    const checks = await runPreflight(
-      { configuration: f.configuration, releaseNamespace: "kabiro" },
-      f.run,
-    );
+    mutate(f);
+    const checks = await runReadOnly(f);
     expect(preflightExitCode(checks)).toBe(1);
-    expect(checks.find((check) => check.id === "release.namespace")?.status).toBe("FAIL");
-    expect(checks.filter((check) => check.status === "PASS")).toHaveLength(3);
-    expect(f.calls.every((args) => args[0] === "get")).toBe(true);
+    expect(checks.some((c) => c.status === "FAIL")).toBe(true);
+    if (failId) expect(checks.find((c) => c.id === failId)?.status).toBe("FAIL");
+    if (passCount >= 0) expect(checks.filter((c) => c.status === "PASS")).toHaveLength(passCount);
   },
 );
 
-test("preflight CLI requires the normal native configuration and does not accept obsolete worker/probe switches", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "native-preflight-"));
-  const file = join(directory, "configuration.json");
-  const env = {
-    KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: file,
-    KABIRO_PREFLIGHT_NAMESPACE: "kabiro",
-    KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
-    KABIRO_FORGEJO_API_URL: "http://forgejo.kabiro.svc:3000/api/v1/",
-  };
-  try {
+test("preflight CLI rejects obsolete switches and requires native configuration", () =>
+  withTempDir("native-preflight-", async (dir) => {
+    const file = join(dir, "configuration.json");
+    const env = {
+      KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: file,
+      KABIRO_PREFLIGHT_NAMESPACE: "kabiro",
+      KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
+      KABIRO_FORGEJO_API_URL: "http://forgejo.kabiro.svc:3000/api/v1/",
+    };
     await writeFile(file, JSON.stringify(nativeInstallationFixture()));
     expect(preflightOptionsFromArguments(["--json"], env).json).toBe(true);
     expect(
@@ -238,67 +239,50 @@ test("preflight CLI requires the normal native configuration and does not accept
     ])
       expect(() => preflightOptionsFromArguments(args, env)).toThrow();
     expect(() => preflightOptionsFromArguments([], {})).toThrow("KABIRO_SUBSTRATE");
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
+  }));
 
 test.each([
   [true, false],
   [true, true],
   [false, false],
 ])(
-  "preflight CLI preserves operator selection or cleans its projected connection, serviceAccount=%s, observation failure=%s",
-  async (serviceAccount, observationFails) => {
-    const directory = await mkdtemp(join(tmpdir(), "native-preflight-client-"));
-    const configurationFile = join(directory, "configuration.json");
-    const operatorFile = join(directory, "operator.json");
-    const traceFile = join(directory, "commands.jsonl");
-    const operatorConfiguration = '{"operator":"must remain unchanged"}';
-    const f = clusterFixture();
-    const resources = {
-      sandboxconfig: f.sandbox,
-      workerpools: { items: [f.pool] },
-      nodes: { items: [f.node] },
-      pods: { items: [f.worker] },
-      namespace: f.namespace,
-      storageclasses: f.storage,
-    };
-    try {
-      await writeFile(configurationFile, JSON.stringify(f.configuration));
-      await writeFile(operatorFile, operatorConfiguration, { mode: 0o600 });
+  "preflight CLI preserves operator selection or cleans projected connection, serviceAccount=%s, fails=%s",
+  (serviceAccount, observationFails) =>
+    withTempDir("native-preflight-client-", async (dir) => {
+      const [configFile, operatorFile, traceFile] = [
+        "configuration.json",
+        "operator.json",
+        "commands.jsonl",
+      ].map((n) => join(dir, n)) as [string, string, string];
+      const operatorConfig = '{"operator":"must remain unchanged"}';
+      const f = clusterFixture();
+      await writeFile(configFile, JSON.stringify(f.configuration));
+      await writeFile(operatorFile, operatorConfig, { mode: 0o600 });
       await writeFile(
-        join(directory, "kubectl"),
+        join(dir, "kubectl"),
         `#!${process.execPath} --no-env-file
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-const args = process.argv.slice(2);
-const file = process.env.KUBECONFIG;
+const args = process.argv.slice(2), file = process.env.KUBECONFIG;
 appendFileSync(${JSON.stringify(traceFile)}, JSON.stringify({ args, file }) + "\\n");
 if (${serviceAccount}) {
-assert.notEqual(file, ${JSON.stringify(operatorFile)});
-assert.equal(statSync(file).mode & 0o777, 0o600);
-assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
-const config = JSON.parse(readFileSync(file, "utf8"));
-assert.deepEqual(config.clusters, [{ name: "kabiro", cluster: {
-  server: "https://10.43.0.1:443",
-  "certificate-authority": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-} }]);
-assert.deepEqual(config.users, [{ name: "kabiro", user: {
-  tokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token"
-} }]);
-assert.deepEqual(config.contexts, [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }]);
-assert.equal(config["current-context"], "kabiro");
-assert.deepEqual(args.slice(0, 4), ["--context", "kabiro", "--request-timeout=10s", "get"]);
-for (const name of ["KABIRO_AUTH_SECRET", "KABIRO_MODEL_API_KEY", "KABIRO_DATABASE_URL"])
-  assert.equal(process.env[name], undefined);
+  assert.notEqual(file, ${JSON.stringify(operatorFile)});
+  assert.deepEqual([statSync(file).mode & 0o777, statSync(dirname(file)).mode & 0o777], [0o600, 0o700]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+    apiVersion: "v1", kind: "Config", "current-context": "kabiro",
+    clusters: [{ name: "kabiro", cluster: { server: "https://10.43.0.1:443", "certificate-authority": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt" } }],
+    users: [{ name: "kabiro", user: { tokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token" } }],
+    contexts: [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }],
+  });
+  assert.deepEqual(args.slice(0, 4), ["--context", "kabiro", "--request-timeout=10s", "get"]);
+  for (const k of ["KABIRO_AUTH_SECRET", "KABIRO_MODEL_API_KEY", "KABIRO_DATABASE_URL"]) assert.equal(process.env[k], undefined);
 } else {
   assert.equal(file, ${JSON.stringify(operatorFile)});
-  assert.equal(readFileSync(file, "utf8"), ${JSON.stringify(operatorConfiguration)});
+  assert.equal(readFileSync(file, "utf8"), ${JSON.stringify(operatorConfig)});
   assert.deepEqual(args.slice(0, 4), ["--context", "operator", "--request-timeout=10s", "get"]);
 }
-const resources = ${JSON.stringify(resources)};
+const resources = ${JSON.stringify(f.resources)};
 if (${observationFails} && args[4] === "namespace") process.exit(1);
 assert.ok(Object.hasOwn(resources, args[4]));
 console.log(JSON.stringify(resources[args[4]]));
@@ -316,12 +300,12 @@ console.log(JSON.stringify(resources[args[4]]));
         {
           env: {
             ...process.env,
-            PATH: `${directory}:${process.env["PATH"] ?? ""}`,
+            PATH: `${dir}:${process.env["PATH"] ?? ""}`,
             KUBECONFIG: operatorFile,
             KABIRO_KUBERNETES_CONTEXT: "operator",
             KUBERNETES_SERVICE_HOST: "10.43.0.1",
             KUBERNETES_SERVICE_PORT: "443",
-            KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: configurationFile,
+            KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: configFile,
             KABIRO_PREFLIGHT_NAMESPACE: "kabiro",
             KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
             KABIRO_FORGEJO_API_URL: "http://forgejo.kabiro.svc:3000/api/v1/",
@@ -341,25 +325,21 @@ console.log(JSON.stringify(resources[args[4]]));
       ]);
       expect(stderr).toBe("");
       const checks = JSON.parse(stdout) as Array<{ id: string; status: string }>;
-      expect(checks.filter((check) => check.status === "PASS")).toHaveLength(
-        observationFails ? 3 : 4,
-      );
+      expect(checks.filter((c) => c.status === "PASS")).toHaveLength(observationFails ? 3 : 4);
       expect(
-        checks.filter((check) => check.status === "FAIL").map(({ id, status }) => ({ id, status })),
+        checks.filter((c) => c.status === "FAIL").map(({ id, status }) => ({ id, status })),
       ).toEqual(observationFails ? [{ id: "release.namespace", status: "FAIL" }] : []);
       expect(exitCode).toBe(observationFails ? 1 : 0);
       const commands = (await readFile(traceFile, "utf8"))
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as { args: string[]; file: string });
-      expect(commands).toHaveLength(6);
-      expect(commands.every((command) => command.args[3] === "get")).toBe(true);
-      expect(new Set(commands.map((command) => command.file)).size).toBe(1);
-      if (serviceAccount)
-        for (const command of commands) await expect(access(command.file)).rejects.toThrow();
-      expect(await readFile(operatorFile, "utf8")).toBe(operatorConfiguration);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  },
+        .map((l) => JSON.parse(l) as { args: string[]; file: string });
+      expect([
+        commands.length,
+        commands.every((c) => c.args[3] === "get"),
+        new Set(commands.map((c) => c.file)).size,
+      ]).toEqual([6, true, 1]);
+      if (serviceAccount) for (const c of commands) await expect(access(c.file)).rejects.toThrow();
+      expect(await readFile(operatorFile, "utf8")).toBe(operatorConfig);
+    }),
 );

@@ -4,7 +4,6 @@ import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { parseTerminalCast } from "#domain/conversation/terminal-replay";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/api";
@@ -17,6 +16,7 @@ import { classifyWorkspaceProvisionPhase } from "../../apps/kabiro/src/runtime/s
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/allocation";
 import { createUsagePolicy } from "../../apps/kabiro/src/usage/policy";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
 interface MockResource {
@@ -368,7 +368,6 @@ test("Pattern 1 E2E: Project compute tier sizes Workspace, QA Browser, and Previ
       desiredConfiguration: { ...h.installation, projectID: h.projectID },
       editor: h.rpc,
       sources: undefined,
-      capacity: undefined,
       workspaceID: crypto.randomUUID(),
       userID: h.userID,
       changeID: undefined,

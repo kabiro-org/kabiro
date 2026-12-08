@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { ModelConnectionView } from "#domain/conversation/model-connection";
 import {
   connectionLabel,
@@ -8,7 +8,7 @@ import {
   startEditingConnection,
 } from "./connection-state";
 
-const sampleConnection: ModelConnectionView = {
+const sample: ModelConnectionView = {
   connectionID: "abcdef123456",
   version: 3,
   provider: "openai",
@@ -17,75 +17,50 @@ const sampleConnection: ModelConnectionView = {
   pendingCommandID: null,
 };
 
-describe("model connection state machine", () => {
-  test("formats Azure and provider labels cleanly", () => {
-    expect(connectionLabel(sampleConnection)).toBe("Azure · my-resource · abcdef");
-    expect(
-      connectionLabel({
-        connectionID: "1234567890",
-        provider: "anthropic",
-        endpoint: null,
-      }),
-    ).toBe("anthropic · 123456");
-  });
-
-  test("tracks editing/saving lock state and probing role state", () => {
-    const editing = startEditingConnection(sampleConnection);
-    expect(editing.kind).toBe("editing");
-    expect(isConnectionFormLocked(editing)).toBe(false);
-    expect(isConnectionFormLocked({ kind: "viewing", saved: true })).toBe(false);
-    expect(
-      isConnectionFormLocked({
-        kind: "editing",
-        target: sampleConnection,
-        provider: "openai",
-        apiKey: "",
-        endpoint: "",
-        pendingSave: {
-          commandID: "cmd-1",
-          connectionID: sampleConnection.connectionID,
-          version: 3,
-          provider: "openai",
-          endpoint: null,
-          apiKey: "secret",
-        },
-      }),
-    ).toBe(true);
-
-    const probe = {
-      kind: "probing" as const,
-      role: "build" as const,
-      abort: new AbortController(),
-    };
-    expect(isProbingRole(probe, "build")).toBe(true);
-    expect(isProbingRole(probe, "planning")).toBe(false);
-    expect(isProbingRole({ kind: "idle" }, "build")).toBe(false);
-  });
-
-  test("describes role access status across checking, probing, uncertain and unconfigured states", () => {
+test("connectionLabel, lock state, probing role, and role access status", () => {
+  expect(connectionLabel(sample)).toBe("Azure · my-resource · abcdef");
+  expect(
+    connectionLabel({ connectionID: "1234567890", provider: "anthropic", endpoint: null }),
+  ).toBe("anthropic · 123456");
+  const editing = startEditingConnection(sample);
+  const pendingSave = {
+    commandID: "cmd-1",
+    connectionID: sample.connectionID,
+    version: 3,
+    provider: "openai" as const,
+    endpoint: null,
+    apiKey: "secret",
+  };
+  expect([
+    editing.kind,
+    isConnectionFormLocked(editing),
+    isConnectionFormLocked({ kind: "viewing", saved: true }),
+    isConnectionFormLocked({
+      kind: "editing",
+      target: sample,
+      provider: "openai",
+      apiKey: "",
+      endpoint: "",
+      pendingSave,
+    }),
+  ]).toEqual(["editing", false, false, true]);
+  const probe = { kind: "probing" as const, role: "build" as const, abort: new AbortController() };
+  expect([
+    isProbingRole(probe, "build"),
+    isProbingRole(probe, "planning"),
+    isProbingRole({ kind: "idle" }, "build"),
+  ]).toEqual([true, false, false]);
+  for (const [checking, deploymentConfigured, exp] of [
+    [true, false, "Checking access…"],
+    [false, false, "Not configured"],
+    [false, true, "Access not checked"],
+  ] as const)
     expect(
       describeRoleAccessStatus({
-        checking: true,
+        checking,
         active: undefined,
-        deploymentConfigured: false,
+        deploymentConfigured,
         endpoint: null,
       }),
-    ).toBe("Checking access…");
-    expect(
-      describeRoleAccessStatus({
-        checking: false,
-        active: undefined,
-        deploymentConfigured: false,
-        endpoint: null,
-      }),
-    ).toBe("Not configured");
-    expect(
-      describeRoleAccessStatus({
-        checking: false,
-        active: undefined,
-        deploymentConfigured: true,
-        endpoint: null,
-      }),
-    ).toBe("Access not checked");
-  });
+    ).toBe(exp);
 });

@@ -4,19 +4,19 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { runCommand, runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account";
 import {
-  nativeCapacityNodeReady,
-  requireNativeCapacityBase,
-  requireNativeCapacitySandbox,
-} from "#runtime-kubernetes/substrate-capacity";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { kubernetesResourceQuantity } from "#runtime-kubernetes/worker-resource-admission";
+  type NativeArchitecture,
+  nativeArchitecture,
+  nativeRuntimeArchitecture,
+  pinnedNativeSandboxSpec,
+} from "#runtime-kubernetes/substrate-profile";
 import { substrateResourceReservation } from "../../apps/kabiro/src/runtime/substrate-resources";
+import pins from "../../deploy/substrate/pins.json";
 import { requireNativeForgeOrigin, requireNativeInstallation } from "../kabiro/native-installation";
 
 export type Kubectl = (
@@ -67,13 +67,69 @@ async function runConfiguredPreflight(options: PreflightOptions, serviceAccount:
   }
 }
 
+const kubernetesMetadataSchema = z.object({
+  name: z.string(),
+  namespace: z.string().optional(),
+  uid: z.uuid(),
+  creationTimestamp: z.iso.datetime(),
+  deletionTimestamp: z.string().optional(),
+  labels: z.record(z.string(), z.string()).default({}),
+  annotations: z.record(z.string(), z.string()).default({}),
+});
+const pinnedImageSchema = z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
+const workerPoolSchema = z.object({
+  metadata: kubernetesMetadataSchema,
+  spec: z
+    .object({
+      replicas: z.number().int().min(0),
+      workerImage: pinnedImageSchema,
+      sandboxClasses: z.tuple([
+        z
+          .object({
+            name: z.enum(["gvisor", "microvm"]),
+            configRef: z
+              .object({ name: z.string().min(1) })
+              .loose()
+              .optional(),
+          })
+          .loose(),
+      ]),
+      template: z
+        .object({
+          nodeSelector: z.record(z.string(), z.string()).default({}),
+          resources: z.object({
+            requests: z.record(z.string(), z.string()),
+            limits: z.record(z.string(), z.string()),
+          }),
+        })
+        .loose(),
+    })
+    .loose(),
+  status: z
+    .object({ readyReplicas: z.number().int().optional(), replicas: z.number().int().optional() })
+    .optional(),
+});
 const nodeSchema = z.object({
   metadata: z.object({
     name: z.string(),
     uid: z.string(),
+    deletionTimestamp: z.string().optional(),
     labels: z.record(z.string(), z.string()),
   }),
-  status: z.object({ nodeInfo: z.object({ bootID: z.string() }) }),
+  spec: z
+    .object({
+      unschedulable: z.boolean().optional(),
+      taints: z.array(z.unknown()).optional(),
+    })
+    .optional(),
+  status: z.object({
+    nodeInfo: z.object({
+      bootID: z.string(),
+      architecture: z.string(),
+      operatingSystem: z.string(),
+    }),
+    conditions: z.array(z.object({ type: z.string(), status: z.string() })),
+  }),
 });
 const podSchema = z.object({
   metadata: z.object({
@@ -90,6 +146,110 @@ const podSchema = z.object({
     conditions: z.array(z.object({ type: z.string(), status: z.string() })).optional(),
   }),
 });
+
+function kubernetesResourceQuantity(
+  value: string | number | undefined,
+  resource: "cpu" | "memory",
+) {
+  if (value === undefined) return 0;
+  if (String(value).length > 128)
+    throw new Error("Kubernetes resource quantity exceeds preflight input bounds");
+  const match = /^(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+|[numkMGTPE]|[KMGTPE]i)?$/.exec(String(value));
+  if (!match) throw new Error(`Invalid Kubernetes ${resource} resource quantity`);
+  const suffix = match[2] ?? "";
+  const exponents: Record<string, number> = {
+    "": 0,
+    n: -9,
+    u: -6,
+    m: -3,
+    k: 3,
+    M: 6,
+    G: 9,
+    T: 12,
+    P: 15,
+    E: 18,
+  };
+  const binary = suffix.endsWith("i") ? "KMGTPE".indexOf(suffix[0] ?? "") + 1 : 0;
+  const exponent = binary
+    ? 0
+    : /^[eE][+-]?\d+$/.test(suffix)
+      ? Number(suffix.slice(1))
+      : exponents[suffix];
+  if (exponent === undefined || Math.abs(exponent) > 1024)
+    throw new Error("Kubernetes resource exponent exceeds preflight input bounds");
+  const [whole = "", fraction = ""] = (match[1] ?? "").split(".");
+  let numerator = BigInt(whole + fraction) * 1024n ** BigInt(binary);
+  let denominator = 10n ** BigInt(fraction.length);
+  if (exponent >= 0) numerator *= 10n ** BigInt(exponent);
+  else denominator *= 10n ** BigInt(-exponent);
+  if (resource === "cpu") numerator *= 1000n;
+  const result = (numerator + denominator - 1n) / denominator;
+  if (result > BigInt(Number.MAX_SAFE_INTEGER))
+    throw new Error(`Kubernetes ${resource} quantity exceeds safe accounting`);
+  return Number(result);
+}
+
+function requirePreflightSandbox(value: unknown) {
+  const config = z
+    .object({ metadata: kubernetesMetadataSchema.omit({ namespace: true }), spec: z.unknown() })
+    .parse(value);
+  if (
+    config.metadata.name !== pins.gvisor.version ||
+    config.metadata.deletionTimestamp ||
+    !isDeepStrictEqual(config.spec, pinnedNativeSandboxSpec())
+  )
+    throw new Error("Native SandboxConfig differs from the admitted pinned profile");
+}
+
+function requirePreflightBasePool(
+  poolsInput: unknown,
+  selector: Record<string, string>,
+  architecture: NativeArchitecture,
+) {
+  const selectorEntries = Object.entries(selector);
+  if (selectorEntries.length === 0)
+    throw new Error("Native preflight requires a non-empty WorkerPool selector");
+  const pools = z
+    .object({ items: z.array(z.unknown()) })
+    .parse(poolsInput)
+    .items.map((value) => workerPoolSchema.parse(value));
+  const matching = pools.filter(
+    (pool) =>
+      !pool.metadata.labels["kabiro.dev/native-capacity"] &&
+      selectorEntries.every(([key, value]) => pool.metadata.labels[key] === value),
+  );
+  const base = matching.length > 1 ? matching.filter((pool) => pool.spec.replicas > 0) : matching;
+  if (base.length !== 1 || !base[0]?.metadata.namespace || base[0].metadata.deletionTimestamp)
+    throw new Error("Native preflight requires its one original admitted WorkerPool");
+  if (
+    base[0].spec.template.nodeSelector["kubernetes.io/arch"] !==
+      nativeArchitecture.parse(architecture) ||
+    base[0].spec.template.nodeSelector["kubernetes.io/os"] !== "linux"
+  )
+    throw new Error("Original native WorkerPool differs from the installation architecture");
+  return base[0];
+}
+
+function preflightNodeReady(node: z.infer<typeof nodeSchema>, architecture: NativeArchitecture) {
+  return Boolean(
+    !node.metadata.deletionTimestamp &&
+      node.metadata.labels["kubernetes.io/hostname"] !== undefined &&
+      node.metadata.labels["kubernetes.io/arch"] === architecture &&
+      node.metadata.labels["kubernetes.io/os"] === "linux" &&
+      node.status.nodeInfo.bootID &&
+      node.status.nodeInfo.architecture === architecture &&
+      nativeArchitecture.safeParse(architecture).success &&
+      node.status.nodeInfo.operatingSystem === "linux" &&
+      !node.spec?.unschedulable &&
+      !node.spec?.taints?.length &&
+      node.status.conditions.some((c) => c.type === "Ready" && c.status === "True") &&
+      !node.status.conditions.some(
+        (c) =>
+          ["MemoryPressure", "DiskPressure", "PIDPressure"].includes(c.type) &&
+          c.status !== "False",
+      ),
+  );
+}
 
 export async function runPreflight(
   options: PreflightOptions,
@@ -122,7 +282,7 @@ export async function runPreflight(
   await observe(
     "native.sandbox",
     async () => {
-      requireNativeCapacitySandbox(await json(["get", "sandboxconfig", config.profile]));
+      requirePreflightSandbox(await json(["get", "sandboxconfig", config.profile]));
       return "The SandboxConfig matches the exact pinned native ROOTFS profile";
     },
     "Install the pinned Substrate SandboxConfig; do not change its identity to hide a mismatch",
@@ -130,7 +290,7 @@ export async function runPreflight(
   await observe(
     "native.capacity",
     async () => {
-      const base = requireNativeCapacityBase(
+      const base = requirePreflightBasePool(
         await json(["get", "workerpools", "-A", "-l", selector]),
         config.workerSelector,
         architecture,
@@ -156,15 +316,7 @@ export async function runPreflight(
         (node) =>
           Object.entries(base.spec.template.nodeSelector).every(
             ([key, value]) => node.metadata.labels[key] === value,
-          ) &&
-          nativeCapacityNodeReady(nodesInput, {
-            name: node.metadata.name,
-            uid: node.metadata.uid,
-            bootID: node.status.nodeInfo.bootID,
-            hostname: node.metadata.labels["kubernetes.io/hostname"] ?? "",
-            architecture,
-            resources: { cpuMilli: cpu, memoryMiB: memory },
-          }),
+          ) && preflightNodeReady(node, architecture),
       );
       if (!readyNodes.length)
         throw new Error(

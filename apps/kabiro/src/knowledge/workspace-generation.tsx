@@ -1,7 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Icon } from "../icon";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import type { KnowledgeGeneration } from "./contracts";
 import { wikiGenerationProgress } from "./wiki-progress";
 

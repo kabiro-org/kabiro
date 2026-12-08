@@ -1,413 +1,235 @@
 import { expect, test } from "bun:test";
 import { deliveryBlocker, type TicketProgressInput, ticketProgress } from "./ticket-progress";
 
-const submitted: TicketProgressInput = {
+type In = Partial<TicketProgressInput>;
+const sub: TicketProgressInput = {
   ticketState: "in-progress",
   changeState: "active",
   implementationState: "committed",
 };
-test("unfinished technical planning is not described as an active model operation", () => {
-  const text = ticketProgress({
+const tp = (o: In = {}) => ticketProgress({ ...sub, ...o });
+const has = (t: string, ...ps: string[]) => {
+  for (const s of ps) expect(t).toContain(s);
+};
+const lacks = (t: string, ...ps: string[]) => {
+  for (const s of ps) expect(t).not.toContain(s);
+};
+const chk = (o: In, want: string) => has(tp(o), want);
+const vf = (k: string, o: In = {}): In => ({
+  verificationState: "failed",
+  verificationFailureKind: k,
+  ...o,
+});
+const vp = (reviewState: string, o: In = {}): In => ({
+  verificationState: "succeeded",
+  reviewState,
+  ...o,
+});
+
+test("ticket progress precedence, verification waits, saved states, cleanup, and delivery queue", () => {
+  const unfin = ticketProgress({
     ticketState: "ready",
     technicalPlanningOutstanding: true,
     planning: false,
   });
-  expect(text).toContain("Technical planning is unfinished");
-  expect(text).not.toContain("in progress");
-});
-
-test("a waiting Interview question never reads as saved requirements ready to implement", () => {
-  const text = ticketProgress({ ticketState: "ready", awaitingAnswer: true });
-  expect(text).toContain("waiting for your answer");
-  expect(text).not.toContain("Confirm the scope with Implement");
-  expect(
+  has(unfin, "Technical planning is unfinished");
+  lacks(unfin, "in progress");
+  const wait = ticketProgress({ ticketState: "ready", awaitingAnswer: true });
+  has(wait, "waiting for your answer");
+  lacks(wait, "Confirm the scope with Implement");
+  has(
     ticketProgress({
       ticketState: "ready",
       awaitingAnswer: true,
       technicalPlanningOutstanding: true,
     }),
-  ).toContain("waiting for your answer");
-});
-
-test("a failed change points to the Coding conversation and keeps retained work", () => {
-  const text = ticketProgress({ ...submitted, changeState: "failed", turnState: "failed" });
-  expect(text).toContain("Coding conversation");
-  expect(text).toContain("Retry");
-});
-
-test.each(
-  (["stopped", "failed"] as const).flatMap((implementationState) =>
-    (["pending", "dispatching", "running"] as const).map((turnState) => ({
-      implementationState,
-      turnState,
-    })),
-  ),
-)(
-  "a current $turnState implementation outranks the previous $implementationState Session",
-  (input) => {
-    const text = ticketProgress({
-      ...submitted,
-      ...input,
-      building: true,
-      preparing: input.turnState !== "running",
-    });
-    expect(text).toBe(
-      input.turnState === "running"
-        ? "The approved requirements are being implemented. Checks and independent review follow submission. No action needed."
-        : "Kabiro is preparing the implementation. Approved requirements and existing code are retained. No action needed.",
-    );
-  },
-);
-
-test.each(
-  (
-    [
-      ["stopped", "Implementation is stopped"],
-      ["failed", "Implementation could not finish"],
-      ["uncertain", "outcome is unconfirmed"],
-    ] as const
-  ).flatMap(([turnState, text]) =>
-    ["working", "waiting", "stopped", "failed"].map((implementationState) => ({
-      turnState,
-      implementationState,
-      text,
-    })),
-  ),
-)("a current $turnState turn outranks stale $implementationState building flags", (input) => {
-  expect(ticketProgress({ ...submitted, ...input, building: true, preparing: true })).toContain(
-    input.text,
+    "waiting for your answer",
   );
-});
+  has(tp({ changeState: "failed", turnState: "failed" }), "Coding conversation", "Retry");
 
-test.each(["stopped", "failed"] as const)(
-  "building alone cannot hide a retained %s implementation without an active turn",
-  (implementationState) => {
-    for (const turnState of [undefined, "completed"]) {
+  const runMsg =
+    "The approved requirements are being implemented. Checks and independent review follow submission. No action needed.";
+  const prepMsg =
+    "Kabiro is preparing the implementation. Approved requirements and existing code are retained. No action needed.";
+  const bld = { building: true, preparing: true };
+  for (const imp of ["stopped", "failed"] as const) {
+    for (const ts of ["pending", "dispatching", "running"] as const)
       expect(
-        ticketProgress({
-          ...submitted,
-          implementationState,
-          turnState,
+        tp({
+          implementationState: imp,
+          turnState: ts,
           building: true,
-          preparing: true,
+          preparing: ts !== "running",
         }),
-      ).toContain(
-        implementationState === "stopped"
-          ? "Implementation is stopped"
-          : "Implementation could not finish",
+      ).toBe(ts === "running" ? runMsg : prepMsg);
+    for (const ts of [undefined, "completed"])
+      chk(
+        { ...bld, implementationState: imp, turnState: ts },
+        imp === "stopped" ? "Implementation is stopped" : "Implementation could not finish",
       );
-    }
-  },
-);
-
-test.each(["cancelled", "cancelling", "delivering", "delivered"] as const)(
-  "%s keeps precedence over an active implementation",
-  (changeState) => {
-    const input = {
-      ...submitted,
-      changeState,
-      turnState: "pending",
-      building: true,
-      preparing: true,
-    };
-    expect(ticketProgress(input)).toBe(
-      ticketProgress({ ...input, building: false, preparing: false }),
-    );
-    expect(ticketProgress(input)).not.toContain("preparing the implementation");
-  },
-);
-
-test("Ticket cancellation and incomplete independent review are not hidden by building flags", () => {
-  expect(
-    ticketProgress({
-      ...submitted,
-      ticketState: "cancelled",
-      turnState: "pending",
-      building: true,
-    }),
-  ).toContain("Work was cancelled");
-  for (const implementationState of ["stopped", "failed"]) {
-    expect(
-      ticketProgress({
-        ...submitted,
-        implementationState,
+    chk(
+      {
+        ...bld,
+        ...vp("failed"),
+        implementationState: imp,
         turnPurpose: "review",
         turnState: "failed",
-        verificationState: "succeeded",
-        reviewState: "failed",
-        building: true,
-        preparing: true,
-      }),
-    ).toContain("independent review is incomplete");
+      },
+      "independent review is incomplete",
+    );
   }
-});
+  const stale = [
+    ["stopped", "Implementation is stopped"],
+    ["failed", "Implementation could not finish"],
+    ["uncertain", "outcome is unconfirmed"],
+  ] as const;
+  for (const [ts, msg] of stale)
+    for (const imp of ["working", "waiting", "stopped", "failed"])
+      chk({ ...bld, turnState: ts, implementationState: imp }, msg);
 
-test("failed review preparation keeps the recovery action scoped to the submitted candidate", () => {
-  const text = ticketProgress({
-    ...submitted,
+  for (const cs of ["cancelled", "cancelling", "delivering", "delivered"] as const) {
+    const inp = { ...sub, ...bld, changeState: cs, turnState: "pending" };
+    expect(ticketProgress(inp)).toBe(ticketProgress({ ...inp, building: false, preparing: false }));
+    lacks(ticketProgress(inp), "preparing the implementation");
+  }
+  chk({ ticketState: "cancelled", turnState: "pending", building: true }, "Work was cancelled");
+  const rf = tp({
+    ...vp("failed"),
     changeState: "failed",
     implementationState: "failed",
     turnState: "failed",
     turnPurpose: "review",
-    verificationState: "succeeded",
-    reviewState: "failed",
   });
-  expect(text).toContain("Review preparation failed");
-  expect(text).toContain("Retry review");
-  expect(text).toContain("without repeating implementation");
-  expect(text).not.toContain("Implementation could not finish");
-});
+  has(rf, "Review preparation failed", "Retry review", "without repeating implementation");
+  lacks(rf, "Implementation could not finish");
 
-test.each(["pending", "runner-starting"])(
-  "submitted %s Verification does not claim that checks are already running",
-  (verificationState) => {
-    const text = ticketProgress({ ...submitted, verificationState });
-    expect(text).toContain("preparing fresh checks");
-    expect(text).not.toContain("running fresh checks");
-    expect(text).not.toContain("No action needed");
-  },
-);
-
-test.each(["pending", "runner-starting"])(
-  "submitted %s Verification explains its recorded capacity wait",
-  (verificationState) => {
-    const text = ticketProgress({
-      ...submitted,
-      verificationState,
-      verificationComputeWait: true,
-    });
-    expect(text).toBe(
+  for (const vs of ["pending", "runner-starting"]) {
+    const t = tp({ verificationState: vs });
+    has(t, "preparing fresh checks");
+    lacks(t, "running fresh checks", "No action needed");
+    expect(tp({ verificationState: vs, verificationComputeWait: true })).toBe(
       "Checks will start automatically when capacity is available. No action needed.",
     );
-    expect(text).not.toContain("passed");
-  },
-);
+  }
+  const byK = (k: keyof In, vs: string): In[] => vs.split(" ").map((v) => ({ [k]: v }));
+  const blocks: In[] = [
+    { verificationPreparationFailure: "Image" },
+    { checksPaused: true },
+    { checksRetryable: true },
+    vf("execution-failed"),
+    vf("check-failed"),
+    vp("passed", { canDevelop: true }),
+    { ticketState: "cancelled" },
+    { correctionState: "running" },
+    { building: true },
+    ...byK("verificationState", "running cancelled"),
+    ...byK("implementationState", "working waiting"),
+    ...byK("turnState", "failed stopped uncertain"),
+    ...byK("changeState", "failed cancelling cancelled delivering delivered starting"),
+    ...byK("reviewState", "failed incomplete pending running passed"),
+  ];
+  for (const s of blocks) {
+    const base = { ...sub, verificationState: "runner-starting", ...s };
+    const t = ticketProgress({ ...base, verificationComputeWait: true });
+    expect(t).toBe(ticketProgress({ ...base, verificationComputeWait: false }));
+    lacks(t, "when capacity is available");
+  }
+  const prep: In = { verificationState: "runner-starting", verificationPreparationFailure: "Cap" };
+  has(tp(prep), "Check preparation needs attention");
+  lacks(tp(prep), "running fresh checks", "verification check failed");
+  chk({ ...prep, verificationState: "running" }, "running fresh checks");
+  lacks(tp({ ...prep, ...vp("passed") }), "preparation");
 
-test.each([
-  { verificationPreparationFailure: "The check environment image is unavailable." },
-  { checksPaused: true },
-  { checksRetryable: true },
-  { verificationState: "failed", verificationFailureKind: "execution-failed" },
-  { verificationState: "failed", verificationFailureKind: "check-failed" },
-  { verificationState: "running" },
-  { verificationState: "cancelled" },
-  { verificationState: "succeeded", reviewState: "passed", canDevelop: true },
-  { implementationState: "working" },
-  { implementationState: "waiting" },
-  { turnState: "failed" },
-  { turnState: "stopped" },
-  { turnState: "uncertain" },
-  { ticketState: "cancelled" },
-  { changeState: "failed" },
-  { changeState: "cancelling" },
-  { changeState: "cancelled" },
-  { changeState: "delivering" },
-  { changeState: "delivered" },
-  { changeState: "starting" },
-  { correctionState: "running" },
-  { building: true },
-  { reviewState: "failed" },
-  { reviewState: "incomplete" },
-  { reviewState: "pending" },
-  { reviewState: "running" },
-  { reviewState: "passed" },
-])("a capacity hint does not override saved progress %j", (state) => {
-  const input = { ...submitted, verificationState: "runner-starting", ...state };
-  const text = ticketProgress({ ...input, verificationComputeWait: true });
-  expect(text).toBe(ticketProgress({ ...input, verificationComputeWait: false }));
-  expect(text).not.toContain("when capacity is available");
-});
-
-test("a retained preparation issue stays distinct from application failure and active checks", () => {
-  const input = {
-    ...submitted,
-    verificationState: "runner-starting",
-    verificationPreparationFailure: "Kabirobox capacity refused preparation before dispatch",
-  };
-  expect(ticketProgress(input)).toContain("Check preparation needs attention");
-  expect(ticketProgress(input)).not.toContain("running fresh checks");
-  expect(ticketProgress(input)).not.toContain("verification check failed");
-  expect(ticketProgress({ ...input, verificationState: "running" })).toContain(
-    "running fresh checks",
-  );
-  expect(
-    ticketProgress({ ...input, verificationState: "succeeded", reviewState: "passed" }),
-  ).not.toContain("preparation");
-});
-
-test.each([
-  [{ ...submitted, verificationState: "running" }, "running fresh checks"],
-  [{ ...submitted, verificationState: "succeeded", reviewState: "running" }, "Independent review"],
-  [
-    { ...submitted, verificationState: "failed", verificationFailureKind: "execution-failed" },
-    "runner or job setup",
-  ],
-  [
-    {
-      ...submitted,
-      verificationState: "failed",
-      verificationFailureKind: "execution-failed",
-      checksRetryable: true,
-    },
-    "Fix its setup, then Retry checks",
-  ],
-  [
-    { ...submitted, verificationState: "failed", verificationFailureKind: "cancelled" },
-    "no application defect",
-  ],
-  [
-    { ...submitted, verificationState: "failed", verificationFailureKind: "skipped" },
-    "no code correction",
-  ],
-  [
-    { ...submitted, verificationState: "failed", verificationFailureKind: "unavailable" },
-    "diagnosis is unavailable",
-  ],
-  [
-    { ...submitted, verificationState: "failed", correctionState: "running" },
-    "Automatic correction",
-  ],
-  [
-    { ...submitted, verificationState: "succeeded", reviewState: "incomplete" },
-    "explicitly retrying review",
-  ],
-  [
-    { ...submitted, verificationState: "succeeded", reviewState: "passed", threads: 1 },
-    "resolve the open Threads",
-  ],
-  [
-    { ...submitted, verificationState: "succeeded", reviewState: "passed", canDevelop: true },
-    "approve Delivery",
-  ],
-  [
-    { ...submitted, verificationState: "succeeded", reviewState: "passed", canDevelop: false },
-    "A developer",
-  ],
-  [{ ...submitted, turnState: "uncertain", building: true }, "has not replayed"],
-  [{ ...submitted, checksPaused: true }, "without repeating implementation"],
-  [{ ...submitted, implementationState: "working", building: true }, "being implemented"],
-  [{ ...submitted, implementationState: "waiting", building: true }, "needs an answer"],
-  [{ ...submitted, changeState: "delivering" }, "existing Staging Preview"],
-  [
-    { ...submitted, changeState: "delivering", promotionState: "failed" },
-    "merged, but Main Preview failed",
-  ],
-  [
-    { ...submitted, changeState: "delivered", cleanupError: "owned resource retained" },
-    "cleanup needs attention",
-  ],
-  [{ ticketState: "ready" }, "Requirements are saved"],
-  [{ ticketState: "ready", planning: true }, "Planning is in progress"],
-])("Ticket progress explains saved state %j", (input, text) => {
-  expect(ticketProgress(input)).toContain(text);
-});
-test("earlier successful checks never approve unsubmitted corrections", () => {
-  const text = ticketProgress({
-    ...submitted,
-    implementationState: "working",
-    verificationState: "succeeded",
-    reviewState: "passed",
-  });
-  expect(text).toContain("not submitted");
-  expect(text).not.toContain("approve Delivery");
-});
-
-test("automatic correction names the observed failed check, without inventing a diagnosis", () => {
-  expect(
-    ticketProgress({
-      ...submitted,
-      verificationState: "failed",
-      verificationFailureKind: "check-failed",
+  const rows: [In, string][] = [
+    [{ verificationState: "running" }, "running fresh checks"],
+    [vp("running"), "Independent review"],
+    [vf("execution-failed"), "runner or job setup"],
+    [vf("execution-failed", { checksRetryable: true }), "Fix its setup, then Retry checks"],
+    [vf("cancelled"), "no application defect"],
+    [vf("skipped"), "no code correction"],
+    [vf("unavailable"), "diagnosis is unavailable"],
+    [{ verificationState: "failed", correctionState: "running" }, "Automatic correction"],
+    [vp("incomplete"), "explicitly retrying review"],
+    [vp("passed", { threads: 1 }), "resolve the open Threads"],
+    [vp("passed", { canDevelop: true }), "approve Delivery"],
+    [vp("passed", { canDevelop: false }), "A developer"],
+    [{ turnState: "uncertain", building: true }, "has not replayed"],
+    [{ checksPaused: true }, "without repeating implementation"],
+    [{ implementationState: "working", building: true }, "being implemented"],
+    [{ implementationState: "waiting", building: true }, "needs an answer"],
+    [{ changeState: "delivering" }, "existing Staging Preview"],
+    [{ changeState: "delivering", promotionState: "failed" }, "merged, but Main Preview failed"],
+    [{ changeState: "delivered", cleanupError: "r" }, "cleanup needs attention"],
+  ];
+  for (const [o, want] of rows) chk(o, want);
+  has(ticketProgress({ ticketState: "ready" }), "Requirements are saved");
+  has(ticketProgress({ ticketState: "ready", planning: true }), "Planning is in progress");
+  const unsub = tp(vp("passed", { implementationState: "working" }));
+  has(unsub, "not submitted");
+  lacks(unsub, "approve Delivery");
+  chk(
+    vf("check-failed", {
       verificationSummary: "Verification failed in Project checks: Validate invoice.",
       correctionState: "running",
     }),
-  ).toContain("Validate invoice. Automatic correction");
-});
+    "Validate invoice. Automatic correction",
+  );
 
-test("known pending Delivery cleanup does not ask the user to repair a successful Delivery", () => {
-  const text = ticketProgress({
-    ticketState: "done",
-    changeState: "delivered",
-    cleanupError: "Delivery cleanup pending",
-  });
-  expect(text).toContain("Delivery is complete");
-  expect(text).toContain("cleaning up temporary resources");
-  expect(text).toContain("No action needed");
-  expect(text).not.toContain("needs attention");
-});
+  const del = (cleanupError?: string) =>
+    ticketProgress({ ticketState: "done", changeState: "delivered", cleanupError });
+  const pend = del("Delivery cleanup pending");
+  has(pend, "Delivery is complete", "cleaning up temporary resources", "No action needed");
+  lacks(pend, "needs attention");
+  for (const e of [
+    "Original Actor Delete remains unconfirmed",
+    "Delivery cleanup failed",
+    "Delivery cleanup pending: Source",
+  ]) {
+    const t = del(e);
+    has(t, "cleanup needs attention", "delivered version is retained");
+    lacks(t, "No action needed");
+  }
+  has(del(), "delivered to Staging");
+  lacks(del(), "cleaning up", "needs attention");
 
-test.each([
-  "Original Actor Delete remains unconfirmed",
-  "Delivery cleanup failed",
-  "Delivery cleanup pending: Source could not be retained",
-])("an actual cleanup failure still requests attention: %s", (cleanupError) => {
-  const text = ticketProgress({ ticketState: "done", changeState: "delivered", cleanupError });
-  expect(text).toContain("cleanup needs attention");
-  expect(text).toContain("delivered version is retained");
-  expect(text).not.toContain("No action needed");
-});
-
-test("completed cleanup no longer claims work is pending", () => {
-  const text = ticketProgress({ ticketState: "done", changeState: "delivered" });
-  expect(text).toContain("delivered to Staging");
-  expect(text).not.toContain("cleaning up");
-  expect(text).not.toContain("needs attention");
-});
-
-const queued: TicketProgressInput = { ...submitted, changeState: "delivering" };
-test("an approved Delivery names the Ticket whose failed promotion pauses the queue", () => {
-  const text = ticketProgress({
-    ...queued,
-    deliveryBlock: { title: "Export invoices", reason: "promotion-failed" },
-  });
-  expect(text).toContain('Waiting for "Export invoices"');
-  expect(text).toContain("Delivery is paused");
-  expect(text).not.toContain("Delivery is in progress");
-});
-
-test("queue wording separates an unconfirmed merge from a merely busy queue", () => {
+  const q = (o: In) => tp({ changeState: "delivering", ...o });
+  const paused = q({ deliveryBlock: { title: "Export invoices", reason: "promotion-failed" } });
+  has(paused, 'Waiting for "Export invoices"', "Delivery is paused");
+  lacks(paused, "Delivery is in progress");
+  has(q({ deliveryBlock: { title: "A", reason: "merge-unconfirmed" } }), "unconfirmed");
+  const busy = q({ deliveryBlock: { title: "A", reason: "in-progress" } });
+  has(busy, "one at a time");
+  lacks(busy, "paused");
   expect(
-    ticketProgress({ ...queued, deliveryBlock: { title: "A", reason: "merge-unconfirmed" } }),
-  ).toContain("unconfirmed");
-  const busy = ticketProgress({ ...queued, deliveryBlock: { title: "A", reason: "in-progress" } });
-  expect(busy).toContain("one at a time");
-  expect(busy).not.toContain("paused");
-  expect(
-    ticketProgress({ ...queued, deliveryBlock: { title: "x".repeat(200), reason: "in-progress" } })
-      .length,
+    q({ deliveryBlock: { title: "x".repeat(200), reason: "in-progress" } }).length,
   ).toBeLessThan(260);
-});
+  has(
+    q({ promotionState: "failed", deliveryBlock: { title: "A", reason: "in-progress" } }),
+    "retry Main Preview",
+  );
 
-test("a failed Main Preview of this Ticket outranks any queue explanation", () => {
-  expect(
-    ticketProgress({
-      ...queued,
-      promotionState: "failed",
-      deliveryBlock: { title: "A", reason: "in-progress" },
-    }),
-  ).toContain("retry Main Preview");
-});
-
-test("only an unfinished merge or Staging Promotion of another Change blocks the queue", () => {
   const own = { id: "own", mergeState: "pending" };
-  const other = (id: string, mergeState?: string, promotionState?: string) => ({
+  const oth = (id: string, mergeState?: string, promotionState?: string) => ({
     id,
     ticketId: `ticket-${id}`,
     mergeState,
     promotionState,
   });
-  expect(deliveryBlocker(own, [other("a", "succeeded", "succeeded")])).toBeUndefined();
-  expect(deliveryBlocker(own, [other("a", "failed")])).toBeUndefined();
-  expect(deliveryBlocker(own, [other("a"), other("own", "pending")])).toBeUndefined();
-  expect(deliveryBlocker(own, [other("a", "executing")])).toEqual({
-    ticketId: "ticket-a",
-    reason: "in-progress",
-  });
-  expect(
-    deliveryBlocker(own, [other("a", "executing"), other("b", "succeeded", "failed")]),
-  ).toEqual({ ticketId: "ticket-b", reason: "promotion-failed" });
-  expect(deliveryBlocker(own, [other("a", "ambiguous")])?.reason).toBe("merge-unconfirmed");
-  expect(deliveryBlocker({ id: "own", mergeState: "executing" }, [other("a", "executing")])).toBe(
+  expect([
+    deliveryBlocker(own, [oth("a", "succeeded", "succeeded")]),
+    deliveryBlocker(own, [oth("a", "failed")]),
+    deliveryBlocker(own, [oth("a"), oth("own", "pending")]),
+    deliveryBlocker(own, [oth("a", "executing")]),
+    deliveryBlocker(own, [oth("a", "executing"), oth("b", "succeeded", "failed")]),
+    deliveryBlocker(own, [oth("a", "ambiguous")])?.reason,
+    deliveryBlocker({ id: "own", mergeState: "executing" }, [oth("a", "executing")]),
+  ]).toEqual([
     undefined,
-  );
+    undefined,
+    undefined,
+    { ticketId: "ticket-a", reason: "in-progress" },
+    { ticketId: "ticket-b", reason: "promotion-failed" },
+    "merge-unconfirmed",
+    undefined,
+  ]);
 });

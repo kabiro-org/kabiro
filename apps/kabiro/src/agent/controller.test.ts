@@ -1,385 +1,385 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { activityNavigation } from "./activity-navigation";
 import { agentMessageSchema } from "./contracts";
+import { projectFailureNotice } from "./failure-notice";
 import { navigationMessages, projectMessages } from "./message-projection";
+import { readableError } from "./native-errors";
 import { classifyAgentTurn } from "./turn-outcome";
 
-describe("Change Agent turn state", () => {
-  const activeUser = { id: "message-new", type: "user", created: 200 };
+const activeUser = { id: "message-new", type: "user", created: 200 };
+const asstTurn = (created: number, finish = "stop", error?: unknown, id = "assistant-new") => ({
+  id,
+  type: "assistant",
+  created,
+  completed: created + 20,
+  finish,
+  ...(error ? { error } : {}),
+});
+const provErr = { message: "model rejected the request" };
 
-  test("does not reuse an older completed turn", () => {
-    expect(
-      classifyAgentTurn(
-        [
-          activeUser,
-          { id: "assistant-old", type: "assistant", created: 100, completed: 150, finish: "stop" },
-        ],
-        activeUser.id,
-        false,
-      ),
-    ).toEqual({ state: "pending" });
-  });
-
-  test("equal timestamps do not make an older assistant belong to the new input", () => {
-    expect(
-      classifyAgentTurn(
-        [
-          activeUser,
-          {
-            id: "assistant-old",
-            type: "assistant",
-            created: activeUser.created,
-            completed: 220,
-            finish: "stop",
-          },
-        ],
-        activeUser.id,
-        false,
-      ),
-    ).toEqual({ state: "pending" });
-  });
-
-  test("another newer input prevents settling the recorded prompt's outcome", () => {
-    expect(
-      classifyAgentTurn(
-        [
-          {
-            id: "assistant-other",
-            type: "assistant",
-            created: 220,
-            completed: 230,
-            finish: "stop",
-          },
-          { id: "user-other", type: "user", created: 210 },
-          activeUser,
-        ],
-        activeUser.id,
-        false,
-      ),
-    ).toEqual({ state: "pending" });
-  });
-
-  test("waits while OpenCode still owns the turn", () => {
-    expect(
-      classifyAgentTurn(
-        [
-          {
-            id: "assistant-new",
-            type: "assistant",
-            created: 210,
-            completed: 220,
-            finish: "stop",
-          },
-          activeUser,
-        ],
-        activeUser.id,
-        true,
-      ),
-    ).toEqual({ state: "pending" });
-  });
-
-  test("accepts a completed stop response", () => {
-    expect(
-      classifyAgentTurn(
-        [
-          {
-            id: "assistant-new",
-            type: "assistant",
-            created: 210,
-            completed: 220,
-            finish: "stop",
-          },
-          activeUser,
-        ],
-        activeUser.id,
-        false,
-      ),
-    ).toEqual({ state: "succeeded" });
-  });
-
-  test("reports a completed provider error", () => {
-    const error = { message: "model rejected the request" };
-    expect(
-      classifyAgentTurn(
-        [
-          {
-            id: "assistant-new",
-            type: "assistant",
-            created: 210,
-            completed: 220,
-            finish: "error",
-            error,
-          },
-          activeUser,
-        ],
-        activeUser.id,
-        false,
-      ),
-    ).toEqual({ state: "failed", error });
-  });
+test.each([
+  [
+    "older turn",
+    [activeUser, asstTurn(100, "stop", undefined, "old")],
+    false,
+    { state: "pending" },
+  ],
+  ["equal ts", [activeUser, asstTurn(200, "stop", undefined, "old")], false, { state: "pending" }],
+  [
+    "newer user",
+    [asstTurn(220, "stop", undefined, "a2"), { id: "u2", type: "user", created: 210 }, activeUser],
+    false,
+    { state: "pending" },
+  ],
+  ["still active", [asstTurn(210), activeUser], true, { state: "pending" }],
+  ["completed stop", [asstTurn(210), activeUser], false, { state: "succeeded" }],
+  [
+    "provider error",
+    [asstTurn(210, "error", provErr), activeUser],
+    false,
+    { state: "failed", error: provErr },
+  ],
+] as const)("classifyAgentTurn: %s", (_name, msgs, busy, expected) => {
+  expect(classifyAgentTurn([...msgs], activeUser.id, busy)).toEqual(expected);
 });
 
-describe("Change Agent activity projection", () => {
-  test("recorded source diffs are omitted unless development access is confirmed", () => {
-    const messages = projectMessages({
-      data: [
-        {
-          id: "source-diff",
-          type: "assistant",
-          time: { created: 1 },
-          content: [
-            {
-              type: "tool",
-              name: "edit",
-              state: {
-                status: "completed",
-                input: { path: "src/app.ts" },
-                metadata: { diff: "private-recorded-diff" },
-              },
-              time: { created: 1 },
-            },
-          ],
-        },
-      ],
-    });
-    expect(JSON.stringify(navigationMessages(messages, false))).not.toContain(
-      "private-recorded-diff",
-    );
-    expect(JSON.stringify(navigationMessages(messages, true))).toContain("private-recorded-diff");
-  });
-  test("a bounded Assistant message identifies that Copy can only include its shown preview", () => {
-    const [message] = projectMessages({
-      data: [
-        {
-          id: "assistant-preview",
-          type: "assistant",
-          time: { created: 1 },
-          content: [{ type: "text", text: "a".repeat(8001) }],
-        },
-      ],
-    });
-    expect(message?.truncated).toBe(true);
-    expect(message?.text.length).toBe(8000);
-  });
-  test("bounded activity previews explicitly identify truncated commands and output", () => {
-    const [message] = projectMessages({
-      data: [
-        {
-          id: "assistant_long",
-          type: "assistant",
-          time: { created: 1 },
-          content: [
-            {
-              id: "long_command",
-              type: "tool",
-              name: "shell",
-              state: {
-                status: "completed",
-                input: { command: "x".repeat(600) },
-                content: [{ type: "text", text: "result".repeat(1000) }],
-              },
-              time: { created: 1 },
-            },
-          ],
-        },
-      ],
-    });
-    expect(message?.text).toHaveLength(500);
-    expect(message?.activity?.detail).toHaveLength(4000);
-    expect(message?.activity?.truncated).toBe(true);
-  });
-  test("native browser activity keeps its identity without putting its namespace in the compact label", () => {
-    const [message] = projectMessages({
-      data: [
-        {
-          id: "assistant_native",
-          type: "assistant",
-          time: { created: 1 },
-          content: [
-            {
-              id: "call_snapshot",
-              type: "tool",
-              name: "kabiro_browser_browser_screenshot",
-              state: { status: "completed" },
-              time: { created: 1 },
-            },
-          ],
-        },
-      ],
-    });
-    expect(message).toMatchObject({
-      id: "assistant_native:tool:call_snapshot",
-      text: "screenshot",
-      activity: { name: "browser", status: "completed" },
-    });
-  });
-  test("tool identities and text slots survive inserted reasoning and tool reordering", () => {
-    const text = { type: "text", text: "Working" };
-    const tool = {
-      type: "tool",
-      id: "native_call",
-      name: "read",
-      state: { status: "running", input: { path: "owned.ts" } },
-      time: { created: 2 },
-    };
-    const project = (content: unknown[]) =>
-      projectMessages({
-        data: [{ id: "assistant_owned", type: "assistant", time: { created: 1 }, content }],
-      });
-    const before = project([text, tool]);
-    const after = project([{ type: "reasoning", text: "Thinking" }, tool, text]);
-    expect(before.map((part) => part.id).sort()).toEqual(after.map((part) => part.id).sort());
-    expect(after.find((part) => part.role === "tool")?.id).toBe("assistant_owned:tool:native_call");
-  });
-  test("uses exact admitted human messages rather than injected Skill and browser instructions", () => {
-    const messages = projectMessages(
+const asst = (id: string, content: unknown[], time: Record<string, number> = { created: 1 }) =>
+  projectMessages({ data: [{ id, type: "assistant", time, content }] });
+const toolPart = (
+  name: string,
+  state: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+) => ({
+  type: "tool",
+  name,
+  state,
+  time: { created: 1 },
+  ...extra,
+});
+
+test("activity projection: diff gating, bounds, labels, IDs, bootstrap hiding, and build details", () => {
+  const diffMsgs = asst("diff", [
+    toolPart("edit", {
+      status: "completed",
+      input: { path: "src/app.ts" },
+      metadata: { diff: "private-diff" },
+    }),
+  ]);
+  expect([
+    JSON.stringify(navigationMessages(diffMsgs, false)).includes("private-diff"),
+    JSON.stringify(navigationMessages(diffMsgs, true)).includes("private-diff"),
+  ]).toEqual([false, true]);
+
+  const [prev] = asst("prev", [{ type: "text", text: "a".repeat(8001) }]);
+  expect([prev?.truncated, prev?.text.length]).toEqual([true, 8000]);
+
+  const [longCmd] = asst("long", [
+    toolPart(
+      "shell",
+      {
+        status: "completed",
+        input: { command: "x".repeat(600) },
+        content: [{ type: "text", text: "result".repeat(1000) }],
+      },
+      { id: "c" },
+    ),
+  ]);
+  expect([
+    longCmd?.text.length,
+    longCmd?.activity?.detail?.length,
+    longCmd?.activity?.truncated,
+  ]).toEqual([500, 4000, true]);
+
+  const [shot] = asst("nat", [
+    toolPart("kabiro_browser_browser_screenshot", { status: "completed" }, { id: "s" }),
+  ]);
+  expect([shot?.id, shot?.text, shot?.activity?.name, shot?.activity?.status]).toEqual([
+    "nat:tool:s",
+    "screenshot",
+    "browser",
+    "completed",
+  ]);
+
+  const txt = { type: "text", text: "Working" };
+  const rd = toolPart(
+    "read",
+    { status: "running", input: { path: "owned.ts" } },
+    { id: "nc", time: { created: 2 } },
+  );
+  const before = asst("own", [txt, rd]);
+  const after = asst("own", [{ type: "reasoning", text: "Thinking" }, rd, txt]);
+  expect(before.map((p) => p.id).sort()).toEqual(after.map((p) => p.id).sort());
+  expect(after.find((p) => p.role === "tool")?.id).toBe("own:tool:nc");
+
+  expect(
+    projectMessages(
       {
         data: [
-          {
-            id: "steer",
-            type: "user",
-            text: "Keep the dashboard.\n\nInjected internal context",
-            time: { created: 2 },
-          },
-          {
-            id: "bootstrap",
-            type: "user",
-            text: "Internal implementation instructions",
-            time: { created: 1 },
-          },
+          { id: "steer", type: "user", text: "Keep.\n\nInjected", time: { created: 2 } },
+          { id: "boot", type: "user", text: "Internal", time: { created: 1 } },
         ],
       },
       new Map([
-        ["bootstrap", null],
-        ["steer", "Keep the dashboard."],
+        ["boot", null],
+        ["steer", "Keep."],
+      ]),
+    ),
+  ).toEqual([{ id: "steer", role: "user", text: "Keep.", at: 2 }]);
+
+  const boot =
+    'Implement the approved ticket: Hide bootstrap\n\nApproved specification:\n{"summary":"Hide"}\n\nWork only in the current checkout. Run the repository\'s local checks. Do not commit or push; Kabiro does that after you finish successfully.';
+  expect(
+    projectMessages({
+      data: [
+        { id: "u1", type: "user", time: { created: 220 }, text: "Keep API." },
+        { id: "u0", type: "user", time: { created: 200 }, text: boot },
+      ],
+    }),
+  ).toEqual([{ id: "u1", role: "user", text: "Keep API.", at: 220 }]);
+
+  const pend = agentMessageSchema
+    .array()
+    .parse(
+      asst("p", [
+        toolPart("read", { status: "pending", input: { path: "src/v.txt" } }),
+        toolPart("read", { status: "unrecognized" }, { time: { created: 2 } }),
       ]),
     );
-    expect(messages).toEqual([{ id: "steer", role: "user", text: "Keep the dashboard.", at: 2 }]);
-  });
-  test("pending native tool activity remains readable and unknown states are not published", () => {
-    const projected = projectMessages({
-      data: [
-        {
-          id: "assistant-pending",
-          type: "assistant",
-          time: { created: 1 },
-          content: [
-            {
-              type: "tool",
-              name: "read",
-              state: { status: "pending", input: { path: "src/version.txt" } },
-              time: { created: 1 },
-            },
-            { type: "tool", name: "read", state: { status: "unrecognized" }, time: { created: 2 } },
-          ],
-        },
-      ],
-    });
-    expect(agentMessageSchema.array().parse(projected)).toEqual([
-      {
-        id: "assistant-pending:tool:0",
-        role: "tool",
-        text: "Read src/version.txt",
-        at: 1,
-        activity: { name: "read", status: "pending" },
-      },
-    ]);
-  });
-  test("hides the internal Build bootstrap while retaining user-authored steering", () => {
-    const messages = projectMessages({
-      data: [
-        {
-          id: "user-steer",
-          type: "user",
-          time: { created: 220 },
-          text: "Keep the existing API compatible.",
-        },
-        {
-          id: "user-bootstrap",
-          type: "user",
-          time: { created: 200 },
-          text: [
-            "Implement the approved ticket: Hide bootstrap prompts",
-            "",
-            "Keep internal handoff context out of the visible chat.",
-            "",
-            "Approved specification:",
-            '{"summary":"Hide bootstrap prompts"}',
-            "",
-            "Work only in the current checkout. Run the repository's local checks. Do not commit or push; Kabiro does that after you finish successfully.",
-          ].join("\n"),
-        },
-      ],
-    });
+  expect(pend).toEqual([
+    {
+      id: "p:tool:0",
+      role: "tool",
+      text: "Read src/v.txt",
+      at: 1,
+      activity: { name: "read", status: "pending" },
+    },
+  ]);
 
-    expect(messages).toEqual([
-      {
-        id: "user-steer",
-        role: "user",
-        text: "Keep the existing API compatible.",
-        at: 220,
-      },
-    ]);
-  });
-
-  test("keeps the useful build-step details without exposing raw tool input", () => {
-    const messages = projectMessages({
-      data: [
+  const det = asst(
+    "a1",
+    [
+      toolPart(
+        "write",
         {
-          id: "assistant-1",
-          type: "assistant",
-          time: { created: 200, completed: 240 },
-          content: [
-            {
-              type: "tool",
-              id: "tool-write",
-              name: "write",
-              state: {
-                status: "completed",
-                input: { path: "src/version.txt", content: "secret source body" },
-                content: [{ type: "text", text: "Wrote 6 bytes" }],
-              },
-              time: { created: 210, completed: 220 },
-            },
-            {
-              type: "tool",
-              id: "tool-check",
-              name: "bash",
-              state: {
-                status: "running",
-                input: { command: "bun test" },
-                metadata: {},
-              },
-              time: { created: 225, ran: 226 },
-            },
-          ],
-        },
-      ],
-    });
-
-    expect(messages).toEqual([
-      {
-        id: "assistant-1:tool:tool-write",
-        role: "tool",
-        text: "Updated src/version.txt",
-        at: 210,
-        activity: {
-          name: "write",
           status: "completed",
-          detail: "Wrote 6 bytes",
-          navigation: { path: "src/version.txt" },
+          input: { path: "src/v.txt", content: "secret-body" },
+          content: [{ type: "text", text: "Wrote 6 bytes" }],
         },
+        { id: "w", time: { created: 210, completed: 220 } },
+      ),
+      toolPart(
+        "bash",
+        { status: "running", input: { command: "bun test" }, metadata: {} },
+        { id: "b", time: { created: 225, ran: 226 } },
+      ),
+    ],
+    { created: 200, completed: 240 },
+  );
+  expect(det).toEqual([
+    {
+      id: "a1:tool:w",
+      role: "tool",
+      text: "Updated src/v.txt",
+      at: 210,
+      activity: {
+        name: "write",
+        status: "completed",
+        detail: "Wrote 6 bytes",
+        navigation: { path: "src/v.txt" },
       },
-      {
-        id: "assistant-1:tool:tool-check",
-        role: "tool",
-        text: "bun test",
-        at: 225,
-        activity: {
-          name: "bash",
-          status: "running",
-        },
-      },
+    },
+    {
+      id: "a1:tool:b",
+      role: "tool",
+      text: "bun test",
+      at: 225,
+      activity: { name: "bash", status: "running" },
+    },
+  ]);
+  expect(JSON.stringify(det)).not.toContain("secret-body");
+});
+
+test("tool errors avoid provider blame, redact secrets, and retain authority/stop guidance", () => {
+  const projErr = (name: string, error: unknown) =>
+    asst("ab", [
+      toolPart(name, { status: "error", error }, { id: "bo", time: { created: 2 } }),
+      { type: "text", text: "Still responding." },
     ]);
-    expect(JSON.stringify(messages)).not.toContain("secret source body");
+  const [t0, a0] = projErr("kabiro_browser_browser_open", "fetch failed");
+  const brDetail =
+    "Kabiro could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation.";
+  expect([
+    t0?.id,
+    t0?.role,
+    t0?.text,
+    t0?.activity?.name,
+    t0?.activity?.status,
+    t0?.activity?.detail,
+    a0?.text,
+  ]).toEqual(["ab:tool:bo", "tool", "open", "browser", "error", brDetail, "Still responding."]);
+
+  const mcpErrs = [
+    new Error("TypeError: fetch failed"),
+    { message: "MCP connection failure" },
+    { data: { message: "MCP error -32000: Connection closed" } },
+    {
+      type: "tool.execution",
+      message: 'MCP tool "browser_open" on server "kabiro_browser" failed: ECONNRESET',
+    },
+    "Failed to fetch",
+    "Not connected",
+  ];
+  for (const err of mcpErrs) {
+    const d = projErr("kabiro_browser_browser_open", err)[0]?.activity?.detail ?? "";
+    expect([
+      d.includes("browser tool"),
+      d.includes("inspect the App before another UI action"),
+      d.includes("Do not replay an unconfirmed UI mutation"),
+      /model provider|then retry|MCP/.test(d),
+    ]).toEqual([true, true, true, false]);
+  }
+
+  const leakErrs = [
+    "fetch failed https://user:private-password@tools.invalid/?token=private-token",
+    "MCP connection failure Authorization: Bearer private-token",
+    "401 Incorrect API key provided: sk-private-key",
+    "HTTP 429 Too Many Requests https://tools.invalid/?token=private-token",
+    "insufficient_quota: private-account",
+    "HTTP 503 service unavailable private-account",
+    "maximum context length: private-prompt",
+  ];
+  for (const name of ["kabiro_browser_browser_open", "source_read"])
+    for (const err of leakErrs) {
+      const [t] = projErr(name, err);
+      const d = t?.activity?.detail ?? "";
+      expect([
+        t?.activity?.status,
+        d.includes(name === "source_read" ? "the tool result" : "the browser tool result"),
+        /model provider|private-|https:\/\/|sk-/.test(d),
+      ]).toEqual(["error", true, false]);
+    }
+
+  const changed =
+    "The work changed while this was running. Check its current status, then try again.";
+  const exact = [
+    "Browser tools preparation was stopped",
+    "Browser recovery storage is unavailable. Unconfirmed requests are retained.",
+    "Browser inspection was not confirmed. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.",
+    "Inspect a fresh browser_snapshot after the failed interaction before issuing another UI action. Do not replay an unconfirmed mutation.",
+    "Patch failed at line 500",
+  ];
+  const pairs: [string, string][] = [
+    ["Browser Build authority changed before dispatch", changed],
+    ["Browser no longer owns this Build execution", changed],
+    [
+      "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
+      "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
+    ],
+    [
+      "MCP tool namespace collision",
+      "Two connected tools have the same name. Disable one of them in Settings.",
+    ],
+    ...exact.map((s): [string, string] => [s, s]),
+  ];
+  for (const [err, detail] of pairs)
+    for (const name of ["kabiro_browser_browser_open", "source_read"])
+      expect(projErr(name, err)[0]?.activity?.detail).toBe(detail);
+});
+
+test("activityNavigation, readableError, and projectFailureNotice", () => {
+  expect(
+    activityNavigation(
+      "read",
+      { path: "/workspace/project/src/app.ts", content: "x" },
+      {},
+      "/workspace/project",
+    ),
+  ).toEqual({ path: "src/app.ts" });
+  expect(activityNavigation("edit", { filePath: "src/app.ts" }, { diff: "-a\n+b" })).toEqual({
+    path: "src/app.ts",
+    diff: "-a\n+b",
   });
+  const badPaths = [
+    "/etc/passwd",
+    "../secret",
+    "src/../secret",
+    ".git/config",
+    "a//b",
+    "a\\b",
+    "https://evil.test",
+    "src/\nfile",
+    ".kabiro-save-123",
+  ];
+  for (const path of badPaths) expect(activityNavigation("read", { path }, {})).toBeUndefined();
+  expect(
+    activityNavigation("bash", { command: "cat src/app.ts", path: "src/app.ts" }, {}),
+  ).toBeUndefined();
+  expect(
+    activityNavigation("apply_patch", { patchText: "*** Update File: a" }, {}),
+  ).toBeUndefined();
+  for (const root of ["/workspaces/project", "/code/python", "/code/monorepo"]) {
+    expect(activityNavigation("edit", { path: `${root}/src/app.py` }, {}, root)).toEqual({
+      path: "src/app.py",
+    });
+    expect([
+      activityNavigation("read", { path: `${root}-another/src/app.py` }, {}, root),
+      activityNavigation("read", { path: `${root}/src/app.py` }, {}),
+      activityNavigation("read", { path: "/workspace/project/src/app.py" }, {}, root),
+    ]).toEqual([undefined, undefined, undefined]);
+  }
+  const big = activityNavigation(
+    "write",
+    { path: "src/app.ts", content: "private-input" },
+    { diff: "+".repeat(64_001) },
+  );
+  expect([
+    big?.diff?.length,
+    big?.truncated,
+    JSON.stringify(big).includes("private-input"),
+  ]).toEqual([64_000, true, false]);
+
+  const rl =
+    "The model provider is limiting requests right now. Wait a minute, then retry. Your work is safe.";
+  const auth =
+    "The model provider rejected Kabiro's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.";
+  const quota =
+    "The model provider reports that the account has no quota left. Ask a System Manager to check the provider account, then retry. Your work is safe.";
+  const lost =
+    "Kabiro lost its connection to the model provider. Wait a minute, then retry. Your work is safe.";
+  const exactErrs: [unknown, string][] = [
+    [{ message: "rate_limit_exceeded: https://provider.invalid/?token=private-token" }, rl],
+    [new Error("HTTP 429 Too Many Requests"), rl],
+    [new Error("401 Incorrect API key provided: sk-private-key"), auth],
+    [{ data: { message: "insufficient_quota: private-account" } }, quota],
+    ["TypeError: fetch failed https://user:private-password@provider.invalid", lost],
+    [new Error("Model not found"), "Model not found"],
+    [new Error("Patch failed at line 500"), "Patch failed at line 500"],
+    [{ data: { message: "Checkout is locked" } }, "Checkout is locked"],
+    [42, "The agent stopped unexpectedly. Your work is safe. Retry to continue."],
+  ];
+  for (const [e, exp] of exactErrs) expect(readableError(e)).toBe(exp);
+  for (const [raw, sub] of [
+    ["This model's maximum context length is 128000 tokens", "too long for the model"],
+    ["529 overloaded_error", "temporarily unavailable"],
+    ["read ECONNRESET", "lost its connection"],
+  ] as const) {
+    const t = readableError(new Error(raw));
+    expect([t.includes(sub), /ECONN|529|insufficient_quota/.test(t)]).toEqual([true, false]);
+  }
+
+  const f = projectFailureNotice({
+    state: "failed",
+    summary: "The Project Agent returned an invalid response. Your input is saved.",
+  });
+  const u = projectFailureNotice({ state: "uncertain", summary: null });
+  expect([
+    f.includes("invalid response"),
+    f.includes("No request was resent"),
+    u.includes("could not confirm"),
+    u.includes("separate AI request"),
+    u.includes("ready to continue"),
+  ]).toEqual([true, true, true, true, false]);
+  expect(projectFailureNotice({ state: "stopped", summary: null })).toBe(
+    "This response was stopped. Your input is saved; no request was resent.",
+  );
 });

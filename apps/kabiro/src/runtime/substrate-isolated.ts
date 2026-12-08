@@ -3,16 +3,15 @@ import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { runtimeAttempt, substrateProvision } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime/identity";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import {
   createPersistentSubstrateControl,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
-import type { SystemContract } from "#domain/system-contract/system-contract";
 import { createCodingRuntimeShutdown } from "../agent/api";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateIsolatedConfiguration } from "./substrate";
 import { readProvisionResources } from "./substrate-bound-provisioning";
-import type { createSubstrateCapacity } from "./substrate-capacity";
 import {
   retainedSubstrateConfiguration,
   type SubstrateWorkspaceConfiguration,
@@ -37,7 +36,6 @@ import {
   substrateAtespaceName,
   withSubstrateAdvisoryLock,
 } from "./substrate-provisioning-shared";
-import { substrateResourceReservation } from "./substrate-resources";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -51,7 +49,6 @@ export function createSubstrateIsolated(
   readContract: (repository: string, revision: string) => Promise<SystemContract>,
   editorCall?: SubstrateCall,
   provisionerCall?: SubstrateCall,
-  capacity?: Pick<ReturnType<typeof createSubstrateCapacity>, "requireReady">,
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
   readConfiguration?: ProjectConfigurationReader,
 ) {
@@ -132,8 +129,6 @@ export function createSubstrateIsolated(
     const scope = await sql.begin((tx) =>
       substrateIsolatedAuthorityIn(tx, config.projectID, purpose, userID, phase.attemptID),
     );
-    if (phase.phase === "fresh-generation")
-      await capacity?.requireReady(substrateResourceReservation(phase.config));
     const plan = await buildIsolatedProvisionPlan({
       sql,
       secret,

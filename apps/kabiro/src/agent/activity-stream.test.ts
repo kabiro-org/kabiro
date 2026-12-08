@@ -1,103 +1,85 @@
 import { expect, test } from "bun:test";
 import { agentActivityStream } from "./activity-stream";
 
-test("initial snapshot, event-driven replacement, and browser cancellation detach only reads", async () => {
+function mkStream(coalesceMS = 0) {
   let notify = () => {};
   let reads = 0;
+  let version = 0;
   let detached = false;
-  let version = 1;
-  const request = new AbortController();
-  const stream = agentActivityStream({
-    signal: request.signal,
+  const reader = agentActivityStream({
+    signal: new AbortController().signal,
     authorize: async () => {},
     read: async () => {
       reads++;
       return { version };
     },
-    subscribe: async (listener) => {
-      notify = listener;
+    subscribe: async (fn) => {
+      notify = fn;
       return () => {
         detached = true;
       };
     },
     reconcileMS: 60_000,
-    coalesceMS: 0,
-  });
-  const reader = stream.getReader();
-  expect((await reader.read()).value).toEqual({ type: "snapshot", view: { version: 1 } });
-  await Bun.sleep(50);
-  expect(reads).toBe(1);
-  version = 2;
-  notify();
-  expect((await reader.read()).value).toEqual({ type: "snapshot", view: { version: 2 } });
-  await reader.cancel();
-  for (let i = 0; i < 20 && !detached; i++) await Bun.sleep(5);
-  expect(detached).toBe(true);
-});
+    coalesceMS,
+  }).getReader();
+  return {
+    reader,
+    setVersion: (v: number) => {
+      version = v;
+    },
+    notify: () => notify(),
+    reads: () => reads,
+    detached: () => detached,
+  };
+}
 
-test("authority is checked again after a slow snapshot read, before any source is sent", async () => {
+test("initial snapshot, event replacement, cancellation, and post-read auth recheck", async () => {
+  const s = mkStream(0);
+  s.setVersion(1);
+  expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 1 } });
+  await Bun.sleep(50);
+  expect(s.reads()).toBe(1);
+  s.setVersion(2);
+  s.notify();
+  expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 2 } });
+  await s.reader.cancel();
+  for (let i = 0; i < 20 && !s.detached(); i++) await Bun.sleep(5);
+  expect(s.detached()).toBe(true);
+
   let authorized = true;
-  let release!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let started!: () => void;
-  const reading = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const stream = agentActivityStream({
+  const blocked = Promise.withResolvers<void>();
+  const reading = Promise.withResolvers<void>();
+  const reader = agentActivityStream({
     signal: new AbortController().signal,
     authorize: async () => {
       if (!authorized) throw new Error("revoked");
     },
     read: async () => {
-      started();
-      await blocked;
+      reading.resolve();
+      await blocked.promise;
       return { source: "must-not-leak" };
     },
     subscribe: async () => () => {},
-  });
-  const reader = stream.getReader();
-  const result = reader.read();
-  await reading;
+  }).getReader();
+  const res = reader.read();
+  await reading.promise;
   authorized = false;
-  release();
-  await expect(result).rejects.toThrow("Build activity disconnected");
+  blocked.resolve();
+  await expect(res).rejects.toThrow("Build activity disconnected");
 });
 
-test.each([0, 20])(
-  "a slow reader keeps only the newest pending snapshot with %dms coalescing",
-  async (coalesceMS) => {
-    let notify = () => {};
-    let version = 0;
-    let reads = 0;
-    const stream = agentActivityStream({
-      signal: new AbortController().signal,
-      authorize: async () => {},
-      read: async () => {
-        reads++;
-        return { version };
-      },
-      subscribe: async (listener) => {
-        notify = listener;
-        return () => {};
-      },
-      reconcileMS: 60_000,
-      coalesceMS,
-    });
-    const reader = stream.getReader();
-    try {
-      while (reads < 1) await Bun.sleep(1);
-      for (let i = 1; i <= 5; i++) {
-        version = i;
-        notify();
-        // Join the replacement read instead of guessing when its timer will run.
-        while (reads < i + 1) await Bun.sleep(1);
-      }
-      expect((await reader.read()).value).toEqual({ type: "snapshot", view: { version: 0 } });
-      expect((await reader.read()).value).toEqual({ type: "snapshot", view: { version: 5 } });
-    } finally {
-      await reader.cancel();
+test.each([0, 20])("slow reader keeps only newest snapshot (%dms coalescing)", async (ms) => {
+  const s = mkStream(ms);
+  try {
+    while (s.reads() < 1) await Bun.sleep(1);
+    for (let i = 1; i <= 5; i++) {
+      s.setVersion(i);
+      s.notify();
+      while (s.reads() < i + 1) await Bun.sleep(1);
     }
-  },
-);
+    expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 0 } });
+    expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 5 } });
+  } finally {
+    await s.reader.cancel();
+  }
+});

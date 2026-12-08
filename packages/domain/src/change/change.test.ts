@@ -1,11 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { changeIdentity } from "./change";
+import { implementationInput } from "./implementation";
 
-describe("Change identity", () => {
-  test("is deterministic and produces a stable branch", () => {
-    const ticket = crypto.randomUUID();
-    const approval = crypto.randomUUID();
-    expect(changeIdentity(ticket, approval)).toEqual(changeIdentity(ticket, approval));
-    expect(changeIdentity(ticket, approval).branchName).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
-  });
+test("changeIdentity is deterministic and implementationInput enforces coding reasoning bounds", () => {
+  const t = crypto.randomUUID();
+  const a = crypto.randomUUID();
+  expect(changeIdentity(t, a)).toEqual(changeIdentity(t, a));
+  expect(changeIdentity(t, a).branchName).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
+
+  const base = { commandId: crypto.randomUUID(), revisionId: crypto.randomUUID() };
+  expect(implementationInput.parse(base)).toEqual(base);
+  for (const codingReasoning of ["medium", "high", "xhigh", "max"] as const)
+    expect(implementationInput.parse({ ...base, codingReasoning })).toEqual({
+      ...base,
+      codingReasoning,
+    });
+  for (const codingReasoning of ["none", "low", "", null])
+    expect(implementationInput.safeParse({ ...base, codingReasoning }).success).toBe(false);
+  expect(implementationInput.safeParse({ ...base, modelId: "unapproved" }).success).toBe(false);
 });

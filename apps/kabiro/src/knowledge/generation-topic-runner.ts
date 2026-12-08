@@ -387,17 +387,20 @@ async function runTopic(
                 ? findings.findings.flatMap((item) => item.paths)
                 : topic.paths,
             );
+        const baseTopicPrompt = () => ({
+          topic,
+          plannedTopics,
+          ...(language ? { language } : {}),
+          currentPages: ownPages(),
+          otherPages: otherPages(),
+        });
         const draft = await timed("write", () =>
           ask(
             "writer",
             writingSchema,
             {
-              topic,
-              plannedTopics,
-              ...(language ? { language } : {}),
+              ...baseTopicPrompt(),
               ...(merged ? {} : { findings }),
-              currentPages: ownPages(),
-              otherPages: otherPages(),
               sources: promptSources(evidence, writerSources),
               readPaths: [...sources.read.keys()],
               // An empty first draft in the prompt invites an empty answer, so only a repair has one.
@@ -464,11 +467,7 @@ async function runTopic(
             "checker",
             reviewSchema,
             {
-              topic,
-              plannedTopics,
-              ...(language ? { language } : {}),
-              currentPages: ownPages(),
-              otherPages: otherPages(),
+              ...baseTopicPrompt(),
               draft: publication,
               ...(finalCheck ? { previousIssues: inputData.issues } : {}),
               // Only the files the draft cites; readSource covers anything else it must verify.

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { knownModelRejection } from "../models/execution-policy";
-import { rateLimitRefusal, retryRateLimited } from "./provider-retry";
+import { type RetryOptions, rateLimitRefusal, retryRateLimited } from "./provider-retry";
 
 const refusal = (headers: Record<string, string> = {}, statusCode = 429) =>
   Object.assign(new Error("Provider refused"), { statusCode, responseHeaders: headers });
@@ -26,134 +26,88 @@ function fakeModel(failures: unknown[]) {
   return { model, calls };
 }
 
-test("Retry-After in seconds, milliseconds or an HTTP date names the wait; anything else does not", () => {
+const wrap = <T>(model: T, opts: Partial<RetryOptions> = {}) =>
+  retryRateLimited(model, { signal: new AbortController().signal, state: { until: 0 }, ...opts });
+
+test("rateLimitRefusal parses Retry-After seconds, ms, HTTP dates and ignores non-429s", () => {
   const now = Date.parse("2026-11-04T12:00:00Z");
-  expect(rateLimitRefusal(refusal({ "Retry-After": "7" }), now)).toEqual({ waitMs: 7000 });
-  expect(rateLimitRefusal(refusal({ "retry-after-ms": "250" }), now)).toEqual({ waitMs: 250 });
-  expect(
-    rateLimitRefusal(refusal({ "retry-after": "Wed, 04 Nov 2026 12:00:03 GMT" }), now),
-  ).toEqual({ waitMs: 3000 });
-  expect(rateLimitRefusal(refusal(), now)).toEqual({ waitMs: undefined });
-  expect(rateLimitRefusal({ cause: refusal({ "retry-after": "1" }) }, now)).toEqual({
-    waitMs: 1000,
+  const parse = (err: unknown) => rateLimitRefusal(err, now);
+  expect(parse(refusal({ "Retry-After": "7" }))).toEqual({ waitMs: 7000 });
+  expect(parse(refusal({ "retry-after-ms": "250" }))).toEqual({ waitMs: 250 });
+  expect(parse(refusal({ "retry-after": "Wed, 04 Nov 2026 12:00:03 GMT" }))).toEqual({
+    waitMs: 3000,
   });
-  // A 5xx may have consumed inference; it is never a definite refusal to repeat.
-  expect(rateLimitRefusal(refusal({ "retry-after": "1" }, 503), now)).toBeUndefined();
-  expect(rateLimitRefusal(new Error("socket closed"), now)).toBeUndefined();
+  expect(parse(refusal())).toEqual({ waitMs: undefined });
+  expect(parse({ cause: refusal({ "retry-after": "1" }) })).toEqual({ waitMs: 1000 });
+  expect(parse(refusal({ "retry-after": "1" }, 503))).toBeUndefined();
+  expect(parse(new Error("socket closed"))).toBeUndefined();
 });
 
-test("a refused call repeats the same request, keeps the model's own members and spends the budget", async () => {
-  const { model, calls } = fakeModel([refusal({ "retry-after-ms": "1" })]);
-  const requests = { remaining: 3 };
-  const wrapped = retryRateLimited(model, {
-    signal: new AbortController().signal,
-    state: { until: 0 },
-    requests,
-  });
-  const options = { prompt: "same step" };
-  expect(await wrapped.doGenerate(options)).toEqual({ text: "ok" });
-  expect(calls).toEqual([options, options]);
-  expect(requests.remaining).toBe(2);
-  expect(wrapped.modelId).toBe("fake");
-  expect(wrapped.provider).toBe("fake-provider");
-});
+test("retryRateLimited repeats bounded 429s, spends budget, and skips non-retryable failures", async () => {
+  const ok = fakeModel([refusal({ "retry-after-ms": "1" })]);
+  const budget = { remaining: 3 };
+  const wrapped = wrap(ok.model, { requests: budget });
+  const opts = { prompt: "same step" };
+  expect(await wrapped.doGenerate(opts)).toEqual({ text: "ok" });
+  expect([ok.calls, budget.remaining, wrapped.modelId, wrapped.provider]).toEqual([
+    [opts, opts],
+    2,
+    "fake",
+    "fake-provider",
+  ]);
 
-test("a 429 is retried a bounded number of times and then surfaces as a known rejection", async () => {
-  const { model, calls } = fakeModel(
-    Array.from({ length: 10 }, () => refusal({ "retry-after": "0" })),
-  );
-  const requests = { remaining: 20 };
-  const failure = await retryRateLimited(model, {
-    signal: new AbortController().signal,
-    state: { until: 0 },
-    requests,
-    retries: 2,
-  })
+  const limited = fakeModel(Array.from({ length: 10 }, () => refusal({ "retry-after": "0" })));
+  const limBudget = { remaining: 20 };
+  const cause = await wrap(limited.model, { requests: limBudget, retries: 2 })
     .doGenerate({})
-    .catch((cause: unknown) => cause);
-  expect(calls).toHaveLength(3);
-  expect(requests.remaining).toBe(18);
-  expect(knownModelRejection(failure)).toBe(true);
-});
+    .catch((e: unknown) => e);
+  expect([limited.calls.length, limBudget.remaining, knownModelRejection(cause)]).toEqual([
+    3,
+    18,
+    true,
+  ]);
 
-test("other provider errors, a 429 without a stated wait, long waits and an exhausted budget are not retried", async () => {
-  for (const [failure, options] of [
+  const nonRetryable: Array<[unknown, Partial<RetryOptions>]> = [
     [refusal({}, 503), {}],
     [refusal({}), {}],
     [new Error("socket closed"), {}],
     [refusal({ "retry-after": "600" }), {}],
     [refusal({ "retry-after": "0" }), { requests: { remaining: 0 } }],
-  ] as const) {
-    const { model, calls } = fakeModel([failure]);
-    const wrapped = retryRateLimited(model, {
-      signal: new AbortController().signal,
-      state: { until: 0 },
-      ...options,
-    });
-    await expect(wrapped.doGenerate({})).rejects.toBe(failure);
-    expect(calls).toHaveLength(1);
+  ];
+  for (const [failure, options] of nonRetryable) {
+    const mock = fakeModel([failure]);
+    await expect(wrap(mock.model, options).doGenerate({})).rejects.toBe(failure);
+    expect(mock.calls).toHaveLength(1);
   }
 });
 
-test("the wait stops on abort and re-checks authority before the repeat", async () => {
-  const controller = new AbortController();
-  const { model, calls } = fakeModel([refusal({ "retry-after": "30" })]);
-  const waiting = retryRateLimited(model, {
-    signal: controller.signal,
-    state: { until: 0 },
-    maximumWaitMs: 60_000,
-  }).doGenerate({});
-  setTimeout(() => controller.abort(new Error("Stopped")), 10);
+test("retryRateLimited respects abort, re-checks authority, shares pause state, and reports waits", async () => {
+  const ac = new AbortController();
+  const aborted = fakeModel([refusal({ "retry-after": "30" })]);
+  const waiting = wrap(aborted.model, { signal: ac.signal, maximumWaitMs: 60_000 }).doGenerate({});
+  setTimeout(() => ac.abort(new Error("Stopped")), 10);
   await expect(waiting).rejects.toThrow("Stopped");
-  expect(calls).toHaveLength(1);
+  expect(aborted.calls).toHaveLength(1);
 
   const denied = fakeModel([refusal({ "retry-after": "0" })]);
-  await expect(
-    retryRateLimited(denied.model, {
-      signal: new AbortController().signal,
-      state: { until: 0 },
-      authorize: async () => {
-        throw new Error("Authority changed");
-      },
-    }).doGenerate({}),
-  ).rejects.toThrow("Authority changed");
+  const authorize = () => Promise.reject(new Error("Authority changed"));
+  await expect(wrap(denied.model, { authorize }).doGenerate({})).rejects.toThrow(
+    "Authority changed",
+  );
   expect(denied.calls).toHaveLength(1);
-});
 
-test("one refusal pauses every concurrent step of the generation", async () => {
   const state = { until: 0 };
-  const first = fakeModel([refusal({ "retry-after-ms": "60" })]);
-  const second = fakeModel([]);
-  const signal = new AbortController().signal;
-  const one = retryRateLimited(first.model, { signal, state });
-  const two = retryRateLimited(second.model, { signal, state });
-  const started = Date.now();
-  const pending = one.doGenerate({});
-  await Bun.sleep(10);
-  await two.doGenerate({});
-  await pending;
-  expect(Date.now() - started).toBeGreaterThanOrEqual(50);
-  expect(second.calls).toHaveLength(1);
-});
-
-test("every pause, from a refusal or a shared wait, is reported", async () => {
-  const { model } = fakeModel([refusal({ "retry-after-ms": "30" })]);
   const waits: number[] = [];
-  const wrapped = retryRateLimited(model, {
-    signal: new AbortController().signal,
-    state: { until: 0 },
-    onWait: (milliseconds) => waits.push(milliseconds),
-  });
-  await wrapped.doGenerate({});
-  expect(waits).toHaveLength(1);
-  expect(waits[0]).toBeGreaterThanOrEqual(25);
-  // Another agent's pause is waited out before the call and counts as waiting too.
-  const shared = retryRateLimited(fakeModel([]).model, {
-    signal: new AbortController().signal,
-    state: { until: Date.now() + 40 },
-    onWait: (milliseconds) => waits.push(milliseconds),
-  });
-  await shared.doGenerate({});
-  expect(waits).toHaveLength(2);
-  expect(waits[1]).toBeGreaterThanOrEqual(30);
+  const signal = new AbortController().signal;
+  const onWait = (ms: number) => waits.push(ms);
+  const first = fakeModel([refusal({ "retry-after-ms": "50" })]);
+  const second = fakeModel([]);
+  const started = Date.now();
+  const pending = wrap(first.model, { signal, state, onWait }).doGenerate({});
+  await Bun.sleep(10);
+  await wrap(second.model, { signal, state, onWait }).doGenerate({});
+  await pending;
+  expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+  expect([second.calls.length, waits.length]).toEqual([1, 2]);
+  expect(waits.every((ms) => ms >= 25) && Math.max(...waits) >= 40).toBe(true);
 });

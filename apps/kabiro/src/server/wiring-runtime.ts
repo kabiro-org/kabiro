@@ -35,7 +35,6 @@ import { createRuntimeController } from "../runtime/controller";
 import { createRuntimeDemand } from "../runtime/demand";
 import { RuntimeHub } from "../runtime/hub";
 import { createIdleCompute } from "../runtime/idle";
-import { createSubstrateCapacity } from "../runtime/substrate-capacity";
 import type { SubstrateInstallationConfiguration } from "../runtime/substrate-workspaces";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import { createWorkspaceCollaboration } from "../workspace/collaboration";
@@ -192,10 +191,6 @@ export async function wireRuntime({
   });
   await workspaceSharing.recover().catch(reportFailure("Workspace access recovery is unavailable"));
 
-  const nativeCapacity =
-    nativeSetup.deployment === "fresh-workspaces"
-      ? createSubstrateCapacity(database, nativeSetup)
-      : undefined;
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
     stopCoding: (changeID, handoff) => hooks.stopCoding(changeID, handoff),
@@ -211,7 +206,6 @@ export async function wireRuntime({
       owner: forgeOwner,
     },
     access: accessController,
-    ...(nativeCapacity ? { capacity: nativeCapacity } : {}),
   });
   hooks.registerRuntime({
     runtimeStatus: (attemptID, phase, error) => runtimeController.status(attemptID, phase, error),

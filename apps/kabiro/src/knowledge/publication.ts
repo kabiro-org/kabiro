@@ -1,9 +1,10 @@
-import { and, asc, eq, sql as expression } from "drizzle-orm";
+import { asc, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision, operation, project } from "#db/schema";
 import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
 import type { WikiGenerationOutput, WikiPageSnapshot } from "#domain/knowledge/generation";
 import { projectAuthorityIn } from "../access/authority";
+import { attemptWhere } from "./generation-context";
 import { WikiHumanEditConflict } from "./generation-failure";
 
 export class WikiPublicationConflict extends Error {}
@@ -161,15 +162,10 @@ async function publishGeneratedPage(params: {
       generatedBody: merged.generatedBody,
       sourceCommitSha: input.commitSha,
       citations,
+      ...(!page ? { parentId: generated.parentSlug ? identity(generated.parentSlug) : null } : {}),
       updatedAt: expression`now()`,
     })
     .where(eq(knowledgePage.id, pageID));
-  if (!page) {
-    await db
-      .update(knowledgePage)
-      .set({ parentId: generated.parentSlug ? identity(generated.parentSlug) : null })
-      .where(eq(knowledgePage.id, pageID));
-  }
   return true;
 }
 
@@ -185,17 +181,15 @@ export async function publishWikiPackage(
       .from(project)
       .where(eq(project.id, input.projectID))
       .for("update");
+    const runningAttempt = attemptWhere(
+      input.generationID,
+      input.attemptID,
+      eq(operation.state, "running"),
+    );
     const [intent] = await db
       .select({ id: operation.id })
       .from(operation)
-      .where(
-        and(
-          eq(operation.id, input.generationID),
-          eq(operation.kind, "knowledge.generation"),
-          eq(expression<string>`${operation.payload}->>'attemptId'`, input.attemptID),
-          eq(operation.state, "running"),
-        ),
-      )
+      .where(runningAttempt)
       .for("update");
     if (!intent) throw new WikiPublicationConflict("Wiki execution no longer owns publication");
     const locked = await db
@@ -249,14 +243,7 @@ export async function publishWikiPackage(
         activeKey: input.complete ? null : operation.activeKey,
         completedAt: input.complete ? expression`now()` : operation.completedAt,
       })
-      .where(
-        and(
-          eq(operation.id, input.generationID),
-          eq(operation.kind, "knowledge.generation"),
-          eq(expression<string>`${operation.payload}->>'attemptId'`, input.attemptID),
-          eq(operation.state, "running"),
-        ),
-      );
+      .where(runningAttempt);
     return wikiPublicationSnapshotsIn(db, input.projectID);
   });
 }

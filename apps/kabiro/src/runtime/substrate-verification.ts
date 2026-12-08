@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, exists, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent, runtimeAttempt, substrateProvision, verification } from "#db/schema";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   createPersistentSubstrateControl,
@@ -9,7 +10,6 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
 import { createCodingRuntimeShutdown } from "../agent/api";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import type { RuntimeHub } from "./hub";
 import {
   createSubstrateExecution,
@@ -20,7 +20,6 @@ import {
   type BoundNativeProvisioningFacts,
   readProvisionResources,
 } from "./substrate-bound-provisioning";
-import type { createSubstrateCapacity } from "./substrate-capacity";
 import {
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
@@ -35,7 +34,6 @@ import {
   substrateAtespaceName,
   withSubstrateAdvisoryLock,
 } from "./substrate-provisioning-shared";
-import { substrateResourceReservation } from "./substrate-resources";
 import { substrateVerificationAuthorityIn } from "./substrate-verification-grant";
 import {
   retainedSubstrateConfiguration,
@@ -70,7 +68,6 @@ export function createSubstrateVerification(
   input: SubstrateWorkspaceConfiguration,
   editorCall?: SubstrateCall,
   provisionerCall?: SubstrateCall,
-  capacity?: Pick<ReturnType<typeof createSubstrateCapacity>, "requireReady">,
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
   readConfiguration?: ProjectConfigurationReader,
 ) {
@@ -216,7 +213,6 @@ export function createSubstrateVerification(
     const scope = await sql.begin((tx) =>
       substrateVerificationAuthorityIn(tx, config.projectID, verificationID, userID, attemptID),
     );
-    if (!prior) await capacity?.requireReady(substrateResourceReservation(selectedConfiguration));
     const environment = prior?.intent.environment ??
       (await readProjectEnvironmentIn(sql, config.projectID, "development")) ?? {
         version: 0,

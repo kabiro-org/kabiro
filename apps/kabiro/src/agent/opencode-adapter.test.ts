@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { buildGoalInstructions } from "./build-completion";
 import {
   cancelQueuedOpenCodeInput,
   confirmEmptyOpenCodeSession,
@@ -14,49 +15,40 @@ import {
   readOpenCodeWorkspace,
   syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
+import { connectOpenCodeBrowser, connectOpenCodeSources } from "./opencode-browser";
 import { checkTerminalOpenCodeInbox } from "./opencode-terminal";
+import { assertOpenCodeSessionMatches } from "./turn-lifecycle";
 
-const input = {
-  sessionID: "ses_owned",
-  promptID: "msg_owned",
-  text: "Recorded work",
-  bootstrap: false,
-};
+const sid = "ses_owned";
+const pid = "msg_owned";
+const input = { sessionID: sid, promptID: pid, text: "Recorded work", bootstrap: false };
 const receipt = {
-  id: input.promptID,
-  sessionID: input.sessionID,
+  id: pid,
+  sessionID: sid,
   type: "user" as const,
   time: { created: 1 },
   delivery: "queue" as const,
   payload: { text: input.text },
 };
+const ok = (data: unknown) => Response.json({ data });
+const noContent = () => new Response(null, { status: 204 });
+const oc = createOpenCodeClient;
 
-test.each(["/workspaces/project", "/code/my-python-app", "/code/monorepo/backend"])(
-  "discovers native OpenCode context %s without a Kabiro directory override",
-  async (directory) => {
-    const client = createOpenCodeClient(async (request, path) => {
-      expect(request.method).toBe("GET");
-      expect(path).toBe("/api/location");
-      return Response.json({ directory, project: { directory } });
+test("workspace discovery, built-in Skill URIs, Build goal instructions, and session match", async () => {
+  for (const dir of ["/workspaces/project", "/code/my-python-app", "/code/monorepo/backend"]) {
+    const c = oc(async (req, path) => {
+      expect([req.method, path]).toEqual(["GET", "/api/location"]);
+      return Response.json({ directory: dir, project: { directory: dir } });
     });
-    expect(await readOpenCodeWorkspace(client)).toEqual({
-      location: { directory },
-      checkoutDirectory: directory,
+    expect(await readOpenCodeWorkspace(c)).toEqual({
+      location: { directory: dir },
+      checkoutDirectory: dir,
     });
-  },
-);
-
-test.each(["/", "../project", "/code/../project", "/code/project/", "/code/\nproject"])(
-  "does not admit invalid native OpenCode context %s",
-  async (directory) => {
-    const client = createOpenCodeClient(async () =>
-      Response.json({ directory, project: { directory } }),
-    );
-    await expect(readOpenCodeWorkspace(client)).rejects.toThrow("directory is invalid");
-  },
-);
-
-test("native built-in Skill URIs do not count as extra installed packages", () => {
+  }
+  for (const dir of ["/", "../project", "/code/../project", "/code/project/", "/code/\nproject"]) {
+    const c = oc(async () => Response.json({ directory: dir, project: { directory: dir } }));
+    await expect(readOpenCodeWorkspace(c)).rejects.toThrow("directory is invalid");
+  }
   const id = `kabiro-${crypto.randomUUID()}`;
   expect(
     installedOpenCodeSkillIDs([
@@ -71,575 +63,608 @@ test("native built-in Skill URIs do not count as extra installed packages", () =
       { id: "git", path: "/workspace/project/.opencode/skills/git/SKILL.md" },
     ]),
   ).toEqual(["browser", "git"]);
+
+  const goal = buildGoalInstructions(2);
+  expect([
+    goal.includes("Kabiro Build goal v1: criteria=2"),
+    goal.includes("No JSON completion form is required."),
+  ]).toEqual([true, true]);
+  expect(() => buildGoalInstructions(0)).toThrow();
+  expect(() => buildGoalInstructions(101)).toThrow();
+
+  const valid = {
+    id: "ses_1",
+    location: { directory: "/workspace" },
+    model: { providerID: "kabiro", id: "gpt-5" },
+  };
+  const exp = { sessionID: "ses_1", directory: "/workspace", modelID: "gpt-5" };
+  expect(() => assertOpenCodeSessionMatches(valid, exp, "mismatch")).not.toThrow();
+  expect(() =>
+    assertOpenCodeSessionMatches(
+      { ...valid, model: { providerID: "openai", id: "gpt-5" } },
+      exp,
+      "custom mismatch",
+    ),
+  ).toThrow("custom mismatch");
 });
 
 describe("checkpointed terminal shell notifications", () => {
-  const shell = { id: "sh_owned_terminal", sessionID: input.sessionID };
-  const notification = {
+  const shell = { id: "sh_owned_terminal", sessionID: sid };
+  const meta = { source: "shell", jobID: shell.id, shellID: shell.id, state: "error" };
+  const notif = (m: Record<string, unknown> = meta) => ({
     id: "msg_owned_shell_notification",
-    sessionID: input.sessionID,
+    sessionID: sid,
     type: "synthetic",
     time: { created: 4 },
     delivery: "steer",
-    payload: {
-      text: "Owned shell failed after removal",
-      metadata: { source: "shell", jobID: shell.id, shellID: shell.id, state: "error" },
-    },
-  };
-  function peer(initial: unknown[], arriveDuringCancel = false) {
-    let inbox = initial;
+    payload: { text: "Owned shell failed", metadata: m },
+  });
+  const peer = (initial: unknown[], arriveDuringCancel = false) => {
+    let inbox = [...initial];
     const cancelled: string[] = [];
-    const client = createOpenCodeClient(async (request) => {
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path.endsWith("/inbox"))
-        return Response.json({ data: inbox });
-      if (request.method === "DELETE" && path.includes("/inbox/")) {
-        const id = decodeURIComponent(path.split("/").at(-1) ?? "");
+    const client = oc(async (req) => {
+      const p = new URL(req.url).pathname;
+      if (req.method === "GET" && p.endsWith("/inbox")) return ok(inbox);
+      if (req.method === "DELETE" && p.includes("/inbox/")) {
+        const id = decodeURIComponent(p.split("/").at(-1) ?? "");
         cancelled.push(id);
         inbox = inbox.filter((item) => (item as { id: string }).id !== id);
         if (arriveDuringCancel) inbox.push(receipt);
-        return new Response(null, { status: 204 });
+        return noContent();
       }
-      throw new Error("Terminal notification test escaped its owned Inbox");
+      throw new Error("Escaped owned Inbox");
     });
     return { client, cancelled };
-  }
-  test("cancels only recorded background-job notification IDs", async () => {
-    const owned = peer([notification]);
-    await checkTerminalOpenCodeInbox(owned.client, input.sessionID, [shell]);
+  };
+  test("cancels only recorded background-job IDs and preserves user input arriving during cancel", async () => {
+    const owned = peer([notif()]);
+    await checkTerminalOpenCodeInbox(owned.client, sid, [shell]);
     expect(owned.cancelled).toEqual([]);
-    await checkTerminalOpenCodeInbox(owned.client, input.sessionID, [shell], true);
-    expect(owned.cancelled).toEqual([notification.id]);
-  });
-  test.each([
-    receipt,
-    {
-      ...notification,
-      payload: {
-        ...notification.payload,
-        metadata: { ...notification.payload.metadata, shellID: "sh_other", jobID: "sh_other" },
-      },
-    },
-    {
-      ...notification,
-      payload: {
-        ...notification.payload,
-        metadata: { source: "shell", shellID: shell.id, state: "error" },
-      },
-    },
-    {
-      ...notification,
-      payload: {
-        ...notification.payload,
-        metadata: { ...notification.payload.metadata, source: "other" },
-      },
-    },
-  ])("rejects user, foreign or user-shell input without cancelling anything", async (foreign) => {
-    const owned = peer([notification, foreign]);
-    await expect(
-      checkTerminalOpenCodeInbox(owned.client, input.sessionID, [shell], true),
-    ).rejects.toThrow("newer or unidentified");
-    expect(owned.cancelled).toEqual([]);
-  });
-  test("a user input arriving during owned notification cancellation remains queued", async () => {
-    const owned = peer([notification], true);
-    await checkTerminalOpenCodeInbox(owned.client, input.sessionID, [shell], true);
-    await expect(
-      checkTerminalOpenCodeInbox(owned.client, input.sessionID, [shell], true),
-    ).rejects.toThrow("newer or unidentified");
-    expect(owned.cancelled).toEqual([notification.id]);
-    expect((await owned.client.session.inbox.list({ sessionID: input.sessionID }))[0]?.id).toBe(
-      receipt.id,
+    await checkTerminalOpenCodeInbox(owned.client, sid, [shell], true);
+    expect(owned.cancelled).toEqual([notif().id]);
+
+    const race = peer([notif()], true);
+    await checkTerminalOpenCodeInbox(race.client, sid, [shell], true);
+    await expect(checkTerminalOpenCodeInbox(race.client, sid, [shell], true)).rejects.toThrow(
+      "newer or unidentified",
     );
+    expect([
+      race.cancelled,
+      (await race.client.session.inbox.list({ sessionID: sid }))[0]?.id,
+    ]).toEqual([[notif().id], pid]);
+
+    for (const foreign of [
+      receipt,
+      notif({ ...meta, shellID: "sh_other", jobID: "sh_other" }),
+      notif({ source: "shell", shellID: shell.id, state: "error" }),
+      notif({ ...meta, source: "other" }),
+    ]) {
+      const f = peer([notif(), foreign]);
+      await expect(checkTerminalOpenCodeInbox(f.client, sid, [shell], true)).rejects.toThrow(
+        "newer or unidentified",
+      );
+      expect(f.cancelled).toEqual([]);
+    }
   });
 });
 
 describe("Kabiro Coding native interaction boundary", () => {
-  const denyQuestion = { action: "question", resource: "*", effect: "deny" as const };
+  const denyQ = { action: "question", resource: "*", effect: "deny" as const };
   const restricted = [
     { action: "*", resource: "*", effect: "deny" as const },
     { action: "read", resource: "*", effect: "allow" as const },
     { action: "shell", resource: "*", effect: "ask" as const },
   ];
-  function boundary(
-    initial = restricted,
-    behavior: {
-      lost?: boolean;
-      unconfirmed?: boolean;
-      foreign?: boolean;
-      malformed?: boolean;
-      malformedRules?: boolean;
-      omitted?: boolean;
-    } = {},
-  ) {
-    let permissions = behavior.omitted ? undefined : structuredClone(initial);
-    let writes = 0;
-    let reads = 0;
-    const client = createOpenCodeClient(async (request, path) => {
-      if (path.startsWith("/api/model")) return Response.json({ data: [] });
-      if (path.includes("/message"))
-        return Response.json({ data: [{ id: "msg_existing", type: "user" }] });
-      if (path !== `/api/session/${input.sessionID}`)
-        throw new Error("Boundary preparation must not prompt, answer or cancel native forms");
-      if (request.method === "PATCH") {
+  type Flags = {
+    lost?: boolean;
+    unconfirmed?: boolean;
+    foreign?: boolean;
+    malformed?: boolean;
+    malformedRules?: boolean;
+    omitted?: boolean;
+  };
+  const boundary = (initial = restricted, b: Flags = {}) => {
+    let perms = b.omitted ? undefined : structuredClone(initial);
+    let writes = 0,
+      reads = 0;
+    const client = oc(async (req, path) => {
+      if (path.startsWith("/api/model")) return ok([]);
+      if (path.includes("/message")) return ok([{ id: "msg_existing", type: "user" }]);
+      if (path !== `/api/session/${sid}`) throw new Error("No forms");
+      if (req.method === "PATCH") {
         writes++;
-        if (!behavior.unconfirmed) permissions = (await request.json()).permissions;
-        if (behavior.lost) throw new Error("Owned permission update response loss");
-        return new Response(null, { status: 204 });
+        if (!b.unconfirmed) perms = (await req.json()).permissions;
+        if (b.lost) throw new Error("Lost reply");
+        return noContent();
       }
       reads++;
-      return Response.json({
-        data: {
-          id: behavior.foreign ? "ses_other" : input.sessionID,
-          permissions: behavior.malformed
-            ? null
-            : behavior.malformedRules
-              ? [{ ...denyQuestion, effect: "unknown" }]
-              : permissions,
-        },
+      return ok({
+        id: b.foreign ? "ses_other" : sid,
+        permissions: b.malformed
+          ? null
+          : b.malformedRules
+            ? [{ ...denyQ, effect: "unknown" }]
+            : perms,
       });
     });
-    return { client, permissions: () => permissions, writes: () => writes, reads: () => reads };
-  }
-  test("an omitted native Session override is empty, then the question deny is confirmed", async () => {
-    const owned = boundary([], { omitted: true });
-    await ensureOpenCodeMessageBoundary(owned.client, input.sessionID);
-    expect(owned.permissions()).toEqual([denyQuestion]);
-    expect(owned.writes()).toBe(1);
-    expect(owned.reads()).toBe(2);
-    await ensureOpenCodeMessageBoundary(owned.client, input.sessionID);
-    expect(owned.writes()).toBe(1);
-  });
-  test("an omitted override after an unconfirmed update still refuses input preparation", async () => {
-    const owned = boundary([], { omitted: true, unconfirmed: true });
-    await expect(ensureOpenCodeMessageBoundary(owned.client, input.sessionID)).rejects.toThrow(
+    return { client, perms: () => perms, writes: () => writes, reads: () => reads };
+  };
+  test("confirms question deny on omitted/restricted/wildcard/lost-reply and rejects invalid evidence", async () => {
+    const om = boundary([], { omitted: true });
+    await ensureOpenCodeMessageBoundary(om.client, sid);
+    expect([om.perms(), om.writes(), om.reads()]).toEqual([[denyQ], 1, 2]);
+    await ensureOpenCodeMessageBoundary(om.client, sid);
+    expect(om.writes()).toBe(1);
+
+    const unc = boundary([], { omitted: true, unconfirmed: true });
+    await expect(ensureOpenCodeMessageBoundary(unc.client, sid)).rejects.toThrow(
       "interaction boundary",
     );
-    expect(owned.writes()).toBe(1);
-    expect(owned.reads()).toBe(2);
+    expect([unc.writes(), unc.reads()]).toEqual([1, 2]);
+
+    const ret = boundary();
+    await ensureOpenCodeMessageBoundary(ret.client, sid);
+    expect([ret.perms(), restricted.length]).toEqual([[...restricted, denyQ], 3]);
+    await ensureOpenCodeMessageBoundary(ret.client, sid);
+    expect(ret.writes()).toBe(1);
+
+    const rules = [denyQ, { action: "*", resource: "*", effect: "allow" as const }];
+    const wild = boundary(rules);
+    await ensureOpenCodeMessageBoundary(wild.client, sid);
+    expect(wild.perms()).toEqual([...rules, denyQ]);
+
+    const fl: Flags = { lost: true };
+    const lost = boundary(restricted, fl);
+    await expect(ensureOpenCodeMessageBoundary(lost.client, sid)).rejects.toThrow("Transport");
+    fl.lost = false;
+    await ensureOpenCodeMessageBoundary(lost.client, sid);
+    expect(lost.writes()).toBe(1);
+
+    for (const f of ["foreign", "malformed", "malformedRules", "unconfirmed"] as const)
+      await expect(
+        ensureOpenCodeMessageBoundary(boundary(restricted, { [f]: true }).client, sid),
+      ).rejects.toThrow("interaction boundary");
   });
-  test("narrows only the unsupported builtin, including retained sessions, without changing other rules", async () => {
-    const owned = boundary();
-    await ensureOpenCodeMessageBoundary(owned.client, input.sessionID);
-    expect(owned.permissions()).toEqual([...restricted, denyQuestion]);
-    expect(restricted).toHaveLength(3);
-    expect(owned.writes()).toBe(1);
-    await ensureOpenCodeMessageBoundary(owned.client, input.sessionID);
-    expect(owned.writes()).toBe(1);
+});
+
+test("OpenCode 2 admission, history pagination, and durable input guidance", async () => {
+  expect(decodeOpenCodeAdmission(receipt, input)).toEqual({
+    id: pid,
+    sessionID: sid,
+    state: "queued",
   });
-  test("an earlier question deny cannot be reopened by a later wildcard allowance", async () => {
-    const rules = [denyQuestion, { action: "*", resource: "*", effect: "allow" as const }];
-    const owned = boundary(rules);
-    await ensureOpenCodeMessageBoundary(owned.client, input.sessionID);
-    expect(owned.permissions()).toEqual([...rules, denyQuestion]);
-  });
-  test.each(["foreign", "malformed", "malformedRules", "unconfirmed"] as const)(
-    "refuses %s native permission evidence before input admission",
-    async (failure) => {
-      const owned = boundary(restricted, { [failure]: true });
-      await expect(ensureOpenCodeMessageBoundary(owned.client, input.sessionID)).rejects.toThrow(
-        "interaction boundary",
-      );
-    },
+  for (const bad of [
+    null,
+    { ...receipt, id: "msg_other" },
+    { ...receipt, sessionID: "ses_other" },
+    { ...receipt, delivery: "steer" },
+    { ...receipt, payload: { text: "secret" } },
+    { ...receipt, payload: { text: input.text, files: [{}] } },
+    { ...receipt, time: { created: -1 } },
+  ])
+    expect(() => decodeOpenCodeAdmission(bad, input)).toThrow("admission");
+  expect(() => decodeOpenCodeAdmission(receipt, { ...input, bootstrap: true })).toThrow(
+    "recorded input",
   );
-  test("a lost update reply is not retried; a later preparation confirms the same restriction", async () => {
-    const behavior = { lost: true };
-    const owned = boundary(restricted, behavior);
-    await expect(ensureOpenCodeMessageBoundary(owned.client, input.sessionID)).rejects.toThrow(
-      "Transport",
-    );
-    behavior.lost = false;
-    await ensureOpenCodeMessageBoundary(owned.client, input.sessionID);
-    expect(owned.writes()).toBe(1);
-  });
-});
+  expect(
+    decodeOpenCodeAdmission(
+      { ...receipt, payload: { text: input.text, metadata: { kabiroBootstrap: true } } },
+      { ...input, bootstrap: true },
+    ).state,
+  ).toBe("queued");
 
-describe("native OpenCode 2 admission", () => {
-  test("validates identity and payload without inventing promotion from a receipt", () => {
-    expect(decodeOpenCodeAdmission(receipt, input)).toEqual({
-      id: input.promptID,
-      sessionID: input.sessionID,
-      state: "queued",
-    });
-    for (const value of [
-      null,
-      { ...receipt, id: "msg_other" },
-      { ...receipt, sessionID: "ses_other" },
-      { ...receipt, delivery: "steer" },
-      { ...receipt, payload: { text: "secret" } },
-      { ...receipt, payload: { text: input.text, files: [{}] } },
-      { ...receipt, time: { created: -1 } },
-    ])
-      expect(() => decodeOpenCodeAdmission(value, input)).toThrow("admission");
-    expect(() => decodeOpenCodeAdmission(receipt, { ...input, bootstrap: true })).toThrow(
-      "recorded input",
-    );
-    expect(
-      decodeOpenCodeAdmission(
-        { ...receipt, payload: { text: input.text, metadata: { kabiroBootstrap: true } } },
-        { ...input, bootstrap: true },
-      ).state,
-    ).toBe("queued");
+  const fwd = oc(async (req, path) => {
+    if (path.startsWith("/api/shell")) return ok([]);
+    if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
+    if (path.endsWith("/active")) return ok({});
+    if (path.endsWith("/prompt")) {
+      expect(await req.json()).toMatchObject({ text: input.text, id: pid });
+      return ok(receipt);
+    }
+    if (path === `/api/session/${sid}`)
+      return ok({ id: sid, location: { directory: "/code/project" } });
+    return Response.json({ interrupted: true });
   });
-  test("forwards native prompt and interrupt without legacy wire conversions", async () => {
-    const client = createOpenCodeClient(async (request, path) => {
-      if (path.startsWith("/api/shell")) return Response.json({ data: [] });
-      if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
-      if (path.endsWith("/active")) return Response.json({ data: {} });
-      if (path.endsWith("/prompt")) {
-        expect(await request.json()).toMatchObject({ text: input.text, id: input.promptID });
-        return Response.json({ data: receipt });
-      }
-      if (path === `/api/session/${input.sessionID}`)
-        return Response.json({
-          data: { id: input.sessionID, location: { directory: "/code/project" } },
-        });
-      return Response.json({ interrupted: true });
-    });
-    expect(
-      await client.session.prompt({
-        sessionID: input.sessionID,
-        id: input.promptID,
-        text: input.text,
+  expect(await fwd.session.prompt({ sessionID: sid, id: pid, text: input.text })).toEqual(receipt);
+  expect(await interruptOpenCodeSession(fwd, sid)).toBe("interrupted");
+
+  let prompts = 0;
+  const cursors: (string | null)[] = [];
+  const paged = oc(async (req) => {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/prompt")) {
+      prompts++;
+      return ok(receipt);
+    }
+    if (url.pathname.endsWith("/inbox")) return ok([]);
+    cursors.push(url.searchParams.get("cursor"));
+    return Response.json(
+      url.searchParams.has("cursor")
+        ? { data: [{ id: pid, type: "user", text: input.text, time: { created: 1 } }], cursor: {} }
+        : {
+            data: Array.from({ length: 100 }, (_, i) => ({
+              id: `msg_step_${i}`,
+              type: "assistant",
+              time: { created: 101 - i, completed: 102 - i },
+              finish: "tool-calls",
+              content: [],
+            })),
+            cursor: { next: "earlier" },
+          },
+    );
+  });
+  expect(await promptRecordedOpenCodeInput(paged, input, false)).toEqual({
+    id: pid,
+    sessionID: sid,
+    state: "promoted",
+  });
+  expect([prompts, cursors]).toEqual([1, [null, "earlier"]]);
+
+  const reads: string[] = [];
+  const msg = (id: string) => ({ id, type: "synthetic", time: { created: 1 } });
+  const overlap = oc(async (_req, path) => {
+    reads.push(path);
+    const url = new URL(`http://opencode.runtime${path}`);
+    expect(url.searchParams.get("order")).toBe(url.searchParams.has("cursor") ? null : "desc");
+    return Response.json(
+      url.searchParams.has("cursor")
+        ? { data: [msg("msg_shared"), msg(pid), msg("msg_older")], cursor: { next: "stop" } }
+        : { data: [msg("msg_newest"), msg("msg_shared")], cursor: { next: "earlier" } },
+    );
+  });
+  expect([
+    (await readOpenCodeInputMessages(overlap, sid, pid)).data.map((m) => m.id),
+    reads.length,
+  ]).toEqual([["msg_newest", "msg_shared", pid], 2]);
+  let loopReads = 0;
+  await expect(
+    readOpenCodeInputMessages(
+      oc(async () => {
+        loopReads++;
+        return Response.json({ data: [], cursor: { next: "rep" } });
       }),
-    ).toEqual(receipt);
-    expect(await interruptOpenCodeSession(client, input.sessionID)).toBe("interrupted");
-  });
-  test("identifies promoted input beyond the first native history page without resending it", async () => {
-    let prompts = 0;
-    const cursors: Array<string | null> = [];
-    const client = createOpenCodeClient(async (request) => {
-      const url = new URL(request.url);
-      if (url.pathname.endsWith("/prompt")) {
-        prompts++;
-        return Response.json({ data: receipt });
-      }
-      if (url.pathname.endsWith("/inbox")) return Response.json({ data: [] });
-      cursors.push(url.searchParams.get("cursor"));
-      return Response.json(
-        url.searchParams.has("cursor")
-          ? {
-              data: [{ id: input.promptID, type: "user", text: input.text, time: { created: 1 } }],
-              cursor: {},
-            }
-          : {
-              data: Array.from({ length: 100 }, (_, index) => ({
-                id: `msg_step_${index}`,
-                type: "assistant",
-                time: { created: 101 - index, completed: 102 - index },
-                finish: "tool-calls",
-                content: [],
-              })),
-              cursor: { next: "owned-earlier-messages" },
-            },
-      );
-    });
-    expect(await promptRecordedOpenCodeInput(client, input, false)).toEqual({
-      id: input.promptID,
-      sessionID: input.sessionID,
-      state: "promoted",
-    });
-    expect(prompts).toBe(1);
-    expect(cursors).toEqual([null, "owned-earlier-messages"]);
-  });
-});
+      sid,
+      pid,
+    ),
+  ).rejects.toThrow("repeated a message cursor");
+  expect(loopReads).toBe(2);
+  const ctrl = new AbortController();
+  await expect(
+    readOpenCodeInputMessages(
+      oc(async () => {
+        ctrl.abort();
+        return Response.json({ data: [], cursor: { next: "u" } });
+      }),
+      sid,
+      pid,
+      ctrl.signal,
+    ),
+  ).rejects.toThrow();
 
-describe("native input history", () => {
-  test("keeps causal order across overlapping pages and stops at the exact input", async () => {
-    const reads: string[] = [];
-    const client = createOpenCodeClient(async (_request, path) => {
-      reads.push(path);
-      const url = new URL(`http://opencode.runtime${path}`);
-      expect(url.searchParams.get("order")).toBe(url.searchParams.has("cursor") ? null : "desc");
-      const message = (id: string) => ({ id, type: "synthetic", time: { created: 1 } });
-      return Response.json(
-        url.searchParams.has("cursor")
-          ? {
-              data: [message("msg_shared"), message(input.promptID), message("msg_older")],
-              cursor: { next: "must-not-read-before-input" },
-            }
-          : {
-              data: [message("msg_newest"), message("msg_shared")],
-              cursor: { next: "owned-earlier-messages" },
-            },
-      );
-    });
-    expect(
-      (await readOpenCodeInputMessages(client, input.sessionID, input.promptID)).data.map(
-        (message) => message.id,
-      ),
-    ).toEqual(["msg_newest", "msg_shared", input.promptID]);
-    expect(reads).toHaveLength(2);
-  });
-  test("a repeated native cursor fails rather than silently returning incomplete history", async () => {
-    let reads = 0;
-    const client = createOpenCodeClient(async () => {
-      reads++;
-      return Response.json({ data: [], cursor: { next: "owned-repeated" } });
-    });
-    await expect(
-      readOpenCodeInputMessages(client, input.sessionID, input.promptID),
-    ).rejects.toThrow("repeated a message cursor");
-    expect(reads).toBe(2);
-  });
-  test("an aborted paginated read does not present partial history as proof of absence", async () => {
-    const controller = new AbortController();
-    const client = createOpenCodeClient(async () => {
-      controller.abort();
-      return Response.json({ data: [], cursor: { next: "unread-page" } });
-    });
-    await expect(
-      readOpenCodeInputMessages(client, input.sessionID, input.promptID, controller.signal),
-    ).rejects.toThrow();
-  });
-});
-
-test("durable input guidance is idempotent, scoped and cleared for the next turn without inference", async () => {
   const entries = new Map<string, unknown>([
-    ["another-client-rule", "Preserve unrelated native instructions"],
-    ["kabiro-skill-previous", "Previously invoked manual guidance"],
+    ["other", "Preserve"],
+    ["kabiro-skill-prev", "Old"],
   ]);
   const writes: string[] = [];
-  const client = createOpenCodeClient(async (request, path) => {
-    const pathname = new URL(`http://opencode.runtime${path}`).pathname;
-    const key = decodeURIComponent(pathname.slice(pathname.lastIndexOf("/") + 1));
-    if (request.method === "GET")
-      return Response.json({ data: [...entries].map(([key, value]) => ({ key, value })) });
-    writes.push(`${request.method} ${key}`);
-    if (request.method === "PUT") entries.set(key, (await request.json()).value);
-    else if (request.method === "DELETE") entries.delete(key);
-    else throw new Error("Guidance synchronization must not dispatch inference");
-    return new Response(null, { status: 204 });
+  const gClient = oc(async (req, path) => {
+    const p = new URL(`http://opencode.runtime${path}`).pathname;
+    const key = decodeURIComponent(p.slice(p.lastIndexOf("/") + 1));
+    if (req.method === "GET") return ok([...entries].map(([k, v]) => ({ key: k, value: v })));
+    writes.push(`${req.method} ${key}`);
+    if (req.method === "PUT") entries.set(key, (await req.json()).value);
+    else if (req.method === "DELETE") entries.delete(key);
+    else throw new Error("No inference");
+    return noContent();
   });
   const guidance = {
-    sessionID: input.sessionID,
+    sessionID: sid,
     skills: [{ id: "kabiro-owned" }],
     skillManifest: {
-      files: [
-        {
-          path: "kabiro-owned/SKILL.md",
-          body: Buffer.from("Exact admitted guidance").toString("base64"),
-        },
-      ],
+      files: [{ path: "kabiro-owned/SKILL.md", body: Buffer.from("Exact").toString("base64") }],
     },
   };
-  await syncOpenCodeInputGuidance(client, guidance);
-  expect(entries.get("kabiro-skill-kabiro-owned")).toBe("Exact admitted guidance");
-  expect(entries.has("kabiro-skill-previous")).toBe(false);
+  await syncOpenCodeInputGuidance(gClient, guidance);
+  expect([entries.get("kabiro-skill-kabiro-owned"), entries.has("kabiro-skill-prev")]).toEqual([
+    "Exact",
+    false,
+  ]);
   const first = [...writes];
-  await syncOpenCodeInputGuidance(client, guidance);
+  await syncOpenCodeInputGuidance(gClient, guidance);
   expect(writes).toEqual(first);
-  await syncOpenCodeInputGuidance(client, { ...guidance, skills: [] });
-  expect([...entries]).toEqual([["another-client-rule", "Preserve unrelated native instructions"]]);
-});
+  await syncOpenCodeInputGuidance(gClient, { ...guidance, skills: [] });
+  expect([...entries]).toEqual([["other", "Preserve"]]);
 
-test("missing admitted guidance refuses preparation before any native request", async () => {
-  let requests = 0;
-  const client = createOpenCodeClient(async () => {
-    requests++;
-    return new Response(null, { status: 204 });
-  });
+  let miss = 0;
   await expect(
-    syncOpenCodeInputGuidance(client, {
-      sessionID: input.sessionID,
-      skills: [{ id: "kabiro-missing" }],
-      skillManifest: { files: [] },
-    }),
+    syncOpenCodeInputGuidance(
+      oc(async () => {
+        miss++;
+        return noContent();
+      }),
+      { sessionID: sid, skills: [{ id: "kabiro-missing" }], skillManifest: { files: [] } },
+    ),
   ).rejects.toThrow("no exact Skill package");
-  expect(requests).toBe(0);
-});
+  expect(miss).toBe(0);
 
-test("lost guidance receipt reconciles the same native value without another write or prompt", async () => {
-  const entries = new Map<string, unknown>();
-  let writes = 0;
-  const client = createOpenCodeClient(async (request, path) => {
-    if (request.method === "GET")
-      return Response.json({ data: [...entries].map(([key, value]) => ({ key, value })) });
-    if (request.method !== "PUT") throw new Error("Unexpected native mutation");
-    const key = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
-    entries.set(key, (await request.json()).value);
-    writes++;
-    throw new Error("Owned response loss after durable instruction update");
+  const lostMap = new Map<string, unknown>();
+  let lostW = 0;
+  const lostG = oc(async (req, path) => {
+    if (req.method === "GET") return ok([...lostMap].map(([k, v]) => ({ key: k, value: v })));
+    lostMap.set(
+      decodeURIComponent(path.slice(path.lastIndexOf("/") + 1)),
+      (await req.json()).value,
+    );
+    lostW++;
+    throw new Error("Lost");
   });
-  const guidance = {
-    sessionID: input.sessionID,
-    skills: [{ id: "kabiro-owned" }],
-    skillManifest: {
-      files: [
-        { path: "kabiro-owned/SKILL.md", body: Buffer.from("Exact guidance").toString("base64") },
-      ],
-    },
-  };
-  await expect(syncOpenCodeInputGuidance(client, guidance)).rejects.toThrow("Transport");
-  await syncOpenCodeInputGuidance(client, guidance);
-  expect(writes).toBe(1);
+  await expect(syncOpenCodeInputGuidance(lostG, guidance)).rejects.toThrow("Transport");
+  await syncOpenCodeInputGuidance(lostG, guidance);
+  expect(lostW).toBe(1);
 });
 
-function controlled(
-  options: {
+test("ordered native Stop: ancestry, settle/empty/interrupt/cancel, and 404/transport loss", async () => {
+  type CtrlOpts = {
     inbox?: unknown;
     active?: unknown;
     messages?: unknown;
     revert?: boolean;
     sessionID?: string;
-  } = {},
-) {
-  const paths: string[] = [];
-  return {
-    paths,
-    client: createOpenCodeClient(async (request, path) => {
-      paths.push(`${request.method} ${path}`);
-      if (path.startsWith("/api/shell")) return Response.json({ data: [] });
+    shells?: unknown;
+  };
+  const controlled = (o: CtrlOpts = {}) => {
+    const paths: string[] = [];
+    const client = oc(async (req, path) => {
+      paths.push(`${req.method} ${path}`);
+      if (path.startsWith("/api/shell")) return ok(o.shells ?? []);
       if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
       if (path.endsWith("/interrupt")) return Response.json({ interrupted: false });
-      if (path.endsWith("/inbox")) return Response.json({ data: options.inbox ?? [] });
-      if (path.endsWith("/active")) return Response.json({ data: options.active ?? {} });
-      if (path.includes("/message")) return Response.json({ data: options.messages ?? [] });
-      return Response.json({
-        data: {
-          id: options.sessionID ?? input.sessionID,
-          location: { directory: "/code/project" },
-          ...(options.revert ? { revert: {} } : {}),
-        },
+      if (path.endsWith("/inbox")) return ok(o.inbox ?? []);
+      if (path.endsWith("/active")) return ok(o.active ?? {});
+      if (path.includes("/message")) return ok(o.messages ?? []);
+      return ok({
+        id: o.sessionID ?? sid,
+        location: { directory: "/code/project" },
+        ...(o.revert ? { revert: {} } : {}),
       });
-    }),
+    });
+    return { paths, client };
   };
-}
-
-describe("ordered native Stop", () => {
-  test.each(["/workspaces/project", "/code/my-python-app", "/code/monorepo/backend"])(
-    "native child ancestry uses the recorded root directory %s, not a Kabiro path",
-    async (directory) => {
-      const client = createOpenCodeClient(async (_request, path) => {
-        const url = new URL(path, "http://opencode.runtime");
-        if (url.pathname === `/api/session/${input.sessionID}`)
-          return Response.json({ data: { id: input.sessionID, location: { directory } } });
-        if (url.pathname !== "/api/session")
-          throw new Error("Ancestry observation must only read the root and its children");
-        return Response.json({
-          data:
-            url.searchParams.get("parentID") === input.sessionID
-              ? [{ id: "ses_child", parentID: input.sessionID, location: { directory } }]
-              : [],
-          cursor: {},
-        });
-      });
-      expect(await listOpenCodeSessionTree(client, input.sessionID)).toEqual([
-        input.sessionID,
-        "ses_child",
-      ]);
-    },
-  );
-  test("a native child in a different directory cannot join the admitted tree", async () => {
-    const client = createOpenCodeClient(async (_request, path) =>
-      Response.json({
-        data: path.includes(`/api/session/${input.sessionID}`)
-          ? { id: input.sessionID, location: { directory: "/code/project" } }
-          : [
-              {
-                id: "ses_child",
-                parentID: input.sessionID,
-                location: { directory: "/code/another-project" },
-              },
-            ],
+  for (const dir of ["/workspaces/project", "/code/my-python-app", "/code/monorepo/backend"]) {
+    const c = oc(async (_req, path) => {
+      const url = new URL(path, "http://opencode.runtime");
+      if (url.pathname === `/api/session/${sid}`)
+        return ok({ id: sid, location: { directory: dir } });
+      if (url.pathname !== "/api/session") throw new Error("Only root and children");
+      return Response.json({
+        data:
+          url.searchParams.get("parentID") === sid
+            ? [{ id: "ses_child", parentID: sid, location: { directory: dir } }]
+            : [],
         cursor: {},
-      }),
-    );
-    await expect(listOpenCodeSessionTree(client, input.sessionID)).rejects.toThrow("ancestry");
-  });
-  test("an idle primary cannot release its writer while a background shell runs", async () => {
-    const client = createOpenCodeClient(async (_request, path) => {
-      if (path.startsWith("/api/shell"))
-        return Response.json({
-          data: [{ id: "sh_owned", status: "running", metadata: { sessionID: input.sessionID } }],
-        });
-      if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
-      if (path.endsWith("/active")) return Response.json({ data: {} });
-      if (path.endsWith("/inbox")) return Response.json({ data: [] });
-      return Response.json({
-        data: { id: input.sessionID, location: { directory: "/workspace/project" } },
       });
     });
-    expect(await confirmSettledOpenCodeInput(client, input.sessionID, input.promptID)).toBe(false);
-  });
-  test("inactive interruption is complete, running interruption is not", async () => {
-    expect(await interruptOpenCodeSession(controlled().client, input.sessionID)).toBe(
-      "interrupted",
-    );
-    expect(
-      await interruptOpenCodeSession(
-        controlled({ active: { [input.sessionID]: { type: "running" } } }).client,
-        input.sessionID,
-      ),
-    ).toBe("unconfirmed");
-  });
-  test("read-only proof requires exact session, no queued work, no staged revert and no drain", async () => {
-    const owned = controlled();
-    expect(await confirmSettledOpenCodeInput(owned.client, input.sessionID, input.promptID)).toBe(
-      true,
-    );
-    expect(owned.paths.every((path) => path.startsWith("GET "))).toBe(true);
-    for (const options of [
-      { inbox: [receipt] },
-      { inbox: {} },
-      { active: { [input.sessionID]: { type: "running" } } },
-      { active: [] },
-      { active: { [input.sessionID]: {} } },
-      { revert: true },
-      { sessionID: "ses_other" },
-    ])
-      expect(
-        await confirmSettledOpenCodeInput(
-          controlled(options).client,
-          input.sessionID,
-          input.promptID,
-        ),
-      ).toBe(false);
-    expect(await confirmEmptyOpenCodeSession(controlled().client, input.sessionID)).toBe(true);
-    expect(
-      await confirmEmptyOpenCodeSession(
-        controlled({ messages: [{ id: input.promptID }] }).client,
-        input.sessionID,
-      ),
-    ).toBe(false);
-  });
-  test("native cancellation never stages a revert or touches files", async () => {
-    let pending = true;
-    const paths: string[] = [];
-    const client = createOpenCodeClient(async (request, path) => {
-      paths.push(`${request.method} ${path}`);
-      if (path.startsWith("/api/shell")) return Response.json({ data: [] });
-      if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
-      if (request.method === "DELETE") {
-        pending = false;
-        return new Response(null, { status: 204 });
-      }
-      if (path.endsWith("/inbox")) return Response.json({ data: pending ? [receipt] : [] });
-      if (path.endsWith("/active")) return Response.json({ data: {} });
-      return Response.json({
-        data: { id: input.sessionID, location: { directory: "/code/project" } },
-      });
-    });
-    expect(await cancelQueuedOpenCodeInput(client, input.sessionID, input.promptID)).toBe(true);
-    expect(paths).toContain(`DELETE /api/session/${input.sessionID}/inbox/${input.promptID}`);
-    expect(paths.some((path) => path.includes("revert"))).toBe(false);
-  });
-  test("transport failures and unrelated absence cannot clear the barrier", async () => {
-    for (const body of [
-      null,
-      { _tag: "SessionNotFoundError", sessionID: "ses_other" },
-      { _tag: "UnauthorizedError" },
-    ]) {
-      const client = createOpenCodeClient(async () => Response.json(body, { status: 404 }));
-      expect(await confirmEmptyOpenCodeSession(client, input.sessionID)).toBe(false);
-      expect(await confirmSettledOpenCodeInput(client, input.sessionID, input.promptID)).toBe(
-        false,
-      );
+    expect(await listOpenCodeSessionTree(c, sid)).toEqual([sid, "ses_child"]);
+  }
+  const badTree = oc(async (_req, path) =>
+    Response.json({
+      data: path.includes(`/api/session/${sid}`)
+        ? { id: sid, location: { directory: "/code/project" } }
+        : [{ id: "ses_child", parentID: sid, location: { directory: "/code/other" } }],
+      cursor: {},
+    }),
+  );
+  await expect(listOpenCodeSessionTree(badTree, sid)).rejects.toThrow("ancestry");
+  expect([
+    await interruptOpenCodeSession(controlled().client, sid),
+    await interruptOpenCodeSession(
+      controlled({ active: { [sid]: { type: "running" } } }).client,
+      sid,
+    ),
+  ]).toEqual(["interrupted", "unconfirmed"]);
+
+  const clean = controlled();
+  expect([
+    await confirmSettledOpenCodeInput(clean.client, sid, pid),
+    clean.paths.every((p) => p.startsWith("GET ")),
+  ]).toEqual([true, true]);
+  for (const opts of [
+    { shells: [{ id: "sh", status: "running", metadata: { sessionID: sid } }] },
+    { inbox: [receipt] },
+    { inbox: {} },
+    { active: { [sid]: { type: "running" } } },
+    { active: [] },
+    { active: { [sid]: {} } },
+    { revert: true },
+    { sessionID: "ses_other" },
+  ])
+    expect(await confirmSettledOpenCodeInput(controlled(opts).client, sid, pid)).toBe(false);
+  expect([
+    await confirmEmptyOpenCodeSession(controlled().client, sid),
+    await confirmEmptyOpenCodeSession(controlled({ messages: [{ id: pid }] }).client, sid),
+  ]).toEqual([true, false]);
+
+  let pending = true;
+  const cPaths: string[] = [];
+  const cancelC = oc(async (req, path) => {
+    cPaths.push(`${req.method} ${path}`);
+    if (path.startsWith("/api/shell")) return ok([]);
+    if (path.startsWith("/api/session?")) return Response.json({ data: [], cursor: {} });
+    if (req.method === "DELETE") {
+      pending = false;
+      return noContent();
     }
-    const lost = createOpenCodeClient(async () => {
-      throw new Error("lost");
-    });
-    expect(await confirmEmptyOpenCodeSession(lost, input.sessionID)).toBe(false);
-    await expect(interruptOpenCodeSession(lost, input.sessionID)).rejects.toThrow("Transport");
+    if (path.endsWith("/inbox")) return ok(pending ? [receipt] : []);
+    if (path.endsWith("/active")) return ok({});
+    return ok({ id: sid, location: { directory: "/code/project" } });
   });
+  expect([
+    await cancelQueuedOpenCodeInput(cancelC, sid, pid),
+    cPaths.includes(`DELETE /api/session/${sid}/inbox/${pid}`),
+    cPaths.some((p) => p.includes("revert")),
+  ]).toEqual([true, true, false]);
+
+  for (const body of [
+    null,
+    { _tag: "SessionNotFoundError", sessionID: "ses_other" },
+    { _tag: "UnauthorizedError" },
+  ]) {
+    const nf = oc(async () => Response.json(body, { status: 404 }));
+    expect([
+      await confirmEmptyOpenCodeSession(nf, sid),
+      await confirmSettledOpenCodeInput(nf, sid, pid),
+    ]).toEqual([false, false]);
+  }
+  const lost = oc(async () => {
+    throw new Error("lost");
+  });
+  expect(await confirmEmptyOpenCodeSession(lost, sid)).toBe(false);
+  await expect(interruptOpenCodeSession(lost, sid)).rejects.toThrow("Transport");
 });
+
+test.each([
+  [
+    "kabiro_browser",
+    connectOpenCodeBrowser,
+    "http://kabiro.test/internal/build-browser/owned/turn",
+    { startup: 10_000, catalog: 10_000, execution: 245_000 },
+  ],
+  [
+    "kabiro_sources",
+    connectOpenCodeSources,
+    "http://kabiro.test/internal/mcp/owned/turn",
+    { startup: 10_000, catalog: 15_000, execution: 35_000 },
+  ],
+] as const)(
+  "%s MCP registration, readiness barrier, bounds, and errors",
+  async (name, connect, url, timeout) => {
+    const mcpPath = `/api/experimental/mcp/${name}`;
+    const mcpStatus = (status: string) =>
+      ok([
+        { name: "unrelated", status: { status: "connected" } },
+        ...(status === "missing" ? [] : [{ name, status: { status } }]),
+      ]);
+    const calls: [string, string][] = [];
+    const basic = oc(async (req, path) => {
+      calls.push([req.method, path]);
+      expect(new URL(req.url).searchParams.has("location[directory]")).toBe(false);
+      if (req.method === "PUT") {
+        expect(path.split("?")[0]).toBe(mcpPath);
+        expect(await req.json()).toEqual({
+          config: {
+            type: "remote",
+            url,
+            codemode: false,
+            oauth: false,
+            protocol: "legacy",
+            timeout,
+            headers: { Authorization: "Bearer cap" },
+          },
+        });
+        return noContent();
+      }
+      expect(path.split("?")[0]).toBe("/api/mcp");
+      return mcpStatus("connected");
+    });
+    await connect(basic, "http://kabiro.test/internal/build-browser/owned/turn", "cap");
+    expect([calls.map(([m]) => m), calls.some(([, p]) => p.includes("/prompt"))]).toEqual([
+      ["PUT", "GET"],
+      false,
+    ]);
+
+    const g1 = Promise.withResolvers<void>();
+    const g2 = Promise.withResolvers<void>();
+    const g3 = Promise.withResolvers<void>();
+    const seq: string[] = [];
+    const sleep = spyOn(Bun, "sleep").mockResolvedValue(undefined);
+    let returned = false;
+    const reg = connect(
+      oc(async (req, path) => {
+        seq.push(path.split("?")[0] ?? "");
+        if (req.method === "PUT") {
+          await g1.promise;
+          return noContent();
+        }
+        g2.resolve();
+        await g3.promise;
+        return mcpStatus("connected");
+      }),
+      "http://kabiro.test/fixed",
+      "cap",
+    ).then(() => {
+      returned = true;
+    });
+    try {
+      expect([seq, returned]).toEqual([[mcpPath], false]);
+      g1.resolve();
+      await g2.promise;
+      expect([seq, returned]).toEqual([[mcpPath, "/api/mcp"], false]);
+      g3.resolve();
+      await reg;
+      expect(returned).toBe(true);
+      expect(sleep).not.toHaveBeenCalled();
+    } finally {
+      g1.resolve();
+      g3.resolve();
+      await reg.catch(() => undefined);
+      sleep.mockRestore();
+    }
+
+    for (const status of ["pending", "disabled", "failed", "needs_auth", "missing"]) {
+      const p: string[] = [];
+      const c = oc(async (req, path) => {
+        p.push(path.split("?")[0] ?? "");
+        return req.method === "PUT" ? noContent() : mcpStatus(status);
+      });
+      let dispatched = false;
+      await expect(
+        (async () => {
+          await connect(c, "http://kabiro.test/fixed", "cap");
+          dispatched = true;
+          await c.session.prompt({ sessionID: sid, text: "No", delivery: "queue", resume: true });
+        })(),
+      ).rejects.toThrow("did not connect before Build dispatch");
+      expect([dispatched, p]).toEqual([false, [mcpPath, "/api/mcp"]]);
+    }
+
+    const rFail: string[] = [];
+    await expect(
+      connect(
+        oc(async (req, path) => {
+          rFail.push(path.split("?")[0] ?? "");
+          if (req.method === "PUT") return noContent();
+          throw new Error("Read");
+        }),
+        "http://kabiro.test/fixed",
+        "cap",
+      ),
+    ).rejects.toThrow();
+    expect(rFail).toEqual([mcpPath, "/api/mcp"]);
+    const pFail: string[] = [];
+    await expect(
+      connect(
+        oc(async (_req, path) => {
+          pFail.push(path.split("?")[0] ?? "");
+          throw new Error("Put");
+        }),
+        "http://kabiro.test/fixed",
+        "cap",
+      ),
+    ).rejects.toThrow();
+    expect(pFail).toEqual([mcpPath]);
+
+    const tSpy = spyOn(AbortSignal, "timeout");
+    try {
+      await connect(
+        oc(async (req) => {
+          expect(req.signal.aborted).toBe(false);
+          return req.method === "PUT" ? noContent() : mcpStatus("connected");
+        }),
+        "http://kabiro.test/fixed",
+        "cap",
+      );
+      expect(tSpy.mock.calls).toEqual([[30_000], [5_000]]);
+    } finally {
+      tSpy.mockRestore();
+    }
+  },
+);

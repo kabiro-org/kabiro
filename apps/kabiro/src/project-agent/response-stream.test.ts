@@ -17,82 +17,74 @@ const conversation: ConversationView = {
 };
 const turnId = crypto.randomUUID();
 
+async function drain<T>(reader: ReadableStreamDefaultReader<T>) {
+  const out: T[] = [];
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return out;
+    out.push(chunk.value);
+  }
+}
+
 test("native text precedes completion and slow consumers do not queue snapshots", async () => {
   const release = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
-  const stream = projectResponseStream(async (observer) => {
-    observer.admitted(turnId);
+  const reader = projectResponseStream(async (obs) => {
+    obs.admitted(turnId);
     await ready.promise;
-    observer.answerText(turnId, "Hello");
-    for (let index = 0; index < 1000; index++) observer.answerText(turnId, `Hello ${index}`);
+    obs.answerText(turnId, "Hello");
+    for (let i = 0; i < 1000; i++) obs.answerText(turnId, `Hello ${i}`);
     await release.promise;
     return conversation;
-  }, new AbortController().signal);
-  const reader = stream.getReader();
+  }, new AbortController().signal).getReader();
   expect((await reader.read()).value).toEqual({ type: "admitted", turnId });
   ready.resolve();
   expect((await reader.read()).value).toEqual({ type: "answer", turnId, text: "Hello" });
   release.resolve();
-  // Keep the first queued snapshot and one latest replacement, not a transcript
-  // queue. The last text must not disappear behind the final validated view.
-  expect((await reader.read()).value).toEqual({ type: "answer", turnId, text: "Hello 0" });
-  expect((await reader.read()).value).toEqual({ type: "answer", turnId, text: "Hello 999" });
-  expect((await reader.read()).value).toEqual({ type: "complete", conversation });
-  expect((await reader.read()).done).toBe(true);
+  expect(await drain(reader)).toEqual([
+    { type: "answer", turnId, text: "Hello 0" },
+    { type: "answer", turnId, text: "Hello 999" },
+    { type: "complete", conversation },
+  ]);
 });
 
-test("disconnect detaches observation but does not stop admitted work", async () => {
-  const release = Promise.withResolvers<void>();
-  const finished = Promise.withResolvers<void>();
-  const stream = projectResponseStream(async (observer) => {
-    observer.admitted(turnId);
-    await release.promise;
-    observer.answerText(turnId, "After disconnect");
-    finished.resolve();
-    return conversation;
-  }, new AbortController().signal);
-  await stream.cancel();
-  release.resolve();
-  await finished.promise;
-});
-
-test("the authenticated request signal closes the native observer while admitted work still finishes once", async () => {
-  const abort = new AbortController(),
-    release = Promise.withResolvers<void>(),
-    finished = Promise.withResolvers<void>();
-  let starts = 0;
-  const stream = projectResponseStream(async (observer) => {
-    starts++;
-    observer.admitted(turnId);
-    await release.promise;
-    observer.answerText(turnId, "After browser disconnect");
-    finished.resolve();
-    return conversation;
-  }, abort.signal);
-  const reader = stream.getReader();
-  expect((await reader.read()).value).toEqual({ type: "admitted", turnId });
-  abort.abort();
-  expect((await reader.read()).done).toBe(true);
-  release.resolve();
-  await finished.promise;
-  expect(starts).toBe(1);
-});
+test.each(["cancel", "abort"] as const)(
+  "observer %s detaches without stopping admitted work",
+  async (mode) => {
+    const abort = new AbortController();
+    const release = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    let starts = 0;
+    const stream = projectResponseStream(async (obs) => {
+      starts++;
+      obs.admitted(turnId);
+      await release.promise;
+      obs.answerText(turnId, "After disconnect");
+      finished.resolve();
+      return conversation;
+    }, abort.signal);
+    if (mode === "cancel") {
+      await stream.cancel();
+    } else {
+      const reader = stream.getReader();
+      expect((await reader.read()).value).toEqual({ type: "admitted", turnId });
+      abort.abort();
+      expect((await reader.read()).done).toBe(true);
+    }
+    release.resolve();
+    await finished.promise;
+    expect(starts).toBe(1);
+  },
+);
 
 test.each([
   new Error("provider-key-secret"),
   new CommandError("forbidden", "Project access changed"),
-])("stream failure exposes only trusted command messages", async (cause) => {
+])("stream failure exposes only trusted command messages: %#", async (cause) => {
   const stream = projectResponseStream(async () => {
     throw cause;
   }, new AbortController().signal);
-  const values = [];
-  const reader = stream.getReader();
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    values.push(chunk.value);
-  }
-  const text = JSON.stringify(values);
+  const text = JSON.stringify(await drain(stream.getReader()));
   expect(text).toContain('"type":"error"');
   expect(text).not.toContain("provider-key-secret");
   if (cause instanceof CommandError) expect(text).toContain("Project access changed");
@@ -101,27 +93,21 @@ test.each([
 test("progress events stream live and coalesce when consumers are slow", async () => {
   const release = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
-  const stream = projectResponseStream(async (observer) => {
-    observer.admitted(turnId);
+  const reader = projectResponseStream(async (obs) => {
+    obs.admitted(turnId);
     await ready.promise;
-    observer.progress?.(turnId, { phase: "searching", completedLookups: 0 });
-    observer.progress?.(turnId, { phase: "reading", completedLookups: 1 });
-    observer.progress?.(turnId, { phase: "reading", completedLookups: 2 });
+    obs.progress?.(turnId, { phase: "searching", completedLookups: 0 });
+    obs.progress?.(turnId, { phase: "reading", completedLookups: 1 });
+    obs.progress?.(turnId, { phase: "reading", completedLookups: 2 });
     await release.promise;
     return conversation;
-  }, new AbortController().signal);
-  const reader = stream.getReader();
+  }, new AbortController().signal).getReader();
   expect((await reader.read()).value).toEqual({ type: "admitted", turnId });
   ready.resolve();
-  const seen = [];
   release.resolve();
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    seen.push(chunk.value);
-  }
-  const progressEvents = seen.filter((event) => event.type === "progress");
-  expect(progressEvents.length).toBeGreaterThanOrEqual(1);
-  expect(progressEvents[0]).toMatchObject({ type: "progress", turnId });
+  const seen = await drain(reader);
+  const progress = seen.filter((e) => e.type === "progress");
+  expect(progress.length).toBeGreaterThanOrEqual(1);
+  expect(progress[0]).toMatchObject({ type: "progress", turnId });
   expect(seen.at(-1)).toEqual({ type: "complete", conversation });
 });

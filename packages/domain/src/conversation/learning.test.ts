@@ -4,18 +4,23 @@ import {
   calibrationPassed,
 } from "../../../../apps/kabiro/src/learning/calibration";
 import { calibratedResult } from "../../../../test/fixtures/learning";
-import { fixtureValue } from "../../../../test/fixtures/value";
 import {
-  applyLearningEdit,
-  learningBatchDue,
-  learningEdit,
-  learningReviewNowCommand,
-  legacyWikiCallPattern,
-  sampleLearningCase,
-  validateLearningResult,
-} from "./learning";
+  comparisonAfter,
+  comparisonBefore,
+  comparisonExample,
+} from "../../../../test/fixtures/learning-comparison";
+import { fixtureValue } from "../../../../test/fixtures/value";
+import * as L from "./learning";
+import * as LC from "./learning-comparison";
 
-test("concrete improvements are bound to observed revisions and exact unique passages", () => {
+const uid = () => crypto.randomUUID();
+const mod = <T>(v: T, fn: (c: T) => void): T => {
+  const c = structuredClone(v);
+  fn(c);
+  return c;
+};
+
+test("learning edits, calibration, reviewer bounds, sampling, batching, and comparisons", () => {
   const target = {
     kind: "skill" as const,
     id: "10000000-0000-4000-8000-000000000001",
@@ -23,133 +28,223 @@ test("concrete improvements are bound to observed revisions and exact unique pas
     version: 1,
     field: "instructions" as const,
   };
-  const edit = learningEdit.parse({ target, before: "  foo", after: "  $&" });
-  expect(edit.before).toBe("  foo");
-  expect(applyLearningEdit("Start\n  foo\nEnd", edit)).toBe("Start\n  $&\nEnd");
-  expect(() => applyLearningEdit("foo foo", { before: "foo", after: "bar" })).toThrow(
+  const edit = L.learningEdit.parse({ target, before: "  foo", after: "  $&" });
+  expect([edit.before, L.applyLearningEdit("Start\n  foo\nEnd", edit)]).toEqual([
+    "  foo",
+    "Start\n  $&\nEnd",
+  ]);
+  expect(() => L.applyLearningEdit("foo foo", { before: "foo", after: "bar" })).toThrow(
     "unique passage",
   );
-  expect(() => applyLearningEdit("newer human writing", { before: "foo", after: "bar" })).toThrow(
+  expect(() => L.applyLearningEdit("newer", { before: "foo", after: "bar" })).toThrow(
     "no longer matches",
   );
+
   const cases = structuredClone(calibrationCases);
-  fixtureValue(cases[0], "cases[0]").targets = [
+  const c0 = fixtureValue(cases[0], "c0");
+  c0.targets = [
     { target, evidenceId: "healthy:source", text: "Start\n  foo\nEnd", truncated: false },
   ];
-  const result = calibratedResult();
-  result.proposals = [
+  const res = calibratedResult();
+  res.proposals = [
     {
-      title: "Use an exact passage",
+      title: "Exact",
       target: "skill",
-      caseIds: [fixtureValue(cases[0], "cases[0]").id],
+      caseIds: [c0.id],
       evidenceIds: ["healthy:source"],
-      change: "Replace one instruction.",
-      expectedEffect: "Avoid repeated work.",
-      validation: "Use a healthy comparison.",
+      change: "R.",
+      expectedEffect: "L.",
+      validation: "C.",
       edit,
     },
   ];
-  expect(validateLearningResult(result, cases).proposals[0]?.edit).toEqual(edit);
-  const changed = structuredClone(result);
-  fixtureValue(
-    fixtureValue(changed.proposals[0], "changed.proposals[0]").edit,
-    "changed.proposals[0]!.edit",
-  ).target.revisionId = "10000000-0000-4000-8000-000000000003";
-  expect(() => validateLearningResult(changed, cases)).toThrow("observed exact revision");
-  fixtureValue(changed.proposals[0], "changed.proposals[0]").edit = edit;
-  fixtureValue(changed.proposals[0], "changed.proposals[0]").target = "input";
-  expect(() => validateLearningResult(changed, cases)).toThrow("declared target");
-});
-test("work-review calibration checks real defects, healthy work, false alarms and missing evidence", () => {
-  const result = validateLearningResult(calibratedResult(), calibrationCases);
-  expect(calibrationPassed(result)).toBe(true);
-  for (let index = 0; index < result.cases.length; index++) {
-    const changed = structuredClone(result);
-    const item = fixtureValue(changed.cases[index], "changed.cases[index]");
-    item.fulfillment = item.fulfillment === "problem" ? "supported" : "problem";
-    expect(calibrationPassed(changed)).toBe(false);
-  }
-  for (const item of result.cases.filter((item) => item.verification !== "unknown")) {
-    const changed = structuredClone(result);
-    fixtureValue(
-      changed.cases.find((value) => value.caseId === item.caseId),
-      item.caseId,
-    ).verification = "unknown";
-    expect(calibrationPassed(changed)).toBe(false);
-  }
-});
-test("the reviewer cannot invent identities, omit cases or use a task as outcome evidence", () => {
-  const result = calibratedResult();
-  const missing = structuredClone(result);
-  missing.cases.pop();
-  expect(() => validateLearningResult(missing, calibrationCases)).toThrow("every admitted case");
-  const duplicate = structuredClone(result);
-  duplicate.cases[1] = fixtureValue(duplicate.cases[0], "duplicate.cases[0]");
-  expect(() => validateLearningResult(duplicate, calibrationCases)).toThrow("every admitted case");
-  const invented = structuredClone(result);
-  fixtureValue(invented.cases[0], "invented.cases[0]").evidenceIds = ["not-observed"];
-  expect(() => validateLearningResult(invented, calibrationCases)).toThrow("unobserved evidence");
-  const task = structuredClone(result);
-  fixtureValue(task.cases[0], "task.cases[0]").evidenceIds = ["healthy:task"];
-  expect(() => validateLearningResult(task, calibrationCases)).toThrow("Missing work evidence");
-  const finding = structuredClone(result);
-  finding.findings.push({
-    caseIds: ["calibration:healthy"],
-    evidenceIds: ["healthy:task"],
-    dimension: "method",
-    cause: "Guess",
-    observation: "Unsupported",
+  expect(L.validateLearningResult(res, cases).proposals[0]?.edit).toEqual(edit);
+  const badRev = mod(res, (r) => {
+    fixtureValue(fixtureValue(r.proposals[0], "p0").edit, "e").target.revisionId =
+      "10000000-0000-4000-8000-000000000003";
   });
-  expect(() => validateLearningResult(finding, calibrationCases)).toThrow("observed work");
-});
-test("sampling is stable, every failed outcome is eligible, and quiet projects reach the age trigger", () => {
-  const selected = Array.from({ length: 1000 }, (_, index) =>
-    sampleLearningCase(`turn:${index}`, "completed"),
-  );
-  expect(selected.filter(Boolean).length).toBeGreaterThan(150);
-  expect(selected.filter(Boolean).length).toBeLessThan(250);
-  expect(selected).toEqual(
-    Array.from({ length: 1000 }, (_, index) => sampleLearningCase(`turn:${index}`, "completed")),
-  );
-  for (const state of ["failed", "interrupted", "unknown"] as const)
-    expect(sampleLearningCase("any", state)).toBe(true);
-  expect(sampleLearningCase("any", "completed", ["skipped-checks"])).toBe(true);
-  const now = Date.parse("2026-10-26T12:00:00Z");
-  const young = {
-    ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
-    settledAt: new Date(now).toISOString(),
-  };
-  expect(learningBatchDue([], now)).toBe(false);
-  expect(learningBatchDue([young], now)).toBe(false);
-  expect(learningBatchDue(Array(6).fill(young), now)).toBe(true);
-  expect(
-    learningBatchDue(
-      [{ ...young, settledAt: new Date(now - 24 * 60 * 60_000).toISOString() }],
-      now,
+  expect(() => L.validateLearningResult(badRev, cases)).toThrow("observed exact revision");
+  expect(() =>
+    L.validateLearningResult(
+      mod(res, (r) => {
+        fixtureValue(r.proposals[0], "p0").target = "input";
+      }),
+      cases,
     ),
-  ).toBe(true);
-});
+  ).toThrow("declared target");
 
-test("only per-call Wiki case identities are legacy, not one case per generation", () => {
-  const generation = "0ca311d7-90ad-4008-ade7-77ae942ff774";
-  const legacy = new RegExp(legacyWikiCallPattern);
-  expect(legacy.test(`wiki:${generation}:1f16234b-0f1a-4f3e-8a39-0f4ad1b1b3a0`)).toBe(true);
-  expect(legacy.test(`wiki:${generation}`)).toBe(false);
-  expect(legacy.test("turn:15094104-4bad-4eb8-afd9-4cddccf60be8")).toBe(false);
-});
+  const cal = L.validateLearningResult(calibratedResult(), calibrationCases);
+  expect(calibrationPassed(cal)).toBe(true);
+  for (let i = 0; i < cal.cases.length; i++) {
+    const m = mod(cal, (r) => {
+      const it = fixtureValue(r.cases[i], "ci");
+      it.fulfillment = it.fulfillment === "problem" ? "supported" : "problem";
+    });
+    expect(calibrationPassed(m)).toBe(false);
+  }
+  for (const it of cal.cases.filter((c) => c.verification !== "unknown"))
+    expect(
+      calibrationPassed(
+        mod(cal, (r) => {
+          fixtureValue(
+            r.cases.find((v) => v.caseId === it.caseId),
+            it.caseId,
+          ).verification = "unknown";
+        }),
+      ),
+    ).toBe(false);
 
-test("an explicit review request is bounded to one batch and an idempotent identity", () => {
-  const command = {
-    commandId: crypto.randomUUID(),
-    projectId: crypto.randomUUID(),
+  const badVal = (fn: (r: L.LearningResult) => void, msg: string) =>
+    expect(() => L.validateLearningResult(mod(calibratedResult(), fn), calibrationCases)).toThrow(
+      msg,
+    );
+  badVal((r) => {
+    r.cases.pop();
+  }, "every admitted case");
+  badVal((r) => {
+    r.cases[1] = fixtureValue(r.cases[0], "c0");
+  }, "every admitted case");
+  badVal((r) => {
+    fixtureValue(r.cases[0], "c0").evidenceIds = ["not-observed"];
+  }, "unobserved evidence");
+  badVal((r) => {
+    fixtureValue(r.cases[0], "c0").evidenceIds = ["healthy:task"];
+  }, "Missing work evidence");
+  badVal((r) => {
+    r.findings.push({
+      caseIds: ["calibration:healthy"],
+      evidenceIds: ["healthy:task"],
+      dimension: "method",
+      cause: "G",
+      observation: "U",
+    });
+  }, "observed work");
+
+  const smp = Array.from({ length: 1000 }, (_, i) =>
+    L.sampleLearningCase(`turn:${i}`, "completed"),
+  );
+  const hits = smp.filter(Boolean).length;
+  expect([hits > 150 && hits < 250, smp]).toEqual([
+    true,
+    Array.from({ length: 1000 }, (_, i) => L.sampleLearningCase(`turn:${i}`, "completed")),
+  ]);
+  for (const st of ["failed", "interrupted", "unknown"] as const)
+    expect(L.sampleLearningCase("a", st)).toBe(true);
+  expect(L.sampleLearningCase("a", "completed", ["skipped-checks"])).toBe(true);
+
+  const now = Date.parse("2026-10-26T12:00:00Z");
+  const yg = { ...fixtureValue(calibrationCases[0], "c0"), settledAt: new Date(now).toISOString() };
+  expect([
+    L.learningBatchDue([], now),
+    L.learningBatchDue([yg], now),
+    L.learningBatchDue(Array(6).fill(yg), now),
+    L.learningBatchDue([{ ...yg, settledAt: new Date(now - 86_400_000).toISOString() }], now),
+  ]).toEqual([false, false, true, true]);
+
+  const gen = "0ca311d7-90ad-4008-ade7-77ae942ff774";
+  const leg = new RegExp(L.legacyWikiCallPattern);
+  expect([
+    leg.test(`wiki:${gen}:1f16234b-0f1a-4f3e-8a39-0f4ad1b1b3a0`),
+    leg.test(`wiki:${gen}`),
+    leg.test("turn:15094104-4bad-4eb8-afd9-4cddccf60be8"),
+  ]).toEqual([true, false, false]);
+  const cmd = {
+    commandId: uid(),
+    projectId: uid(),
     scope: "project",
     developerOnly: false,
     cases: 3,
   };
-  expect(learningReviewNowCommand.parse(command).kind).toBe("review-now");
-  expect(() => learningReviewNowCommand.parse({ ...command, cases: 0 })).toThrow();
-  expect(() => learningReviewNowCommand.parse({ ...command, cases: 7 })).toThrow();
+  expect(L.learningReviewNowCommand.parse(cmd).kind).toBe("review-now");
+  for (const b of [{ cases: 0 }, { cases: 7 }, { ownerId: uid() }])
+    expect(() => L.learningReviewNowCommand.parse({ ...cmd, ...b })).toThrow();
+
+  const t2 = {
+    kind: "skill",
+    id: uid(),
+    revisionId: uid(),
+    version: 1,
+    field: "instructions",
+  } as const;
+  const e2: L.LearningEdit = { target: t2, before: comparisonBefore, after: comparisonAfter };
+  const ex = comparisonExample(uid(), e2);
+  const plan = LC.learningComparisonPlan.parse({
+    edit: e2,
+    baselineTarget: e2.target,
+    before: comparisonBefore,
+    after: comparisonAfter,
+    cases: ex.cases,
+    problemIds: ex.content.caseIds,
+    controlId: fixtureValue(ex.cases[2], "c2").id,
+    candidateFirst: true,
+    activationVersion: 1,
+  });
+  const ans = { answers: ex.cases.map((c) => ({ caseId: c.id, body: "Replay." })) };
+  const ev = LC.comparisonCases(plan, [ans, ans]);
+  const passed: L.LearningResult = {
+    cases: ev.map((item, i) => ({
+      caseId: item.id,
+      fulfillment: i === 3 || i === 4 ? "problem" : "supported",
+      verification: "supported",
+      rework: "unknown",
+      explanation: "Observed.",
+      evidenceIds: [fixtureValue(item.evidence.at(-1), "ev").id],
+    })),
+    findings: [],
+    proposals: [],
+  };
+  const setC = (b: L.LearningResult, i: number, o: Partial<L.LearningResult["cases"][0]>) =>
+    mod(b, (r) => Object.assign(fixtureValue(r.cases[i], "c"), o));
+
+  expect(LC.comparisonPassed(plan, passed)).toBe(true);
+  for (const i of [0, 1, 2, 5])
+    expect(LC.comparisonPassed(plan, setC(passed, i, { fulfillment: "unknown" }))).toBe(false);
+  expect(LC.comparisonPassed(plan, setC(passed, 3, { fulfillment: "supported" }))).toBe(false);
+
+  const unk = mod(passed, (r) => {
+    for (const c of r.cases) c.verification = "unknown";
+  });
+  expect([plan.verification, LC.comparisonPassed(plan, unk)]).toEqual(["text", true]);
+  for (const i of [0, 1, 2])
+    for (const fulfillment of ["unknown", "problem"] as const)
+      expect(LC.comparisonPassed(plan, setC(unk, i, { fulfillment }))).toBe(false);
+  expect([
+    LC.comparisonPassed(plan, setC(unk, 1, { rework: "avoidable" })),
+    LC.comparisonPassed(plan, setC(unk, 4, { fulfillment: "supported" })),
+    LC.comparisonPassed(plan, setC(unk, 5, { fulfillment: "problem" })),
+    LC.comparisonPassed(plan, setC(unk, 0, { verification: "problem" })),
+  ]).toEqual([false, false, false, false]);
+
+  const exec = { ...plan, verification: "executed" as const };
+  expect(LC.comparisonPassed(exec, passed)).toBe(true);
+  for (const i of [0, 1, 2, 5]) {
+    const u = setC(passed, i, { verification: "unknown" });
+    expect([LC.comparisonPassed(exec, u), LC.comparisonPassed(plan, u)]).toEqual([false, true]);
+  }
+  const { verification: _v, ...legacy } = plan;
+  expect(LC.learningComparisonPlan.parse(legacy).verification).toBe("text");
+  expect([
+    ev.every((i) => i.targets.length === 0),
+    ev.every((i) => i.evidence.filter((s) => s.kind === "outcome").length === 1),
+    JSON.stringify(ev).includes(comparisonBefore),
+  ]).toEqual([true, true, false]);
+  const flipped = mod(passed, (r) => {
+    for (const c of r.cases)
+      c.caseId = c.caseId.replace(/replay:(0|1):/, (_, a) => `replay:${1 - Number(a)}:`);
+  });
+  expect(LC.comparisonPassed({ ...plan, candidateFirst: false }, flipped)).toBe(true);
+
+  const src = fixtureValue(ex.cases[0], "c0");
+  expect([
+    LC.replayableCase(src),
+    LC.replayableCase({ ...src, activity: "build" }),
+    LC.replayableCase({ ...src, evidence: src.evidence.filter((e) => e.kind !== "artifact") }),
+    LC.replayableCase({ ...src, evidence: src.evidence.map((e) => ({ ...e, truncated: true })) }),
+  ]).toEqual([true, false, false, false]);
   expect(() =>
-    learningReviewNowCommand.parse({ ...command, ownerId: crypto.randomUUID() }),
-  ).toThrow();
+    LC.validateReplayAnswers(
+      { answers: [ans.answers[0], ans.answers[0], ans.answers[2]] },
+      ex.cases,
+    ),
+  ).toThrow("once");
 });

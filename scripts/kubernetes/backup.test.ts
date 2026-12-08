@@ -7,52 +7,35 @@ const source = "deploy/helm/kabiro";
 const evidence = resolve(".kabiro/test-results/backup-serialization");
 const firstSet = "20261115T100000Z";
 const secondSet = "20261115T100001Z";
+const pipefailShell = Bun.which("ash") ?? Bun.which("bash") ?? "sh";
+const set = (s: string) => s.split(" ").flatMap((p) => ["--set", p]);
 
-// Use the rendered entrypoints, including the former init-container sequence, so removing
-// the runner from the chart makes the concurrent-entry control fail too.
 async function renderBackup(extra: string[] = []) {
-  const child = Bun.spawn(
-    [
-      "helm",
-      "template",
-      "portable",
-      source,
-      "--set",
-      "image=registry.example/kabiro:fixture",
-      "--set",
-      "development=true",
-      "--set",
-      "publicURL=http://127.0.0.1:58000",
-      "--set",
-      "forgejoPublicURL=https://git.example.com",
-      "--set",
-      "developmentZeroURL=http://127.0.0.1:58002",
-      "--set",
-      "substrate.workspaceConfigurationSecret=native-workspaces",
-      "--set",
-      "substrate.provisionerTokenSecret=native-provisioner",
-      ...extra,
-    ],
-    { stdout: "pipe", stderr: "pipe" },
+  const defaults = set(
+    "image=registry.example/kabiro:fixture development=true publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com developmentZeroURL=http://127.0.0.1:58002 substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
   );
+  const child = Bun.spawn(["helm", "template", "portable", source, ...defaults, ...extra], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ]);
   if (code !== 0) throw new Error(stderr);
-  const cron = parseAllDocuments(stdout)
-    .map((document) => document.toJSON())
-    .find((resource) => resource.kind === "CronJob");
-  return cron;
+  return parseAllDocuments(stdout)
+    .map((d) => d.toJSON())
+    .find((r) => r.kind === "CronJob");
 }
+
 const rendered = renderBackup();
 const entrypoints = rendered.then((cron) => {
   const pod = cron.spec.jobTemplate.spec.template.spec;
   return [...pod.initContainers, ...pod.containers]
-    .map((container) => container.command as string[])
-    .filter((command) => command[0] === "sh" && command[1]?.startsWith("/scripts/"))
-    .map((command) => command[1] as string);
+    .map((c) => c.command as string[])
+    .filter((cmd) => cmd[0] === "sh" && cmd[1]?.startsWith("/scripts/"))
+    .map((cmd) => cmd[1] as string);
 });
 
 async function until(check: () => Promise<boolean>, timeoutMs = 10_000) {
@@ -63,9 +46,8 @@ async function until(check: () => Promise<boolean>, timeoutMs = 10_000) {
   }
 }
 
-async function expectProcessGone(pid: number) {
-  // On Linux, a SIGKILLed descendant reparented to PID 1 can stay in Z state briefly before reaping.
-  await until(async () => {
+const expectProcessGone = (pid: number) =>
+  until(async () => {
     try {
       process.kill(pid, 0);
       return false;
@@ -73,169 +55,105 @@ async function expectProcessGone(pid: number) {
       return true;
     }
   }, 1_500);
-}
-
-const pipefailShell = Bun.which("ash") ?? Bun.which("bash") ?? "sh";
 
 async function fixture() {
   await mkdir(evidence, { recursive: true });
   const root = await mkdtemp(`${evidence}/test-`);
-  const backup = `${root}/backup`;
-  const scripts = `${root}/scripts`;
-  const bin = `${root}/bin`;
-  for (const directory of [
-    backup,
-    scripts,
-    bin,
-    `${root}/state/openbao`,
-    `${root}/tmp`,
-    `${root}/tools`,
-  ])
-    await mkdir(directory, { recursive: true });
+  const [backup, scripts, bin] = ["backup", "scripts", "bin"].map((d) => `${root}/${d}`) as [
+    string,
+    string,
+    string,
+  ];
+  for (const dir of [backup, scripts, bin, `${root}/state/openbao`, `${root}/tmp`, `${root}/tools`])
+    await mkdir(dir, { recursive: true });
   await writeFile(`${root}/state/openbao/bootstrap.json`, "{}");
   for (const name of await readdir(`${source}/files/backup`)) {
     const text = await readFile(`${source}/files/backup/${name}`, "utf8");
-    await writeFile(
-      `${scripts}/${name}`,
-      text.replace(
-        /\/scripts\/|\/backup(?=["/\s])|\/state(?=["/\s])|\/tmp\/|\/tools\/|\/openbao-login\/|\/openbao-token\//g,
-        (path) => (path === "/scripts/" ? `${scripts}/` : `${root}${path}`),
-      ),
+    const rewritten = text.replace(
+      /\/scripts\/|\/backup(?=["/\s])|\/state(?=["/\s])|\/tmp\/|\/tools\/|\/openbao-login\/|\/openbao-token\//g,
+      (p) => (p === "/scripts/" ? `${scripts}/` : `${root}${p}`),
     );
+    await writeFile(`${scripts}/${name}`, rewritten);
   }
-  const commands = (await entrypoints).map((path) => path.replace("/scripts/", `${scripts}/`));
-  await writeFile(
-    `${root}/entry.sh`,
-    commands
-      .map(
-        (path, index) =>
-          `${index === commands.length - 1 ? "exec " : ""}sh '${path}'${index === commands.length - 1 ? "" : " || exit $?"}`,
-      )
-      .join("\n"),
-  );
-  const executable = (name: string, text: string) =>
+  const cmds = (await entrypoints).map((p) => p.replace("/scripts/", `${scripts}/`));
+  const entryScript = cmds
+    .map(
+      (p, i) =>
+        `${i === cmds.length - 1 ? "exec " : ""}sh '${p}'${i === cmds.length - 1 ? "" : " || exit $?"}`,
+    )
+    .join("\n");
+  await writeFile(`${root}/entry.sh`, entryScript);
+  const execBin = (name: string, text: string) =>
     writeFile(`${bin}/${name}`, text, { mode: 0o755 });
-  await executable("date", '#!/bin/sh\nprintf "%s\\n" "$FIXTURE_SET"\n');
-  // Carry the exec phase into its watchdog without modifying the copied runner.
-  await executable(
+  await execBin("date", '#!/bin/sh\nprintf "%s\\n" "$FIXTURE_SET"\n');
+  await execBin(
     "sh",
-    `#!/bin/sh
-if [ "\${1:-}" = '${scripts}/run.sh' ] && [ "\${2:-}" = exec ]; then
-  export FIXTURE_EXEC_PHASE="$3"
-fi
-exec /bin/sh "$@"
-`,
+    `#!/bin/sh\nif [ "\${1:-}" = '${scripts}/run.sh' ] && [ "\${2:-}" = exec ]; then export FIXTURE_EXEC_PHASE="$3"; fi\nexec /bin/sh "$@"\n`,
   );
-  // macOS has flock(2), but no flock CLI. This adapter calls the same native syscall on
-  // the inherited descriptor. Linux and the separate pinned-image control use real flock.
   if (!Bun.which("flock"))
-    await executable(
+    await execBin(
       "flock",
-      `#!/usr/bin/env python3
-import fcntl, sys
-try:
-    fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | (fcntl.LOCK_NB if "-n" in sys.argv else 0))
-except BlockingIOError:
-    sys.exit(1)
-`,
+      `#!/usr/bin/env python3\nimport fcntl, sys\ntry: fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | (fcntl.LOCK_NB if "-n" in sys.argv else 0))\nexcept BlockingIOError: sys.exit(1)\n`,
     );
   if (!Bun.which("setsid"))
-    await executable(
+    await execBin(
       "setsid",
       "#!/usr/bin/env python3\nimport os, sys\nos.setsid()\nos.execvp(sys.argv[1], sys.argv[1:])\n",
     );
   const sleep = Bun.which("sleep");
   if (!sleep) throw new Error("The backup fixture requires sleep");
   await writeFile(`${root}/watchdog-owner`, "");
-  await executable(
+  await execBin(
     "sleep",
     `#!/bin/sh
-case "$1" in
-  0|*.*) exec '${sleep}' "$@" ;;
-esac
+case "$1" in 0|*.*) exec '${sleep}' "$@" ;; esac
 exec 7>"$FIXTURE/watchdog-owner"
 printf '%s\\n' "$$" >> "$FIXTURE/watchdogs.pid"
 if [ -n "\${FIXTURE_TIMEOUT_PHASE:-}" ] && [ "\${FIXTURE_EXEC_PHASE:-}" = "$FIXTURE_TIMEOUT_PHASE" ]; then
-  # Lifecycle tests advance only this exec's clock after its descendants are ready.
-  # Other execs, retry sleeps and the real-deadline tests keep native sleep.
   printf '%s %s\\n' "$$" "$1" >> "$FIXTURE/$FIXTURE_ID.timeouts"
-  while [ ! -f "$FIXTURE/$FIXTURE_ID.timeout.$$" ] && [ ! -f "$FIXTURE/$FIXTURE_ID.release" ]; do
-    '${sleep}' 0.02
-  done
+  while [ ! -f "$FIXTURE/$FIXTURE_ID.timeout.$$" ] && [ ! -f "$FIXTURE/$FIXTURE_ID.release" ]; do '${sleep}' 0.02; done
   exit 0
 fi
-if [ "\${DETACH_WATCHDOG:-0}" = 1 ]; then
-  exec setsid '${sleep}' "$@"
-fi
+[ "\${DETACH_WATCHDOG:-0}" = 1 ] && exec setsid '${sleep}' "$@"
 exec '${sleep}' "$@"
 `,
   );
   await writeFile(`${root}/tmp/forgejo-db.sql`, "fixture forgejo database");
   await writeFile(`${root}/tmp/forgejo.sqlite3`, "fixture full SQLite snapshot");
   await writeFile(`${root}/tmp/app.ini`, "fixture original configuration");
+  await writeFile(`${root}/tmp/meta.json`, "{}");
   await writeFile(
     `${root}/tools/kabiro-sqlite`,
-    `#!/bin/sh
-for last do :; done
-case "$last" in
-  ".backup "*) printf snapshot > "\${last#.backup }" ;;
-  *journal_mode*) printf delete ;;
-  *integrity_check*) printf ok ;;
-  *foreign_key_check*) ;;
-  *) exit 2 ;;
-esac
-`,
+    `#!/bin/sh\nfor last do :; done\ncase "$last" in ".backup "*) printf snapshot > "\${last#.backup }" ;; *journal_mode*) printf delete ;; *integrity_check*) printf ok ;; *foreign_key_check*) ;; *) exit 2 ;; esac\n`,
     { mode: 0o755 },
   );
-  const archive = Bun.spawnSync([
-    "tar",
-    "-C",
-    `${root}/tmp`,
-    "-czf",
-    `${root}/forgejo.tar.gz`,
-    "forgejo-db.sql",
-    "forgejo.sqlite3",
-    "app.ini",
-  ]);
-  if (archive.exitCode !== 0) throw new Error(archive.stderr.toString());
-  await executable(
+  for (const [out, files] of [
+    ["forgejo.tar.gz", ["forgejo-db.sql", "forgejo.sqlite3", "app.ini"]],
+    ["snapshot.tar.gz", ["meta.json"]],
+  ] as const) {
+    const res = Bun.spawnSync(["tar", "-C", `${root}/tmp`, "-czf", `${root}/${out}`, ...files]);
+    if (res.exitCode !== 0) throw new Error(res.stderr.toString());
+  }
+  await execBin(
     "kubectl",
     `#!/bin/sh
 container=''
-while [ "$1" != -- ]; do
-  if [ "$1" = --container ]; then container=$2; shift; fi
-  shift
-done
+while [ "$1" != -- ]; do [ "$1" = --container ] && { container=$2; shift; }; shift; done
 shift
 printf '%s\\n' "$*" >> "$FIXTURE/kubectl.calls"
 stall_exec() {
   echo closed > "$FIXTURE/$FIXTURE_ID.exec-bytes-ended"
-  # Model closed output streams without the exec completion status. Keep an
-  # uncooperative owned descendant so killing just kubectl is insufficient.
   exec 1>&- 2>&-
   trap '' TERM
   sh -c 'trap "" TERM; echo "$$" >> "$FIXTURE/$FIXTURE_ID.exec-descendant.pid"; while [ ! -f "$FIXTURE/$FIXTURE_ID.release" ]; do sleep 0.02; done' &
   wait
 }
 if [ "$container" = postgres ]; then
-  case "$*" in
-    *'exec pg_dump '*) phase=postgres.dump ;;
-    *'pg_restore --list'*) phase=postgres.validate ;;
-    *'exec psql '*) phase=postgres.orphans ;;
-    *) exit 2 ;;
-  esac
-  if [ "\${STALL_EXEC_PHASE:-}" = "$phase" ]; then
-    POSTGRES_PASSWORD=fixture-postgres-password "$@" || exit $?
-    stall_exec
-    exit 0
-  fi
+  case "$*" in *'exec pg_dump '*) phase=postgres.dump ;; *'pg_restore --list'*) phase=postgres.validate ;; *'exec psql '*) phase=postgres.orphans ;; *) exit 2 ;; esac
+  if [ "\${STALL_EXEC_PHASE:-}" = "$phase" ]; then POSTGRES_PASSWORD=fixture-postgres-password "$@" || exit $?; stall_exec; exit 0; fi
   if [ "$phase" = postgres.validate ] && [ "\${REQUIRE_VALIDATION_EOF:-0}" = 1 ]; then
-    POSTGRES_PASSWORD=fixture-postgres-password "$@"
-    status=$?
-    if [ -n "$(cat)" ]; then
-      echo "CONTROL validation left unread input; exec completion is unconfirmed" >&2
-      exit 124
-    fi
+    POSTGRES_PASSWORD=fixture-postgres-password "$@"; status=$?
+    [ -n "$(cat)" ] && { echo "CONTROL validation left unread input; exec completion is unconfirmed" >&2; exit 124; }
     exit "$status"
   fi
   POSTGRES_PASSWORD=fixture-postgres-password exec "$@"
@@ -249,35 +167,19 @@ case "$1" in
 esac
 `,
   );
-  await executable(
+  await execBin(
     "pg_dump",
-    `#!/bin/sh
-[ "$PGPASSWORD" = fixture-postgres-password ] || exit 2
-[ "\${FAIL_POSTGRES:-0}" = 0 ] || exit 1
-printf 'fixture postgres dump'
-`,
+    `#!/bin/sh\n[ "$PGPASSWORD" = fixture-postgres-password ] || exit 2\n[ "\${FAIL_POSTGRES:-0}" = 0 ] || exit 1\nprintf 'fixture postgres dump'\n`,
   );
-  await executable(
+  await execBin(
     "pg_restore",
-    `#!/bin/sh
-if [ "\${EARLY_RESTORE_READER:-0}" = 1 ]; then
-  # pg_restore --list reads the header/TOC, not all archive data.
-  dd bs=1 count=5 of=/dev/null 2>/dev/null
-  [ "\${FAIL_POSTGRES_RESTORE:-0}" = 0 ]
-  exit $?
-fi
-[ "\${FAIL_POSTGRES_RESTORE:-0}" = 0 ] && [ "$(cat)" = 'fixture postgres dump' ]
-`,
+    `#!/bin/sh\nif [ "\${EARLY_RESTORE_READER:-0}" = 1 ]; then dd bs=1 count=5 of=/dev/null 2>/dev/null; [ "\${FAIL_POSTGRES_RESTORE:-0}" = 0 ]; exit $?; fi\n[ "\${FAIL_POSTGRES_RESTORE:-0}" = 0 ] && [ "$(cat)" = 'fixture postgres dump' ]\n`,
   );
-  await executable(
+  await execBin(
     "psql",
-    `#!/bin/sh
-[ "$PGPASSWORD" = fixture-postgres-password ] || exit 2
-cat > /dev/null
-printf 'foreign_key|kabiro.child|1\\n'
-`,
+    `#!/bin/sh\n[ "$PGPASSWORD" = fixture-postgres-password ] || exit 2\ncat > /dev/null\nprintf 'foreign_key|kabiro.child|1\\n'\n`,
   );
-  await executable(
+  await execBin(
     "rclone",
     `#!/bin/sh
 printf '%s\\n' "$*" >> "$FIXTURE/rclone.calls"
@@ -288,35 +190,16 @@ if [ "\${FIXTURE_BLOCK:-}" = "$1" ]; then
   while [ ! -f "$FIXTURE/$FIXTURE_ID.release" ]; do sleep 0.02; done
 fi
 case "$1" in
-  sync)
-    mkdir -p "$3"; printf object > "$3/object"
-    while [ "$1" != --backup-dir ]; do shift; done
-    mkdir -p "$2"; printf prior > "$2/prior-object" ;;
+  sync) mkdir -p "$3"; printf object > "$3/object"; while [ "$1" != --backup-dir ]; do shift; done; mkdir -p "$2"; printf prior > "$2/prior-object" ;;
   copy) [ "\${FAIL_REMOTE:-0}" = 0 ] || exit 1 ;;
 esac
 `,
   );
-  await writeFile(`${root}/tmp/meta.json`, "{}");
-  const snapshot = Bun.spawnSync([
-    "tar",
-    "-C",
-    `${root}/tmp`,
-    "-czf",
-    `${root}/snapshot.tar.gz`,
-    "meta.json",
-  ]);
-  if (snapshot.exitCode !== 0) throw new Error(snapshot.stderr.toString());
-  await executable(
+  await execBin(
     "bao",
-    `#!/bin/sh
-case "$1" in
-  write) printf fixture-login-token ;;
-  token) exit 0 ;;
-  operator) cp "$FIXTURE/snapshot.tar.gz" "$5" ;;
-  *) exit 2 ;;
-esac
-`,
+    `#!/bin/sh\ncase "$1" in write) printf fixture-login-token ;; token) exit 0 ;; operator) cp "$FIXTURE/snapshot.tar.gz" "$5" ;; *) exit 2 ;; esac\n`,
   );
+
   const children: Array<{
     child: Pick<Bun.Subprocess, "exitCode" | "exited" | "kill">;
     result: Promise<[number, string, string]>;
@@ -350,58 +233,47 @@ esac
     let output = "";
     const checkpoint = Promise.withResolvers<void>();
     void checkpoint.promise.catch(() => {});
-    // Observe rclone's exact pause event without polling through the preceding steps.
     const marker = `CONTROL blocked ${extra["FIXTURE_BLOCK"]}\n`;
     const stdout = (async () => {
-      const decoder = new TextDecoder();
+      const dec = new TextDecoder();
       for await (const chunk of child.stdout) {
-        output += decoder.decode(chunk, { stream: true });
+        output += dec.decode(chunk, { stream: true });
         if (output.includes(marker)) checkpoint.resolve();
       }
       return output;
     })();
     const result = Promise.all([child.exited, stdout, new Response(child.stderr).text()]);
     void result.then(
-      ([code, stdout, stderr]) =>
-        checkpoint.reject(
-          new Error(`backup exited before checkpoint: ${code}\n${stdout}\n${stderr}`),
-        ),
+      ([c, out, err]) =>
+        checkpoint.reject(new Error(`backup exited before checkpoint: ${c}\n${out}\n${err}`)),
       checkpoint.reject,
     );
-    const running = {
-      child,
-      result,
-      blocked: () => checkpoint.promise,
-    };
+    const running = { child, result, blocked: () => checkpoint.promise };
     children.push(running);
     return running;
   }
+
   const exists = (path: string) => Bun.file(`${backup}/${path}`).exists();
   const release = (id: string) => writeFile(`${root}/${id}.release`, "");
   async function execTimeout(id: string, attempt: number) {
-    const timers = `${root}/${id}.timeouts`;
-    const descendants = `${root}/${id}.exec-descendant.pid`;
+    const [timers, descendants] = [`${root}/${id}.timeouts`, `${root}/${id}.exec-descendant.pid`];
     await until(async () => {
       if (!(await Bun.file(timers).exists()) || !(await Bun.file(descendants).exists()))
         return false;
-      return (
-        (await readFile(timers, "utf8")).trim().split("\n").length >= attempt &&
-        (await readFile(descendants, "utf8")).trim().split("\n").length >= attempt
-      );
+      const tLines = (await readFile(timers, "utf8")).trim().split("\n").length;
+      const dLines = (await readFile(descendants, "utf8")).trim().split("\n").length;
+      return tLines >= attempt && dLines >= attempt;
     });
     const record = (await readFile(timers, "utf8")).trim().split("\n")[attempt - 1];
     if (!record) throw new Error("Missing owned exec timeout");
     const [pid, seconds] = record.split(" ");
     if (!pid || !Number.isSafeInteger(Number(pid)) || Number(pid) <= 1)
       throw new Error("Invalid owned exec timeout PID");
-    return {
-      seconds,
-      expire: () => writeFile(`${root}/${id}.timeout.${pid}`, ""),
-    };
+    return { seconds, expire: () => writeFile(`${root}/${id}.timeout.${pid}`, "") };
   }
   const unlocked = async () => {
-    const probe = start("probe", {}, ["sh", "-c", `exec 9>>'${backup}/.lock'; flock 9`]);
-    expect((await probe.result)[0]).toBe(0);
+    const res = await start("probe", {}, ["sh", "-c", `exec 9>>'${backup}/.lock'; flock 9`]).result;
+    expect(res[0]).toBe(0);
   };
   async function stopWatchdogs() {
     const journal = Bun.file(`${root}/watchdogs.pid`);
@@ -410,30 +282,18 @@ esac
       if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid owned watchdog PID");
       try {
         process.kill(pid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") continue;
-        throw error;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ESRCH") continue;
+        throw e;
       }
-      // Check the open ownership descriptor, not a possibly reused PID or shared group.
-      let owned = false;
-      if (process.platform === "linux") {
-        owned = (await readlink(`/proc/${pid}/fd/7`).catch(() => "")) === `${root}/watchdog-owner`;
-      } else {
-        const files = Bun.spawnSync([
-          "lsof",
-          "-b",
-          "-w",
-          "-n",
-          "-P",
-          "-a",
-          "-p",
-          String(pid),
-          "-d",
-          "7",
-          "-Fn",
-        ]);
-        owned = files.stdout.toString().split("\n").includes(`n${root}/watchdog-owner`);
-      }
+      const lsofArgs = ["-b", "-w", "-n", "-P", "-a", "-p", String(pid), "-d", "7", "-Fn"];
+      const owned =
+        process.platform === "linux"
+          ? (await readlink(`/proc/${pid}/fd/7`).catch(() => "")) === `${root}/watchdog-owner`
+          : Bun.spawnSync(["lsof", ...lsofArgs])
+              .stdout.toString()
+              .split("\n")
+              .includes(`n${root}/watchdog-owner`);
       if (owned) process.kill(pid, "SIGKILL");
     }
   }
@@ -448,31 +308,44 @@ esac
     execTimeout,
     unlocked,
     current: () => readFile(`${backup}/.current`, "utf8"),
+    rcloneCalls: () => readFile(`${root}/rclone.calls`, "utf8"),
+    kubectlCalls: () => readFile(`${root}/kubectl.calls`, "utf8"),
+    async expectSet(spec: string, set = firstSet) {
+      for (const token of spec.split(" ").filter(Boolean)) {
+        const absent = token.startsWith("!");
+        const name = absent ? token.slice(1) : token;
+        expect(await exists(`${set}/${name}`)).toBe(!absent);
+      }
+    },
     async close() {
       await Promise.all(["first", "second"].map(release));
-      for (const running of children) {
-        if (running.child.exitCode === null) running.child.kill("SIGTERM");
-      }
-      await Promise.all(children.map((running) => running.child.exited));
+      for (const r of children) if (r.child.exitCode === null) r.child.kill("SIGTERM");
+      await Promise.all(children.map((r) => r.child.exited));
       await stopWatchdogs();
-      await Promise.all(children.map((running) => running.result));
+      await Promise.all(children.map((r) => r.result));
       await unlocked();
       await rm(root, { recursive: true, force: true });
     },
   };
 }
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+async function withFixture(fn: (f: Fixture) => Promise<void>) {
+  const f = await fixture();
+  try {
+    await fn(f);
+  } finally {
+    await f.close();
+  }
+}
+
 test("an orphaned exec watchdog cannot retain the writer lock or output streams", async () => {
   const f = await fixture();
   const unrelated = Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" });
   try {
-    const first = f.start("first", { DETACH_WATCHDOG: "1" }, [
-      "sh",
-      "-c",
-      `exec 9>>'${f.backup}/.lock'
-flock -n 9
-exec sh '${f.scripts}/run.sh' exec watchdog-isolation sh -c 'while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done'`,
-    ]);
+    const cmd = `exec 9>>'${f.backup}/.lock'\nflock -n 9\nexec sh '${f.scripts}/run.sh' exec watchdog-isolation sh -c 'while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done'`;
+    const first = f.start("first", { DETACH_WATCHDOG: "1" }, ["sh", "-c", cmd]);
     await until(() => Bun.file(`${f.root}/watchdogs.pid`).exists());
     await f.release("first");
     const outcome = await Promise.race([first.result, Bun.sleep(750).then(() => null)]);
@@ -481,10 +354,8 @@ exec sh '${f.scripts}/run.sh' exec watchdog-isolation sh -c 'while [ ! -f "$FIXT
       "-c",
       `exec 9>>'${f.backup}/.lock'; flock -n 9`,
     ]).result;
-    expect({ exit: outcome?.[0] ?? null, lockAvailable: probe[0] === 0 }).toEqual({
-      exit: 0,
-      lockAvailable: true,
-    });
+    expect(outcome?.[0] ?? null).toBe(0);
+    expect(probe[0]).toBe(0);
   } finally {
     try {
       await f.close();
@@ -498,22 +369,21 @@ exec sh '${f.scripts}/run.sh' exec watchdog-isolation sh -c 'while [ ! -f "$FIXT
 
 test.each(["sync", "copy"])(
   "overlapping backup entry cannot change .current or objects during %s",
-  async (phase) => {
-    const f = await fixture();
-    try {
+  (phase) =>
+    withFixture(async (f) => {
       await mkdir(`${f.backup}/objects`);
       await writeFile(`${f.backup}/objects/object`, "retained object");
       const first = f.start("first", { FIXTURE_BLOCK: phase });
       await first.blocked();
       expect(first.child.exitCode).toBeNull();
       const objects = await readFile(`${f.backup}/objects/object`, "utf8");
-      const calls = await readFile(`${f.root}/rclone.calls`, "utf8");
+      const calls = await f.rcloneCalls();
       const sets = await readdir(f.backup);
       const second = await f.start("second").result;
       expect(first.child.exitCode).toBeNull();
       expect(await f.current()).toBe(firstSet);
       expect(await readFile(`${f.backup}/objects/object`, "utf8")).toBe(objects);
-      expect(await readFile(`${f.root}/rclone.calls`, "utf8")).toBe(calls);
+      expect(await f.rcloneCalls()).toBe(calls);
       expect(await readdir(f.backup)).toEqual(sets);
       expect(second[0]).not.toBe(0);
       expect(second[2]).toContain("Another backup holds");
@@ -521,16 +391,12 @@ test.each(["sync", "copy"])(
       await f.release("first");
       expect((await first.result)[0]).toBe(0);
       expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
-    } finally {
-      await f.close();
-    }
-  },
+    }),
   15_000,
 );
 
-test("a surviving local child keeps the backup lock after the runner is killed", async () => {
-  const f = await fixture();
-  try {
+test("surviving local child holds lock after SIGKILL; runner SIGTERM stops cleanly without upload", async () => {
+  await withFixture(async (f) => {
     const first = f.start("first", { FIXTURE_BLOCK: "sync" });
     await first.blocked();
     const writer = Number(await readFile(`${f.root}/first.writer.pid`, "utf8"));
@@ -544,47 +410,37 @@ test("a surviving local child keeps the backup lock after the runner is killed",
     await f.unlocked();
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
     expect((await f.start("second").result)[0]).toBe(0);
-  } finally {
-    await f.close();
-  }
-}, 15_000);
+  });
 
-test("runner termination signals its step and leaves an incomplete set without upload", async () => {
-  const f = await fixture();
-  try {
+  await withFixture(async (f) => {
     const first = f.start("first", { FIXTURE_BLOCK: "sync" });
     await first.blocked();
     first.child.kill("SIGTERM");
     expect((await first.result)[0]).toBe(143);
     expect(await Bun.file(`${f.root}/first.terminated`).exists()).toBe(true);
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
-    expect(await readFile(`${f.root}/rclone.calls`, "utf8")).not.toContain("copy ");
+    expect(await f.rcloneCalls()).not.toContain("copy ");
     await f.unlocked();
-  } finally {
-    await f.close();
-  }
-}, 15_000);
+  });
+}, 20_000);
 
 test.each([false, true])(
   "validation drains early-reader stdin without hiding pg_restore failure=%p",
-  async (fail) => {
-    const f = await fixture();
-    try {
-      const [code, , diagnostics] = await f.start("first", {
+  (fail) =>
+    withFixture(async (f) => {
+      const env = {
         REQUIRE_VALIDATION_EOF: "1",
         EARLY_RESTORE_READER: "1",
         FAIL_POSTGRES_RESTORE: fail ? "1" : "0",
-      }).result;
+      };
+      const [code, , diagnostics] = await f.start("first", env).result;
       expect(diagnostics).not.toContain("CONTROL validation left unread input");
       expect(code === 0).toBe(!fail);
-      expect(await f.exists(`${firstSet}/postgres.ok`)).toBe(!fail);
-      expect(await f.exists(`${firstSet}/postgres.failed`)).toBe(fail);
-      expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(!fail);
+      await f.expectSet(
+        fail ? "!postgres.ok postgres.failed !COMPLETE" : "postgres.ok !postgres.failed COMPLETE",
+      );
       await f.unlocked();
-    } finally {
-      await f.close();
-    }
-  },
+    }),
   10_000,
 );
 
@@ -596,91 +452,72 @@ test.each([
 ] as const)(
   "closed %s bytes without exec completion terminate owned descendants and fail closed",
   async (phase, step, attempts) => {
-    const f = await fixture();
     const unrelated = Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" });
     try {
-      const first = f.start("first", {
-        STALL_EXEC_PHASE: phase,
-        FIXTURE_TIMEOUT_PHASE: phase,
-        BACKUP_EXEC_TIMEOUT_SECONDS: "1",
+      await withFixture(async (f) => {
+        const env = {
+          STALL_EXEC_PHASE: phase,
+          FIXTURE_TIMEOUT_PHASE: phase,
+          BACKUP_EXEC_TIMEOUT_SECONDS: "1",
+        };
+        const first = f.start("first", env);
+        await until(() => Bun.file(`${f.root}/first.exec-descendant.pid`).exists());
+        const completion = Promise.race([first.result, Bun.sleep(8_500).then(() => null)]);
+        for (let attempt = 1; attempt <= attempts; attempt += 1) {
+          const timeout = await f.execTimeout("first", attempt);
+          expect(timeout.seconds).toBe("1");
+          expect(first.child.exitCode).toBeNull();
+          expect(await Bun.file(`${f.root}/first.exec-bytes-ended`).exists()).toBe(true);
+          await timeout.expire();
+        }
+        const outcome = await completion;
+        expect(outcome).not.toBeNull();
+        expect(outcome?.[0]).not.toBe(0);
+        const descendants = (await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"))
+          .trim()
+          .split("\n")
+          .map(Number);
+        expect(descendants).toHaveLength(attempts);
+        for (const d of descendants) await expectProcessGone(d);
+        expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
+        expect(outcome?.[2]).toContain(`Backup exec ${phase} timed out after 1s`);
+        if (attempts > 1)
+          expect(outcome?.[2]).toContain(`Attempt ${attempts - 1} of ${attempts} failed`);
+        await f.expectSet(`${step}.failed !${step}.ok state.tar.gz !COMPLETE`);
+        if (phase === "postgres.dump" || phase === "postgres.validate") {
+          expect(await f.exists(`${firstSet}/postgres.dump`)).toBe(false);
+          expect(await readFile(`${f.backup}/${firstSet}/postgres.dump.part`, "utf8")).toBe(
+            "fixture postgres dump",
+          );
+        }
+        if (step === "postgres") expect(await f.exists(`${firstSet}/forgejo.tar.gz`)).toBe(true);
+        expect(await f.rcloneCalls()).not.toContain("copy ");
+        await f.unlocked();
       });
-      await until(() => Bun.file(`${f.root}/first.exec-descendant.pid`).exists());
-      const completion = Promise.race([first.result, Bun.sleep(8_500).then(() => null)]);
-      for (let attempt = 1; attempt <= attempts; attempt += 1) {
-        const timeout = await f.execTimeout("first", attempt);
-        expect(timeout.seconds).toBe("1");
-        expect(first.child.exitCode).toBeNull();
-        expect(await Bun.file(`${f.root}/first.exec-bytes-ended`).exists()).toBe(true);
-        await timeout.expire();
-      }
-      const outcome = await completion;
-      expect(outcome).not.toBeNull();
-      expect(outcome?.[0]).not.toBe(0);
-      const descendants = (await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"))
-        .trim()
-        .split("\n")
-        .map(Number);
-      expect(descendants).toHaveLength(attempts);
-      for (const descendant of descendants) await expectProcessGone(descendant);
-      expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
-      expect(outcome?.[2]).toContain(`Backup exec ${phase} timed out after 1s`);
-      if (attempts > 1)
-        expect(outcome?.[2]).toContain(`Attempt ${attempts - 1} of ${attempts} failed`);
-      expect(await f.exists(`${firstSet}/${step}.failed`)).toBe(true);
-      expect(await f.exists(`${firstSet}/${step}.ok`)).toBe(false);
-      if (phase === "postgres.dump" || phase === "postgres.validate") {
-        expect(await f.exists(`${firstSet}/postgres.dump`)).toBe(false);
-        expect(await readFile(`${f.backup}/${firstSet}/postgres.dump.part`, "utf8")).toBe(
-          "fixture postgres dump",
-        );
-      }
-      if (step === "postgres") expect(await f.exists(`${firstSet}/forgejo.tar.gz`)).toBe(true);
-      expect(await f.exists(`${firstSet}/state.tar.gz`)).toBe(true);
-      expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
-      expect(await readFile(`${f.root}/rclone.calls`, "utf8")).not.toContain("copy ");
-      await f.unlocked();
     } finally {
       unrelated.kill("SIGKILL");
       await unrelated.exited;
-      await f.close();
     }
   },
   15_000,
 );
 
-test("a real exec deadline expires closed bytes without confirmed completion", async () => {
-  const f = await fixture();
-  try {
+test("real exec deadline, larger deadline, and runner cancellation on TERM-ignoring descendants", async () => {
+  await withFixture(async (f) => {
     const started = performance.now();
-    const first = f.start("first", { BACKUP_EXEC_TIMEOUT_SECONDS: "1" }, [
-      "sh",
-      "-c",
-      `exec 9>>'${f.backup}/.lock'
-flock -n 9
-exec sh '${f.scripts}/run.sh' exec real-deadline sh -c '
-  exec 1>&- 2>&-
-  trap "" TERM
-  echo "$$" > "$FIXTURE/first.exec-descendant.pid"
-  while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done
-'`,
-    ]);
+    const cmd = `exec 9>>'${f.backup}/.lock'\nflock -n 9\nexec sh '${f.scripts}/run.sh' exec real-deadline sh -c 'exec 1>&- 2>&-; trap "" TERM; echo "$$" > "$FIXTURE/first.exec-descendant.pid"; while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done'`;
+    const first = f.start("first", { BACKUP_EXEC_TIMEOUT_SECONDS: "1" }, ["sh", "-c", cmd]);
     await until(() => Bun.file(`${f.root}/first.exec-descendant.pid`).exists());
     expect(first.child.exitCode).toBeNull();
     const outcome = await Promise.race([first.result, Bun.sleep(8_500).then(() => null)]);
     expect(outcome?.[0]).toBe(124);
     expect(performance.now() - started).toBeGreaterThanOrEqual(1_000);
     expect(outcome?.[2]).toContain("Backup exec real-deadline timed out after 1s");
-    const descendant = Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"));
-    await expectProcessGone(descendant);
+    await expectProcessGone(Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8")));
     await f.unlocked();
-  } finally {
-    await f.close();
-  }
-}, 10_000);
+  });
 
-test("a larger exec deadline allows delayed confirmed completion without a success fallback", async () => {
-  const f = await fixture();
-  try {
+  await withFixture(async (f) => {
     const first = f.start("first", {
       STALL_EXEC_PHASE: "postgres.dump",
       BACKUP_EXEC_TIMEOUT_SECONDS: "3",
@@ -695,29 +532,20 @@ test("a larger exec deadline allows delayed confirmed completion without a succe
     expect(stderr).toContain("Backup exec postgres.dump exited with status 0");
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
     await f.unlocked();
-  } finally {
-    await f.close();
-  }
-}, 10_000);
+  });
 
-test("runner cancellation bounds an exec with a TERM-ignoring descendant", async () => {
-  const f = await fixture();
-  try {
+  await withFixture(async (f) => {
     const first = f.start("first", { STALL_EXEC_PHASE: "postgres.dump" });
     await until(() => Bun.file(`${f.root}/first.exec-descendant.pid`).exists());
     first.child.kill("SIGTERM");
     const outcome = await Promise.race([first.result, Bun.sleep(1_500).then(() => null)]);
     expect(outcome?.[0]).toBe(143);
-    const descendant = Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"));
-    await expectProcessGone(descendant);
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
-    expect(await f.exists(`${firstSet}/postgres.ok`)).toBe(false);
+    await expectProcessGone(Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8")));
+    await f.expectSet("!COMPLETE !postgres.ok");
     expect(await Bun.file(`${f.root}/rclone.calls`).exists()).toBe(false);
     await f.unlocked();
-  } finally {
-    await f.close();
-  }
-}, 10_000);
+  });
+}, 20_000);
 
 test("the chart exposes a positive per-exec deadline without changing the Job ceiling", async () => {
   const job = (await rendered).spec.jobTemplate.spec;
@@ -726,132 +554,107 @@ test("the chart exposes a positive per-exec deadline without changing the Job ce
     name: "BACKUP_EXEC_TIMEOUT_SECONDS",
     value: "1800",
   });
-  const custom = await renderBackup(["--set", "backup.execTimeoutSeconds=7200"]);
+  const custom = await renderBackup(set("backup.execTimeoutSeconds=7200"));
   expect(custom.spec.jobTemplate.spec.template.spec.containers[0].env).toContainEqual({
     name: "BACKUP_EXEC_TIMEOUT_SECONDS",
     value: "7200",
   });
-  for (const invalid of ["0", "-1", "1.5", "never", ""]) {
+  for (const invalid of ["0", "-1", "1.5", "never", ""])
     await expect(
       renderBackup(["--set-string", `backup.execTimeoutSeconds=${invalid}`]),
     ).rejects.toThrow("backup.execTimeoutSeconds must be a positive whole number");
-  }
 });
 
-test("backup failure retains later archives but cannot complete, prune or upload", async () => {
-  const f = await fixture();
-  try {
-    await mkdir(`${f.backup}/20261114T100000Z`);
-    await writeFile(`${f.backup}/20261114T100000Z/COMPLETE`, "");
-    expect((await f.start("first", { FAIL_POSTGRES: "1" }).result)[0]).not.toBe(0);
-    expect(await f.exists(`${firstSet}/postgres.failed`)).toBe(true);
-    expect(await f.exists(`${firstSet}/forgejo.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/state.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
-    expect(await f.exists("20261114T100000Z/COMPLETE")).toBe(true);
-    expect(await readFile(`${f.root}/rclone.calls`, "utf8")).not.toContain("copy ");
-  } finally {
-    await f.close();
-  }
-});
-
-test("a complete backup keeps archive checks, retention, orphan warnings and offsite copies", async () => {
-  const f = await fixture();
-  try {
-    for (const set of ["20261113T100000Z", "20261114T100000Z"]) {
-      await mkdir(`${f.backup}/${set}`);
-      await mkdir(`${f.backup}/objects-changed/${set}`, { recursive: true });
+test("complete backup, OpenBao AppRole, external Postgres/S3, and duplicate timestamp protection", async () => {
+  await withFixture(async (f) => {
+    for (const s of ["20261113T100000Z", "20261114T100000Z"]) {
+      await mkdir(`${f.backup}/${s}`);
+      await mkdir(`${f.backup}/objects-changed/${s}`, { recursive: true });
     }
     await writeFile(`${f.backup}/20261113T100000Z/COMPLETE`, "");
     const [code, , stderr] = await f.start("first").result;
     expect(code).toBe(0);
     expect(stderr).toContain("database has rows without a parent");
-    expect(await f.exists(`${firstSet}/postgres.dump`)).toBe(true);
-    expect(await f.exists(`${firstSet}/forgejo.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/state.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/openbao.skipped`)).toBe(true);
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
-    expect(await readdir(f.backup)).not.toContain("20261113T100000Z");
-    expect(await readdir(f.backup)).not.toContain("20261114T100000Z");
+    await f.expectSet("postgres.dump forgejo.tar.gz state.tar.gz openbao.skipped COMPLETE");
+    const entries = await readdir(f.backup);
+    expect(entries).not.toContain("20261113T100000Z");
+    expect(entries).not.toContain("20261114T100000Z");
     expect(await readdir(`${f.backup}/objects-changed`)).toEqual([firstSet]);
-    const calls = await readFile(`${f.root}/rclone.calls`, "utf8");
-    expect(calls).toContain(`copy ${f.backup}/${firstSet} offsite:fixture/${firstSet}`);
-    expect(calls).toContain(`copy ${f.backup}/objects offsite:fixture/objects`);
-    expect(calls).toContain(
-      `copy ${f.backup}/objects-changed/${firstSet} offsite:fixture/objects-changed/${firstSet}`,
-    );
-    const pg = await readFile(`${f.root}/kubectl.calls`, "utf8");
+    const calls = await f.rcloneCalls();
+    for (const sub of [firstSet, "objects", `objects-changed/${firstSet}`])
+      expect(calls).toContain(`copy ${f.backup}/${sub} offsite:fixture/${sub}`);
+    const pg = await f.kubectlCalls();
     expect(pg).toContain("pg_dump --format=custom");
     expect(pg).toContain("pg_restore --list");
-  } finally {
-    await f.close();
-  }
-});
 
-test("failed offsite copy fails the Job without losing its complete local set", async () => {
-  const f = await fixture();
-  try {
-    const [code, , stderr] = await f.start("first", { FAIL_REMOTE: "1" }).result;
-    expect(code).not.toBe(0);
-    expect(stderr).toContain("complete locally but the upload to the remote failed");
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
-  } finally {
-    await f.close();
-  }
-});
-
-test.each([
-  ["postgres", "FAIL_POSTGRES_RESTORE"],
-  ["forgejo", "FAIL_FORGEJO"],
-] as const)("an invalid %s archive still fails closed", async (step, flag) => {
-  const f = await fixture();
-  try {
-    expect((await f.start("first", { [flag]: "1" }).result)[0]).not.toBe(0);
-    expect(await f.exists(`${firstSet}/${step}.failed`)).toBe(true);
-    expect(await f.exists(`${firstSet}/${step}.ok`)).toBe(false);
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
-    expect(await readFile(`${f.root}/rclone.calls`, "utf8")).not.toContain("copy ");
-  } finally {
-    await f.close();
-  }
-});
-
-test("the runner keeps OpenBao snapshot validation and the retained state archive", async () => {
-  const f = await fixture();
-  try {
-    await mkdir(`${f.root}/openbao-login`);
-    await writeFile(`${f.root}/openbao-login/secret-id`, "fixture-credential");
-    expect((await f.start("first").result)[0]).toBe(0);
-    expect(await f.exists(`${firstSet}/openbao.snap`)).toBe(true);
-    expect(await f.exists(`${firstSet}/openbao.ok`)).toBe(true);
-    expect(await f.exists(`${firstSet}/openbao.skipped`)).toBe(false);
-    expect(await f.exists(`${firstSet}/state.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
-  } finally {
-    await f.close();
-  }
-});
-
-test("an existing timestamp cannot redirect .current or overwrite a completed archive", async () => {
-  const f = await fixture();
-  try {
-    expect((await f.start("first").result)[0]).toBe(0);
-    const calls = await readFile(`${f.root}/rclone.calls`, "utf8");
     const archive = await Bun.file(`${f.backup}/${firstSet}/postgres.dump`).bytes();
     expect((await f.start("first").result)[0]).not.toBe(0);
     expect(await f.current()).toBe(firstSet);
-    expect(await readFile(`${f.root}/rclone.calls`, "utf8")).toBe(calls);
+    expect(await f.rcloneCalls()).toBe(calls);
     expect(await Bun.file(`${f.backup}/${firstSet}/postgres.dump`).bytes()).toEqual(archive);
-  } finally {
-    await f.close();
-  }
+  });
+
+  await withFixture(async (f) => {
+    await mkdir(`${f.root}/openbao-login`);
+    await writeFile(`${f.root}/openbao-login/secret-id`, "fixture-credential");
+    expect((await f.start("first").result)[0]).toBe(0);
+    await f.expectSet("openbao.snap openbao.ok !openbao.skipped state.tar.gz COMPLETE");
+  });
+
+  await withFixture(async (f) => {
+    const [code, , stderr] = await f.start("first", {
+      POSTGRES_POD: "",
+      OBJECTS_BUCKET: "kabiro-prod",
+    }).result;
+    expect(code).toBe(0);
+    expect(stderr).toContain("PostgreSQL is managed externally");
+    await f.expectSet("postgres.skipped !postgres.dump forgejo.tar.gz state.tar.gz COMPLETE");
+    expect(await f.kubectlCalls()).not.toContain("pg_dump");
+    const rclone = await f.rcloneCalls();
+    expect(rclone).toContain(`sync objects:kabiro-prod ${f.backup}/objects`);
+    expect(rclone).toContain(`check objects:kabiro-prod ${f.backup}/objects`);
+  });
 });
+
+test.each<[string, Record<string, string>, string, string]>([
+  [
+    "postgres dump failure",
+    { FAIL_POSTGRES: "1" },
+    "postgres.failed forgejo.tar.gz state.tar.gz !COMPLETE",
+    "",
+  ],
+  [
+    "invalid postgres archive",
+    { FAIL_POSTGRES_RESTORE: "1" },
+    "postgres.failed !postgres.ok !COMPLETE",
+    "",
+  ],
+  ["invalid forgejo archive", { FAIL_FORGEJO: "1" }, "forgejo.failed !forgejo.ok !COMPLETE", ""],
+  [
+    "failed offsite copy",
+    { FAIL_REMOTE: "1" },
+    "COMPLETE",
+    "complete locally but the upload to the remote failed",
+  ],
+])("backup failure mode %s behaves fail-closed", (_label, env, fileSpec, expectedErr) =>
+  withFixture(async (f) => {
+    await mkdir(`${f.backup}/20261114T100000Z`);
+    await writeFile(`${f.backup}/20261114T100000Z/COMPLETE`, "");
+    const [code, , stderr] = await f.start("first", env).result;
+    expect(code).not.toBe(0);
+    await f.expectSet(fileSpec);
+    if (expectedErr) expect(stderr).toContain(expectedErr);
+    else {
+      expect(await f.exists("20261114T100000Z/COMPLETE")).toBe(true);
+      expect(await f.rcloneCalls()).not.toContain("copy ");
+    }
+  }),
+);
 
 test.each(["uid-first", "uid-second"])(
   "a surviving remote Forgejo dump cannot share temp files with a retry or Job using %s",
-  async (nextUID) => {
-    const f = await fixture();
-    try {
+  (nextUID) =>
+    withFixture(async (f) => {
       expect((await f.start("capture").result)[0]).toBe(0);
       const remote = (await readFile(`${f.root}/remote.sh`, "utf8")).replace(
         "/var/lib/gitea/git/repositories",
@@ -861,19 +664,10 @@ test.each(["uid-first", "uid-second"])(
       await writeFile(
         `${f.bin}/forgejo`,
         `#!/bin/sh
-while [ "$#" -gt 0 ]; do
- case "$1" in
-  --tempdir) temporary=$2; shift ;;
-  --file) archive=$2; shift ;;
- esac
- shift
-done
+while [ "$#" -gt 0 ]; do case "$1" in --tempdir) temporary=$2; shift ;; --file) archive=$2; shift ;; esac; shift; done
 printf '%s' "$temporary" > "$FIXTURE/$FIXTURE_ID.remote-dir"
 printf '%s' "$BACKUP_POD_UID" > "$temporary/forgejo-db.sql"
-if [ "$FIXTURE_ID" = first ]; then
-  touch "$FIXTURE/first.remote-blocked"
-  while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done
-fi
+if [ "$FIXTURE_ID" = first ]; then touch "$FIXTURE/first.remote-blocked"; while [ ! -f "$FIXTURE/first.release" ]; do sleep 0.02; done; fi
 tar -b 1 -cf "$archive" -C "$temporary" forgejo-db.sql
 `,
         { mode: 0o755 },
@@ -886,53 +680,23 @@ tar -b 1 -cf "$archive" -C "$temporary" forgejo-db.sql
         input,
       );
       await until(() => Bun.file(`${f.root}/first.remote-blocked`).exists());
-      const firstDirectory = await readFile(`${f.root}/first.remote-dir`, "utf8");
-      expect(
-        (
-          await f.start(
-            "second",
-            { BACKUP_POD_UID: nextUID },
-            [pipefailShell, `${f.root}/remote.sh`, nextUID],
-            input,
-          ).result
-        )[0],
-      ).toBe(0);
-      const nextDirectory = await readFile(`${f.root}/second.remote-dir`, "utf8");
-      expect(nextDirectory).not.toBe(firstDirectory);
-      expect(firstDirectory).toContain("kabiro-backup.uid-first.");
-      expect(nextDirectory).toContain(`kabiro-backup.${nextUID}.`);
-      expect(await readFile(`${firstDirectory}/forgejo-db.sql`, "utf8")).toBe("uid-first");
-      expect(await Bun.file(`${nextDirectory}/forgejo-db.sql`).exists()).toBe(false);
+      const firstDir = await readFile(`${f.root}/first.remote-dir`, "utf8");
+      const secondRun = f.start(
+        "second",
+        { BACKUP_POD_UID: nextUID },
+        [pipefailShell, `${f.root}/remote.sh`, nextUID],
+        input,
+      );
+      expect((await secondRun.result)[0]).toBe(0);
+      const nextDir = await readFile(`${f.root}/second.remote-dir`, "utf8");
+      expect(nextDir).not.toBe(firstDir);
+      expect(firstDir).toContain("kabiro-backup.uid-first.");
+      expect(nextDir).toContain(`kabiro-backup.${nextUID}.`);
+      expect(await readFile(`${firstDir}/forgejo-db.sql`, "utf8")).toBe("uid-first");
+      expect(await Bun.file(`${nextDir}/forgejo-db.sql`).exists()).toBe(false);
       await f.release("first");
       expect((await first.result)[0]).toBe(0);
-      expect(await Bun.file(`${firstDirectory}/forgejo-db.sql`).exists()).toBe(false);
-    } finally {
-      await f.close();
-    }
-  },
+      expect(await Bun.file(`${firstDir}/forgejo-db.sql`).exists()).toBe(false);
+    }),
   15_000,
 );
-
-test("external PostgreSQL skips the pod dump cleanly and external object storage honors OBJECTS_BUCKET", async () => {
-  const f = await fixture();
-  try {
-    const [code, , stderr] = await f.start("first", {
-      POSTGRES_POD: "",
-      OBJECTS_BUCKET: "kabiro-prod",
-    }).result;
-    expect(code).toBe(0);
-    expect(stderr).toContain("PostgreSQL is managed externally");
-    expect(await f.exists(`${firstSet}/postgres.skipped`)).toBe(true);
-    expect(await f.exists(`${firstSet}/postgres.dump`)).toBe(false);
-    expect(await f.exists(`${firstSet}/forgejo.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/state.tar.gz`)).toBe(true);
-    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
-    const kubectlCalls = await readFile(`${f.root}/kubectl.calls`, "utf8");
-    expect(kubectlCalls).not.toContain("pg_dump");
-    const rcloneCalls = await readFile(`${f.root}/rclone.calls`, "utf8");
-    expect(rcloneCalls).toContain(`sync objects:kabiro-prod ${f.backup}/objects`);
-    expect(rcloneCalls).toContain(`check objects:kabiro-prod ${f.backup}/objects`);
-  } finally {
-    await f.close();
-  }
-});

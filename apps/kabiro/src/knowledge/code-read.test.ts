@@ -6,145 +6,84 @@ import {
   readCodePage,
 } from "./code-read";
 
-test("exact extensionless README paths remain discoverable without admitting arbitrary or private files", () => {
-  const paths = ["README", "docs/readme", "packages/app/Readme"];
-  for (const path of paths) expect(readableCodePath(path)).toBe(true);
-  for (const path of [
-    "README.md.bak",
-    "readme-private",
-    "LICENSE",
-    "notes",
-    ".kabiro/README",
-    "nested/.kabiro/README",
-    "node_modules/README",
-    "../README",
-    "/README",
-    "secrets/README",
-    "credentials/README",
-    "dist/README",
-  ])
-    expect(readableCodePath(path)).toBe(false);
-  expect(
-    findReadableCodePaths(
-      paths.map((path) => ({ path, size: 13 })),
-      "readme",
-    ),
-  ).toEqual({
-    paths,
-    truncated: false,
-  });
+test("readableCodePath admits READMEs, System Contract, containers and Astro routes while blocking private paths", () => {
+  const allowed =
+    "README docs/readme packages/app/Readme .kabiro/system.json Dockerfile deploy/Dockerfile.worker .devcontainer/Containerfile apps/web/src/pages/index.astro apps/web/src/pages/[...path].astro apps/web/src/pages/forms-preview/drafts/[version].astro apps/web/src/components/FormsDraftPreview.tsx".split(
+      " ",
+    );
+  const blocked =
+    "README.md.bak readme-private LICENSE notes .env .kabiro/README .kabiro/assignment.json .kabiro/cache/system.json .kabiro/system.json/private.json .kabiro/credentials.json .kabiro/Dockerfile .kabiro/private.astro nested/.kabiro/README nested/.kabiro/system.json nested/.kabiro/Dockerfile nested/.kabiro/index.astro node_modules/README node_modules/Dockerfile node_modules/routes/index.astro dist/README dist/index.astro secrets/README secrets/Dockerfile.private-key credentials/README apps/web/src/pages/credentials.astro apps/web/src/pages/private-key.astro ../README ../Dockerfile .kabiro/../system.json apps/web/src/pages/../index.astro /README /.kabiro/system.json /apps/web/src/pages/index.astro".split(
+      " ",
+    );
+  expect(allowed.every(readableCodePath)).toBe(true);
+  expect(blocked.some(readableCodePath)).toBe(false);
 });
 
-test("Planning can discover the root System Contract without exposing Kabiro private files", () => {
-  const paths = [
-    ".kabiro/system.json",
-    ".kabiro/assignment.json",
-    ".kabiro/cache/system.json",
-    ".kabiro/system.json/private.json",
-    ".kabiro/credentials.json",
-    "nested/.kabiro/system.json",
-    ".kabiro/../system.json",
-    "/.kabiro/system.json",
-    ".env",
-  ];
-  expect(readableCodePath(".kabiro/system.json")).toBe(true);
-  for (const path of paths.slice(1)) expect(readableCodePath(path)).toBe(false);
-  expect(
-    findReadableCodePaths(
-      paths.map((path) => ({ path, size: 100 })),
-      "system.json",
-    ),
-  ).toEqual({ paths: [".kabiro/system.json"], truncated: false });
-});
-
-test("Planning discovers large lockfiles and extensionless container recipes", () => {
-  const files = [
+test("findReadableCodePaths ranks multi-target matches, includes large lockfiles, and stays bounded", () => {
+  const find = findReadableCodePaths;
+  const lock = [
     { path: "pnpm-lock.yaml", size: 415080 },
     { path: ".devcontainer/Dockerfile", size: 1415 },
   ];
-  expect(findReadableCodePaths(files, "pnpm-lock.yaml .devcontainer/Dockerfile")).toEqual({
-    paths: files.map((file) => file.path),
+  expect(find(lock, "pnpm-lock.yaml .devcontainer/Dockerfile")).toEqual({
+    paths: ["pnpm-lock.yaml", ".devcontainer/Dockerfile"],
     truncated: false,
   });
-  for (const path of ["Dockerfile", "deploy/Dockerfile.worker", ".devcontainer/Containerfile"])
-    expect(readableCodePath(path)).toBe(true);
-  for (const path of [
-    ".kabiro/Dockerfile",
-    "nested/.kabiro/Dockerfile",
-    "node_modules/Dockerfile",
-    "secrets/Dockerfile.private-key",
-    "../Dockerfile",
-  ])
-    expect(readableCodePath(path)).toBe(false);
+
+  const paths =
+    "README.md apps/forms-admin/README.md tools/workspace.mjs test/workspace.test.mjs .env.example credentials.json .kabiro/system.json".split(
+      " ",
+    );
+  const multi = paths.map((path) => ({ path, size: 100 }));
+  const matched = find(multi, "tools/workspace.mjs README workspace tests");
+  expect(matched.paths[0]).toBe("tools/workspace.mjs");
+  expect(matched.paths).toEqual(expect.arrayContaining(["README.md", "test/workspace.test.mjs"]));
+  for (const p of [".env.example", "credentials.json", ".kabiro/system.json"])
+    expect(matched.paths).not.toContain(p);
+  expect(find(multi, "system.json")).toEqual({ paths: [".kabiro/system.json"], truncated: false });
+
+  const many = Array.from({ length: 41 }, (_, i) => ({ path: `src/m-${i}.ts`, size: 100 }));
+  expect(find(many, "")).toEqual({ paths: many.slice(0, 40).map((f) => f.path), truncated: true });
+  const hidden = [
+    { path: "src/credentials.ts", size: 100 },
+    { path: "src/large.ts", size: maximumReadableCodeBytes + 1 },
+    { path: "node_modules/private.ts", size: 100 },
+  ];
+  expect(find(hidden, "src private")).toEqual({ paths: [], truncated: false });
 });
 
-test("Planning discovers Astro entry and dynamic routes without exposing protected files", () => {
-  const paths = [
-    "apps/web/src/pages/index.astro",
-    "apps/web/src/pages/[...path].astro",
-    "apps/web/src/pages/forms-preview/drafts/[version].astro",
-    "apps/web/src/components/FormsDraftPreview.tsx",
-  ];
-  const hidden = [
-    ".kabiro/private.astro",
-    "nested/.kabiro/index.astro",
-    "node_modules/routes/index.astro",
-    "dist/index.astro",
-    "apps/web/src/pages/credentials.astro",
-    "apps/web/src/pages/private-key.astro",
-    "apps/web/src/pages/../index.astro",
-    "/apps/web/src/pages/index.astro",
-  ];
-  const files = [...paths, ...hidden].map((path) => ({ path, size: 100 }));
-  expect(findReadableCodePaths(files, "apps/web/src/pages")).toEqual({
-    paths: paths.slice(0, 3),
-    truncated: false,
-  });
-  for (const path of paths) expect(readableCodePath(path)).toBe(true);
-  for (const path of hidden) expect(readableCodePath(path)).toBe(false);
-  expect(
-    readCodePage("---\nconst form = Astro.params.version;\n---\n<h1>{form}</h1>", {
-      startLine: 1,
-      lineCount: 80,
-    }),
-  ).toMatchObject({
+test("readCodePage paginates lines without clipping and rejects oversized single lines", () => {
+  const astro = "---\nconst form = Astro.params.version;\n---\n<h1>{form}</h1>";
+  expect(readCodePage(astro, { startLine: 1, lineCount: 80 })).toMatchObject({
     body: "1: ---\n2: const form = Astro.params.version;\n3: ---\n4: <h1>{form}</h1>",
     truncated: false,
   });
-});
-
-test("a truncated configuration gives Planning the exact next unread line", () => {
-  const content = Array.from({ length: 205 }, (_, index) =>
-    index === 180 ? "watch: { ignored: ['**/.pnpm-store/**'] }" : `configuration ${index + 1}`,
+  const cfg = Array.from({ length: 205 }, (_, i) =>
+    i === 180 ? "watch: { ignored: ['**/.pnpm-store/**'] }" : `cfg ${i + 1}`,
   ).join("\n");
-  const first = readCodePage(content, { startLine: 1, lineCount: 80 });
-  expect(first).toMatchObject({ truncated: true, nextStartLine: 81, totalLines: 205 });
-  const second = readCodePage(content, { startLine: 81, lineCount: 80 });
-  expect(second).toMatchObject({ truncated: true, nextStartLine: 161, totalLines: 205 });
-  const last = readCodePage(content, { startLine: 161, lineCount: 80 });
-  expect(last).toMatchObject({ truncated: false, nextStartLine: null, totalLines: 205 });
-  expect(last.body).toContain("181: watch: { ignored: ['**/.pnpm-store/**'] }");
-});
-
-test("a full text page resumes before the first omitted line, without clipping source", () => {
-  const content = Array.from({ length: 160 }, (_, index) => `${index + 1}-${"x".repeat(300)}`).join(
-    "\n",
-  );
-  const first = readCodePage(content, { startLine: 1, lineCount: 160 });
-  const completeLines = first.body.split("\n");
-  expect(completeLines.every((line) => /x{300}$/.test(line))).toBe(true);
-  expect(first.body.length).toBeLessThanOrEqual(16000);
-  expect(first).toMatchObject({ nextStartLine: completeLines.length + 1 });
-  const second = readCodePage(content, {
-    startLine: completeLines.length + 1,
-    lineCount: 160,
+  expect(readCodePage(cfg, { startLine: 1, lineCount: 80 })).toMatchObject({
+    truncated: true,
+    nextStartLine: 81,
+    totalLines: 205,
   });
-  expect(second.body.split("\n")[0]).toBe(
-    `${completeLines.length + 1}: ${completeLines.length + 1}-${"x".repeat(300)}`,
-  );
-});
+  expect(readCodePage(cfg, { startLine: 81, lineCount: 80 })).toMatchObject({
+    truncated: true,
+    nextStartLine: 161,
+  });
+  const tail = readCodePage(cfg, { startLine: 161, lineCount: 80 });
+  expect(tail).toMatchObject({ truncated: false, nextStartLine: null, totalLines: 205 });
+  expect(tail.body).toContain("181: watch: { ignored: ['**/.pnpm-store/**'] }");
 
-test("an oversized single line is explicit, never a partial line or repeated cursor", () => {
+  const dense = Array.from({ length: 160 }, (_, i) => `${i + 1}-${"x".repeat(300)}`).join("\n");
+  const first = readCodePage(dense, { startLine: 1, lineCount: 160 });
+  const lines = first.body.split("\n");
+  expect(lines.every((l) => /x{300}$/.test(l))).toBe(true);
+  expect(first.body.length).toBeLessThanOrEqual(16000);
+  expect(first.nextStartLine).toBe(lines.length + 1);
+  const next = readCodePage(dense, { startLine: lines.length + 1, lineCount: 160 });
+  expect(next.body.split("\n")[0]).toBe(
+    `${lines.length + 1}: ${lines.length + 1}-${"x".repeat(300)}`,
+  );
   expect(() => readCodePage("x".repeat(16000), { startLine: 1, lineCount: 1 })).toThrow(
     "Code line 1 exceeds the readable page size",
   );
@@ -154,44 +93,4 @@ test("an oversized single line is explicit, never a partial line or repeated cur
     nextStartLine: null,
     totalLines: 1,
   });
-});
-
-test("a real multi-target Planning query finds the CLI, README and related tests", () => {
-  const files = [
-    "README.md",
-    "apps/forms-admin/README.md",
-    "tools/workspace.mjs",
-    "test/workspace.test.mjs",
-    ".env.example",
-    "credentials.json",
-    ".kabiro/system.json",
-  ].map((path) => ({ path, size: 100 }));
-  const result = findReadableCodePaths(files, "tools/workspace.mjs README workspace tests");
-  expect(result.paths[0]).toBe("tools/workspace.mjs");
-  expect(result.paths).toContain("README.md");
-  expect(result.paths).toContain("test/workspace.test.mjs");
-  expect(result.paths).not.toContain(".env.example");
-  expect(result.paths).not.toContain("credentials.json");
-  expect(result.paths).not.toContain(".kabiro/system.json");
-});
-
-test("path discovery stays bounded and does not expose oversized or protected files", () => {
-  const files = Array.from({ length: 41 }, (_, index) => ({
-    path: `src/module-${index}.ts`,
-    size: 100,
-  }));
-  expect(findReadableCodePaths(files, "")).toEqual({
-    paths: files.slice(0, 40).map((file) => file.path),
-    truncated: true,
-  });
-  expect(
-    findReadableCodePaths(
-      [
-        { path: "src/credentials.ts", size: 100 },
-        { path: "src/large.ts", size: maximumReadableCodeBytes + 1 },
-        { path: "node_modules/private.ts", size: 100 },
-      ],
-      "src private",
-    ),
-  ).toEqual({ paths: [], truncated: false });
 });

@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
 import { runtimeConnectorTokens } from "#domain/runtime/identity";
+import { type SystemContract, systemContract } from "#domain/system-contract/system-contract";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { type SystemContract, systemContract } from "#domain/system-contract/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/runtime/substrate-isolated";
 import type { ProjectConfigurationReader } from "../../apps/kabiro/src/runtime/substrate-project-configuration";
@@ -180,7 +180,6 @@ export async function nativeJobsFixture(
     call,
     call,
     undefined,
-    undefined,
     readConfiguration,
   );
   const isolated = createSubstrateIsolated(
@@ -191,7 +190,6 @@ export async function nativeJobsFixture(
     async () => structuredClone(declaration),
     call,
     call,
-    undefined,
     undefined,
     readConfiguration,
   );
