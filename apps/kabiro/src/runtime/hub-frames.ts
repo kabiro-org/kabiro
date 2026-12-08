@@ -338,17 +338,6 @@ export function scopeTheiaConnectionCookie(response: Response, runtimePath: stri
   });
 }
 
-export function isCheckpointTraffic(channel: string, request: Request, path: string): boolean {
-  return (
-    channel === "source" &&
-    request.method === "POST" &&
-    new URL(request.url).origin === "http://source.internal" &&
-    /^\/v1\/workspaces\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/(?:checkpoint|chunk)$/.test(
-      path,
-    )
-  );
-}
-
 export function validateBrowserAppSocketPath(path: string): void {
   const target = new URL(path, "http://browser.internal");
   if (

@@ -26,6 +26,5 @@ export type RuntimeAttemptView = {
     version?: string;
     coldRestart: true;
     portable: false;
-    sourceHandoff: "pending" | "confirmed-same-node";
   };
 };

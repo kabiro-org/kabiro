@@ -292,7 +292,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     originalUID = (await exec.get()).actorUID;
     expect(originalUID).toBeTruthy();
     if (!originalUID) throw new Error("Kabiro did not retain the native Actor UID");
-    await f.admitActorSource(originalUID);
     await pollUntil(async () => (await exec.get()).state === "ACTOR_STATE_RUNNING", 60_000);
     expect((await exec.get()).state).toBe("ACTOR_STATE_RUNNING");
     const actorRef = { atespace: f.atespace, name: `runtime-${f.attemptID.replaceAll("-", "")}` };
@@ -460,7 +459,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
           roles: [...roles],
           fullKabiroE2E: false,
           toolchainQualified: false,
-          sourceHandoff: "pending",
         },
         null,
         2,

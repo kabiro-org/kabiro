@@ -190,8 +190,7 @@ export function isConfirmedPausedBootstrap(
       paused.state === "paused" &&
       paused.native?.engine === "substrate" &&
       Boolean(paused.native.actorUID) &&
-      paused.native.state === "ACTOR_STATE_SUSPENDED" &&
-      paused.native.sourceHandoff === "confirmed-same-node",
+      paused.native.state === "ACTOR_STATE_SUSPENDED",
   );
 }
 

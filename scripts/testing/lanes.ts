@@ -19,7 +19,7 @@ const nativeIntegrationExceptions = new Set([
 ]);
 
 // Self-contained tests need neither the lane's shared PostgreSQL server nor a compiled
-// application build. `*-baseline.test.ts` and `substrate-source*.test.ts` match structurally.
+// application build. `*-baseline.test.ts` matches structurally.
 const selfContainedIntegrationExceptions = new Set([
   "attachments-store.test.ts",
   "backup-runner.native.test.ts",
@@ -28,8 +28,6 @@ const selfContainedIntegrationExceptions = new Set([
   "native-project-entry.test.ts",
   "openbao.test.ts",
   "review-media.test.ts",
-  "source-native-retention.test.ts",
-  "source-startup.test.ts",
   "substrate-adapter.native.test.ts",
   "substrate-workspaces.test.ts",
   "workspace-commands.test.ts",
@@ -102,11 +100,7 @@ export const laneExceptionSets = [
 ] as const;
 
 function isSelfContainedIntegration(name: string) {
-  return (
-    name.endsWith("-baseline.test.ts") ||
-    name.startsWith("substrate-source") ||
-    selfContainedIntegrationExceptions.has(name)
-  );
+  return name.endsWith("-baseline.test.ts") || selfContainedIntegrationExceptions.has(name);
 }
 
 export function controllerNeedsDatabase(path: string) {

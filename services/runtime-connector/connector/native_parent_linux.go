@@ -20,23 +20,11 @@ import (
 
 type bootstrap struct {
 	ProjectTemplate *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
-	SourceHandoff   bool                          `json:"sourceHandoff,omitempty"`
 	Assignment      Assignment                    `json:"assignment"`
 	Source          workspacefiles.Initialization `json:"source"`
 	ParentToken     string                        `json:"parentToken"`
 	ChildToken      string                        `json:"childToken"`
-	KabiroCA       string                        `json:"kabiroCA"`
-}
-
-func readNativeRestored(b bootstrap, actorUID string) (sourceRestored, error) {
-	var restored sourceRestored
-	data, err := os.ReadFile(filepath.Join(b.Assignment.ConnectorStateDir, "source-restored.json"))
-	if err != nil || json.Unmarshal(data, &restored) != nil || restored.ActorUID != actorUID ||
-		restored.AttemptID != b.Assignment.RuntimeAttemptID || restored.Generation != b.Assignment.Generation ||
-		restored.WriterEpoch == 0 || restored.ChangeWriterEpoch == 0 {
-		return restored, errors.New("Source was not restored for this exact cold bootstrap")
-	}
-	return restored, nil
+	KabiroCA        string                        `json:"kabiroCA"`
 }
 
 func selectNativeBootstrapTrust(b bootstrap, prepare bool) (string, error) {
@@ -113,23 +101,15 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := publishNativeProjectTrust(ca); err != nil {
 		return err
 	}
-	var restored sourceRestored
-	if b.SourceHandoff {
-		if err := restoreSubstrateBootstrap(ctx, b); err != nil {
-			return err
-		}
-		restored, err = readNativeRestored(b, strings.TrimSpace(string(uid)))
-		if err != nil {
-			return err
-		}
-	}
+	_, existingGitErr := os.Lstat(filepath.Join(b.Assignment.WorkspaceFolder, ".git"))
+	coldClone := os.IsNotExist(existingGitErr)
 	initCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", b.Source)
 	cancel()
 	if err != nil {
 		return err
 	}
-	if !b.SourceHandoff {
+	if coldClone {
 		if err := verifyNativeProjectTemplate(b.Assignment.WorkspaceFolder, b.Assignment.ActorTemplatePath, b.ProjectTemplate); err != nil {
 			return err
 		}
@@ -137,13 +117,12 @@ func RunSubstrateParent(ctx context.Context) error {
 	parentContext := ctx
 	ctx, cancelSource := context.WithCancel(ctx)
 	defer cancelSource()
-	writerEpoch := uint64(1)
-	ownerEpoch := uint64(1)
-	readOnly := false
-	if b.SourceHandoff {
-		ownerEpoch, writerEpoch, readOnly = restored.WriterEpoch, restored.ChangeWriterEpoch, restored.ReadOnly
-	}
-	handler, closeSource, err := startNativeSource(ctx, b.Source.WorkspaceID, b.Assignment.Generation, ownerEpoch, writerEpoch, readOnly, b.Assignment.ConnectorStateDir, cancelSource)
+	const (
+		writerEpoch = uint64(1)
+		ownerEpoch  = uint64(1)
+		readOnly    = false
+	)
+	handler, closeSource, err := startNativeSource(ctx, b.Source.WorkspaceID, b.Assignment.Generation, writerEpoch, readOnly, b.Assignment.ConnectorStateDir, cancelSource)
 	if err != nil {
 		return err
 	}
@@ -212,17 +191,7 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 	defer server.Close()
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
-	fence := &parentSourceFence{}
-	handle := fence.Wrap(func(ctx context.Context, message Message) Message {
-		if message.Action == "source-drain" {
-			// Kabiro has already obtained Work's synchronous writer barrier.
-			// The existing Parent fence also joins its own serialized Git work.
-			response := Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
-			if message.Data != message.OperationID {
-				response.Error = "native Work writer barrier is unconfirmed"
-			}
-			return response
-		}
+	handle := func(ctx context.Context, message Message) Message {
 		switch message.Action {
 		case "browser-inspection":
 			return handleNativeBrowserInspection(ctx, assignment, source, message)
@@ -235,7 +204,7 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 			return Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action,
 				Error: "operation requires its native Work or isolated browser owner"}
 		}
-	})
+	}
 	operations := startParentOperations(ctx, handle)
 	defer operations.stop()
 	var backoff reconnectBackoff

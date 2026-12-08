@@ -1,7 +1,6 @@
 import type { DatabaseTransaction } from "#db/client";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import type { CodingRuntimeShutdown, PendingWriterHandoff } from "../agent/api";
-import type { SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import {
   createSubstrateExecContext,
@@ -45,17 +44,8 @@ export function createSubstrateExecution(
     | SubstrateIsolatedConfiguration,
   shutdownCoding: CodingRuntimeShutdown,
   rpc?: SubstrateCall,
-  sources?: SubstrateSourceHandoff,
 ) {
-  const ctx = createSubstrateExecContext(
-    database,
-    hub,
-    secret,
-    input,
-    shutdownCoding,
-    rpc,
-    sources,
-  );
+  const ctx = createSubstrateExecContext(database, hub, secret, input, shutdownCoding, rpc);
   return {
     stoppedWorkRetainedIn: (sql: DatabaseTransaction, stopID: string) =>
       stoppedWorkRetainedIn(ctx, sql, stopID),

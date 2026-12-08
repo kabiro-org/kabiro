@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
@@ -16,11 +15,8 @@ import {
   createSubstrateWorkspaces,
   substrateInstallationConfiguration,
 } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { eventually, type kabiroProcess, ownedKabiroSigningSecret } from "./kabiro-process";
 import { nativeProjectTemplate } from "./native-project";
-import { memoryPrivateObjects } from "./private-objects";
 
 type Host = Awaited<ReturnType<typeof kabiroProcess>>;
 type Database = ReturnType<typeof createDatabase>;
@@ -60,98 +56,6 @@ export async function nativeProcessProtocol(
   const calls: { method: string; scope: string }[] = [];
   const token = crypto.randomUUID();
   const hub = new RuntimeHub(async () => {});
-  const sourceDirectory = await mkdtemp(join(dirname(expected), "controlled-source-"));
-  const sourceBinary = join(sourceDirectory, "source-host");
-  const content = Buffer.from("Owned prior Session source\n");
-  const digest = createHash("sha256").update(content).digest("hex");
-  let sources: ReturnType<typeof createSubstrateSources>;
-  try {
-    // The same controlled Source bytes serve native Resume and the subsequent
-    // authenticated import. This process owns its state, binary and objects;
-    // it never uses the host installation root or a retained Kabiro's files.
-    await writeFile(
-      sourceBinary,
-      `#!${process.execPath}
-const input = await Bun.stdin.json();
-const bytes = Buffer.from(${JSON.stringify(content.toString("base64"))}, "base64");
-const bundle = {version:1,bytes:bytes.length,sha256:${JSON.stringify(digest)},chunks:[${JSON.stringify(digest)}]};
-let checkpoint;
-const server = Bun.serve({unix:input.socket,fetch:async request => {
-  if(request.headers.get("authorization") !== "Bearer "+input.access.token ||
-     request.headers.get("X-Kabiro-Source-Service") !== input.access.serviceId ||
-     request.headers.get("X-Kabiro-Source-Epoch") !== String(input.access.epoch))
-    return new Response(null,{status:403});
-  const operation = new URL(request.url).pathname.split("/").at(-1);
-  if(operation === "stat") return Response.json({kind:"directory"});
-  const body = await request.json();
-  if(operation === "checkpoint" && typeof body.checkpointId === "string" &&
-     body.writerEpoch === input.access.ownerEpoch+1) {
-    checkpoint ??= {checkpointId:body.checkpointId,writerEpoch:body.writerEpoch};
-    if(JSON.stringify(checkpoint) === JSON.stringify(body)) return Response.json(bundle);
-  }
-  if(operation === "chunk" && checkpoint && body.checkpointId === checkpoint.checkpointId &&
-     body.writerEpoch === checkpoint.writerEpoch && body.chunk === 0) return new Response(bytes);
-  return new Response(null,{status:409});
-}});
-process.on("SIGTERM",async()=>{await server.stop(true);process.exit(0);});
-`,
-      { mode: 0o700 },
-    );
-    const previous = {
-      KABIRO_STATE_DIRECTORY: process.env["KABIRO_STATE_DIRECTORY"],
-      KABIRO_SOURCE_SERVICE_BINARY: process.env["KABIRO_SOURCE_SERVICE_BINARY"],
-    };
-    try {
-      process.env["KABIRO_STATE_DIRECTORY"] = sourceDirectory;
-      process.env["KABIRO_SOURCE_SERVICE_BINARY"] = sourceBinary;
-      sources = createSubstrateSources(database, hub, memoryPrivateObjects());
-    } finally {
-      for (const [key, value] of Object.entries(previous))
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-    }
-  } catch (cause) {
-    await rm(sourceDirectory, { recursive: true, force: true });
-    throw cause;
-  }
-  const preparedSources = new Set<string>();
-  async function prepareWorkspaceSource(projectID: string, userID: string, changeID?: string) {
-    const workspaceID = await admitInitialSource(
-      database,
-      userID,
-      changeID ? { changeID } : { projectID },
-    );
-    const initial = await sources.lease(workspaceID);
-    if (preparedSources.has(workspaceID)) return initial;
-    if (
-      !initial?.seed ||
-      initial.seed.projectID !== projectID ||
-      initial.owner !== "service" ||
-      initial.actorUID !== null ||
-      !initial.writable ||
-      initial.seedConfirmedAt !== null
-    )
-      throw Error("Controlled native Source requires its fresh owned initial seed");
-    const tree = join(sourceDirectory, "workspace-source", workspaceID, initial.seed.id);
-    await mkdir(join(tree, "project"), { recursive: true, mode: 0o700 });
-    await writeFile(join(tree, "project", "README.md"), content, { flag: "wx", mode: 0o600 });
-    await writeFile(join(tree, "initial-source.json"), JSON.stringify(initial.seed), {
-      flag: "wx",
-      mode: 0o600,
-    });
-    preparedSources.add(workspaceID);
-    return initial;
-  }
-  // Keep real Source lifecycle operations, while Project configuration remains
-  // this peer's explicit fixture input, not a saved-checkout configuration read.
-  // Every Workspace kind must retain the real Kabiro's sourceRestoreProtocol: 2.
-  const sourceHandoff = {
-    attach: sources.attach,
-    freezeActor: sources.freezeActor,
-    makeIndependent: sources.makeIndependent,
-    resume: sources.resume,
-    requireIndependent: sources.requireIndependent,
-  };
   const sockets = new Set<WebSocket>();
   const socketOwners = new WeakMap<WebSocket, { attemptID: string; role: "parent" | "child" }>();
   const sourceFences: {
@@ -319,16 +223,12 @@ if (process.argv.includes("--serve")) {
     return {
       calls,
       sourceFences,
-      sources,
-      sourceDirectory,
-      prepareWorkspaceSource,
       async startWorkspace(
         projectID: string,
         userID: string,
         contract: SystemContract,
         changeID?: string,
       ) {
-        await prepareWorkspaceSource(projectID, userID, changeID);
         const owner = createSubstrateWorkspaces(
           database,
           hub,
@@ -337,7 +237,6 @@ if (process.argv.includes("--serve")) {
           call,
           call,
           async () => ({ systemContract: contract, actorTemplate: nativeProjectTemplate }),
-          sourceHandoff,
         );
         const previousImage = process.env["KABIRO_BROWSER_TOOLS_IMAGE"];
         try {
@@ -393,8 +292,7 @@ if (process.argv.includes("--serve")) {
             ? await database.client<{ id: string }[]>`
           SELECT workspace.id FROM kabiro.development_workspace workspace
           JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=workspace.id
-          WHERE attempt.id=${attemptID} AND workspace.source_actor_uid=${headers["x-kabiro-runtime-actor-uid"]}
-            AND workspace.source_owner='actor' AND workspace.source_writable`
+          WHERE attempt.id=${attemptID} AND attempt.actor_uid=${headers["x-kabiro-runtime-actor-uid"]}`
             : [];
         // Process readiness precedes its asynchronous native recovery. Like a
         // real Connector, retry only this transport upgrade until the original
@@ -475,10 +373,11 @@ if (process.argv.includes("--serve")) {
               }[]
             >`SELECT attempt.id AS "attemptID",writer.writer_epoch::float8 AS epoch,writer.writer_state AS state
           FROM kabiro.development_workspace workspace JOIN kabiro.runtime_attempt attempt
-            ON attempt.workspace_id=workspace.id AND attempt.actor_uid=workspace.source_actor_uid
+            ON attempt.workspace_id=workspace.id
           JOIN kabiro.change writer ON writer.id=workspace.change_id
-          WHERE workspace.id=${path[1] ?? ""} AND workspace.source_owner='actor' AND workspace.source_writable
+          WHERE workspace.id=${path[1] ?? ""}
             AND attempt.id=${connection.attemptID}
+            AND attempt.actor_uid IS NOT NULL
             AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
             AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`
           : [];
@@ -508,22 +407,18 @@ if (process.argv.includes("--serve")) {
       async close() {
         if (host.processes.some((child) => child.exitCode === null && child.signalCode === null))
           throw Error("Stop the owned Kabiro before closing its controlled native protocol");
-        await sources.close();
         for (const socket of sockets) socket.close();
         await server.stop(true);
         await writeFile(expected, original, { mode: 0o600 });
         await rm(bridge, { force: true });
         await rm(tokenFile, { force: true });
-        await rm(sourceDirectory, { recursive: true, force: true });
       },
     };
   } catch (cause) {
-    await sources.close();
     await server.stop(true);
     await writeFile(expected, original, { mode: 0o600 });
     await rm(bridge, { force: true });
     await rm(tokenFile, { force: true });
-    await rm(sourceDirectory, { recursive: true, force: true });
     throw cause;
   }
 }

@@ -55,7 +55,6 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
         state: row.state === "paused" ? "ACTOR_STATE_SUSPENDED" : "ACTOR_STATE_RUNNING",
         coldRestart: true,
         portable: false,
-        sourceHandoff: "pending",
       },
     };
   };

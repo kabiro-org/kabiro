@@ -1,15 +1,9 @@
-import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { eq, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { attachment, developmentWorkspace, installationSetting, reviewMedia } from "#db/schema";
-import {
-  createPrivateObjects,
-  objectDigest,
-  type PrivateObjects,
-  sourceCheckpointObjects,
-} from "./objects";
+import { attachment, installationSetting, reviewMedia } from "#db/schema";
+import { createPrivateObjects, objectDigest, type PrivateObjects } from "./objects";
 
 export async function requireObjectStorage(
   database: ReturnType<typeof createDatabase>,
@@ -61,10 +55,6 @@ export async function requireObjectStorage(
       .select({ id: reviewMedia.id, sha256: reviewMedia.sha256, bytes: reviewMedia.byteLength })
       .from(reviewMedia)
       .where(eq(reviewMedia.state, "complete"));
-    const sources = await database.db
-      .select({ checkpoint: developmentWorkspace.sourceCheckpoint })
-      .from(developmentWorkspace)
-      .where(isNotNull(developmentWorkspace.sourceCheckpoint));
     const retained = [
       ...attachments.flatMap((attachment) => attachment.objects),
       ...media.map((item) => {
@@ -85,14 +75,6 @@ export async function requireObjectStorage(
     }
     try {
       for (const item of retained) await checkedObject(item);
-      for (const row of sources) {
-        const source = sourceCheckpointObjects(row.checkpoint);
-        await checkedObject(source.manifest);
-        const whole = createHash("sha256");
-        for (const chunk of source.chunks) whole.update(await checkedObject(chunk));
-        if (whole.digest("hex") !== source.sha256)
-          throw new Error("Retained Source bundle content differs");
-      }
     } catch {
       throw new Error(
         "Retained files are missing or changed in this object store. Complete and verify their explicit transfer before startup; retained references were not changed.",

@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"kabiro.dev/services/runtime-connector/internal/gitops"
-	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func chownTree1000(t *testing.T, root string) {
@@ -46,19 +45,6 @@ func assertTreeOwnedBy1000(t *testing.T, root string) {
 	}))
 }
 
-func assertBundleExportable(t *testing.T, workspace, tempDir string) {
-	t.Helper()
-	source, err := workspacefiles.Open(workspace)
-	must(t, err)
-	defer source.Close()
-	archive, err := os.CreateTemp(tempDir, "source-")
-	must(t, err)
-	defer archive.Close()
-	if _, err := source.ExportBundle(archive); err != nil {
-		t.Fatalf("normal native checkout prevented a complete Source checkpoint: %v", err)
-	}
-}
-
 func newPublicRoot(t *testing.T, prefix string) (string, string) {
 	t.Helper()
 	root, err := os.MkdirTemp("", prefix)
@@ -86,7 +72,7 @@ func TestNativeCheckoutRefreshKeepsGitMetadataOwnedByDevelopmentUser(t *testing.
 	if os.Geteuid() != 0 {
 		t.Skip("requires the owned root Linux Connector fixture")
 	}
-	root, ws := newPublicRoot(t, "kabiro-owned-native-git-")
+	_, ws := newPublicRoot(t, "kabiro-owned-native-git-")
 	git := func(args ...string) {
 		t.Helper()
 		if out, err := hardenedGitCommand(context.Background(), ws, nil, args...).CombinedOutput(); err != nil {
@@ -130,9 +116,6 @@ func TestNativeCheckoutRefreshKeepsGitMetadataOwnedByDevelopmentUser(t *testing.
 		t.Fatal("an incomplete native integration changed retained Source")
 	}
 	assertTreeOwnedBy1000(t, ws)
-	if !t.Failed() {
-		assertBundleExportable(t, ws, root)
-	}
 }
 
 func TestParentCommitKeepsCanonicalGitReadable(t *testing.T) {
@@ -516,7 +499,6 @@ func TestNativeIntegrationAndPushKeepCredentialsOutsideSource(t *testing.T) {
 		t.Fatal("native integration/push discarded later work")
 	}
 	assertTreeOwnedBy1000(t, ws)
-	assertBundleExportable(t, ws, root)
 	if entries, err := os.ReadDir(privScratch); err != nil || len(entries) != 0 {
 		t.Fatalf("Parent-private Git/askpass scratch was retained: %v", err)
 	}

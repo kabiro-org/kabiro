@@ -5,7 +5,6 @@ import {
   eq,
   exists,
   sql as expression,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -30,7 +29,7 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { templateInitialSourceRole } from "../access/api";
-import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../agent/api";
+import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 import { trackNativeOperation } from "./native-lock";
 import {
@@ -56,7 +55,6 @@ import {
   createIsolatedStartIntentIn,
   createVerificationStartIntentIn,
   resumeActorIn,
-  stopHandoffIn,
   stopIn,
   suspendIn,
 } from "./substrate-exec-lifecycle";
@@ -80,9 +78,6 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
       generation: runtimeAttempt.generation,
       state: runtimeAttempt.state,
       actorUID: runtimeAttempt.actorUid,
-      sourceProtocol: expression<
-        string | null
-      >`${runtimeAttempt.bindingIntent}->>'sourceRestoreProtocol'`,
       deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
     })
     .from(runtimeAttempt)
@@ -100,7 +95,7 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
     return;
   }
   const [retained] =
-    ctx.workspaceID && ctx.sources && prior.actorUID
+    ctx.workspaceID && prior.actorUID
       ? await drizzleTransaction(sql)
           .select({ workspaceID: developmentWorkspace.id })
           .from(developmentWorkspace)
@@ -112,20 +107,7 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
               eq(substrateProvision.generation, ctx.config.generation),
             ),
           )
-          .where(
-            and(
-              eq(developmentWorkspace.id, ctx.workspaceID),
-              eq(developmentWorkspace.sourceOwner, "service"),
-              eq(developmentWorkspace.sourceWritable, true),
-              or(
-                and(
-                  eq(developmentWorkspace.sourceActorUid, prior.actorUID),
-                  isNotNull(developmentWorkspace.sourceCheckpoint),
-                ),
-                expression`${prior.sourceProtocol === "2"} AND ${developmentWorkspace.sourceServiceBase} IS NOT NULL`,
-              ),
-            ),
-          )
+          .where(eq(developmentWorkspace.id, ctx.workspaceID))
       : [];
   if (
     !retained ||
@@ -134,7 +116,7 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
     prior.state !== "stopped" ||
     !prior.deleted
   )
-    throw new Error("Native Workspace successor requires confirmed cleanup and independent Source");
+    throw new Error("Native Workspace successor requires confirmed cleanup of its predecessor");
 }
 
 async function createWorkspaceAttemptIntentIn(
@@ -279,7 +261,6 @@ export function startExecution(ctx: SubstrateExecContext, userID: string) {
     if (!saved.attemptedAt) saved = await createNativeActorOnce(ctx, sql, userID);
     let actor = await observe(ctx, sql, saved);
     await requireSettledBootstrap(ctx, sql, saved, actor.status.lastAssignedGeneration);
-    if (ctx.workspaceID) await ctx.sources?.attach(ctx.workspaceID, actor.metadata.uid, sql);
     await egress(ctx);
     const markStarting = (clearFailure: boolean) =>
       drizzleTransaction(sql)
@@ -317,7 +298,6 @@ export function getExecution(ctx: SubstrateExecContext) {
         state: "deleted",
         coldRestart: true as const,
         portable: false as const,
-        sourceHandoff: "pending" as const,
       };
     const actor = await observe(ctx, sql, saved);
     if (actor.status.state === "ACTOR_STATE_CRASHED") {
@@ -337,29 +317,9 @@ export function getExecution(ctx: SubstrateExecContext) {
           ),
         );
     }
-    let sourceHandoff: "pending" | "confirmed-same-node" = "pending";
-    const [source] = await drizzleTransaction(sql)
-      .select({ workspaceID: developmentWorkspace.id })
-      .from(developmentWorkspace)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.workspaceId, developmentWorkspace.id))
-      .where(
-        and(
-          eq(runtimeAttempt.id, ctx.attemptID),
-          eq(runtimeAttempt.state, "paused"),
-          isNull(runtimeAttempt.stopIntendedAt),
-          eq(developmentWorkspace.sourceActorUid, actor.metadata.uid),
-          eq(developmentWorkspace.sourceOwner, "service"),
-          eq(developmentWorkspace.sourceWritable, true),
-          gt(developmentWorkspace.sourceGeneration, 0),
-          isNotNull(developmentWorkspace.sourceServiceBase),
-          expression`${developmentWorkspace.sourceCheckpoint}->>'actorUID'=${actor.metadata.uid}`,
-        ),
-      );
-    if (source && actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint) {
-      // A generic suspended state or an old local snapshot is not a Source
-      // handoff. Independently re-observe the exact recorded durable ROOTFS.
+    if (actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint) {
+      // Independently re-observe the exact recorded durable ROOTFS checkpoint.
       requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-      sourceHandoff = "confirmed-same-node";
     }
     return {
       engine: "substrate" as const,
@@ -368,7 +328,6 @@ export function getExecution(ctx: SubstrateExecContext) {
       version: actor.metadata.version,
       coldRestart: true as const,
       portable: false as const,
-      sourceHandoff,
     };
   });
 }
@@ -404,8 +363,7 @@ export async function stoppedWorkRetainedIn(
     .select({
       id: runtimeAttempt.id,
       state: runtimeAttempt.state,
-      sourceOwner: developmentWorkspace.sourceOwner,
-      sourceActorUID: developmentWorkspace.sourceActorUid,
+      readyAt: runtimeAttempt.readyAt,
     })
     .from(runtimeAttempt)
     .innerJoin(
@@ -456,21 +414,6 @@ export async function stoppedWorkRetainedIn(
         eq(change.sessionStopId, stopID),
         isNotNull(change.sessionNativeSessionConfirmedAt),
         inArray(agentTurn.state, ["failed", "stopped", "completed"]),
-        eq(developmentWorkspace.sourceWritable, true),
-        gt(developmentWorkspace.sourceGeneration, 0),
-        isNull(developmentWorkspace.sourceCheckpointId),
-        or(
-          and(
-            eq(developmentWorkspace.sourceOwner, "actor"),
-            isNotNull(runtimeAttempt.readyAt),
-            isNotNull(developmentWorkspace.sourceSeedConfirmedAt),
-          ),
-          and(
-            eq(developmentWorkspace.sourceOwner, "service"),
-            isNotNull(developmentWorkspace.sourceServiceBase),
-            isNotNull(developmentWorkspace.sourceCheckpoint),
-          ),
-        ),
         notExists(
           db
             .select({ id: operationTable.id })
@@ -489,48 +432,14 @@ export async function stoppedWorkRetainedIn(
     );
   if (!retained) return false;
   const saved = await binding(ctx, sql);
-  if (
-    saved.stopping ||
-    saved.deleting ||
-    saved.deleted ||
-    !saved.actorUID ||
-    !saved.attemptedAt ||
-    retained.sourceActorUID !== saved.actorUID
-  )
-    return false;
-  if (
-    retained.sourceOwner === "actor" &&
-    (!ctx.sources || saved.intent.sourceRestoreProtocol !== 2)
-  )
-    return false;
-  if (retained.sourceOwner === "service" && (retained.state !== "paused" || !saved.checkpoint))
+  if (saved.stopping || saved.deleting || saved.deleted || !saved.actorUID || !saved.attemptedAt)
     return false;
   const actor = await observe(ctx, sql, saved);
-  if (retained.sourceOwner === "actor") {
-    if (retained.state === "ready") return actor.status.state === "ACTOR_STATE_RUNNING";
-    if (!saved.checkpoint) return false;
-    requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-    return true;
-  }
+  if (retained.state === "ready")
+    return retained.readyAt !== null && actor.status.state === "ACTOR_STATE_RUNNING";
+  if (!saved.checkpoint) return false;
   requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-  const [source] = await db
-    .select({ workspaceID: developmentWorkspace.id })
-    .from(developmentWorkspace)
-    .where(
-      and(
-        eq(developmentWorkspace.id, ctx.workspaceID ?? expression`NULL`),
-        eq(developmentWorkspace.sourceActorUid, actor.metadata.uid),
-        eq(developmentWorkspace.sourceOwner, "service"),
-        eq(developmentWorkspace.sourceWritable, true),
-        isNotNull(developmentWorkspace.sourceServiceBase),
-        gt(developmentWorkspace.sourceGeneration, 0),
-        expression`${developmentWorkspace.sourceCheckpoint}->>'actorUID'=${actor.metadata.uid}`,
-        expression`${developmentWorkspace.sourceCheckpoint}->>'workspaceID'=${developmentWorkspace.id}::text`,
-        expression`(${developmentWorkspace.sourceCheckpoint}->>'generation')::bigint=${developmentWorkspace.sourceGeneration}`,
-        expression`(${developmentWorkspace.sourceCheckpoint}->>'writerEpoch')::bigint<${developmentWorkspace.sourceWriterEpoch}`,
-      ),
-    );
-  return Boolean(source);
+  return true;
 }
 
 export function supportsInitialSourceRole(ctx: SubstrateExecContext, sql: DatabaseTransaction) {
@@ -600,7 +509,7 @@ async function recoverRunningExecutionIn(
         or(
           inArray(runtimeAttempt.state, ["starting", "ready"]),
           and(
-            expression`${Boolean(ctx.workspaceID && ctx.sources)}`,
+            expression`${Boolean(ctx.workspaceID)}`,
             inArray(runtimeAttempt.state, ["failed", "pausing"]),
             exists(
               db
@@ -610,16 +519,9 @@ async function recoverRunningExecutionIn(
                   and(
                     eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
                     eq(developmentWorkspace.kind, "personal"),
-                    eq(runtimeAttempt.actorUid, developmentWorkspace.sourceActorUid),
-                    eq(developmentWorkspace.sourceOwner, "actor"),
                     or(
                       and(isNull(runtimeAttempt.readyAt), isNotNull(runtimeAttempt.failure)),
-                      and(
-                        eq(runtimeAttempt.state, "pausing"),
-                        isNotNull(runtimeAttempt.readyAt),
-                        eq(developmentWorkspace.sourceWritable, false),
-                        isNotNull(developmentWorkspace.sourceCheckpointId),
-                      ),
+                      and(eq(runtimeAttempt.state, "pausing"), isNotNull(runtimeAttempt.readyAt)),
                     ),
                   ),
                 ),
@@ -630,11 +532,7 @@ async function recoverRunningExecutionIn(
       ),
     );
   if (!attempt) return;
-  const principal = await resolveExecutionPrincipal(
-    ctx,
-    sql,
-    Boolean(ctx.workspaceID && ctx.sources),
-  );
+  const principal = await resolveExecutionPrincipal(ctx, sql, Boolean(ctx.workspaceID));
   await currentGrant(ctx, sql, principal);
   allow(ctx, actorUID);
 }
@@ -653,7 +551,6 @@ export function recoverExecution(ctx: SubstrateExecContext) {
     const workspaceID = ctx.workspaceID;
     if (
       workspaceID &&
-      ctx.sources &&
       actor.status.state === "ACTOR_STATE_RUNNING" &&
       (await sql.begin((tx) => substrateRetainedSourceIn(tx, workspaceID, ctx.attemptID)))
     ) {
@@ -661,11 +558,7 @@ export function recoverExecution(ctx: SubstrateExecContext) {
       return;
     }
     if (actor.status.state === "ACTOR_STATE_RESUMING") {
-      const principal = await resolveExecutionPrincipal(
-        ctx,
-        sql,
-        Boolean(ctx.workspaceID && ctx.sources),
-      );
+      const principal = await resolveExecutionPrincipal(ctx, sql, Boolean(ctx.workspaceID));
       await resumeActorIn(ctx, sql, saved, actor, principal);
       return;
     }
@@ -801,29 +694,9 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
     )
       return false;
     const retainedSourceParent = Boolean(
-      ctx.workspaceID && ctx.sources && request.headers.get("x-kabiro-connector-role") === "parent",
+      ctx.workspaceID && request.headers.get("x-kabiro-connector-role") === "parent",
     );
     const allocation = () => observeConnectorAllocation(ctx, sql, saved, actorUID);
-    if (retainedSourceParent) {
-      const [cleanup] = await db
-        .select({ id: runtimeAttempt.id })
-        .from(runtimeAttempt)
-        .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-        .where(
-          and(
-            eq(runtimeAttempt.id, ctx.attemptID),
-            eq(runtimeAttempt.state, "stopping"),
-            isNotNull(runtimeAttempt.stopIntendedAt),
-            eq(developmentWorkspace.sourceActorUid, actorUID),
-            eq(developmentWorkspace.sourceOwner, "actor"),
-            noNewerWorkspaceAttempt(db),
-          ),
-        );
-      if (cleanup) {
-        await requireStoppedAgentInputsIn(sql, ctx.attemptID, await stopHandoffIn(ctx, sql));
-        return (await allocation()).status.state === "ACTOR_STATE_RUNNING";
-      }
-    }
     const [attempt] = await db
       .select({ userID: runtimeAttempt.createdBy })
       .from(runtimeAttempt)

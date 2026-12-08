@@ -2,12 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  developmentWorkspace,
-  operation as operationTable,
-  projectEnvironment,
-  runtimeAttempt,
-} from "#db/schema";
+import { operation as operationTable, projectEnvironment, runtimeAttempt } from "#db/schema";
 import {
   type EnvironmentBundle,
   environmentManifest,
@@ -155,15 +150,12 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
       generation: attempt.generation,
       parentHash: attempt.parentConnectorTokenHash,
       workspaceID: attempt.workspaceId,
-      sourceCommitted: expression<boolean>`(${developmentWorkspace.sourceOwner}='actor'
-        AND ${developmentWorkspace.sourceWritable}
-        AND ${developmentWorkspace.sourceActorUid}=${attempt.actorUid}
+      sourceCommitted: expression<boolean>`(${attempt.actorUid} IS NOT NULL
         AND ${attempt.deleteIntendedAt} IS NULL AND ${attempt.deletedAt} IS NULL)`,
       verification: expression<boolean>`COALESCE(${attempt.isolatedKind}='verification',false)`,
       environmentPayload: attempt.environmentIntent,
     })
     .from(attempt)
-    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, attempt.workspaceId))
     .where(
       and(
         eq(attempt.id, attemptID),
@@ -229,39 +221,22 @@ function verifyNativeProjectTemplate(frozen: unknown, container: string) {
 async function admitNativeWorkspaceSource(
   database: Database,
   sql: DatabaseTransaction,
-  db: DrizzleTx,
   attemptID: string,
   workspaceID: string,
-  actorUID: string,
   sourceTransport: SourceTransport | undefined,
 ): Promise<{ ok: true; epoch: number } | { ok: false; response: Response }> {
   const principal = await substrateRuntimePrincipalIn(sql, attemptID);
   await substrateWorkspaceGrantIn(database, sql, workspaceID, principal);
-  const [source] = await db
-    .select({
-      owner: developmentWorkspace.sourceOwner,
-      actorUID: developmentWorkspace.sourceActorUid,
-      writable: developmentWorkspace.sourceWritable,
-      epoch: developmentWorkspace.sourceWriterEpoch,
-    })
-    .from(developmentWorkspace)
-    .where(eq(developmentWorkspace.id, workspaceID))
-    .for("share");
-  if (!source?.owner || source.owner === "service")
+  if (!sourceTransport?.sourceConnected(attemptID))
     return { ok: false, response: pendingSourceResponse() };
-  if (source.actorUID !== actorUID || !source.writable) {
-    return { ok: false, response: forbiddenResponse() };
-  }
-  if (sourceTransport?.sourceEpoch(attemptID) !== source.epoch) {
-    return { ok: false, response: pendingSourceResponse() };
-  }
-  return { ok: true, epoch: source.epoch };
+  const epoch = sourceTransport.sourceEpoch(attemptID);
+  if (epoch === undefined || epoch <= 0) return { ok: false, response: pendingSourceResponse() };
+  return { ok: true, epoch };
 }
 
 async function authenticateNativeEntry(input: {
   database: Database;
   sql: DatabaseTransaction;
-  db: DrizzleTx;
   request: Request;
   attemptID: string;
   generation: number;
@@ -293,10 +268,8 @@ async function authenticateNativeEntry(input: {
     const admitted = await admitNativeWorkspaceSource(
       input.database,
       input.sql,
-      input.db,
       input.attemptID,
       binding.workspaceID,
-      binding.actorUID,
       input.sourceTransport,
     );
     if (!admitted.ok) return admitted;
@@ -306,7 +279,8 @@ async function authenticateNativeEntry(input: {
     return { ok: false, response: pendingSourceResponse() };
   }
   admittedSourceEpoch ??= input.sourceTransport.sourceEpoch(input.attemptID);
-  if (admittedSourceEpoch === undefined) return { ok: false, response: pendingSourceResponse() };
+  if (admittedSourceEpoch === undefined || admittedSourceEpoch <= 0)
+    return { ok: false, response: pendingSourceResponse() };
   return { ok: true, admittedSourceEpoch };
 }
 
@@ -411,7 +385,6 @@ export function createRuntimeEnvironmentEndpoint(
           const auth = await authenticateNativeEntry({
             database,
             sql,
-            db,
             request,
             attemptID,
             generation: runtime.generation,

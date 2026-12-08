@@ -39,7 +39,6 @@ afterAll(async () => {
 async function entryFixture(
   options: {
     kind?: "personal" | "ticket";
-    source?: "actor" | "service" | "none";
     generation?: number;
     provision?: boolean;
     projectTemplate?: unknown;
@@ -84,20 +83,6 @@ async function entryFixture(
     const tokens = runtimeConnectorTokens(secret, attemptID, generation);
     // Controlled persisted ownership only: no controller or native Create runs.
     await f.database.client.begin(async (sql) => {
-      if (options.source === "service") {
-        const seedID = crypto.randomUUID();
-        const seed = {
-          version: 1,
-          id: seedID,
-          workspaceID: f.workspaceID,
-          projectID: f.projectID,
-          repositoryURL: "https://example.invalid/fixture.git",
-          revision: "a".repeat(40),
-          branch: f.branch,
-        };
-        await sql`UPDATE kabiro.development_workspace SET source_owner='service',source_service_base=${seedID},source_seed=${JSON.stringify(seed)}::jsonb
-          WHERE id=${f.workspaceID} AND source_owner IS NULL`;
-      }
       if (options.provision !== false) {
         const projectTemplate =
           "projectTemplate" in options ? options.projectTemplate : nativeProjectTemplate;
@@ -119,7 +104,6 @@ async function entryFixture(
           WHERE id=${f.changeID}`;
       }
     });
-    if ((options.source ?? "actor") === "actor") await f.admitActorSource(actorUID);
     let sourceConnected = options.sourceConnected ?? true;
     const transport = {
       sourceConnected: (requested: string) => requested === attemptID && sourceConnected,
@@ -171,7 +155,7 @@ async function isolatedEntryFixture(
   kind: "verification" | "staging" | "publication",
   projectTemplate: unknown = nativeProjectTemplate,
 ) {
-  const f = await entryFixture({ kind: "ticket", source: "none" });
+  const f = await entryFixture({ kind: "ticket" });
   try {
     if (kind === "staging")
       await f.environments.save(f.projectID, f.userID, "main-preview", {
@@ -391,32 +375,6 @@ test("native entry authenticates the exact container, capability, immutable UID 
     await f.dispose();
   }
 }, 30_000);
-
-test.each(["none", "service"] as const)(
-  "authenticated native entry awaits %s Source with retryable 409, but revoked authority is not retryable",
-  async (source) => {
-    const f = await entryFixture({ source });
-    try {
-      const pending = await f.entry();
-      expect(pending.status).toBe(409);
-      expect(pending.headers.get("cache-control")).toBe("no-store");
-      expect((await f.entry({ authorization: "Bearer wrong" })).status).toBe(401);
-      expect(f.reads()).toBe(0);
-      if (source === "none") {
-        await f.admitActorSource(f.actorUID);
-        expect((await f.entry()).status).toBe(200);
-      }
-      const reads = f.reads();
-      await f.database.client`DELETE FROM kabiro.project_membership
-        WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      expect((await f.entry()).status).toBe(403);
-      expect(f.reads()).toBe(reads);
-    } finally {
-      await f.dispose();
-    }
-  },
-  30_000,
-);
 
 test("native entry waits for trusted Parent Source, including missing transport and disconnect during a secret read", async () => {
   const f = await entryFixture({ sourceConnected: false });
@@ -647,7 +605,6 @@ test.each([
   "demoted",
   "disabled",
   "directory-disabled",
-  "frozen-source",
   "newer-failed-attempt",
 ] as const)(
   "native entry fails closed after %s",
@@ -679,10 +636,6 @@ test.each([
       else if (scenario === "directory-disabled")
         await f.database
           .client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${f.userID}`;
-      else if (scenario === "frozen-source")
-        await f.database
-          .client`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=source_writer_epoch+1,
-        source_checkpoint_id=${crypto.randomUUID()} WHERE id=${f.workspaceID}`;
       else {
         // Even a failed newer generation fences an older apparently active row.
         await f.database
@@ -764,7 +717,7 @@ test("native entry preserves stored environment fingerprint, command and manifes
   }
 }, 30_000);
 
-test.each(["source", "authority", "deletion", "stop"] as const)(
+test.each(["authority", "deletion", "stop"] as const)(
   "native entry holds its %s grant through the secret read",
   async (change) => {
     const f = await entryFixture();
@@ -782,10 +735,7 @@ test.each(["source", "authority", "deletion", "stop"] as const)(
       response = f.entry();
       await reading.promise;
       revoking = f.database.client.begin(async (sql) => {
-        if (change === "source")
-          await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=source_writer_epoch+1,
-            source_checkpoint_id=${crypto.randomUUID()} WHERE id=${f.workspaceID}`;
-        else if (change === "authority")
+        if (change === "authority")
           await sql`DELETE FROM kabiro.project_membership
             WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         else if (change === "deletion")
@@ -823,14 +773,10 @@ test.each(["source", "authority", "deletion", "stop"] as const)(
 );
 
 test.each(["verification", "staging", "publication"] as const)(
-  "native %s entry uses its exact product grant and waits for Parent Source without a Workspace lease",
+  "native %s entry uses its exact product grant and waits for Parent Source",
   async (kind) => {
     const f = await isolatedEntryFixture(kind);
     try {
-      expect(
-        await f.database.client`SELECT id FROM kabiro.development_workspace
-          WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`,
-      ).toHaveLength(0);
       const before = f.reads();
       f.setSourceConnected(false);
       expect((await f.entry()).status).toBe(409);

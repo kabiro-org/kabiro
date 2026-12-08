@@ -70,40 +70,6 @@ func main() {
 		}
 		return
 	}
-	if os.Args[1] == "source-host" || os.Args[1] == "source-service" {
-		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		defer cancel()
-		var err error
-		if os.Args[1] == "source-host" {
-			err = connector.RunSourceHost(ctx)
-		} else {
-			err = connector.RunSourceService(ctx)
-		}
-		if err != nil {
-			fail(err.Error())
-		}
-		return
-	}
-	if os.Args[1] == "source-materialize" {
-		if len(os.Args) != 4 {
-			fail("source-materialize requires confirmed bundle and private destination")
-		}
-		if err := connector.RunSourceMaterialize(os.Args[2], os.Args[3]); err != nil {
-			fail(err.Error())
-		}
-		return
-	}
-	if os.Args[1] == "source-initialize" {
-		if len(os.Args) != 2 {
-			fail("source-initialize accepts only its fixed stdin assignment")
-		}
-		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		defer cancel()
-		if err := connector.RunSourceInitialize(ctx, os.Stdin); err != nil {
-			fail(err.Error())
-		}
-		return
-	}
 	if os.Args[1] == "ssh-gateway" {
 		if len(os.Args) != 2 {
 			fail("ssh-gateway accepts only its fixed stdin configuration")

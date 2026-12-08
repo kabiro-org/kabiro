@@ -24,7 +24,6 @@ type Connection struct {
 	writeLock    sync.Mutex
 	readOnce     sync.Once
 	incoming     chan controlFrame
-	sourceDrain  chan struct{}
 	readerDone   chan struct{}
 	closeOnce    sync.Once
 	done         chan struct{}
@@ -152,7 +151,6 @@ func (control *Connection) ArmReadDeadline(timeout time.Duration) {
 func (control *Connection) StartReader() {
 	control.readOnce.Do(func() {
 		control.incoming = make(chan controlFrame, procutil.ControlReadQueueLimit)
-		control.sourceDrain = make(chan struct{})
 		control.readerDone = make(chan struct{})
 		go func() {
 			defer close(control.readerDone)
@@ -178,13 +176,6 @@ func (control *Connection) StartReader() {
 						continue
 					}
 				}
-				if frame.err == nil && frame.message.Type == "operation-request" &&
-					frame.message.Action == "source-drain" && frame.message.OperationID != "" && !control.SourceDrainRequested() {
-					// Wake startup even if this frame must wait for queue space.
-					// Do not consume, dispatch or acknowledge it: the existing
-					// owner must drain only after preparation has joined.
-					close(control.sourceDrain)
-				}
 				select {
 				case control.incoming <- frame:
 				case <-control.done:
@@ -196,15 +187,6 @@ func (control *Connection) StartReader() {
 			}
 		}()
 	})
-}
-
-func (control *Connection) SourceDrainRequested() bool {
-	select {
-	case <-control.sourceDrain:
-		return true
-	default:
-		return false
-	}
 }
 
 func (control *Connection) ReaderDone() <-chan struct{} {

@@ -85,16 +85,12 @@ export class RuntimeOperationManager {
     const isParent = role === "parent";
     const connections = isParent ? this.#channels.parents : this.#channels.children;
     const action = String(payload["action"] ?? "");
-    const checkpointDrain = () =>
-      action === "source-drain" && this.#channels.sourceConnected(attemptID);
-    if (this.#channels.idleClaims.has(attemptID) && !checkpointDrain())
+    if (this.#channels.idleClaims.has(attemptID))
       return Promise.reject(new Error("Runtime is stopping"));
     const connector = connections.get(attemptID);
     if (!connector) return Promise.reject(new Error(`Runtime ${role} is not ready`));
-    if (isParent && !this.#channels.isParentOperationPermitted(connector, action))
-      return Promise.reject(
-        new Error("Failed Parent permits only retained Source checkpoint operations"),
-      );
+    if (isParent && !this.#channels.isParentOperationPermitted(connector))
+      return Promise.reject(new Error("Runtime parent is in a terminal state"));
     const operationID = payload["operationId"];
     if (typeof operationID !== "string" || !operationID)
       return Promise.reject(new Error("Operation identity is required"));
@@ -124,11 +120,11 @@ export class RuntimeOperationManager {
     const send = () => {
       if (pendingMap.get(operationID) !== target)
         throw new Error(`Runtime ${role} operation is no longer pending`);
-      if (this.#channels.idleClaims.has(attemptID) && !checkpointDrain())
+      if (this.#channels.idleClaims.has(attemptID))
         throw new Error(isParent ? "Runtime is stopping" : options.connectionChangedError);
       if (connections.get(attemptID) !== connector) throw new Error(options.connectionChangedError);
-      if (isParent && !this.#channels.isParentOperationPermitted(connector, action))
-        throw new Error("Failed Parent permits only retained Source checkpoint operations");
+      if (isParent && !this.#channels.isParentOperationPermitted(connector))
+        throw new Error("Runtime parent is in a terminal state");
       if (connector.send(JSON.stringify({ ...payload, type: "operation-request" })) === 0)
         throw new Error(`Runtime ${role} operation could not be sent`);
       this.#channels.touch(attemptID);

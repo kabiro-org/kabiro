@@ -26,7 +26,6 @@ import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/co
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/workspace/ssh-gateway";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization } from "../fixtures/mcp-authorization";
@@ -85,11 +84,7 @@ async function mcpFirstStartFixture(
   const directory = await mkdtemp(join(tmpdir(), "kabiro-mcp-first-start-"));
   const clients: Client[] = [];
   let server: ReturnType<typeof Bun.serve> | undefined;
-  const sources = createSubstrateSources(f.database, f.hub);
-  const workspaceSources = createWorkspaceSourceController(f.database, f.hub, {
-    ...sources,
-    available: async () => false,
-  });
+  const workspaceSources = createWorkspaceSourceController(f.database, f.hub);
   async function dispose() {
     for (const client of clients) await client.close();
     await server?.stop(true);
@@ -406,7 +401,7 @@ test(
       });
       expect(await callOk(client, "openWorkspace", { projectID: f.projectID })).toMatchObject({
         workspaceID: f.workspaceID,
-        state: "preparing",
+        state: "paused",
         failure: null,
       });
       expect(await sql`SELECT id FROM kabiro.development_workspace`).toHaveLength(1);

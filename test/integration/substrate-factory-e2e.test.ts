@@ -348,7 +348,6 @@ run(
       sql: h.sql,
       desiredConfiguration: { ...h.installation, projectID: h.projectID },
       editor: h.rpc,
-      sources: undefined,
       workspaceID: uid(),
       userID: h.userID,
       changeID: undefined,

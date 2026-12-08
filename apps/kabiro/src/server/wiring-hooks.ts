@@ -59,7 +59,12 @@ export function createWiringHooks() {
   >("supportsInitialSourceRole");
   const wakeForAccess =
     createLateBinding<
-      (workspaceID: string, userID: string, signal?: AbortSignal, write?: boolean) => Promise<void>
+      (
+        workspaceID: string,
+        userID: string,
+        signal?: AbortSignal,
+        write?: boolean,
+      ) => Promise<string | undefined>
     >("wakeForAccess");
 
   const browserRuntimeReady =
@@ -103,7 +108,7 @@ export function createWiringHooks() {
         userID: string,
         signal?: AbortSignal,
         write?: boolean,
-      ) => Promise<void>;
+      ) => Promise<string | undefined>;
     }) {
       runtimeStatus.bind(handlers.runtimeStatus);
       supportsInitialSourceRole.bind(handlers.supportsInitialSourceRole);

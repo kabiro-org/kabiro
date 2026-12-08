@@ -86,7 +86,6 @@ test("runtime environment freezes version, authenticates parent generation, isol
     const actorUID = uid();
     await sql.begin(async (tx) => {
       await tx`UPDATE kabiro.runtime_attempt SET actor_uid=${actorUID},create_attempted_at=now() WHERE id=${developmentAttempt}`;
-      await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${owned.workspaceID} AND source_owner IS NULL`;
     });
     const response = await fetchEnv();
     expect(response.headers.get("cache-control")).toBe("no-store");

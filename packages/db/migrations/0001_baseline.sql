@@ -775,30 +775,11 @@ CREATE TABLE "kabiro"."development_workspace" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"collaboration_enabled" boolean DEFAULT false NOT NULL,
-	"source_actor_uid" uuid,
-	"source_owner" text,
-	"source_writer_epoch" bigint DEFAULT 1 NOT NULL,
-	"source_writable" boolean DEFAULT true NOT NULL,
-	"source_generation" bigint DEFAULT 0 NOT NULL,
-	"source_checkpoint_id" uuid,
-	"source_checkpoint" jsonb,
-	"source_service_base" uuid,
-	"source_seed" jsonb,
-	"source_seed_confirmed_at" timestamp with time zone,
 	CONSTRAINT "development_workspace_id_change_id_key" UNIQUE("id","change_id"),
 	CONSTRAINT "development_workspace_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "development_workspace_check" CHECK ((("kabiro"."development_workspace"."kind" = 'personal'::development_workspace_kind) AND ("kabiro"."development_workspace"."owner_user_id" IS NOT NULL) AND ("kabiro"."development_workspace"."ticket_id" IS NULL) AND ("kabiro"."development_workspace"."change_id" IS NULL)) OR (("kabiro"."development_workspace"."kind" = 'ticket'::development_workspace_kind) AND ("kabiro"."development_workspace"."owner_user_id" IS NULL) AND ("kabiro"."development_workspace"."ticket_id" IS NOT NULL) AND ("kabiro"."development_workspace"."change_id" IS NOT NULL))),
 	CONSTRAINT "development_workspace_source_branch_check" CHECK ((length("kabiro"."development_workspace"."source_branch") >= 1) AND (length("kabiro"."development_workspace"."source_branch") <= 200)),
-	CONSTRAINT "development_workspace_source_revision_check" CHECK ("kabiro"."development_workspace"."source_revision" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
-	CONSTRAINT "development_workspace_source_unadmitted_check" CHECK (("kabiro"."development_workspace"."source_owner" IS NOT NULL) OR (("kabiro"."development_workspace"."source_actor_uid" IS NULL) AND ("kabiro"."development_workspace"."source_checkpoint_id" IS NULL) AND ("kabiro"."development_workspace"."source_checkpoint" IS NULL) AND ("kabiro"."development_workspace"."source_service_base" IS NULL) AND ("kabiro"."development_workspace"."source_seed" IS NULL) AND ("kabiro"."development_workspace"."source_seed_confirmed_at" IS NULL) AND ("kabiro"."development_workspace"."source_generation" = 0) AND ("kabiro"."development_workspace"."source_writable" = true) AND ("kabiro"."development_workspace"."source_writer_epoch" = 1))),
-	CONSTRAINT "development_workspace_source_owner_check" CHECK (("kabiro"."development_workspace"."source_owner" IS NULL) OR ("kabiro"."development_workspace"."source_owner" = ANY (ARRAY['actor'::text, 'service'::text]))),
-	CONSTRAINT "development_workspace_source_checkpoint_check" CHECK (("kabiro"."development_workspace"."source_generation" = 0) = ("kabiro"."development_workspace"."source_checkpoint" IS NULL)),
-	CONSTRAINT "development_workspace_source_writable_check" CHECK ("kabiro"."development_workspace"."source_writable" = ("kabiro"."development_workspace"."source_checkpoint_id" IS NULL)),
-	CONSTRAINT "development_workspace_source_service_base_check" CHECK (("kabiro"."development_workspace"."source_owner" IS NULL) OR ("kabiro"."development_workspace"."source_owner" <> 'service'::text) OR ("kabiro"."development_workspace"."source_service_base" IS NOT NULL)),
-	CONSTRAINT "development_workspace_source_actor_check" CHECK (("kabiro"."development_workspace"."source_owner" IS NULL) OR ("kabiro"."development_workspace"."source_actor_uid" IS NOT NULL) OR (("kabiro"."development_workspace"."source_owner" = 'service'::text) AND ("kabiro"."development_workspace"."source_seed" IS NOT NULL))),
-	CONSTRAINT "development_workspace_source_seed_confirmation_check" CHECK (("kabiro"."development_workspace"."source_seed_confirmed_at" IS NULL) OR ("kabiro"."development_workspace"."source_seed" IS NOT NULL)),
-	CONSTRAINT "development_workspace_source_generation_check" CHECK ("kabiro"."development_workspace"."source_generation" >= 0),
-	CONSTRAINT "development_workspace_source_writer_epoch_check" CHECK ("kabiro"."development_workspace"."source_writer_epoch" > 0)
+	CONSTRAINT "development_workspace_source_revision_check" CHECK ("kabiro"."development_workspace"."source_revision" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)
 );
 
 CREATE TABLE "kabiro"."epic" (
@@ -2483,5 +2464,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b549d27ee251863451e6bebd651df59b97e0e4936926ce9cae035dc2aeda781b');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b5d8a6db151e20c992858425b0803ff999f920015df2b68d0d163e0259f44ad7');
 COMMIT;

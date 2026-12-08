@@ -16,7 +16,6 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
   changeCommitOperation,
-  developmentWorkspace,
   operation as operationTable,
   project,
   runtimeAttempt,
@@ -262,32 +261,6 @@ async function requireResumeContinuationIn(
       );
     if (sourceOnly) await currentGrant(ctx, sql, userID, true, true);
     else await substrateWorkspaceGrantIn(ctx.database, sql, ctx.workspaceID, userID, true);
-    if (ctx.sources) {
-      const [source] = await db
-        .select({ workspaceID: developmentWorkspace.id })
-        .from(developmentWorkspace)
-        .where(
-          and(
-            eq(developmentWorkspace.id, ctx.workspaceID),
-            or(
-              and(
-                eq(developmentWorkspace.sourceActorUid, operation.actorUID),
-                eq(developmentWorkspace.sourceOwner, "actor"),
-                eq(developmentWorkspace.sourceWritable, true),
-                isNull(developmentWorkspace.sourceCheckpointId),
-              ),
-              // No worker was assigned. V2 has not granted this Actor a Source
-              // writer yet; its saved independent tree remains authoritative.
-              eq(developmentWorkspace.sourceOwner, "service"),
-            ),
-          ),
-        );
-      if (!source)
-        throw new CommandError(
-          "unavailable",
-          "Capacity continuation requires its unchanged original Source owner",
-        );
-    }
     return;
   }
   if (
@@ -509,8 +482,6 @@ export async function resumeActorIn(
     );
   }
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
-  if (ctx.workspaceID && !operation.attempted)
-    await ctx.sources?.resume(ctx.workspaceID, ctx.attemptID, sql);
   await egress(ctx);
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
   await sql.begin(async (tx) => {
@@ -611,14 +582,12 @@ async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database[
   const unsettledInitial =
     (await retainedBootstrap(ctx, sql)) ||
     Boolean(
-      ctx.workspaceID &&
-        ctx.sources &&
-        (await substrateUnsettledBootstrapIn(sql, ctx.workspaceID, ctx.attemptID)),
+      ctx.workspaceID && (await substrateUnsettledBootstrapIn(sql, ctx.workspaceID, ctx.attemptID)),
     );
   if (unsettledInitial && !ctx.hub.sourceConnected(ctx.attemptID))
     throw new CommandError(
       "unavailable",
-      "Initial Source is unavailable. No native checkpoint was dispatched because workload liveness and Source handoff are unconfirmed.",
+      "Initial Source is unavailable. No native checkpoint was dispatched because workload liveness is unconfirmed.",
     );
   if (!ctx.workspaceID) return;
   const [active] = await sql`
@@ -719,7 +688,7 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
   });
 }
 
-export async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["client"]) {
+async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["client"]) {
   if (!ctx.workspaceID) return undefined;
   // Recover only the already commissioned handoff, never grant a new writer.
   const [pending] = await drizzleTransaction(sql)
@@ -791,20 +760,6 @@ export async function stopIn(
       .where(eq(runtimeAttempt.id, ctx.attemptID));
     await ctx.shutdownCoding(ctx.attemptID);
     ctx.hub.suspend(ctx.attemptID);
-    if (ctx.workspaceID && ctx.config.deployment === "fresh-workspaces") {
-      if (!ctx.sources || !saved.actorUID)
-        throw new CommandError(
-          "unavailable",
-          "Workspace Stop requires its confirmed Source owner; the original Actor was retained",
-        );
-      if (!saved.deleting) {
-        await observe(ctx, sql, saved);
-        allow(ctx, saved.actorUID);
-        await ctx.sources.freezeActor(ctx.workspaceID, ctx.attemptID, sql);
-        await ctx.sources.makeIndependent(ctx.workspaceID, sql);
-      }
-      await ctx.sources.requireIndependent(ctx.workspaceID, saved.actorUID, sql);
-    }
     await db
       .update(runtimeAttempt)
       .set({ deleteIntendedAt: expression`COALESCE(${runtimeAttempt.deleteIntendedAt},now())` })

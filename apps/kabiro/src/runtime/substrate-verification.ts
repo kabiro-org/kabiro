@@ -309,7 +309,6 @@ export function createSubstrateVerification(
               }),
             ],
             sourceWorkspaceID: attemptID,
-            sourceHandoff: false,
           });
           const intent: Provision["intent"] = {
             configuration: selectedConfiguration,

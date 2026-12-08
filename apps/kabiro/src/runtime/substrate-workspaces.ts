@@ -13,7 +13,6 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../agent/api";
 import { CommandError } from "../command-error";
-import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateConfiguration } from "./substrate";
 import { readProvisionResources } from "./substrate-bound-provisioning";
@@ -29,6 +28,7 @@ import { substrateWorkspaceGrantIn } from "./substrate-grant";
 import {
   buildBoundSubstrateBase,
   declaredAppName,
+  type ProjectConfigurationReader,
   provisionAndPrepareBoundResources,
   verifyRetainedWorkspaceResources,
 } from "./substrate-provisioning-shared";
@@ -57,12 +57,7 @@ export function createSubstrateWorkspaces(
   input: SubstrateWorkspaceConfiguration,
   editorCall?: SubstrateCall,
   provisionerCall?: SubstrateCall,
-  readConfiguration?: (
-    repository: string,
-    revision: string,
-    actorTemplatePath: string,
-  ) => Promise<SourceStartupConfiguration>,
-  sources?: SubstrateSourceHandoff,
+  readConfiguration?: ProjectConfigurationReader,
   shutdownCoding = createCodingRuntimeShutdown(database, hub),
 ) {
   const config = substrateWorkspaceConfiguration(input);
@@ -115,7 +110,7 @@ export function createSubstrateWorkspaces(
           ? []
           : systemContract.apps.map((app) => declaredAppName(app.id, systemContract.primaryApp)),
     };
-    return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor, sources);
+    return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
   }
 
   return {
@@ -178,7 +173,6 @@ export function createSubstrateWorkspaces(
         userID,
         changeID,
         selectedWorkspaceID,
-        sources,
       );
       const row = await withAdvisoryLock(database, `runtime:${workspaceID}`, async (sql) => {
         const phase = await classifyWorkspaceProvisionPhase({
@@ -186,7 +180,6 @@ export function createSubstrateWorkspaces(
           sql,
           desiredConfiguration: config,
           editor,
-          sources,
           workspaceID,
           userID,
           changeID,
@@ -229,7 +222,6 @@ export function createSubstrateWorkspaces(
           userID,
           changeID,
           readConfiguration,
-          sources,
           recordStart,
         });
         const persisted = await saved(workspaceID, phase.generation, sql);

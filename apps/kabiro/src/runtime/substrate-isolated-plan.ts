@@ -444,7 +444,6 @@ export async function buildIsolatedProvisionPlan(options: {
         ? [publicationProcess]
         : [],
     sourceWorkspaceID: attemptID,
-    sourceHandoff: false,
   });
   const intent: IsolatedProvision["intent"] = {
     configuration: selected,

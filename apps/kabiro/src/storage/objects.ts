@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { z } from "zod";
 import { CommandError } from "../command-error";
 
 export type PrivateObjects = {
@@ -167,70 +166,5 @@ export function createPrivateObjects(): PrivateObjects {
       const response = await request(key, "DELETE");
       await response.body?.cancel();
     },
-  };
-}
-
-const sourceDigest = z.string().regex(/^[a-f0-9]{64}$/);
-export const sourceBundle = z
-  .strictObject({
-    version: z.literal(1),
-    bytes: z
-      .number()
-      .int()
-      .positive()
-      .max(4 * 2 ** 30),
-    sha256: sourceDigest,
-    treeSHA256: sourceDigest.optional(),
-    chunks: z.array(sourceDigest).min(1).max(4096),
-  })
-  .refine((b) => b.chunks.length === Math.ceil(b.bytes / (1 << 20)));
-
-export const sourceCheckpoint = z
-  .strictObject({
-    id: z.uuid(),
-    workspaceID: z.uuid(),
-    actorUID: z.uuid().nullable(),
-    seedID: z.uuid().optional(),
-    writerEpoch: z.number().int().positive(),
-    generation: z.number().int().positive(),
-    bundle: sourceBundle,
-  })
-  .refine((value) => (value.actorUID === null ? Boolean(value.seedID) : !value.seedID));
-
-export type SourceCheckpoint = z.infer<typeof sourceCheckpoint>;
-
-export function sourceCheckpointObjectKey(saved: SourceCheckpoint, suffix: string) {
-  return `workspace-source/v1/${saved.workspaceID}/${saved.id}/${suffix}`;
-}
-
-export function sourceCheckpointChunk(saved: SourceCheckpoint, index: number) {
-  const sha256 = saved.bundle.chunks[index];
-  if (!sha256)
-    throw new CommandError(
-      "unavailable",
-      "Confirmed Source chunk is missing or corrupt. Old data was retained.",
-    );
-  return {
-    key: sourceCheckpointObjectKey(saved, `chunk-${index}`),
-    bytes: Math.min(1 << 20, saved.bundle.bytes - index * (1 << 20)),
-    sha256,
-  };
-}
-
-export function sourceCheckpointManifest(saved: SourceCheckpoint) {
-  const bytes = new TextEncoder().encode(JSON.stringify(saved));
-  return {
-    key: sourceCheckpointObjectKey(saved, "manifest.json"),
-    bytes: bytes.byteLength,
-    sha256: objectDigest(bytes),
-  };
-}
-
-export function sourceCheckpointObjects(value: unknown) {
-  const saved = sourceCheckpoint.parse(value);
-  return {
-    manifest: sourceCheckpointManifest(saved),
-    chunks: saved.bundle.chunks.map((_, index) => sourceCheckpointChunk(saved, index)),
-    sha256: saved.bundle.sha256,
   };
 }

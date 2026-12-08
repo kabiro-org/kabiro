@@ -4,14 +4,12 @@ import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import {
   dispatchActorRPCIn,
   intendActorRPCIn,
   observeActorRPCIn,
 } from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
@@ -51,7 +49,6 @@ test.each([
   "bound-input",
   "bootstrap-input",
   "uncommissioned-kind",
-  "frozen-source",
   "late-revoked-member",
   "late-expired-lease",
   "late-Stop",
@@ -66,8 +63,7 @@ test.each([
   async (scenario) => {
     const f = await substrateFixture("a".repeat(40), "ticket");
     const sql = f.database.client;
-    const sources = createSubstrateSources(f.database, f.hub);
-    const sourceController = createWorkspaceSourceController(f.database, f.hub, sources);
+    const sourceController = createWorkspaceSourceController(f.database, f.hub);
     const actor = f.actor();
     const effects: string[] = [];
     let connected = false;
@@ -112,27 +108,6 @@ test.each([
               await tx`SELECT 1 FROM kabiro.change WHERE id=${f.changeID} FOR UPDATE`;
               await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
             });
-            const restore = await sources.restoreEndpoint(
-              new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
-                headers: {
-                  authorization: `Bearer ${tokens.parent}`,
-                  "X-Kabiro-Runtime-Actor-UID": actor.metadata.uid,
-                  "X-Kabiro-Runtime-Generation": "1",
-                  "X-Kabiro-Source-Protocol": "2",
-                },
-              }),
-              f.attemptID,
-            );
-            expect(restore.status).toBe(200);
-            expect(await restore.json()).toMatchObject({
-              retained: true,
-              actorUID: actor.metadata.uid,
-              writerEpoch: 3,
-              changeWriterEpoch: expectedEpoch,
-              readOnly: true,
-              checkpoint: null,
-            });
-            effects.push("cold-restore");
             const connReq = (actorUID = actor.metadata.uid, generation = "1") =>
               new Request("https://kabiro.test/internal/runtime-connect", {
                 headers: {
@@ -160,16 +135,9 @@ test.each([
           return { actor: structuredClone(actor) };
         }
         throw Error(`Uncommissioned retained Actor effect: ${method}`);
-      }, sources);
+      });
       actor.workerSelector = { matchLabels: f.config.workerSelector ?? {} };
       await sql.begin(async (tx) => {
-        await admitInitialSourceSeedIn(tx, {
-          workspaceID: f.workspaceID,
-          projectID: f.projectID,
-          repositoryURL: "https://example.invalid/fixture.git",
-          revision: "a".repeat(40),
-          branch: f.branch,
-        });
         await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
           revision,state,parent_connector_token_hash,create_intended_at,created_by,
           atespace,actor_name,binding_intent,actor_uid,create_attempted_at,observation)
@@ -179,29 +147,11 @@ test.each([
             ${JSON.stringify({
               ...f.config,
               actorSelector: f.config.workerSelector,
-              sourceRestoreProtocol: 2,
               egressHosts: [],
               environment: { version: 0, secretKey: null },
               declaredApps: ["app"],
             })}::jsonb,
             ${actor.metadata.uid},${actor.metadata.createTime},${JSON.stringify(actor)}::jsonb)`;
-        const source = await sources.lease(f.workspaceID, tx);
-        if (!source?.seed) throw Error("Owned initial Source seed missing");
-        const id = uid();
-        await tx`UPDATE kabiro.development_workspace SET source_seed_confirmed_at=now() WHERE id=${f.workspaceID}`;
-        await tx`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${id} WHERE id=${f.workspaceID}`;
-        await tx`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(
-          {
-            id,
-            workspaceID: f.workspaceID,
-            actorUID: null,
-            seedID: source.seed.id,
-            writerEpoch: 2,
-            generation: 1,
-            bundle: { version: 1, bytes: 1, sha256: "a".repeat(64), chunks: ["a".repeat(64)] },
-          },
-        )}::jsonb WHERE id=${f.workspaceID}`;
-        await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actor.metadata.uid},source_writable=true,source_writer_epoch=3,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
         const resume = await intendActorRPCIn(tx, f.attemptID, "resume", null, actor);
         await dispatchActorRPCIn(tx, f.attemptID, resume);
         actor.metadata.version = "3";
@@ -371,8 +321,6 @@ test.each([
       if (scenario === "wrong-actor") actor.metadata.uid = uid();
       if (scenario === "bound-input")
         await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${repair.id}`;
-      if (scenario === "frozen-source")
-        await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=4,source_checkpoint_id=${uid()} WHERE id=${f.workspaceID}`;
       const writers = createChangeWriterController({
         database: f.database,
         runtime,
@@ -391,17 +339,11 @@ test.each([
           throw Error("Completed Coding must not be replayed or stopped");
         },
       });
-      const before = await sources.lease(f.workspaceID);
       const [writer] = await sql<
         { epoch: number }[]
       >`SELECT writer_epoch::float8 AS epoch FROM kabiro.change WHERE id=${f.changeID}`;
       if (!writer) throw Error("Owned preparing writer missing");
       expectedEpoch = writer.epoch;
-      expect(before).toMatchObject({
-        owner: "actor",
-        writerEpoch: scenario === "frozen-source" ? 4 : 3,
-        writable: scenario !== "frozen-source",
-      });
       expect(f.hub.sourceConnected(f.attemptID)).toBe(false);
       let prepared = false;
       let failure: unknown;
@@ -419,20 +361,12 @@ test.each([
         expect(effects.filter((e) => e === "ResumeActor")).toHaveLength(
           scenario.startsWith("late-") || resumeExpectedOnFailure.has(scenario) ? 1 : 0,
         );
-        expect(await sources.lease(f.workspaceID)).toEqual(before);
         expect((await turns.get(original.id))?.state).toBe("completed");
         return;
       }
       if (failure) throw failure;
       expect(prepared).toBe(true);
-      expect(effects).toEqual([
-        "ResumeActor",
-        "cold-restore",
-        "source-fence",
-        "branch-fence",
-        "writer-grant",
-      ]);
-      expect(await sources.lease(f.workspaceID)).toEqual(before);
+      expect(effects).toEqual(["ResumeActor", "source-fence", "branch-fence", "writer-grant"]);
       const [input] = await sql<
         { sessionID: string }[]
       >`SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${repair.id} AND coding_prompt_id IS NOT NULL`;
@@ -455,7 +389,6 @@ test.each([
       }
       expect((await turns.get(repair.id))?.state).toBe("pending");
       expect((await turns.get(original.id))?.state).toBe("completed");
-      expect(await sources.lease(f.workspaceID)).toEqual(before);
     } finally {
       await connection;
       await sourceController.close();

@@ -20,7 +20,6 @@ type SubstrateBootstrap = {
     [key: string]: unknown;
   };
   source: unknown;
-  sourceHandoff?: boolean;
   projectTemplate?: { path: string; sha256: string };
   parentToken: string;
   childToken: string;

@@ -34,10 +34,8 @@ import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../command-error";
 import { modelEnvironment } from "../models/api";
 import { policyIn } from "../usage/api";
-import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/api";
 import { runtimeAppOrigins } from "./app-origins";
 import { resolveRepositoryRevision } from "./git-http";
-import { admitInitialSourceSeedIn } from "./source-seed";
 import { substrateTemplateSHA256 } from "./substrate";
 import {
   absentBoundNativeResource,
@@ -58,6 +56,9 @@ import {
   assertCurrentSubstrateDatabase,
   buildAppChannels,
   declaredAppName,
+  type FrozenProjectTemplate,
+  type ProjectConfigurationReader,
+  type ProjectStartupConfiguration,
   readProjectEnvironmentIn,
   renderBoundSubstrateTemplate,
   type SubstrateAssignmentChannel,
@@ -74,7 +75,7 @@ export type WorkspaceProvision = BoundNativeProvisioningFacts & {
     repositoryURL: string;
     branch: string;
     actorTemplatePath: string;
-    projectTemplate: NonNullable<SourceStartupConfiguration["actorTemplate"]>;
+    projectTemplate: FrozenProjectTemplate;
     templateSHA256: string;
     environment: { version: number; secretKey: string | null };
     systemContract: SystemContract | null;
@@ -172,13 +173,7 @@ export async function resolveWorkspaceTarget(
   userID: string,
   changeID: string | undefined,
   selectedWorkspaceID: string | undefined,
-  sources: SubstrateSourceHandoff | undefined,
 ): Promise<string> {
-  if (changeID && !sources)
-    throw new CommandError(
-      "unavailable",
-      "Native Ticket execution requires its Source writer owner",
-    );
   if (!selectedWorkspaceID)
     return changeID
       ? ticketWorkspaceIdentity(changeID).workspaceID
@@ -202,13 +197,12 @@ async function advanceStoppedWorkspacePredecessor(options: {
   database: SubstrateDatabase;
   sql: SubstrateDatabase["client"];
   editor: SubstrateCall;
-  sources: SubstrateSourceHandoff;
   workspaceID: string;
   userID: string;
   latest: { generation: number; intent: WorkspaceProvision["intent"] };
   attemptID: string;
 }) {
-  const { database, sql, editor, sources, workspaceID, userID, latest, attemptID } = options;
+  const { database, sql, editor, workspaceID, userID, latest, attemptID } = options;
   const [predecessor] = await drizzleTransaction(sql)
     .select({
       state: runtimeAttempt.state,
@@ -230,7 +224,6 @@ async function advanceStoppedWorkspacePredecessor(options: {
       "Original native cleanup is unconfirmed; no replacement was created",
     );
   await sql.begin((tx) => substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true));
-  await sources.requireIndependent(workspaceID, predecessor.actorUID, sql);
   if (
     await absentBoundNativeResource(editor, "GetActor", {
       actor: {
@@ -251,7 +244,6 @@ export async function classifyWorkspaceProvisionPhase(options: {
   sql: SubstrateDatabase["client"];
   desiredConfiguration: SubstrateWorkspaceConfiguration;
   editor: SubstrateCall;
-  sources: SubstrateSourceHandoff | undefined;
   workspaceID: string;
   userID: string;
   changeID: string | undefined;
@@ -303,13 +295,11 @@ export async function classifyWorkspaceProvisionPhase(options: {
   let attemptID = runtimeIdentity(workspaceID, generation).attemptID;
   if (
     latest &&
-    options.sources &&
     originalConfiguration.deployment === "fresh-workspaces" &&
     (await advanceStoppedWorkspacePredecessor({
       database,
       sql,
       editor: options.editor,
-      sources: options.sources,
       workspaceID,
       userID,
       latest,
@@ -428,57 +418,23 @@ async function loadApprovedTicketBranch(
 }
 
 async function loadValidatedStartupConfiguration(options: {
-  database: SubstrateDatabase;
-  sql: SubstrateDatabase["client"];
   prior: WorkspaceProvision | undefined;
-  workspace: WorkspaceRecord | undefined;
-  workspaceID: string;
-  userID: string;
-  sources: SubstrateSourceHandoff | undefined;
-  readConfiguration:
-    | ((
-        repository: string,
-        revision: string,
-        actorTemplatePath: string,
-      ) => Promise<SourceStartupConfiguration>)
-    | undefined;
+  readConfiguration: ProjectConfigurationReader | undefined;
   repository: string;
   revision: string;
   actorTemplatePath: string;
 }) {
-  const {
-    database,
-    sql,
-    prior,
-    workspace,
-    workspaceID,
-    userID,
-    sources,
-    readConfiguration,
-    repository,
-    revision,
-    actorTemplatePath,
-  } = options;
-  let startup: SourceStartupConfiguration;
+  const { prior, readConfiguration, repository, revision, actorTemplatePath } = options;
+  let startup: ProjectStartupConfiguration;
   if (prior) {
     startup = {
       systemContract: prior.intent.systemContract,
       actorTemplate: prior.intent.projectTemplate,
     };
   } else {
-    const sourceConfiguration =
-      workspace && sources?.startupConfiguration
-        ? await sql.begin(async (tx) => {
-            await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true);
-            return sources.startupConfiguration?.(workspaceID, actorTemplatePath, tx);
-          })
-        : undefined;
-    if (sourceConfiguration !== undefined) startup = sourceConfiguration;
-    else {
-      if (!readConfiguration)
-        throw new Error("Native Workspace requires the normal Project configuration reader");
-      startup = await readConfiguration(repository, revision, actorTemplatePath);
-    }
+    if (!readConfiguration)
+      throw new Error("Native Workspace requires the normal Project configuration reader");
+    startup = await readConfiguration(repository, revision, actorTemplatePath);
   }
   const { systemContract, actorTemplate: projectTemplate } = startup;
   if (!projectTemplate)
@@ -507,17 +463,10 @@ export async function prepareWorkspaceProvisionPlan(options: {
   workspaceID: string;
   userID: string;
   changeID: string | undefined;
-  readConfiguration:
-    | ((
-        repository: string,
-        revision: string,
-        actorTemplatePath: string,
-      ) => Promise<SourceStartupConfiguration>)
-    | undefined;
-  sources: SubstrateSourceHandoff | undefined;
+  readConfiguration: ProjectConfigurationReader | undefined;
   recordStart: ((sql: DatabaseTransaction, workspaceID: string) => Promise<void>) | undefined;
 }) {
-  const { database, sql, phase, workspaceID, userID, changeID, sources, recordStart } = options;
+  const { database, sql, phase, workspaceID, userID, changeID, recordStart } = options;
   const db = drizzleTransaction(sql);
   const { config, generation, attemptID } = phase;
   const prior = phase.phase === "resume-incomplete" ? phase.prior : undefined;
@@ -562,13 +511,7 @@ export async function prepareWorkspaceProvisionPlan(options: {
   }
   const { systemContract, projectTemplate, nativeProject } =
     await loadValidatedStartupConfiguration({
-      database,
-      sql,
       prior,
-      workspace,
-      workspaceID,
-      userID,
-      sources,
       readConfiguration: options.readConfiguration,
       repository: project.repository,
       revision,
@@ -628,7 +571,6 @@ export async function prepareWorkspaceProvisionPlan(options: {
     processes,
     sourceWorkspaceID: workspaceID,
     branch,
-    sourceHandoff: Boolean(sources),
     ...(agent.browserToolsImage ? { browserToolsImage: agent.browserToolsImage } : {}),
   });
   const intent: WorkspaceProvision["intent"] = {
@@ -667,20 +609,12 @@ export async function prepareWorkspaceProvisionPlan(options: {
               createdBy: userID,
             },
       );
-    const grant = await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true);
+    await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true);
     if ((await substrateWorkspaceRevisionIn(tx, workspaceID)) !== revision)
       throw new CommandError(
         "conflict",
         "Workspace execution revision changed before native provisioning",
       );
-    if (sources)
-      await admitInitialSourceSeedIn(tx, {
-        workspaceID,
-        projectID: grant.projectID,
-        repositoryURL: project.repository,
-        revision,
-        branch,
-      });
     if (!prior)
       await transaction
         .insert(substrateProvision)

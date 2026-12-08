@@ -377,7 +377,6 @@ run("unknown suspended startup refuses demand promptly without admitting a comma
                 state: "ACTOR_STATE_SUSPENDED",
                 coldRestart: true as const,
                 portable: false as const,
-                sourceHandoff: "pending" as const,
               },
             }
           : observed;

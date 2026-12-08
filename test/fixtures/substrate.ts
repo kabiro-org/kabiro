@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createDatabase, type DatabaseTransaction } from "#db/client";
+import { createDatabase } from "#db/client";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
@@ -18,7 +18,6 @@ import {
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/runtime/substrate";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/substrate-source";
 import { envForgejoClient } from "./env-forge-client";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 
@@ -184,20 +183,7 @@ export async function substrateFixture(
     attemptID,
     atespace,
     hub,
-    // Controlled already-granted Source, not bootstrap/native acceptance.
-    // Real cold starts use the independent seed and authenticated v2 commit.
-    async admitActorSource(
-      actorUID: string,
-      sql: DatabaseTransaction | typeof database.client = database.client,
-    ) {
-      const updated = await sql`UPDATE kabiro.development_workspace
-        SET source_owner='actor',source_actor_uid=${actorUID}
-        WHERE id=${workspaceID} AND source_owner IS NULL
-        RETURNING id`;
-      if (updated.length !== 1)
-        throw new Error("Source lease already admitted or workspace missing");
-    },
-    execution(call?: SubstrateCall, sources?: SubstrateSourceHandoff) {
+    execution(call?: SubstrateCall) {
       return createSubstrateExecution(
         database,
         hub,
@@ -205,10 +191,9 @@ export async function substrateFixture(
         config,
         createCodingRuntimeShutdown(database, hub),
         call,
-        sources,
       );
     },
-    async controller(call: SubstrateCall, sources?: SubstrateSourceHandoff) {
+    async controller(call: SubstrateCall) {
       // Controller tests begin with positively observed native provisioning,
       // not an alternate production constructor for prepared Actors. Tests of
       // provisioning itself use the ordinary empty-owner fixture.
@@ -281,7 +266,6 @@ export async function substrateFixture(
       };
       controller = createRuntimeController(database, hub, "owned-native-secret", {
         configuration: installation,
-        ...(sources ? { sources } : {}),
         call: withEgress,
         forge: envForgejoClient(),
       });

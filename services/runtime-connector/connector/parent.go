@@ -66,10 +66,6 @@ func handleParentOperation(ctx context.Context, assignment Assignment, message M
 		return response
 	}
 	switch message.Action {
-	case "source-drain":
-		// Only the native controller may acknowledge Work's exact writer
-		// barrier. There is no private-daemon drain fallback.
-		response.Error = "Source drain requires the native Work writer barrier"
 	case "workspace-git":
 		result, err := personalGit(ctx, assignment, message)
 		if err != nil {

@@ -26,39 +26,6 @@ func NewParentSourceStreams(handler http.Handler) *ParentSourceStreams {
 	return &ParentSourceStreams{handler: handler}
 }
 
-// The existing Parent queue serializes Git, but browser work runs alongside it.
-// A Source drain must wait for both and then reject every later writer until a
-// new cold Parent starts. Keep this fence across control-socket reconnects and
-// failed/lost drain replies; neither is authority to resume writing.
-type ParentSourceFence struct {
-	mu           sync.RWMutex
-	checkpointID string
-}
-
-func (fence *ParentSourceFence) Wrap(handle func(context.Context, protocol.Message) protocol.Message) func(context.Context, protocol.Message) protocol.Message {
-	return func(ctx context.Context, message protocol.Message) protocol.Message {
-		denied := protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action, Error: "Source writers are fenced for the recorded checkpoint"}
-		if message.Action == "source-drain" {
-			if message.OperationID == "" {
-				return denied
-			}
-			fence.mu.Lock()
-			defer fence.mu.Unlock()
-			if fence.checkpointID != "" && fence.checkpointID != message.OperationID {
-				return denied
-			}
-			fence.checkpointID = message.OperationID
-			return handle(ctx, message)
-		}
-		fence.mu.RLock()
-		defer fence.mu.RUnlock()
-		if fence.checkpointID != "" {
-			return denied
-		}
-		return handle(ctx, message)
-	}
-}
-
 func ParentChannels(assignment protocol.Assignment) []protocol.Channel {
 	if assignment.NativeSource() == nil {
 		return nil

@@ -4,7 +4,6 @@ import type { RuntimeChannelState } from "./hub-channels";
 import {
   type ConnectorMessage,
   createControlledStream,
-  isCheckpointTraffic,
   type RuntimeSocketData,
   runtimeResponseHeaders,
   scopeAppCookies,
@@ -139,8 +138,7 @@ export class RuntimeStreamManager {
     accessToken?: string,
     appCookies?: () => { appPath?: string; originScopedCookies?: boolean },
   ) {
-    const checkpointTraffic = isCheckpointTraffic(channel, request, path);
-    if (this.#channels.idleClaims.has(attemptID) && !checkpointTraffic)
+    if (this.#channels.idleClaims.has(attemptID))
       return new Response("Runtime is stopping", {
         status: 503,
         headers: { "x-kabiro-runtime-unavailable": "1" },
@@ -194,7 +192,7 @@ export class RuntimeStreamManager {
           reject,
           timer: setTimeout(
             () => this.#failHTTP(streamID, entry, "Runtime request timed out"),
-            checkpointTraffic ? 120_000 : 60_000,
+            60_000,
           ),
           detach: () => request.signal.removeEventListener("abort", abort),
         },
@@ -202,8 +200,7 @@ export class RuntimeStreamManager {
       this.#httpPending.set(streamID, entry);
     });
     const send = () => {
-      if (this.#channels.idleClaims.has(attemptID) && !checkpointTraffic)
-        throw new Error("Runtime is stopping");
+      if (this.#channels.idleClaims.has(attemptID)) throw new Error("Runtime is stopping");
       if (!this.#httpPending.has(streamID)) throw new Error("Runtime request is no longer pending");
       if (request.signal.aborted) throw new Error("Runtime request was cancelled");
       if (connections.get(attemptID) !== child)

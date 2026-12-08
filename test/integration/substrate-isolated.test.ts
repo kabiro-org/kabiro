@@ -870,7 +870,6 @@ test(
             (template["containers"] as { env: { name: string; value: string }[] }[])[0]?.env[0]
               ?.value ?? "null",
           );
-          expect(bootstrap.sourceHandoff).toBe(false);
           expect(bootstrap.assignment.processes).toHaveLength(1);
           expect(bootstrap.assignment.processes[0].env).toMatchObject({
             KABIRO_RUNNER_HANDLE: "owned-original-publication-job",

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { eventually } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
@@ -116,9 +115,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       await tx`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${owned.attemptID}`;
       await tx`UPDATE kabiro.change SET runtime_attempt_id=${owned.attemptID} WHERE id=${owned.changeID}`;
     });
-    const source = createSubstrateSources(owned.database, hub);
-    await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${workspace.id} AND source_owner IS NULL`;
-    sources = createWorkspaceSourceController(owned.database, hub, source);
+    sources = createWorkspaceSourceController(owned.database, hub);
     await sources.ensure(workspace.id, owned.userID);
     await eventually(
       () => fixtureValue(sources, "sources").get(workspace.id, owned.userID),

@@ -40,7 +40,6 @@ import { workspaceAuthorityIn } from "../access/workspace";
 import type { CodingRuntimeShutdown } from "../agent/api";
 import { CommandError } from "../command-error";
 import { admitComputeIn } from "../usage/compute";
-import type { SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
 import {
@@ -129,7 +128,6 @@ export type SubstrateExecutionConfig =
 
 type RetainedIntent = SubstrateExecutionConfig & {
   actorSelector: Record<string, string>;
-  sourceRestoreProtocol?: 2;
 };
 
 export type Binding = {
@@ -154,7 +152,6 @@ export type SubstrateExecContext = {
   database: Database;
   hub: RuntimeHub;
   shutdownCoding: CodingRuntimeShutdown;
-  sources: SubstrateSourceHandoff | undefined;
   config: SubstrateExecutionConfig;
   call: SubstrateCall;
   workspaceID: string | undefined;
@@ -211,7 +208,6 @@ export function createSubstrateExecContext(
   input: SubstrateExecutionConfig,
   shutdownCoding: CodingRuntimeShutdown,
   rpc?: SubstrateCall,
-  sources?: SubstrateSourceHandoff,
 ): SubstrateExecContext {
   const config = z
     .union([configurationSchema, verificationConfiguration, isolatedConfiguration])
@@ -222,8 +218,6 @@ export function createSubstrateExecContext(
   const workspaceID = "workspaceID" in config ? config.workspaceID : undefined;
   const verificationID = "verificationID" in config ? config.verificationID : undefined;
   const isolated = "isolatedID" in config ? config : undefined;
-  if ((verificationID || isolated) && sources)
-    throw new Error("Isolated execution cannot own canonical Source");
   const ownerID = workspaceID ?? verificationID ?? isolated?.isolatedID;
   if (!ownerID) throw new Error("Native execution owner is missing");
   const attemptID = runtimeIdentity(ownerID, config.generation).attemptID;
@@ -237,7 +231,6 @@ export function createSubstrateExecContext(
   const retainedIntent: RetainedIntent = {
     ...config,
     actorSelector: config.workerSelector ?? substrateActorSelector(secret, attemptID),
-    ...(sources ? { sourceRestoreProtocol: 2 as const } : {}),
   };
   const endpoint = new URL(config.connectorURL);
   const egressRules = [
@@ -252,7 +245,6 @@ export function createSubstrateExecContext(
     database,
     hub,
     shutdownCoding,
-    sources,
     config,
     call,
     workspaceID,
@@ -745,7 +737,7 @@ export async function currentGrant(
 ) {
   return sql.begin(async (tx) => {
     if (sourceOnly) {
-      if (!ctx.workspaceID || !ctx.sources || ctx.verificationID || ctx.isolated)
+      if (!ctx.workspaceID || ctx.verificationID || ctx.isolated)
         throw new CommandError("forbidden", "Current Workspace Source grant required");
       const workspace = await workspaceAuthorityIn(tx, ctx.workspaceID, userID, true);
       const retained = await substrateRetainedSourceIn(tx, ctx.workspaceID, ctx.attemptID);
@@ -784,13 +776,12 @@ export async function currentGrant(
 }
 
 export async function retainedBootstrap(ctx: SubstrateExecContext, sql: Database["client"]) {
-  if (ctx.config.deployment !== "fresh-workspaces" || !ctx.workspaceID || !ctx.sources)
-    return false;
+  if (ctx.config.deployment !== "fresh-workspaces" || !ctx.workspaceID) return false;
   return Boolean(await substrateBootstrapRetentionIn(sql, ctx.workspaceID, ctx.attemptID));
 }
 
 export async function retainedTicketPause(ctx: SubstrateExecContext, sql: Database["client"]) {
-  return ctx.workspaceID && ctx.sources
+  return ctx.workspaceID
     ? sql.begin((transaction) => substrateTicketSourcePauseIn(transaction, ctx.attemptID))
     : null;
 }
@@ -806,7 +797,6 @@ export async function requireSettledBootstrap(
     ((await retainedBootstrap(ctx, sql)) ||
       (ctx.config.deployment === "fresh-workspaces" &&
         ctx.workspaceID &&
-        ctx.sources &&
         (await substrateUnsettledBootstrapIn(sql, ctx.workspaceID, ctx.attemptID))))
   )
     throw new CommandError("conflict", substrateBootstrapContinuationBlocked);

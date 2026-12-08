@@ -27,7 +27,6 @@ export const runtimeAttemptSchema = z.object({
       version: z.string().optional(),
       coldRestart: z.literal(true),
       portable: z.literal(false),
-      sourceHandoff: z.enum(["pending", "confirmed-same-node"]),
     })
     .optional(),
 });

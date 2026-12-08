@@ -163,13 +163,43 @@ export function createWorkspaceComputeAccess(
         "conflict",
         "Execution handle belongs to a different Runtime Attempt. It cannot wake replacement compute.",
       );
+    if (attempt?.state === "pausing")
+      throw new CommandError(
+        "unavailable",
+        "Compute is changing state. Keep your editor buffer and retry after it settles.",
+      );
+    if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
+    signal?.throwIfAborted();
+    if (sourceOnly && !expectedAttemptID && (!attempt || attempt.state === "stopped")) {
+      const started = access.changeID
+        ? await runtime.startPersisted(access.changeID, userID)
+        : await runtime.start(access.projectID, userID, workspaceID);
+      signal?.throwIfAborted();
+      let startedAttemptID = started?.id;
+      if (!startedAttemptID) {
+        const [latest] = await database.db
+          .select({ id: runtimeAttempt.id })
+          .from(runtimeAttempt)
+          .where(eq(runtimeAttempt.workspaceId, workspaceID))
+          .orderBy(desc(runtimeAttempt.generation))
+          .limit(1);
+        startedAttemptID = latest?.id;
+      }
+      if (!startedAttemptID)
+        throw new CommandError(
+          "unavailable",
+          "Workspace compute startup is unconfirmed. Keep your editor buffer and retry.",
+        );
+      await waitForAttemptReady(workspaceID, startedAttemptID, true, signal);
+      await authorize();
+      signal?.throwIfAborted();
+      return startedAttemptID;
+    }
     if (!attempt || UNUSABLE_ATTEMPT_STATES.has(attempt.state))
       throw new CommandError(
         "conflict",
         "Start this Workspace explicitly before accessing compute",
       );
-    if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
-    signal?.throwIfAborted();
     await wakeAttemptIfNeeded({
       workspaceID,
       userID,

@@ -549,13 +549,8 @@ export class RuntimeChannelState {
     return parent && this.sourceConnected(attemptID) ? this.sourceEpochs.get(parent) : undefined;
   }
 
-  isParentOperationPermitted(parent: ServerWebSocket<RuntimeSocketData>, action: string) {
-    return (
-      !this.terminalSockets.has(parent) ||
-      (action === "source-drain" &&
-        this.failedSourceParents.has(parent) &&
-        this.sourceParents.has(parent))
-    );
+  isParentOperationPermitted(parent: ServerWebSocket<RuntimeSocketData>) {
+    return !this.terminalSockets.has(parent);
   }
 
   use(attemptID: string) {

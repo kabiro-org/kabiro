@@ -65,7 +65,7 @@ func RunSubstrateProject(ctx context.Context) error {
 	}
 	uid, err := os.ReadFile("/run/ate/identity/uid")
 	actorUID := strings.TrimSpace(string(uid))
-	if err != nil || !sourceRestoreUUID.MatchString(actorUID) {
+	if err != nil || !nativeProjectActorUID.MatchString(actorUID) {
 		return errors.New("native Project Actor identity is unavailable")
 	}
 	var trust []byte

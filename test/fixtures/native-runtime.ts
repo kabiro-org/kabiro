@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeConnectorTokens } from "#domain/runtime/identity";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import {
   nativeActor,
   type SubstrateCall,
@@ -10,7 +9,6 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/api";
 import { envForgejoClient } from "./env-forge-client";
 import { nativeProjectTemplate } from "./native-project";
 import { substrateFixture } from "./substrate";
@@ -54,45 +52,6 @@ export async function nativeRuntimeFixture(
   const previousSecret = process.env["KABIRO_AUTH_SECRET"];
   const signingSecret = "owned-native-runtime-private-signing-secret-0123456789";
   process.env["KABIRO_AUTH_SECRET"] = signingSecret;
-  type SourceSQL = Parameters<SubstrateSourceHandoff["attach"]>[2];
-  const controlledWorkspaces = new Set([
-    f.workspaceID,
-    personalWorkspaceIdentity(f.projectID, f.userID).workspaceID,
-  ]);
-  async function requireIndependentSource(workspaceID: string, sql: SourceSQL) {
-    if (!controlledWorkspaces.has(workspaceID)) throw Error("Foreign controlled Source Workspace");
-    const [source] = await sql`
-      SELECT id FROM kabiro.development_workspace
-      WHERE id=${workspaceID} AND source_owner='service' AND source_writable
-        AND source_actor_uid IS NULL AND source_service_base IS NOT NULL
-        AND source_seed->>'projectID'=${f.projectID} AND source_seed->>'revision'=${revision}`;
-    if (!source) throw Error("Owned controlled Source seed is unavailable");
-  }
-  async function requireSourceActor(workspaceID: string, actorUID: string, sql: SourceSQL) {
-    await requireIndependentSource(workspaceID, sql);
-    const [actor] = await sql`
-      SELECT attempt.id FROM kabiro.runtime_attempt attempt
-      WHERE attempt.workspace_id=${workspaceID} AND attempt.project_id=${f.projectID}
-        AND attempt.actor_uid=${actorUID}`;
-    if (!actor) throw Error("Foreign controlled Source Actor");
-  }
-  async function requireSourceAttempt(workspaceID: string, attemptID: string, sql: SourceSQL) {
-    await requireIndependentSource(workspaceID, sql);
-    const [attempt] = await sql`
-      SELECT id FROM kabiro.runtime_attempt
-      WHERE id=${attemptID} AND workspace_id=${workspaceID} AND project_id=${f.projectID}`;
-    if (!attempt) throw Error("Foreign controlled Source Runtime Attempt");
-  }
-  // These controller fixtures leave their admitted seed independently owned.
-  // Model only the explicit handoff boundary, never start the real Linux Source
-  // service or claim that a controlled Actor imported/restored checkout bytes.
-  const sources: SubstrateSourceHandoff = {
-    attach: requireSourceActor,
-    freezeActor: requireSourceAttempt,
-    makeIndependent: requireIndependentSource,
-    resume: requireSourceAttempt,
-    requireIndependent: requireSourceActor,
-  };
   const ca = join(directory, "ca.pem");
   await writeFile(
     ca,
@@ -212,7 +171,6 @@ export async function nativeRuntimeFixture(
         configuration: selected,
         call,
         provisionerCall: call,
-        sources,
         forge: envForgejoClient(),
       }),
     loseNext(method: string) {

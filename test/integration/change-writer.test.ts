@@ -458,7 +458,7 @@ test(
   30_000,
 );
 
-test.each(["confirmed", "source-pending", "native-running", "generic-paused"] as const)(
+test.each(["confirmed", "native-running", "generic-paused"] as const)(
   "Ticket writer accepts only independently confirmed native paused compute: %s",
   (observation) =>
     withOwned(async (owned) => {
@@ -468,7 +468,6 @@ test.each(["confirmed", "source-pending", "native-running", "generic-paused"] as
         state: observation === "native-running" ? "ACTOR_STATE_RUNNING" : "ACTOR_STATE_SUSPENDED",
         coldRestart: true,
         portable: false,
-        sourceHandoff: observation === "source-pending" ? "pending" : "confirmed-same-node",
       };
       const grants: string[][] = [];
       let stops = 0;
@@ -544,7 +543,6 @@ test(
                 state: "ACTOR_STATE_SUSPENDED",
                 coldRestart: true,
                 portable: false,
-                sourceHandoff: "confirmed-same-node",
               },
             }),
           },

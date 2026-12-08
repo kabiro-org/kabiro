@@ -10,8 +10,8 @@ COPY services/substrate-control ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-substrate-control .
 
-FROM substrate-control AS source-service
-WORKDIR /src/source
+FROM substrate-control AS runtime-connector
+WORKDIR /src/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY services/runtime-connector ./
@@ -53,7 +53,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
 FROM tools AS kabiro
 COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
-COPY --from=source-service /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
+COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 COPY --from=sqlite-tools /kabiro-sqlite /usr/local/bin/kabiro-sqlite
 WORKDIR /opt/kabiro
 COPY --from=dependencies /opt/kabiro/node_modules ./node_modules

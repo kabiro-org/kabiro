@@ -702,9 +702,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
           ${"b".repeat(64)},now(),${actorID},
           ${`fa-${attemptID.replaceAll("-", "")}`},${`runtime-${attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
       await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${workspaceID} AND source_owner IS NULL`;
-      await tx`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${crypto.randomUUID()}
-        WHERE id=${workspaceID}`;
       await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
         VALUES(${ticketID},${projectID},'Approved saved requirement',${actorID})`;
       const content = '{"summary":"Keep this approval pinned"}';

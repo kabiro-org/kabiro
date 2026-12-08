@@ -256,7 +256,6 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["developer-ide-kubernetes.native", "native", false],
     ["substrate-workspaces", "controllers", false, false],
     ["substrate-verification", "controllers", false],
-    ["substrate-source", "controllers", false, false],
     ["substrate-adapter", "controllers", false],
     ["project-environments.live", "live"],
     ["openbao", "native", false, false],
@@ -294,10 +293,10 @@ test("lane classification, database/build requirements, sharding, workers, batch
 
   const noDbNames = (
     "attachments-store conversation-persistence review-media native-project-releases schema-baseline " +
-    "postgres-baseline source-startup native-project-entry substrate-source-seed server-function-knowledge " +
+    "postgres-baseline native-project-entry server-function-knowledge " +
     "server-function-workspaces server-function-attachments server-function-writer-review " +
     "server-function-mcp-inputs server-function-setup server-function-skills server-function-settings " +
-    "server-function-access example-baseline substrate-source-example server-function-example"
+    "server-function-access example-baseline server-function-example"
   ).split(" ");
   for (const n of noDbNames) expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
   for (const n of "server-functions bootstrap project-setup-observation project-registration-authority server-function-mcp-authority".split(
@@ -306,11 +305,11 @@ test("lane classification, database/build requirements, sharding, workers, batch
     expect(controllerNeedsDatabase(intPath(n)), n).toBe(true);
 
   const noBuildNames = (
-    "attachments-store conversation-persistence review-media schema-baseline postgres-baseline source-startup " +
-    "substrate-source-seed project-registration-authority example-baseline substrate-source-example " +
+    "attachments-store conversation-persistence review-media schema-baseline postgres-baseline " +
+    "project-registration-authority example-baseline " +
     "project-release-store mcp-library mcp-oauth mcp-cancellation agent-read agent-turn-store " +
     "retained-stop-maintenance inbox usage-journal usage-policy coding-budget workspace-sharing " +
-    "workspace-commands workspace-container-files substrate-source-access developer-ide"
+    "workspace-commands workspace-container-files developer-ide"
   ).split(" ");
   for (const n of noBuildNames) expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);
   for (const n of ["server-function-runtime", "server-function-example"])

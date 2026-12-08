@@ -71,7 +71,6 @@ export async function substrateBootstrapRetentionIn(
       and(
         eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
         eq(developmentWorkspace.projectId, runtimeAttempt.projectId),
-        eq(developmentWorkspace.sourceActorUid, runtimeAttempt.actorUid),
       ),
     )
     .where(
@@ -81,15 +80,10 @@ export async function substrateBootstrapRetentionIn(
         eq(developmentWorkspace.kind, "personal"),
         isNull(runtimeAttempt.changeId),
         isNull(developmentWorkspace.changeId),
+        isNotNull(runtimeAttempt.actorUid),
         isNull(runtimeAttempt.readyAt),
         inArray(runtimeAttempt.state, ["starting", "failed", "pausing", "paused"]),
         isNull(runtimeAttempt.stopIntendedAt),
-        eq(developmentWorkspace.sourceOwner, "actor"),
-        eq(developmentWorkspace.sourceWritable, true),
-        eq(developmentWorkspace.sourceWriterEpoch, 1),
-        eq(developmentWorkspace.sourceGeneration, 0),
-        isNull(developmentWorkspace.sourceCheckpointId),
-        isNull(developmentWorkspace.sourceCheckpoint),
         notExists(
           db
             .select({ attemptID: agentTurn.codingRuntimeAttemptId })
@@ -112,8 +106,6 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
       AND w.kind='ticket' AND w.change_id=a.change_id
-      AND w.source_actor_uid=a.actor_uid AND w.source_owner='actor'
-      AND w.source_writable AND w.source_checkpoint_id IS NULL
     JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
       AND c.project_id=a.project_id AND c.state IN ('starting','active','failed')
       AND c.cancel_requested_at IS NULL
@@ -182,9 +174,9 @@ export async function substrateRuntimePrincipalIn(
     WHERE a.id=${attemptID} AND a.stop_intended_at IS NULL
        AND (a.state IN ('starting','ready') OR (${retainedSourceParent} AND a.state IN ('failed','pausing')
          AND w.kind='personal'
-         AND w.source_actor_uid=a.actor_uid AND w.source_owner='actor'
+         AND a.actor_uid IS NOT NULL
          AND ((a.ready_at IS NULL AND a.failure IS NOT NULL)
-           OR (a.state='pausing' AND a.ready_at IS NOT NULL AND NOT w.source_writable AND w.source_checkpoint_id IS NOT NULL))))
+           OR (a.state='pausing' AND a.ready_at IS NOT NULL))))
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`;
   if (!principal?.userID)
     throw new CommandError("forbidden", "Current native execution principal is unavailable");
@@ -206,8 +198,6 @@ export async function substrateRetainedSourceIn(
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
       AND w.change_id IS NOT DISTINCT FROM a.change_id AND w.kind IN ('personal','ticket')
-      AND w.source_actor_uid=a.actor_uid AND w.source_owner='actor'
-      AND w.source_writable AND w.source_checkpoint_id IS NULL
     JOIN kabiro.substrate_provision provision ON provision.owner_id=w.id
       AND provision.kind='workspace' AND provision.generation=a.generation
     WHERE w.id=${workspaceID} AND a.id=${attemptID}

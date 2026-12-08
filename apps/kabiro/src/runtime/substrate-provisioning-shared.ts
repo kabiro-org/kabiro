@@ -9,7 +9,6 @@ import {
   parseSubstrateProjectTemplate,
   type SubstrateProjectTemplate,
 } from "#runtime-kubernetes/substrate-project-template";
-import type { SourceStartupConfiguration } from "../workspace/api";
 import { prepareRuntimeRepository, runtimeSourceCapability } from "./git-http";
 import {
   type BoundNativeProvisioningFacts,
@@ -26,12 +25,16 @@ import { renderSubstrateTemplate, substrateBootstrapCA } from "./substrate-templ
 
 export type SubstrateDatabase = ReturnType<typeof createDatabase>;
 export type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
-export type FrozenProjectTemplate = NonNullable<SourceStartupConfiguration["actorTemplate"]>;
+export type ProjectStartupConfiguration = {
+  systemContract: SystemContract | null;
+  actorTemplate: { path: string; content: string; sha256: string } | null;
+};
+export type FrozenProjectTemplate = NonNullable<ProjectStartupConfiguration["actorTemplate"]>;
 export type ProjectConfigurationReader = (
   repository: string,
   revision: string,
   actorTemplatePath: string,
-) => Promise<SourceStartupConfiguration>;
+) => Promise<ProjectStartupConfiguration>;
 
 export const substrateAtespaceName = (attemptID: string, sharedAtespace?: string) =>
   sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
@@ -151,7 +154,6 @@ export function renderBoundSubstrateTemplate(options: {
   processes: SubstrateAssignmentProcess[];
   sourceWorkspaceID: string;
   branch?: string;
-  sourceHandoff: boolean;
   browserToolsImage?: string;
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
@@ -171,7 +173,6 @@ export function renderBoundSubstrateTemplate(options: {
         runtimeProjectEntryToken(options.secret, options.attemptID, options.generation, name),
       ]),
     ),
-    sourceHandoff: options.sourceHandoff,
     projectTemplate: {
       path: options.projectTemplate.path,
       sha256: options.projectTemplate.sha256,

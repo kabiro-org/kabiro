@@ -12,7 +12,6 @@ import {
   observeActorRPCIn,
 } from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
 import { createWorkspaceLifecycle } from "../../apps/kabiro/src/workspace/lifecycle";
-import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/substrate-source";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { nativeInstallationFixture } from "../fixtures/native-installation";
@@ -26,7 +25,6 @@ async function seedRunningActor(
   actor: NativeActor,
   options: {
     generation?: number;
-    admitSource?: boolean;
     session?: { id: string; confirmed?: boolean };
   } = {},
 ) {
@@ -34,7 +32,6 @@ async function seedRunningActor(
   const bound = {
     ...f.config,
     actorSelector: f.config.workerSelector,
-    sourceRestoreProtocol: 2,
     environment: { version: 0, secretKey: null },
     declaredApps: ["app"],
     egressHosts: f.config.egressHosts ?? [],
@@ -58,7 +55,6 @@ async function seedRunningActor(
     await observeActorRPCIn(sql, f.attemptID, resume, actor);
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-    if (options.admitSource) await f.admitActorSource(actorUID, sql);
     if (options.session) {
       await sql`UPDATE kabiro.change SET
         session_runtime_attempt_id=${f.attemptID},opencode_session_id=${options.session.id},session_state='working',session_native_session_confirmed_at=${options.session.confirmed ? sql`now()` : null},session_created_by=${f.userID},session_created_at=now(),session_updated_at=now()
@@ -121,56 +117,43 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
     const sql = f.database.client;
     const calls: string[] = [];
     let actor: NativeActor | undefined;
-    const sourceHandoff = async () => {
-      throw new Error("Ordinary Pause must not hand off Source");
-    };
     try {
-      const runtime = await f.controller(
-        async (method, request) => {
-          calls.push(method);
-          if (method === "GetAtespace") return f.space;
-          if (method === "GetActorTemplate") return f.template;
-          if (!actor) throw new Error("Owned retained Actor is unavailable");
-          if (method === "GetActor") return structuredClone(actor);
-          if (method === "SuspendActor") {
-            expect(request).toMatchObject({ options: { mode: "DURABILITY_MODE_SYNCHRONOUS" } });
-            const uuid = crypto.randomUUID();
-            actor.metadata.version = "3";
-            actor.status = {
-              state: "ACTOR_STATE_SUSPENDED",
-              lastAssignedGeneration: 1,
-              snapshots: [
-                {
-                  uuid,
-                  generation: 1,
-                  owner: "SNAPSHOT_OWNER_ACTOR",
-                  fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-                  actorTemplateUid: f.config.templateUID,
-                  sandboxRuntime: f.config.runtime,
-                  durableSnapshot: {
-                    state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-                    object: {
-                      snapshotUri: `s3://owned/prefix/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${uuid}`,
-                    },
+      const runtime = await f.controller(async (method, request) => {
+        calls.push(method);
+        if (method === "GetAtespace") return f.space;
+        if (method === "GetActorTemplate") return f.template;
+        if (!actor) throw new Error("Owned retained Actor is unavailable");
+        if (method === "GetActor") return structuredClone(actor);
+        if (method === "SuspendActor") {
+          expect(request).toMatchObject({ options: { mode: "DURABILITY_MODE_SYNCHRONOUS" } });
+          const uuid = crypto.randomUUID();
+          actor.metadata.version = "3";
+          actor.status = {
+            state: "ACTOR_STATE_SUSPENDED",
+            lastAssignedGeneration: 1,
+            snapshots: [
+              {
+                uuid,
+                generation: 1,
+                owner: "SNAPSHOT_OWNER_ACTOR",
+                fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
+                actorTemplateUid: f.config.templateUID,
+                sandboxRuntime: f.config.runtime,
+                durableSnapshot: {
+                  state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
+                  object: {
+                    snapshotUri: `s3://owned/prefix/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${uuid}`,
                   },
                 },
-              ],
-            };
-            return { actor: structuredClone(actor) };
-          }
-          throw new Error(`Ordinary Pause cannot dispatch ${method}`);
-        },
-        {
-          async attach() {},
-          freezeActor: sourceHandoff,
-          makeIndependent: sourceHandoff,
-          resume: sourceHandoff,
-          requireIndependent: sourceHandoff,
-        },
-      );
+              },
+            ],
+          };
+          return { actor: structuredClone(actor) };
+        }
+        throw new Error(`Ordinary Pause cannot dispatch ${method}`);
+      });
       actor = f.actor();
       const originalUID = await seedRunningActor(f, actor, {
-        admitSource: true,
         ...(coding === "working" ? { session: { id: "ses_owned_pause_guard" } } : {}),
       });
       let uncertainTurnID: string | undefined;
@@ -194,8 +177,8 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
         await sql`UPDATE kabiro.agent_turn SET state='dispatching',owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE id=${turn.id}`;
         await sql`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
       }
-      const source =
-        await sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
+      const workspaceRow =
+        await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
       const writer =
         await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`;
       const lifecycle = createWorkspaceLifecycle(f.database, runtime);
@@ -230,8 +213,8 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
         await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`,
       ).toEqual(writer);
       expect(
-        await sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`,
-      ).toEqual(source);
+        await sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace WHERE id=${f.workspaceID}`,
+      ).toEqual(workspaceRow);
       const [retained] =
         await sql`SELECT stop_intended_at,delete_intended_at,deleted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
       expect(retained).toEqual({
@@ -262,30 +245,12 @@ test.each([false, true])(
       const childInput = `msg_owned_${crypto.randomUUID().replaceAll("-", "")}`;
       const effects: string[] = [];
       let actor: NativeActor | null = null;
-      let independent = false;
       const settled = async () => {
         const [session] =
           await sql`SELECT session_state AS state,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`;
         expect(session).toEqual({ state: "stopped", stop_pending: false });
         expect(await proc.client.session.inbox.list({ sessionID: childID })).toEqual([]);
         expect((await proc.control()).providerRequests).toBe(0);
-      };
-      const sources: SubstrateSourceHandoff = {
-        async attach() {},
-        async freezeActor() {
-          await settled();
-          effects.push("source-drain");
-        },
-        async makeIndependent() {
-          independent = true;
-          effects.push("source-independent");
-        },
-        async resume() {
-          throw new Error("Stop cannot wake another runtime");
-        },
-        async requireIndependent() {
-          expect(independent).toBe(true);
-        },
       };
       const runtime = await f.controller(async (method, request) => {
         effects.push(method);
@@ -297,13 +262,12 @@ test.each([false, true])(
         }
         if (method === "DeleteActor" && actor) {
           await settled();
-          expect(independent).toBe(true);
           expect(request).toMatchObject({ options: { uid: actor.metadata.uid, version: "2" } });
           actor = null;
           return {};
         }
         throw new Error(`Unexpected lifecycle effect: ${method}`);
-      }, sources);
+      });
       actor = f.actor();
       const actorUID = await seedRunningActor(f, actor, {
         generation: f.config.generation,
@@ -406,8 +370,7 @@ test.each([false, true])(
         return;
       }
       expect((await runtime.stop(f.attemptID))?.state).toBe("stopped");
-      expect(effects.indexOf("source-drain")).toBeLessThan(effects.indexOf("DeleteActor"));
-      expect(effects.indexOf("source-independent")).toBeLessThan(effects.indexOf("DeleteActor"));
+      expect(effects).toContain("DeleteActor");
       for (const forbidden of ["SuspendActor", "CreateActor", "ResumeActor"])
         expect(effects).not.toContain(forbidden);
       expect((await proc.control()).providerRequests).toBe(0);

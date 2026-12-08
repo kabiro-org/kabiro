@@ -243,7 +243,7 @@ func TestRetryTransientSourceStopsOnPermanentFailureAndExhaustion(t *testing.T) 
 	checkf(t, err != nil && calls == 1, "canceled waited: %v (%d)", err, calls)
 }
 
-func TestSourceInitializationServiceAuthIsExplicitCloneOnlyTransport(t *testing.T) {
+func TestSourceInitializationGitScrubsAmbientEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	git := filepath.Join(dir, "git")
 	must(t, os.WriteFile(git, []byte("#!/bin/sh\n/usr/bin/env -0 > \"$0.environment\"\nprintf '%s\\000' \"$@\" > \"$0.arguments\"\nprintf '%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\nexit 128\n"), 0700))
@@ -260,21 +260,17 @@ func TestSourceInitializationServiceAuthIsExplicitCloneOnlyTransport(t *testing.
 	} {
 		t.Setenv(name, val)
 	}
-	const repoURL, auth = "https://forge.kabiro.invalid/owned.git", "Basic ZmFjdG9yeTpDT05GSURFTlRJQUw="
-	svc := context.WithValue(t.Context(), serviceCloneTransportKey{}, serviceCloneTransport{repoURL, auth})
+	const repoURL = "https://forge.kabiro.invalid/owned.git"
 	for _, op := range []struct {
 		name string
-		ctx  context.Context
 		args []string
-		auth bool
 	}{
-		{"actor-clone", t.Context(), []string{"clone", "--no-checkout", "--no-hardlinks", "--", repoURL, "/owned/staging"}, false},
-		{"service-clone", svc, []string{"clone", "--no-checkout", "--no-hardlinks", "--", repoURL, "/owned/staging"}, true},
-		{"service-local-config", svc, []string{"config", "--local", "--get", "kabiro.repositoryIdentity"}, false},
-		{"service-checkout", svc, []string{"checkout", "--detach", strings.Repeat("a", 40)}, false},
+		{"actor-clone", []string{"clone", "--no-checkout", "--no-hardlinks", "--", repoURL, "/owned/staging"}},
+		{"local-config", []string{"config", "--local", "--get", "kabiro.repositoryIdentity"}},
+		{"checkout", []string{"checkout", "--detach", strings.Repeat("a", 40)}},
 	} {
 		t.Run(op.name, func(t *testing.T) {
-			_, err := initGit(op.ctx, "", op.args...)
+			_, err := initGit(t.Context(), "", op.args...)
 			check(t, err != nil && err.Error() == "source checkout preparation failed", "Git failure leaked diagnostics")
 			encoded, err := os.ReadFile(git + ".environment")
 			must(t, err)
@@ -284,7 +280,7 @@ func TestSourceInitializationServiceAuthIsExplicitCloneOnlyTransport(t *testing.
 					env[k] = v
 				}
 			}
-			for _, name := range []string{"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "GIT_SSL_NO_VERIFY", "KABIRO_CONNECTOR_TOKEN"} {
+			for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "GIT_SSL_NO_VERIFY", "KABIRO_CONNECTOR_TOKEN"} {
 				_, ok := env[name]
 				checkf(t, !ok, "Git inherited %s", name)
 			}
@@ -292,13 +288,6 @@ func TestSourceInitializationServiceAuthIsExplicitCloneOnlyTransport(t *testing.
 				checkf(t, env[name] == os.Getenv(name), "Git lost %s", name)
 			}
 			check(t, env["GIT_CONFIG_NOSYSTEM"] == "1" && env["GIT_CONFIG_GLOBAL"] == "/dev/null" && env["GIT_TERMINAL_PROMPT"] == "0", "Git lost safety env")
-			if op.auth {
-				check(t, env["GIT_CONFIG_COUNT"] == "1" && env["GIT_CONFIG_KEY_0"] == "http."+repoURL+".extraHeader" && env["GIT_CONFIG_VALUE_0"] == "Authorization: "+auth, "wrong clone auth env")
-			} else {
-				check(t, env["GIT_CONFIG_COUNT"] == "" && env["GIT_CONFIG_KEY_0"] == "" && env["GIT_CONFIG_VALUE_0"] == "", "unexpected service auth")
-			}
-			args, err := os.ReadFile(git + ".arguments")
-			check(t, err == nil && !strings.Contains(string(args), auth) && !strings.Contains(string(args), "Authorization:"), "auth escaped into args")
 		})
 	}
 }

@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
-import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
@@ -16,7 +14,6 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
 import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/runtime/substrate";
@@ -28,16 +25,10 @@ import {
   renderSubstrateTemplate,
   substrateBootstrapCA,
 } from "../../apps/kabiro/src/runtime/substrate-template";
-import {
-  createSubstrateWorkspaces,
-  type SubstrateInstallationConfiguration,
-} from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
-import { objectDigest } from "../../apps/kabiro/src/storage/objects";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import {
@@ -46,7 +37,6 @@ import {
   nativeProjectTemplate,
 } from "../fixtures/native-project";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
-import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { substrateFixture } from "../fixtures/substrate";
 
 type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;
@@ -253,13 +243,6 @@ async function expectNoLegacyTables(f: SubFixture) {
       to_regclass('kabiro.kabirobox_worker') AS worker`),
   ]).toEqual([{ source: null, worker: null }]);
 }
-
-const sourceHeaders = (attemptID: string, actorUID: string) => ({
-  authorization: `Bearer ${runtimeConnectorTokens("owned-native-secret", attemptID, 1).parent}`,
-  "X-Kabiro-Runtime-Actor-UID": actorUID,
-  "X-Kabiro-Runtime-Generation": "1",
-  "X-Kabiro-Source-Protocol": "2",
-});
 
 test("native Workspace bootstrap carries installation registry CA without changing Project Environment", async () => {
   const f = await nativeRuntimeFixture();
@@ -625,7 +608,6 @@ test(
         await expect(controller().start(f.projectID, f.userID)).rejects.toThrow("immutable");
         await expect(controller().get(f.attemptID)).rejects.toThrow("immutable");
         config.connectorURL = connectorURL;
-        await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${originalUID} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
         const callsBefore = store.calls();
         let ownerCalls = 0;
         for (const state of ["pausing", "failed"]) {
@@ -647,134 +629,6 @@ test(
     }),
   60_000,
 );
-
-test.each(["personal", "ticket"] as const)(
-  "direct %s Start admits its exact Source seed before native effects without opening Source",
-  (kind) =>
-    withTempDir("kabiro-start-seed-", async (dir) => {
-      const f = await substrateFixture("a".repeat(40), kind);
-      const sql = f.database.client;
-      const ca = await writeCA(dir);
-      const sources = createSubstrateSources(f.database, f.hub);
-      let effects = 0;
-      try {
-        if (kind === "ticket") {
-          await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-          const { turns, turn } = await admitTicketTurn(f, true);
-          expect(await emptyWriterController(f).prepareAgent(f.changeID, turn.id)).toBe(true);
-          expect((await turns.claimPending(turn.id, 60_000))?.ownerToken).toBeTruthy();
-          await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
-        }
-        const branch =
-          kind === "ticket"
-            ? (
-                await sql<
-                  { branch: string }[]
-                >`SELECT branch_name AS branch FROM kabiro.change WHERE id=${f.changeID}`
-              )[0]?.branch
-            : "main";
-        const call: SubstrateCall = async (method) => {
-          if (method.startsWith("Get")) throw new SubstrateRPCError("NotFound", "absent");
-          effects++;
-          const [source] = await sql`
-            SELECT source_actor_uid AS actor_uid,source_owner AS owner,source_seed AS seed,source_seed_confirmed_at AS seed_confirmed_at
-            FROM kabiro.development_workspace
-            WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`;
-          expect(source).toMatchObject({
-            actor_uid: null,
-            owner: "service",
-            seed_confirmed_at: null,
-            seed: {
-              workspaceID: f.workspaceID,
-              projectID: f.projectID,
-              repositoryURL: "https://example.invalid/fixture.git",
-              revision: "a".repeat(40),
-              branch,
-            },
-          });
-          expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
-          throw new Error("owned-seeded-provisioning-boundary");
-        };
-        sources.startupConfiguration = async () => undefined;
-        const runtime = createSubstrateWorkspaces(
-          f.database,
-          f.hub,
-          "owned-native-secret",
-          {
-            ...installConfig(f, ca, f.config.deployment),
-            projectID: f.projectID,
-            provisioner: f.config.connection,
-          },
-          call,
-          call,
-          async () => ({ systemContract: null, actorTemplate: nativeProjectTemplate }),
-          sources,
-        );
-        const changeArg = kind === "ticket" ? f.changeID : undefined;
-        await expect(runtime.start(f.userID, changeArg)).rejects.toThrow(
-          "owned-seeded-provisioning-boundary",
-        );
-        expect(effects).toBe(1);
-        const retained = [
-          ...(await sql`SELECT source_seed FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
-        ];
-        await expect(runtime.start(f.userID, changeArg)).rejects.toThrow("absent");
-        expect([
-          ...(await sql`SELECT source_seed FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
-        ]).toEqual(retained);
-        expect(effects).toBe(1);
-      } finally {
-        await sources.close();
-        await f.dispose();
-      }
-    }),
-  60_000,
-);
-
-test("initial Source seed admission refuses missing history after any Runtime Attempt", async () => {
-  const f = await substrateFixture();
-  const sql = f.database.client;
-  try {
-    await sql.begin(async (tx) => {
-      await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${f.workspaceID},'workspace','{}')`;
-      await tx`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,
-        parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent)
-        VALUES(${f.attemptID},${f.projectID},${f.workspaceID},1,${"a".repeat(40)},
-          'create-intended',${"b".repeat(64)},now(),${f.userID},
-          ${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}')`;
-    });
-    for (const state of ["create-intended", "stopped"]) {
-      await sql`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${f.attemptID}`;
-      await expect(
-        sql.begin(async (tx) => {
-          await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
-          const grant = await substrateWorkspaceGrantIn(
-            f.database,
-            tx,
-            f.workspaceID,
-            f.userID,
-            true,
-          );
-          await admitInitialSourceSeedIn(tx, {
-            workspaceID: f.workspaceID,
-            projectID: grant.projectID,
-            repositoryURL: "https://example.invalid/fixture.git",
-            revision: "a".repeat(40),
-            branch: "main",
-          });
-        }),
-      ).rejects.toThrow("Retained Source is missing; reinitialization refused");
-      await expect(
-        admitInitialSource(f.database, f.userID, { projectID: f.projectID }),
-      ).rejects.toThrow("Retained Source is missing; reinitialization refused");
-    }
-    expect(
-      await sql`SELECT id FROM kabiro.development_workspace WHERE source_owner IS NOT NULL`,
-    ).toHaveLength(0);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
 
 test("native-template-only startPersisted retains commissioned Contributor, lost Actor create and native Source role fences", async () => {
   await mkdir(".kabiro/test-results", { recursive: true });
@@ -800,27 +654,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
           return "lost Actor create reply";
         },
       });
-      const blobs = memoryPrivateObjects();
-      const sources = createSubstrateSources(f.database, f.hub, blobs);
-      let sourceResumes = 0;
       const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
         configuration: config,
         forge: envForgejoClient(),
-        sources: {
-          ...sources,
-          async resume(workspaceID, attemptID, tx) {
-            expect(workspaceID).toBe(f.workspaceID);
-            expect(attemptID).toBe(f.attemptID);
-            expect(await sources.lease(workspaceID, tx)).toMatchObject({
-              actorUID: null,
-              owner: "service",
-              writable: true,
-              seedConfirmedAt: null,
-              seed: { workspaceID, projectID: f.projectID, revision },
-            });
-            sourceResumes++;
-          },
-        },
         call,
         provisionerCall: call,
       });
@@ -847,7 +683,6 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
         expect(started?.id).toBe(f.attemptID);
         expect(started?.native?.state).toBe("ACTOR_STATE_RUNNING");
         expect(creates.get("Actor")).toBe(1);
-        expect(sourceResumes).toBe(1);
         const readTicketSource = () =>
           sql.begin((tx) => substrateWorkspaceSourceIn(f.database, tx, f.attemptID));
         expect(await readTicketSource()).toBe(`file://${repo}`);
@@ -894,80 +729,12 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
           (p: { name: string }) => p.name === "agent",
         ).env;
         expect(agentEnv.KABIRO_OPENCODE_TOKEN).toBeTruthy();
-        expect(bootstrap.sourceHandoff).toBe(true);
         expect(JSON.parse(agentEnv.KABIRO_OPENCODE_CONFIG).providers.kabiro.settings.baseURL).toBe(
           `https://kabiro.test/internal/model/${f.attemptID}/v1`,
         );
         expect(agentEnv.KABIRO_BUILD_BROWSER_URL).toBe(
           `https://kabiro.test/internal/build-browser/${f.attemptID}`,
         );
-        const seeded = await sources.lease(f.workspaceID);
-        expect(seeded).toMatchObject({
-          actorUID: null,
-          owner: "service",
-          writable: true,
-          writerEpoch: 1,
-          seedConfirmedAt: null,
-        });
-        if (!seeded?.seed) throw new Error("Owned initial Ticket Source seed is missing");
-        const checkpointID = uid();
-        const bytes = new TextEncoder().encode("Owned imported Ticket Source fixture");
-        const checkpoint = {
-          id: checkpointID,
-          workspaceID: f.workspaceID,
-          actorUID: null,
-          seedID: seeded.seed.id,
-          writerEpoch: 2,
-          generation: 1,
-          bundle: {
-            version: 1,
-            bytes: bytes.length,
-            sha256: objectDigest(bytes),
-            chunks: [objectDigest(bytes)],
-          },
-        };
-        await sql`UPDATE kabiro.development_workspace SET source_seed_confirmed_at=now(),source_writable=false,source_writer_epoch=2,source_checkpoint_id=${checkpointID} WHERE id=${f.workspaceID}`;
-        await blobs.put(
-          `workspace-source/v1/${f.workspaceID}/${checkpointID}/manifest.json`,
-          new TextEncoder().encode(JSON.stringify(checkpoint)),
-          "application/json",
-        );
-        await blobs.put(
-          `workspace-source/v1/${f.workspaceID}/${checkpointID}/chunk-0`,
-          bytes,
-          "application/octet-stream",
-        );
-        await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(checkpoint)}::jsonb WHERE id=${f.workspaceID}`;
-        const headers = sourceHeaders(f.attemptID, started?.native?.actorUID ?? "");
-        const restoreURL = `https://kabiro.test/internal/substrate-source/${f.attemptID}`;
-        const restore = await sources.restoreEndpoint(
-          new Request(restoreURL, { headers }),
-          f.attemptID,
-        );
-        expect(restore.status).toBe(200);
-        expect(await restore.json()).toMatchObject({
-          version: 2,
-          writerEpoch: 3,
-          changeWriterEpoch: 2,
-          readOnly: true,
-          checkpoint,
-        });
-        expect((await sources.lease(f.workspaceID))?.owner).toBe("service");
-        const committed = await sources.restoreEndpoint(
-          new Request(restoreURL, {
-            method: "POST",
-            headers: { ...headers, "content-type": "application/json" },
-            body: JSON.stringify({ checkpointID, writerEpoch: 3 }),
-          }),
-          f.attemptID,
-        );
-        expect(committed.status).toBe(200);
-        expect(await sources.lease(f.workspaceID)).toMatchObject({
-          actorUID: started?.native?.actorUID,
-          owner: "actor",
-          writable: true,
-          writerEpoch: 3,
-        });
         await sql`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 second' WHERE id=${turn.id}`;
         await expect(readTicketSource()).rejects.toThrow("current admitted turn");
         await expect(runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(
@@ -1077,36 +844,6 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
           await tx`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
           await tx`UPDATE kabiro.change SET writer_state='human',writer_epoch=writer_epoch+1,writer_turn_id=NULL,writer_user_id=${developer} WHERE id=${f.changeID}`;
         });
-        const currentRestore = () =>
-          sources.restoreEndpoint(new Request(restoreURL, { headers }), f.attemptID);
-        const sourceBefore = await sources.lease(f.workspaceID);
-        if (!sourceBefore) throw new Error("Owned retained Ticket Source is missing");
-        expect(sourceBefore).toMatchObject({
-          actorUID: started?.native?.actorUID,
-          owner: "actor",
-          writable: true,
-          checkpointID: null,
-        });
-        const currentIdentity = () => sql`
-          SELECT w.writer_epoch::integer AS epoch,w.writer_state AS state,w.writer_user_id AS user_id,a.generation,a.actor_uid
-          FROM kabiro.change w JOIN kabiro.runtime_attempt a ON a.change_id=w.id
-          WHERE a.id=${f.attemptID}`;
-        const [writerBefore] = await currentIdentity();
-        if (!writerBefore) throw new Error("Owned current Ticket writer is missing");
-        expect(writerBefore).toMatchObject({ state: "human", user_id: developer });
-        const handed = await currentRestore();
-        expect(handed.status).toBe(200);
-        expect(await handed.json()).toEqual({
-          version: 2,
-          retained: true,
-          actorUID: sourceBefore.actorUID,
-          writerEpoch: sourceBefore.writerEpoch,
-          changeWriterEpoch: writerBefore["epoch"],
-          readOnly: false,
-          checkpoint: null,
-        });
-        expect(await sources.lease(f.workspaceID)).toEqual(sourceBefore);
-        expect([...(await currentIdentity())]).toEqual([writerBefore]);
         const currentGrant = () =>
           sql.begin((tx) =>
             substrateWorkspaceGrantIn(f.database, tx, f.workspaceID, developer, true),
@@ -1122,9 +859,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
         ).toBe(f.userID);
         await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${developer}`;
         await expect(currentGrant()).rejects.toThrow("Developer access required");
-        await expect(currentRestore()).rejects.toThrow("Developer access required");
       } finally {
-        await sources.close();
         await removeRuntimeRepository(f.attemptID);
         await f.dispose();
       }
@@ -1134,23 +869,16 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
 }, 60_000);
 
 test.each([
-  "saved contract",
-  "saved absence",
-  "saved template",
-  "saved missing template",
-  "saved invalid template",
-  "saved unconfirmed template",
-  "no Source",
+  "repository configuration",
   "missing repository contract",
   "invalid repository contract",
   "missing repository template",
   "invalid repository template",
   "oversized repository template",
-  "Source failure",
   "unavailable revision",
   "unavailable repository",
 ] as const)(
-  "Workspace Start selects authoritative Source configuration: %s",
+  "Workspace Start reads authoritative repository configuration: %s",
   (scenario) =>
     withTempDir("kabiro-source-before-setup-", async (dir) => {
       const repo = join(dir, "repository");
@@ -1176,7 +904,7 @@ test.each([
               ? " ".repeat(65537)
               : nativeProjectTemplate.content;
       }
-      if (!["saved contract", "missing repository contract"].includes(scenario)) {
+      if (scenario !== "missing repository contract") {
         files[".kabiro/system.json"] =
           scenario === "invalid repository contract" ? "{invalid JSON" : JSON.stringify(contract);
       }
@@ -1184,55 +912,14 @@ test.each([
       const revision = scenario === "unavailable revision" ? "e".repeat(40) : head;
       const f = await substrateFixture(revision);
       const sql = f.database.client;
-      const sources = createSubstrateSources(f.database, f.hub);
-      if (scenario === "saved contract") {
-        await writeFile(join(repo, ".kabiro/system.json"), JSON.stringify(contract));
-        await Bun.$`git -C ${repo} add .`.quiet();
-        await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m setup`.quiet();
-      }
       await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
       const ca = await writeCA(dir);
-      let canonicalReads = 0;
-      const savedTemplateContent = `${nativeProjectTemplate.content}\n`;
-      const savedTemplate = {
-        ...nativeProjectTemplate,
-        content: savedTemplateContent,
-        sha256: createHash("sha256").update(savedTemplateContent).digest("hex"),
-      };
-      const savedConfigs: Record<string, unknown> = {
-        "saved contract": { systemContract: contract, actorTemplate: nativeProjectTemplate },
-        "saved absence": { systemContract: null, actorTemplate: nativeProjectTemplate },
-        "saved template": { systemContract: contract, actorTemplate: savedTemplate },
-        "saved missing template": { systemContract: contract, actorTemplate: null },
-        "saved invalid template": {
-          systemContract: contract,
-          actorTemplate: {
-            ...nativeProjectTemplate,
-            content: "{invalid JSON",
-            sha256: createHash("sha256").update("{invalid JSON").digest("hex"),
-          },
-        },
-        "saved unconfirmed template": {
-          systemContract: contract,
-          actorTemplate: { ...nativeProjectTemplate, sha256: "f".repeat(64) },
-        },
-      };
-      Object.assign(sources, {
-        async startupConfiguration(workspaceID: string, actorTemplatePath: string) {
-          expect(workspaceID).toBe(f.workspaceID);
-          expect(actorTemplatePath).toBe(nativeProjectTemplate.path);
-          canonicalReads++;
-          if (scenario === "Source failure") throw new Error("owned-source-read-failure");
-          return savedConfigs[scenario];
-        },
-      });
       const call: SubstrateCall = async (method) => {
         if (method.startsWith("Get")) throw new SubstrateRPCError("NotFound", "absent");
         throw new Error("owned-provisioning-boundary");
       };
       const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
         configuration: installConfig(f, ca),
-        sources,
         call,
         provisionerCall: call,
         forge: envForgejoClient(),
@@ -1240,14 +927,10 @@ test.each([
       try {
         if (scenario === "unavailable repository") await rm(repo, { recursive: true, force: true });
         const failures: Partial<Record<typeof scenario, string | RegExp>> = {
-          "Source failure": "owned-source-read-failure",
           "invalid repository contract": ".kabiro/system.json is not valid JSON",
-          "saved missing template": "is required for Workspace Start",
           "missing repository template": "is required for Workspace Start",
-          "saved invalid template": "Project ActorTemplate must be valid JSON",
           "invalid repository template": "Project ActorTemplate must be valid JSON",
           "oversized repository template": "Project ActorTemplate exceeds 64 KiB",
-          "saved unconfirmed template": "Project ActorTemplate version is unconfirmed",
           "unavailable revision": /Cannot read \.kabiro\/(system|actor-template)\.json/,
           "unavailable repository": /Cannot read \.kabiro\/(system|actor-template)\.json/,
         };
@@ -1255,37 +938,19 @@ test.each([
         await expect(runtime.start(f.projectID, f.userID, f.workspaceID)).rejects.toThrow(
           failure ?? "owned-provisioning-boundary",
         );
-        expect(canonicalReads).toBe(1);
         const [provision] = await sql<
           { intent: { systemContract: unknown; revision: string; projectTemplate: unknown } }[]
         >`SELECT intent FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
         if (failure) expect(provision).toBeUndefined();
         else {
           expect(provision?.intent.systemContract).toEqual(
-            scenario === "saved absence" || scenario === "missing repository contract"
-              ? null
-              : contract,
+            scenario === "missing repository contract" ? null : contract,
           );
           expect(provision?.intent.revision).toBe(revision);
-          expect(provision?.intent.projectTemplate).toEqual(
-            scenario === "saved template" ? savedTemplate : nativeProjectTemplate,
-          );
-          if (scenario === "saved template") {
-            sources.startupConfiguration = async () => {
-              throw new Error("must-not-recapture-source");
-            };
-            await expect(runtime.start(f.projectID, f.userID, f.workspaceID)).rejects.not.toThrow(
-              "must-not-recapture-source",
-            );
-            expect(canonicalReads).toBe(1);
-            const [retained] = await sql`
-              SELECT intent FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
-            expect(retained?.["intent"]).toEqual(provision?.intent);
-          }
+          expect(provision?.intent.projectTemplate).toEqual(nativeProjectTemplate);
         }
         expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
       } finally {
-        await sources.close();
         await f.dispose();
       }
     }),
@@ -1388,7 +1053,7 @@ test(
 );
 
 test(
-  "first Source access admits a personal Source owner without creating native compute",
+  "first Source ensure creates a personal Workspace record without creating native compute",
   () =>
     withTempDir("kabiro-first-source-", async (dir) => {
       const f = await substrateFixture();
@@ -1397,24 +1062,11 @@ test(
       const revision = await initGitRepo(repo, { README: "Fresh Source before compute\n" });
       await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
       await sql`DELETE FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
-      const sources = createSubstrateSources(f.database, f.hub);
-      sources.available = async (workspaceID) => {
-        const row = await sources.lease(workspaceID);
-        return row?.owner === "service" && row.actorUID === null;
-      };
-      const forwarded: string[] = [];
-      sources.forward = async (workspaceID, attemptID, operation, request) => {
-        expect(workspaceID).toBe(f.workspaceID);
-        expect(attemptID).toBeNull();
-        if (operation === "write") expect(request.headers.get("X-Kabiro-Writer-Epoch")).toBe("1");
-        forwarded.push(operation);
-        return Response.json({ accepted: true });
-      };
-      const source = createWorkspaceSourceController(f.database, f.hub, sources);
+      const source = createWorkspaceSourceController(f.database, f.hub);
       try {
         expect(await source.ensurePersonal(f.projectID, f.userID)).toMatchObject({
           workspaceID: f.workspaceID,
-          state: "ready",
+          state: "paused",
           epoch: 1,
           failure: null,
         });
@@ -1425,53 +1077,41 @@ test(
         expect(
           await sql`SELECT owner_id FROM kabiro.substrate_provision WHERE kind='workspace'`,
         ).toHaveLength(0);
-        expect(await source.ensurePersonal(f.projectID, f.userID)).toMatchObject({
-          workspaceID: f.workspaceID,
-          state: "ready",
-          epoch: 1,
-        });
-        expect(
-          await sql`SELECT id FROM kabiro.development_workspace WHERE source_owner IS NOT NULL`,
-        ).toHaveLength(1);
         const resume = f.database.coordination();
-        let admission: ReturnType<typeof admitInitialSource> | undefined;
+        let repeated: ReturnType<typeof source.ensurePersonal> | undefined;
         try {
           await resume`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
-          admission = admitInitialSource(f.database, f.userID, { projectID: f.projectID });
+          repeated = source.ensurePersonal(f.projectID, f.userID);
           expect(
             await Promise.race([
-              admission,
+              repeated,
               Bun.sleep(1000).then(() => {
-                throw new Error("Existing Source admission waited behind native Resume");
+                throw new Error("Existing Workspace ensure waited behind native Resume");
               }),
             ]),
-          ).toBe(f.workspaceID);
+          ).toMatchObject({ workspaceID: f.workspaceID, state: "paused", epoch: 1 });
         } finally {
           await resume`SELECT pg_advisory_unlock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
           await resume.end({ timeout: 1 });
-          await admission;
+          await repeated;
         }
         await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${f.userID}`;
-        await expect(
-          admitInitialSource(f.database, f.userID, { projectID: f.projectID }),
-        ).rejects.toThrow("Account access is disabled");
+        await expect(source.ensurePersonal(f.projectID, f.userID)).rejects.toThrow(
+          "Account access is disabled",
+        );
         await sql`UPDATE kabiro.account_access SET disabled_at=NULL WHERE user_id=${f.userID}`;
-        for (const operation of ["read", "write"]) {
-          expect(
-            (
-              await source.forward(
-                f.workspaceID,
-                f.userID,
-                operation,
-                new Request("https://kabiro.test/source", {
-                  method: "POST",
-                  body: '{"path":"README"}',
-                }),
-              )
-            ).status,
-          ).toBe(200);
-        }
-        expect(forwarded).toEqual(["read", "write"]);
+        await expect(
+          source.forward(
+            f.workspaceID,
+            f.userID,
+            "read",
+            new Request("https://kabiro.test/source", {
+              method: "POST",
+              body: '{"path":"README"}',
+            }),
+          ),
+        ).rejects.toThrow("Resume this Workspace");
+        expect(await sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
         await expectNoLegacyTables(f);
       } finally {
         await source.close();
@@ -1485,7 +1125,6 @@ test.each([
   "fresh",
   "confirmed",
   "reused",
-  "pending-source",
   "running",
   "wrong-attempt",
   "no-observer",
@@ -1536,7 +1175,6 @@ test.each([
           state: condition === "running" ? "ACTOR_STATE_RUNNING" : "ACTOR_STATE_SUSPENDED",
           coldRestart: true,
           portable: false,
-          sourceHandoff: condition === "pending-source" ? "pending" : "confirmed-same-node",
         },
       };
       const observe = async (attemptID: string) => {
@@ -1681,78 +1319,6 @@ test("native Build push and Delivery integration validate their admitted TLS des
         });
       },
     );
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
-
-test("product Stop without independent Source refuses deletion rather than reporting a Pause as Stop", async () => {
-  const f = await substrateFixture();
-  f.config.deployment = "fresh-workspaces";
-  let actor: ReturnType<typeof f.actor> | undefined;
-  let deletes = 0;
-  const c = await f.controller(async (method) => {
-    if (method === "GetAtespace") return f.space;
-    if (method === "GetActorTemplate") return f.template;
-    if (method === "GetActor") {
-      if (!actor) throw new SubstrateRPCError("NotFound", "absent");
-      return structuredClone(actor);
-    }
-    if (method === "CreateActor") {
-      actor = await f.createdActor();
-      return actor;
-    }
-    if (method === "ResumeActor" && actor) {
-      actor.metadata.version = "2";
-      actor.status = {
-        state: "ACTOR_STATE_RUNNING",
-        workerAssignment: { sandboxRuntime: f.config.runtime },
-      };
-      return { actor };
-    }
-    if (method === "SuspendActor" && actor) {
-      const uuid = uid();
-      actor.metadata.version = "2";
-      actor.status = {
-        state: "ACTOR_STATE_SUSPENDED",
-        lastAssignedGeneration: 1,
-        snapshots: [
-          {
-            uuid,
-            generation: 1,
-            owner: "SNAPSHOT_OWNER_ACTOR",
-            fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-            actorTemplateUid: f.config.templateUID,
-            sandboxRuntime: f.config.runtime,
-            durableSnapshot: {
-              state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-              object: {
-                snapshotUri: `s3://owned/prefix/atespaces/${f.atespace}/actors/${actor.metadata.uid}/snapshots/${uuid}`,
-              },
-            },
-          },
-        ],
-      };
-      return { actor: structuredClone(actor) };
-    }
-    if (method === "DeleteActor") {
-      deletes++;
-      throw new Error("must not delete product Source");
-    }
-    throw new Error(`Unexpected ${method}`);
-  });
-  try {
-    await c.start(f.projectID, f.userID);
-    await c.status(f.attemptID, "failed", "owned parent preparation failure");
-    expect((await c.get(f.attemptID))?.state).toBe("failed");
-    await expect(c.stop(f.attemptID)).rejects.toThrow("confirmed Source owner");
-    expect(deletes).toBe(0);
-    const [saved] = await f.database
-      .client`SELECT deleted_at,checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    expect(saved?.["deleted_at"]).toBeNull();
-    expect(saved?.["checkpoint"]).toBeNull();
-    await expect(c.start(f.projectID, f.userID)).rejects.toThrow("retired");
-    expect(deletes).toBe(0);
   } finally {
     await f.dispose();
   }

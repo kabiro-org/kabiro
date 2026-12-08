@@ -112,7 +112,6 @@ type (
 
 	controlConnection = control.Connection
 	reconnectBackoff  = control.Backoff
-	parentSourceFence = control.ParentSourceFence
 
 	commandManager = commands.Manager
 

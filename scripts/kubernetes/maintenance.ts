@@ -5,7 +5,6 @@ import { createSubstrateControl, type SubstrateCall } from "#runtime-kubernetes/
 import { beginInstallationMaintenance } from "../../apps/kabiro/src/installation/maintenance";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createSubstrateWorkspaces } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { requireNativeInstallation } from "../kabiro/native-installation";
 
 const database = createDatabase(1);
@@ -45,27 +44,19 @@ try {
         return native(method, request);
       };
       const hub = new RuntimeHub(async () => {});
-      // Reconstruct the same Source-enabled immutable binding, not another
-      // execution profile. Construction starts no Source service or storage IO.
-      const sources = createSubstrateSources(database, hub);
-      try {
-        const owner = createSubstrateWorkspaces(
-          database,
-          hub,
-          kabiroSigningSecret(),
-          { ...configuration, projectID: target.projectID },
-          readNative,
-          async () => {
-            throw new Error("Maintenance has no native Owner authority");
-          },
-          undefined,
-          sources,
-        );
-        const execution = await owner.forAttempt(target.attemptID, sql);
-        return (await execution?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false;
-      } finally {
-        await sources.close();
-      }
+      const owner = createSubstrateWorkspaces(
+        database,
+        hub,
+        kabiroSigningSecret(),
+        { ...configuration, projectID: target.projectID },
+        readNative,
+        async () => {
+          throw new Error("Maintenance has no native Owner authority");
+        },
+        undefined,
+      );
+      const execution = await owner.forAttempt(target.attemptID, sql);
+      return (await execution?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false;
     });
     console.log(
       "The installation is fenced for upgrade. Any retained Coding Stop remains unconfirmed and is not replayed.",

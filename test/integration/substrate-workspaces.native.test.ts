@@ -231,26 +231,6 @@ process.exit(exit);
     });
     const address = ingress.address();
     if (!address || typeof address === "string") throw new Error("Owned ingress address missing");
-    const sourceBinary = `${live.directory}/source-service-${projectID}`;
-    const sourceBuild = Bun.spawn(
-      [
-        "go",
-        "build",
-        "-mod=readonly",
-        "-trimpath",
-        "-o",
-        sourceBinary,
-        "./cmd/kabiro-runtime-connector",
-      ],
-      {
-        cwd: `${import.meta.dir}/../../services/runtime-connector`,
-        stdout: "ignore",
-        stderr: "pipe",
-        env: { ...process.env, CGO_ENABLED: "0" },
-      },
-    );
-    if (await sourceBuild.exited) throw new Error("Actual Source service binary build failed");
-    process.env["KABIRO_SOURCE_SERVICE_BINARY"] = sourceBinary;
     application = await createKabiroApplication();
     const app = application;
     const start = app.runtimeController.start;
@@ -695,7 +675,7 @@ process.exit(exit);
     const originalProvision =
       await sql`SELECT resources FROM kabiro.substrate_provision WHERE owner_id=${workspaceID} AND kind='workspace'`;
     const readLease = () =>
-      sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${workspaceID}`;
+      sql`SELECT id,source_branch,source_revision,collaboration_enabled FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     const leaseBeforePause = await readLease();
     const pauseRequestID = uid();
     const suspendsBeforePause = await dispatchCount("SuspendActor");

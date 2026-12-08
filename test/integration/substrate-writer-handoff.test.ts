@@ -9,7 +9,6 @@ import {
   intendActorRPCIn,
   observeActorRPCIn,
 } from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
-import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/substrate-source";
 import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 
@@ -22,17 +21,6 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
     const db = f.database.client;
     let actor: NativeActor | null = null;
     const effects: string[] = [];
-    const sources: SubstrateSourceHandoff = {
-      async attach() {},
-      async freezeActor() {},
-      async makeIndependent() {},
-      async resume() {
-        throw Error("Fencing cannot resume compute");
-      },
-      async requireIndependent() {
-        effects.push("independent-source");
-      },
-    };
     try {
       f.config.deployment = "fresh-workspaces";
       const runtime = await f.controller(async (method) => {
@@ -48,7 +36,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           return {};
         }
         throw Error(`Unexpected handoff lifecycle operation: ${method}`);
-      }, sources);
+      });
       const initial = f.actor();
       actor = initial;
       await db.begin(async (sql) => {
@@ -60,7 +48,6 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
             ${JSON.stringify({
               ...f.config,
               actorSelector: f.config.workerSelector,
-              sourceRestoreProtocol: 2,
               egressHosts: f.config.egressHosts ?? [],
               environment: { version: 0, secretKey: null },
               declaredApps: ["app"],
@@ -103,19 +90,6 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
         await observeActorRPCIn(sql, f.attemptID, pause, initial, checkpoint);
         await sql`UPDATE kabiro.runtime_attempt SET state='paused',ready_at=now() WHERE id=${f.attemptID}`;
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-        const sourceID = uid();
-        const sourceCheckpoint = {
-          id: sourceID,
-          workspaceID: f.workspaceID,
-          actorUID: initial.metadata.uid,
-          writerEpoch: 2,
-          generation: 1,
-          bundle: { version: 1, bytes: 1, sha256: "a".repeat(64), chunks: ["a".repeat(64)] },
-        };
-        await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${initial.metadata.uid} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
-        await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${sourceID} WHERE id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(sourceCheckpoint)}::jsonb WHERE id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.development_workspace SET source_owner='service',source_writable=true,source_writer_epoch=3,source_service_base=${sourceID},source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
       });
       const turns = createAgentTurnStore(f.database);
       const [approval] = await db<{ revision: string }[]>`
@@ -250,7 +224,6 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
       >`SELECT session_stop_turn_id AS "turnID" FROM kabiro.change WHERE id=${f.changeID}`;
       expect(session?.turnID).toBe(previous.id);
       expect(effects.filter((e) => e === "DeleteActor")).toHaveLength(1);
-      expect(effects).toContain("independent-source");
       expect(actor).toBeNull();
       const [retired] =
         await db`SELECT state,stop_intended_at,deleted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;

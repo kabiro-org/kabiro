@@ -31,14 +31,12 @@ export async function awaitRuntimeStopped(
     const state = attempt?.state;
     if (state === "stopped") return true;
     // Product native Stop retains the original Actor and private Docker data.
-    // Only the independently observed durable ROOTFS + released Source owner
-    // fences its compute; a generic paused row is not teardown evidence. Agent
-    // queued-input settlement remains a separate prerequisite below.
+    // Independently observed durable ROOTFS in ACTOR_STATE_SUSPENDED fences
+    // its compute; Agent queued-input settlement remains a separate prerequisite below.
     if (
       state === "paused" &&
       attempt?.native?.engine === "substrate" &&
-      attempt.native.state === "ACTOR_STATE_SUSPENDED" &&
-      attempt.native.sourceHandoff === "confirmed-same-node"
+      attempt.native.state === "ACTOR_STATE_SUSPENDED"
     )
       return true;
     if (performance.now() < deadline) {

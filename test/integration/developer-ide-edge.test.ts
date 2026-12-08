@@ -11,7 +11,6 @@ import {
 } from "../../apps/kabiro/src/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
@@ -79,11 +78,7 @@ async function verifyEditorIngress(protocol: string) {
     }
     return Response.json({ content: "aHVtYW4=", version: "version" });
   };
-  const sources = createWorkspaceSourceController(
-    database,
-    hub,
-    createSubstrateSources(database, hub),
-  );
+  const sources = createWorkspaceSourceController(database, hub);
   let edge: ReturnType<typeof createDeveloperIDEEdge>;
   const frontend = Bun.serve<DeveloperEditorSocketData>({
     hostname: "127.0.0.1",
@@ -152,7 +147,6 @@ async function verifyEditorIngress(protocol: string) {
     const runtime = await startSubstrateFixtureWorkspace(f);
     const actorUID = (await runtime.get(f.attemptID))?.native?.actorUID;
     if (!actorUID) throw Error("Owned native Source Actor missing");
-    await f.admitActorSource(actorUID);
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     const originalAttempts =
       await sql`SELECT * FROM kabiro.runtime_attempt WHERE project_id=${projectID}`;

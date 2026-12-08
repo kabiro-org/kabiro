@@ -45,8 +45,6 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
       AND w.change_id=a.change_id AND w.kind='ticket'
-      AND w.source_actor_uid=a.actor_uid AND w.source_owner='actor'
-      AND w.source_writable AND w.source_checkpoint_id IS NULL
     JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
       AND c.project_id=a.project_id AND c.state='active' AND c.cancel_requested_at IS NULL
       AND c.writer_state='agent-preparing'
@@ -67,7 +65,6 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
     WHERE a.id=${attemptID} AND a.state IN ('paused','starting','ready')
       AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
-      AND a.binding_intent->>'sourceRestoreProtocol'='2'
       AND a.observation#>>'{metadata,uid}'=a.actor_uid::text
       AND a.observation#>>'{status,state}' IN ('ACTOR_STATE_SUSPENDED','ACTOR_STATE_RESUMING','ACTOR_STATE_RUNNING')
       AND a.checkpoint->>'actorUID'=a.actor_uid::text
@@ -105,7 +102,6 @@ const retainedBootstrapTemplate = z.object({
   ),
 });
 const sourceBootstrap = z.object({
-  sourceHandoff: z.literal(true),
   assignment: z.object({
     runtimeAttemptId: z.string(),
     generation: z.number().int().positive(),
@@ -204,19 +200,6 @@ export async function initialSourceRoleIn(
       AND jsonb_typeof(provision.resources->'template'->'value')='object'
       AND provision.intent#>>'{configuration,deployment}'='fresh-workspaces'
     WHERE workspace.id=${workspaceID} AND a.id=${attemptID}
-      AND workspace.source_actor_uid=a.actor_uid AND workspace.source_owner='actor' AND workspace.source_writable
-      AND workspace.source_checkpoint_id IS NULL AND workspace.source_seed_confirmed_at IS NOT NULL
-      AND workspace.source_service_base::text=workspace.source_seed->>'id'
-      AND workspace.source_seed->>'workspaceID'=workspace.id::text
-      AND workspace.source_seed->>'projectID'=a.project_id::text AND workspace.source_seed->>'revision'=a.revision
-      AND workspace.source_seed->>'repositoryURL'=provision.intent->>'repositoryURL'
-      AND workspace.source_seed->>'branch'=provision.intent->>'branch'
-      AND workspace.source_checkpoint->>'workspaceID'=workspace.id::text
-      AND workspace.source_checkpoint->'actorUID'='null'::jsonb
-      AND workspace.source_checkpoint->'seedID'=workspace.source_seed->'id'
-      AND workspace.source_generation>0
-      AND (workspace.source_checkpoint->>'generation')::bigint=workspace.source_generation
-      AND (workspace.source_checkpoint->>'writerEpoch')::bigint+1=workspace.source_writer_epoch
       AND a.state='starting' AND a.ready_at IS NULL
       AND a.failure IS NULL AND a.stop_intended_at IS NULL
       AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL
@@ -225,13 +208,12 @@ export async function initialSourceRoleIn(
       AND a.observation#>>'{metadata,uid}'=a.actor_uid::text
       AND a.observation#>>'{status,state}'='ACTOR_STATE_RESUMING'
       AND a.binding_intent->>'deployment'='fresh-workspaces'
-      AND a.binding_intent->>'sourceRestoreProtocol'='2'
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
         WHERE newer.workspace_id=workspace.id AND newer.generation>a.generation)
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt other
         WHERE other.workspace_id=workspace.id AND other.id<>a.id AND (
           other.generation<a.generation AND other.state='stopped'
-          AND other.deleted_at IS NOT NULL AND other.binding_intent->>'sourceRestoreProtocol'='2'
+          AND other.deleted_at IS NOT NULL
           AND other.binding_intent->>'projectID'=a.project_id::text
           AND other.binding_intent->>'workspaceID'=workspace.id::text
           AND other.binding_intent->>'generation'=other.generation::text) IS NOT TRUE)

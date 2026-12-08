@@ -5,7 +5,5 @@ export { createWorkspaceLifecycle } from "./lifecycle";
 export { readPersonalWorkspaceOverlay } from "./personal-overlay";
 export type { createWorkspaceSharing } from "./sharing";
 export type { createWorkspaceSourceController } from "./source-controller";
-export type { SourceStartupConfiguration } from "./source-startup";
 export { resolvePublicSSHConfig } from "./ssh-gateway";
 export { type createWorkspaceSubmission, workspaceSubmissionInput } from "./submission";
-export type { SubstrateSourceHandoff } from "./substrate-source";

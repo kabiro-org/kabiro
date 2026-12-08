@@ -51,7 +51,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       # No fsGroup: kubelet would add group read and write to every retained state file, and
       # Kabiro refuses an OpenBao token file that is group-accessible. This container chowns the
-      # fresh claim once instead. Existing correctly owned Source and bootstrap
+      # fresh claim once instead. Existing correctly owned bootstrap and TLS
       # files remain unchanged; this is not an old-runtime adoption path.
       initContainers:
         - name: own-state

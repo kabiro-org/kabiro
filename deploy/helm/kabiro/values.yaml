@@ -16,7 +16,6 @@ starterImages: {}
 
 # Empty uses the cluster's default dynamically provisioned RWO StorageClass.
 storageClass: ""
-# Also holds independently served Source trees while native compute is paused.
 stateSize: 8Gi
 databaseSize: 8Gi
 forgejoSize: 8Gi

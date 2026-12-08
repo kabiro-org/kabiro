@@ -12,16 +12,15 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
-func TestParentControlRejectsObsoleteBrowserExecution(t *testing.T) {
-	for _, action := range []string{"browser-call", "browser-renew", "browser-close", "browser-recording-start", "browser-recording-finish", "browser-recording-chunk"} {
-		msg := Message{Type: "operation-request", OperationID: "retired-browser-request", Action: action}
+func TestParentControlRejectsObsoleteOperations(t *testing.T) {
+	for _, action := range []string{"source-drain", "browser-call", "browser-renew", "browser-close", "browser-recording-start", "browser-recording-finish", "browser-recording-chunk"} {
+		msg := Message{Type: "operation-request", OperationID: "retired-parent-request", Action: action}
 		r := handleParentOperation(context.Background(), validAssignment(), msg)
 		checkf(t, r.Type == "operation-response" && r.OperationID == msg.OperationID && r.Action == action && r.Error == "unsupported parent operation" && r.Data == "", "obsolete route: %+v", r)
 	}
@@ -127,82 +126,6 @@ func TestReconnectBackoffGrowsWithJitterAndResets(t *testing.T) {
 		seen[fresh.Next()] = true
 	}
 	check(t, len(seen) >= 2, "reconnect delays have no jitter")
-}
-
-func TestParentOperationCannotForgeNativeWorkDrainOrFallBackToDocker(t *testing.T) {
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "private-daemon-was-called")
-	must(t, os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0700))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	a := validAssignment()
-	a.SetNativeSource(http.NotFoundHandler())
-	for _, data := range []string{"", "checkpoint-a"} {
-		r := handleParentOperation(t.Context(), a, Message{OperationID: "checkpoint-a", Action: "source-drain", Data: data})
-		checkf(t, strings.Contains(r.Error, "native Work writer barrier"), "unproven drain: %#v", r)
-	}
-	_, err := os.Stat(marker)
-	check(t, os.IsNotExist(err), "Source drain reached private Docker engine")
-}
-
-func TestParentSourceFenceDrainsConcurrentWritersAndRejectsLateOperations(t *testing.T) {
-	var fence parentSourceFence
-	entered, release, drained := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var writes atomic.Int32
-	handle := fence.Wrap(func(_ context.Context, msg Message) Message {
-		switch msg.Action {
-		case "browser-call":
-			close(entered)
-			<-release
-			writes.Add(1)
-		case "source-drain":
-			close(drained)
-		default:
-			writes.Add(1)
-		}
-		return Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action}
-	})
-	ctx := context.Background()
-	writerDone := make(chan struct{})
-	go func() { handle(ctx, Message{Action: "browser-call", OperationID: "in-flight"}); close(writerDone) }()
-	<-entered
-	drainDone := make(chan Message, 1)
-	go func() { drainDone <- handle(ctx, Message{Action: "source-drain", OperationID: "checkpoint-a"}) }()
-	select {
-	case <-drained:
-		t.Fatal("Source drain raced a still-running browser operation")
-	default:
-	}
-	close(release)
-	<-writerDone
-	select {
-	case reply := <-drainDone:
-		check(t, reply.Error == "" && writes.Load() == 1, "Source drain did not settle earlier writer")
-	case <-time.After(3 * time.Second):
-		t.Fatal("Source drain did not finish")
-	}
-	for _, action := range []string{"workspace-git", "git-prepare-commit", "git-push", "skills-install", "browser-call", "browser-renew", "browser-recording-start"} {
-		checkf(t, handle(ctx, Message{Action: action, OperationID: "late"}).Error != "", "late %s bypassed fence", action)
-	}
-	check(t, writes.Load() == 1, "late operation reached writer after drain")
-}
-
-func TestParentSourceFenceRetainsCheckpointAfterFailedOrLostDrainReply(t *testing.T) {
-	var fence parentSourceFence
-	calls := 0
-	handle := fence.Wrap(func(_ context.Context, msg Message) Message {
-		calls++
-		return Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "owned drain failure"}
-	})
-	ctx := context.Background()
-	check(t, handle(ctx, Message{Action: "source-drain"}).Error != "" && calls == 0, "drain without checkpoint admitted")
-	for range 2 {
-		handle(ctx, Message{Action: "source-drain", OperationID: "checkpoint-a"})
-	}
-	check(t, calls == 2, "same recorded drain could not reconcile")
-	for _, msg := range []Message{{Action: "source-drain", OperationID: "checkpoint-b"}, {Action: "workspace-git", OperationID: "late"}} {
-		check(t, handle(ctx, msg).Error == "Source writers are fenced for the recorded checkpoint", "failed drain lost fence")
-	}
-	check(t, calls == 2, "different operation dispatched after uncertain drain")
 }
 
 func TestParentInjectedChildProcess(t *testing.T) {
@@ -586,24 +509,6 @@ func TestBrowserCheckoutContextRejectsUnadmittedPathsAppsAndCancelledReads(t *te
 			checkf(t, err != nil && obs == nil, "unadmitted inspection succeeded: %+v %v", obs, err)
 		})
 	}
-}
-
-func TestBrowserInspectionCannotBypassSourceFence(t *testing.T) {
-	a, _, msg := browserInspectionFixture(t)
-	var fence parentSourceFence
-	reads := 0
-	handle := fence.Wrap(func(_ context.Context, req Message) Message {
-		if req.Action == "browser-inspection" {
-			_, _, err := decodeBrowserInspectionRequest(req, a)
-			must(t, err)
-			reads++
-		}
-		return Message{Type: "operation-response", OperationID: req.OperationID, Action: req.Action}
-	})
-	check(t, handle(t.Context(), msg).Error == "" && reads == 1, "unfenced private operation failed")
-	check(t, handle(t.Context(), Message{Action: "source-drain", OperationID: "owned-checkpoint"}).Error == "", "drain failed")
-	r := handle(t.Context(), msg)
-	check(t, r.Error != "" && r.Data == "" && reads == 1, "inspection bypassed Source drain")
 }
 
 func TestBrowserObservationUsesTheExactAdmittedSourceWithoutProjectGit(t *testing.T) {

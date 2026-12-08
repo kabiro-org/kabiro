@@ -29,7 +29,6 @@ export function nativeAdapterTemplate(input: {
   };
   const tokens = runtimeConnectorTokens(input.secret, input.attemptID, 1);
   const bootstrap = nativeProjectBootstrap({
-    sourceHandoff: false,
     projectTemplate: { path: projectTemplate.path, sha256: projectTemplate.sha256 },
     assignment: {
       runtimeAttemptId: input.attemptID,

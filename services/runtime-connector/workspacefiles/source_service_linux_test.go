@@ -41,14 +41,6 @@ func checkf(t testing.TB, ok bool, format string, args ...any) {
 	}
 }
 
-func tempFile(t testing.TB, pattern string) *os.File {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), pattern)
-	must(t, err)
-	t.Cleanup(func() { f.Close() })
-	return f
-}
-
 func testSource(t *testing.T) (*Source, string) {
 	t.Helper()
 	checkout := t.TempDir()

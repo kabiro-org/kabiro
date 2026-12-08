@@ -641,11 +641,8 @@ test("Browser App WS: real loopback WebSockets carry text/binary/empty frames ov
 });
 
 test.each([
-  ["source", "http://source.internal", "checkpoint", 120_000],
-  ["source", "http://source.internal", "chunk", 120_000],
-  ["source", "https://kabiro.test", "checkpoint", 60_000],
   ["source", "http://source.internal", "read", 60_000],
-  ["agent", "http://source.internal", "checkpoint", 60_000],
+  ["agent", "http://source.internal", "info", 60_000],
 ] as const)("Connector: first-response budget for %s %s %s is %dms", (ch, origin, op, ms) =>
   withHub({ p: true, c: true }, async (f) => {
     f.helloP(true);
@@ -669,7 +666,7 @@ test.each([
 );
 
 test.each([true, false])(
-  "Connector: failed Parent preserves only advertised Source (adv=%s)",
+  "Connector: failed Parent preserves only advertised Source HTTP (adv=%s)",
   (adv) =>
     withHub({ p: true }, async (f) => {
       f.helloP(adv);
@@ -677,20 +674,17 @@ test.each([true, false])(
       expect(f.hub.ready("attempt")).toBe(false);
       expect(f.hub.sourceConnected("attempt")).toBe(adv);
       for (const a of ["workspace-git", "browser-open", "skills-install"])
-        await expect(f.pOp(a, a)).rejects.toThrow("only retained Source");
+        await expect(f.pOp(a, a)).rejects.toThrow("terminal state");
       if (adv) {
-        const drain = f.pOp("recorded-drain", "source-drain");
-        f.replyOp(f.parent, "recorded-drain", "source-drain");
-        await drain;
         const read = f.req("source", "/v1/workspaces/owned/read");
         f.replyHTTP(f.parent, f.lastId("parent"), 200);
         expect((await read).status).toBe(200);
-      } else
-        await expect(f.pOp("denied-drain", "source-drain")).rejects.toThrow("only retained Source");
+      } else {
+        expect((await f.req("source", "/v1/workspaces/owned/read")).status).toBe(503);
+      }
       f.status(f.parent, "stopped");
       expect(f.hub.sourceConnected("attempt")).toBe(false);
       expect((await f.req("source", "/v1/workspaces/owned/read")).status).toBe(503);
-      await expect(f.pOp("after-stop", "source-drain")).rejects.toThrow("only retained Source");
     }),
 );
 
@@ -703,7 +697,7 @@ test("Connector: Parent failure fences delayed op, Source HTTP strips creds, rec
     });
     f.status(f.parent, "failed", "original failure");
     gate.resolve();
-    await expect(op).rejects.toThrow("only retained Source");
+    await expect(op).rejects.toThrow("terminal state");
     expect(f.sent.parent).toHaveLength(0);
   });
 
@@ -776,7 +770,7 @@ test.each(["parent", "child"] as const)(
           (e: Error) => e.message,
         );
       const ops = {
-        parent: settle(f.pOp("drain", "source-drain")),
+        parent: settle(f.pOp("git", "workspace-git")),
         child: settle(f.cOp("child-work", "process-start")),
       };
       const reqs = {
@@ -1267,72 +1261,26 @@ test("Idle admission: commands, terminals, freshness, quiet/IDE grace, and HTTP 
 });
 
 test.each([true, false])(
-  "Idle admission: admits only native Source drain/checkpoint (Source=%s)",
+  "Idle admission: rejects operations and HTTP during idle claim (Source=%s)",
   (source) =>
     withHub({ p: true, c: true }, async (f) => {
-      const origSend = f.parent.send.bind(f.parent);
-      f.parent.send = ((raw: string) => {
-        origSend(raw);
-        const fr = JSON.parse(String(raw));
-        queueMicrotask(() => {
-          if (fr.type === "operation-request") f.replyOp(f.parent, fr.operationId, fr.action);
-          if (fr.type === "http-request") f.replyHTTP(f.parent, fr.streamId, 200);
-        });
-        return 1;
-      }) as typeof f.parent.send;
       if (source) f.helloP(true);
       f.term(0, 1);
       f.helloC([], { commandCount: 0, terminalCount: 0, terminalBusy: 0, terminalRevision: 1 });
       f.setNow(1000);
       expect(f.hub.claimIdle("attempt", 100)).toBe(true);
-      for (const a of ["source-resume", "process-start", "command-start"])
+      for (const a of ["process-start", "command-start"])
         await expect(f.cOp(a, a)).rejects.toThrow("stopping");
-      if (!source) {
-        await expect(f.cOp("drain", "source-drain")).rejects.toThrow("stopping");
-        return;
-      }
-      const input = { operationId: "drain", action: "source-drain" };
-      const draining = f.hub.childRequest("attempt", input, async (send) => {
-        input.action = "process-start";
-        send();
-      });
-      expect(f.sent.child.at(-1)).toMatchObject({
-        type: "operation-request",
-        operationId: "drain",
-        action: "source-drain",
-      });
-      f.replyOp(f.child, "drain", "source-drain");
-      await draining;
-      await expect(f.cOp("after-drain", "process-start")).rejects.toThrow("stopping");
       await expect(f.pOp("git", "workspace-git")).rejects.toThrow("Runtime is stopping");
-
       const prefix = `/v1/workspaces/${AID}`;
       for (const [ch, origin, method, path] of [
-        ["app", "http://source.internal", "POST", `${prefix}/checkpoint`],
-        ["source", "https://kabiro.test", "POST", `${prefix}/checkpoint`],
-        ["source", "http://source.internal", "GET", `${prefix}/checkpoint`],
+        ["app", "http://source.internal", "POST", `${prefix}/read`],
         ["source", "http://source.internal", "POST", `${prefix}/write`],
         ["source", "http://source.internal", "POST", `${prefix}/read`],
         ["source", "http://source.internal", "POST", `${prefix}/fence`],
-        ["source", "http://source.internal", "POST", `${prefix}/chunk?other=1`],
       ] as const)
         expect((await f.req(ch, path, R(origin, { method }))).status).toBe(503);
       expect(f.sent.parent).toHaveLength(0);
-      await f.pOp("frozen-source", "source-drain");
-      for (const op of ["checkpoint", "chunk"]) {
-        const res = await f.req(
-          "source",
-          `${prefix}/${op}`,
-          R("http://source.internal/", { method: "POST", body: "{}" }),
-        );
-        expect(res.status).toBe(200);
-        await res.text();
-      }
-      expect(f.sent.parent.map((v) => v.action ?? v.path)).toEqual([
-        "source-drain",
-        `${prefix}/checkpoint`,
-        `${prefix}/chunk`,
-      ]);
       expect(f.hub.use("attempt")).toBe(false);
     }),
 );

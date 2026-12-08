@@ -17,12 +17,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const (
-	nativeParentControlCheckpoint      = "99a711be-d5db-4c4a-9a07-40fcdfed2fba"
-	nativeParentControlOtherCheckpoint = "3637c6ad-5b13-4aa3-8554-7224caf1cc4b"
-	nativeParentControlFenced          = "Source writers are fenced for the recorded checkpoint"
-)
-
 type nativeParentControlFixture struct {
 	t          *testing.T
 	ctx        context.Context
@@ -163,10 +157,6 @@ func (f *nativeParentControlFixture) stop(peer *websocket.Conn) {
 	must(f.t, f.err)
 }
 
-func nativeParentControlDrain(id, barrier string) Message {
-	return Message{Type: "operation-request", Action: "source-drain", OperationID: id, Data: barrier}
-}
-
 type nativeParentControlGit struct {
 	dir     string
 	process *os.Process
@@ -230,31 +220,19 @@ func nativeParentControlGitRequest() Message {
 	}
 }
 
-func TestNativeParentControlRejectsSourceResumeAsUnsupported(t *testing.T) {
+func TestNativeParentControlRejectsUnsupportedSourceOperations(t *testing.T) {
 	f := newNativeParentControlFixture(t)
 	peer := f.peer()
 	f.started(peer, true)
 	for _, req := range []Message{
-		{Type: "operation-request", Action: "source-resume", Data: nativeParentControlOtherCheckpoint},
-		{Type: "operation-request", Action: "source-resume", OperationID: "invalid-data", Data: "not-a-checkpoint"},
-		{Type: "operation-request", Action: "source-resume", OperationID: "old-protocol", Data: nativeParentControlOtherCheckpoint},
+		{Type: "operation-request", Action: "source-resume", OperationID: "old-resume"},
+		{Type: "operation-request", Action: "source-drain", OperationID: "old-drain"},
 	} {
 		f.write(peer, req)
 		f.reply(peer, req, "operation requires its native Work or isolated browser owner")
 	}
-	drain := nativeParentControlDrain(nativeParentControlCheckpoint, nativeParentControlCheckpoint)
-	f.write(peer, drain)
-	f.reply(peer, drain, "")
-	for range 2 {
-		req := Message{Type: "operation-request", Action: "source-resume", OperationID: "cannot-unfence", Data: nativeParentControlOtherCheckpoint}
-		f.write(peer, req)
-		f.reply(peer, req, nativeParentControlFenced)
-	}
-	late := Message{Type: "operation-request", Action: "git-push", OperationID: "still-fenced"}
-	f.write(peer, late)
-	f.reply(peer, late, nativeParentControlFenced)
 	if !f.source.ready.Load() || f.source.epoch.Load() != 7 {
-		t.Fatal("unsupported Source resume changed the retained Source owner")
+		t.Fatal("unsupported Source operation changed the retained Source owner")
 	}
 	f.stop(peer)
 }
@@ -272,55 +250,13 @@ func TestNativeParentControlStopRemainsReadableWhileWorkIsBlocked(t *testing.T) 
 	}
 }
 
-func TestNativeParentControlDrainRequiresExactWorkBarrierAndCheckpoint(t *testing.T) {
-	for _, sc := range []struct{ name, id, barrier, wantErr string }{
-		{"missing-id", "", "", nativeParentControlFenced},
-		{"missing-barrier", nativeParentControlCheckpoint, "", "native Work writer barrier is unconfirmed"},
-		{"different-barrier", nativeParentControlCheckpoint, nativeParentControlOtherCheckpoint, "native Work writer barrier is unconfirmed"},
-		{"exact-barrier", nativeParentControlCheckpoint, nativeParentControlCheckpoint, ""},
-	} {
-		t.Run(sc.name, func(t *testing.T) {
-			f := newNativeParentControlFixture(t)
-			peer := f.peer()
-			f.started(peer, true)
-			req := nativeParentControlDrain(sc.id, sc.barrier)
-			f.write(peer, req)
-			f.reply(peer, req, sc.wantErr)
-			diff := nativeParentControlDrain(nativeParentControlOtherCheckpoint, nativeParentControlOtherCheckpoint)
-			if sc.id != "" && sc.wantErr != "" {
-				f.write(peer, diff)
-				f.reply(peer, diff, nativeParentControlFenced)
-			}
-			exact := nativeParentControlDrain(nativeParentControlCheckpoint, nativeParentControlCheckpoint)
-			f.write(peer, exact)
-			f.reply(peer, exact, "")
-			for _, action := range []string{"workspace-git", "git-push", "git-prepare-commit", "skills-install", "browser-inspection"} {
-				late := Message{Type: "operation-request", Action: action, OperationID: "late-" + action}
-				f.write(peer, late)
-				f.reply(peer, late, nativeParentControlFenced)
-			}
-			f.write(peer, diff)
-			f.reply(peer, diff, nativeParentControlFenced)
-			wrong := nativeParentControlDrain(nativeParentControlCheckpoint, nativeParentControlOtherCheckpoint)
-			f.write(peer, wrong)
-			f.reply(peer, wrong, "native Work writer barrier is unconfirmed")
-			f.write(peer, exact)
-			f.reply(peer, exact, "")
-			f.stop(peer)
-		})
-	}
-}
-
-func TestNativeParentControlReconnectRetainsOriginalTransportAndCheckpoint(t *testing.T) {
+func TestNativeParentControlReconnectRetainsOriginalTransport(t *testing.T) {
 	git := newNativeParentControlGit(t)
 	f := newNativeParentControlFixture(t)
 	first := f.peer()
 	f.started(first, true)
 	f.write(first, nativeParentControlGitRequest())
 	git.wait(f)
-	drain := nativeParentControlDrain(nativeParentControlCheckpoint, nativeParentControlCheckpoint)
-	f.write(first, drain)
-	f.write(first, Message{Type: "operation-request", Action: "git-push", OperationID: "late-original-writer"})
 	must(t, first.Close())
 	second := f.peer()
 	if first == second {
@@ -329,22 +265,15 @@ func TestNativeParentControlReconnectRetainsOriginalTransportAndCheckpoint(t *te
 	f.started(second, true)
 	must(t, git.process.Signal(syscall.Signal(0)))
 	probes := []Message{
-		{Type: "operation-request", Action: "workspace-git", OperationID: "late-reconnected-git"},
-		nativeParentControlDrain(nativeParentControlOtherCheckpoint, nativeParentControlOtherCheckpoint),
-		{Type: "operation-request", Action: "browser-inspection", OperationID: "late-reconnected-browser"},
-		{Type: "operation-request", Action: "source-resume", OperationID: "cannot-unfence", Data: nativeParentControlOtherCheckpoint},
-		drain,
+		{Type: "operation-request", Action: "source-drain", OperationID: "retired-drain"},
+		{Type: "operation-request", Action: "source-resume", OperationID: "retired-resume"},
 	}
 	for _, p := range probes {
 		f.write(second, p)
 	}
 	must(t, git.process.Kill())
-	for i, p := range probes {
-		want := nativeParentControlFenced
-		if i == len(probes)-1 {
-			want = ""
-		}
-		f.reply(second, p, want)
+	for _, p := range probes {
+		f.reply(second, p, "operation requires its native Work or isolated browser owner")
 	}
 	f.stop(second)
 	if git.calls(t) != 1 || f.requests.Load() != 2 {

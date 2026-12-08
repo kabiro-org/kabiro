@@ -71,7 +71,6 @@ import { createWorkspaceSourceController } from "../workspace/source-controller"
 import { createWorkspaceSourceProtocol } from "../workspace/source-protocol";
 import { createWorkspaceSSHGateway } from "../workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../workspace/submission";
-import { createSubstrateSources } from "../workspace/substrate-source";
 import { createWorkspaceTransferRoutes } from "../workspace/transfer-routes";
 import type { ServerConfig } from "./config";
 import type { WiringHooks } from "./wiring-hooks";
@@ -316,8 +315,7 @@ export async function wireRuntime({
   );
 
   const runtimeAccess = createRuntimeAccess(database, (token) => runtimeHub.revokeAccess(token));
-  const nativeSources = createSubstrateSources(database, runtimeHub);
-  const workspaceSources = createWorkspaceSourceController(database, runtimeHub, nativeSources, {
+  const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
     supportsInitialRole: (attemptID, sql) => hooks.supportsInitialSourceRole(attemptID, sql),
     wakeForAccess: (workspaceID, userID, signal, write = true) =>
       hooks.wakeForAccess(workspaceID, userID, signal, write),
@@ -334,7 +332,6 @@ export async function wireRuntime({
     configuration: nativeSetup,
     stopCoding: (changeID, handoff) => hooks.stopCoding(changeID, handoff),
     onAttemptDeactivated: cleanupAttemptDesktop,
-    sources: nativeSources,
     forge: forgeClient,
     forgeConfig: {
       apiURL: forgeAPIURL,
@@ -347,14 +344,13 @@ export async function wireRuntime({
     runtimeStatus: (attemptID, phase, error) => runtimeController.status(attemptID, phase, error),
     supportsInitialSourceRole: (attemptID, sql) =>
       runtimeController.supportsInitialSourceRole(attemptID, sql),
-    wakeForAccess: async (workspaceID, userID, signal, write = true) => {
-      await createWorkspaceComputeAccess(
+    wakeForAccess: (workspaceID, userID, signal, write = true) =>
+      createWorkspaceComputeAccess(
         database,
         runtimeHub,
         runtimeController,
         () => signal?.aborted ?? false,
-      )(workspaceID, userID, write, undefined, signal, true);
-    },
+      )(workspaceID, userID, write, undefined, signal, true),
   });
 
   const workspaceCommands = createWorkspaceCommands(

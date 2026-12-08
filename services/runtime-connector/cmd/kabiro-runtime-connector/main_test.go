@@ -25,7 +25,7 @@ func TestConnectorTokenIsRemovedFromChildEnvironments(t *testing.T) {
 }
 
 func TestConnectorRejectsRetiredExecutionModesBeforeReadingAssignments(t *testing.T) {
-	for _, mode := range []string{"parent", "reserve", "prepared-child", "prepared-control", "native-source-preserve", "native-source-preserve-reconcile", "native-bootstrap-mode", "unknown"} {
+	for _, mode := range []string{"parent", "reserve", "prepared-child", "prepared-control", "native-source-preserve", "native-source-preserve-reconcile", "native-bootstrap-mode", "source-host", "source-service", "source-materialize", "source-initialize", "unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			child := exec.Command(os.Args[0], "-test.run=^TestRetiredConnectorModeSubprocess$")
 			child.Env = append(os.Environ(), "KABIRO_RETIRED_MODE_TEST="+mode)

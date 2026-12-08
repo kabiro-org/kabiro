@@ -9,7 +9,6 @@ import {
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/runtime/contracts";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";
 
 type SubFixture = Awaited<ReturnType<typeof substrateFixture>>;
@@ -75,18 +74,13 @@ test("native Source forwarding uses current personal grants and the Source owner
     forwarded.push({ attemptID, path, epoch: req.headers.get("X-Kabiro-Writer-Epoch") });
     return Response.json({ confirmed: true });
   };
-  const source = createWorkspaceSourceController(
-    f.database,
-    f.hub,
-    createSubstrateSources(f.database, f.hub),
-  );
+  const source = createWorkspaceSourceController(f.database, f.hub);
   const lock = f.database.coordination();
   let held = false;
   try {
     await c.start(f.projectID, f.userID);
     const actorUID = (await c.get(f.attemptID))?.native?.actorUID;
     if (!actorUID) throw new Error("Native fixture Actor is missing");
-    await f.admitActorSource(actorUID);
     for (const role of ["parent", "child"] as const) {
       const socket = {
         data: { kind: "connector", role, attemptID: f.attemptID, generation: 1 },
@@ -186,13 +180,9 @@ test("Kabiro Start retains native binding before gRPC; lost Create and Delete re
     expect([...(await sql`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`)]).toEqual([
       { worker: null },
     ]);
-    const sources = createWorkspaceSourceController(
-      f.database,
-      f.hub,
-      createSubstrateSources(f.database, f.hub),
-    );
+    const sources = createWorkspaceSourceController(f.database, f.hub);
     try {
-      expect((await sources.ensure(f.workspaceID, f.userID)).state).toBe("preparing");
+      expect((await sources.ensure(f.workspaceID, f.userID)).state).toBe("paused");
     } finally {
       await sources.close();
     }
@@ -206,9 +196,12 @@ test("Kabiro Start retains native binding before gRPC; lost Create and Delete re
       coldRestart: true,
       portable: false,
     });
-    expect(
-      runtimeAttemptSchema.parse(JSON.parse(JSON.stringify(started))).native?.sourceHandoff,
-    ).toBe("pending");
+    expect(runtimeAttemptSchema.parse(JSON.parse(JSON.stringify(started))).native).toMatchObject({
+      engine: "substrate",
+      state: "ACTOR_STATE_RUNNING",
+      coldRestart: true,
+      portable: false,
+    });
     expect(creates).toBe(1);
     expect([...(await sql`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`)]).toEqual([
       { worker: null },

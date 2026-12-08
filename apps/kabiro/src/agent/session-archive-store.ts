@@ -20,7 +20,6 @@ import {
   agentTurn,
   change,
   conversationContext,
-  developmentWorkspace,
   operation,
   runtimeAttempt,
   substrateProvision,
@@ -90,12 +89,7 @@ export function createSessionArchives(
             || jsonb_build_object(
               'nativeRuntime',jsonb_build_object('engine','substrate','profile',${runtimeAttempt.bindingIntent}->'profile',
                 'runtime',${runtimeAttempt.bindingIntent}->'runtime','actorUID',${runtimeAttempt.actorUid},
-                'templateUID',${runtimeAttempt.bindingIntent}->'templateUID','templateSHA256',${runtimeAttempt.bindingIntent}->'templateSHA256'),
-              'lastConfirmedSource',CASE WHEN ${developmentWorkspace.sourceCheckpoint} IS NOT NULL THEN jsonb_build_object(
-                'id',${developmentWorkspace.sourceCheckpoint}->'id','generation',${developmentWorkspace.sourceCheckpoint}->'generation',
-                'writerEpoch',${developmentWorkspace.sourceCheckpoint}->'writerEpoch','bundleSHA256',${developmentWorkspace.sourceCheckpoint}#>'{bundle,sha256}',
-                'manifestKey','workspace-source/v1/'||${runtimeAttempt.workspaceId}::text||'/'||(${developmentWorkspace.sourceCheckpoint}->>'id')||'/manifest.json',
-                'relationship','last-confirmed-generation-not-turn-atomic') ELSE NULL END),
+                'templateUID',${runtimeAttempt.bindingIntent}->'templateUID','templateSHA256',${runtimeAttempt.bindingIntent}->'templateSHA256')),
           'attempts', 0,
           'manifestKey', NULL::text,
           'manifestSha256', NULL::text,
@@ -135,7 +129,6 @@ export function createSessionArchives(
               eq(substrateProvision.generation, runtimeAttempt.generation),
             ),
           )
-          .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
           .where(
             and(
               eq(agentTurn.state, "completed"),

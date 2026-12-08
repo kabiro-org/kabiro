@@ -10,14 +10,14 @@ import (
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
-// The caller holds Source's read lock, inside the existing Parent Source fence.
-// Neither the browser request nor a serialized assignment can supply this owner.
+// The caller holds Source's read lock. Neither the browser request nor a
+// serialized assignment can supply this owner.
 func validateNativeBrowserInspectionSource(assignment Assignment, source *nativeSourceOwner, actorUID string) error {
 	if source == nil || assignment.NativeSource() != source || !source.ready.Load() ||
 		source.service == nil || source.epoch.Load() == 0 ||
 		assignment.WorkspaceFolder != "/var/lib/kabiro/source/project" ||
 		assignment.ConnectorStateDir != nativeBootstrapStateDirectory ||
-		!sourceRestoreUUID.MatchString(assignment.NativeActorUID()) || actorUID != assignment.NativeActorUID() {
+		!nativeProjectActorUID.MatchString(assignment.NativeActorUID()) || actorUID != assignment.NativeActorUID() {
 		return errors.New("browser inspection native Source identity is unavailable or changed")
 	}
 	return nil

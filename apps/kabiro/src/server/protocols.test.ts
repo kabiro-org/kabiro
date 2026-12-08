@@ -608,36 +608,23 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
 });
 
 describe("internal and health protocols", () => {
-  test("internal protocol handles Source errors, routes nativeRestore, and rejects retired preserve/project-image endpoints", async () => {
+  test("internal protocol maps CommandError responses and rejects retired endpoints", async () => {
     const attemptID = "e32ad434-607d-4aae-a5ad-e93c914125a3";
     const failing = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
-      workspaceSources: {
-        nativeRestore: async () => {
-          throw new CommandError("unavailable", "Owned Source backend unavailable");
-        },
+      runtimeEnvironmentEndpoint: async () => {
+        throw new CommandError("unavailable", "Owned runtime environment unavailable");
       },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
     const errRes = await failing(
-      new Request(`https://kabiro.test/internal/substrate-source/${attemptID}`),
+      new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`),
     );
     expect(errRes.status).toBe(503);
     expect(await errRes.json()).toMatchObject({ code: "unavailable" });
 
-    const calls: string[] = [];
     let imageCalled = false;
     const protocol = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
-      workspaceSources: {
-        nativeRestore: async (_req: Request, targetID: string) => {
-          calls.push(`restore:${targetID}`);
-          return Response.json({ restored: true });
-        },
-        nativePreservation: async () => {
-          calls.push("fixture-rescue");
-          return Response.json({ confirmed: true });
-        },
-      },
       projectPreparation: {
         endpoint: async () => {
           imageCalled = true;
@@ -646,25 +633,7 @@ describe("internal and health protocols", () => {
       },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
 
-    expect(
-      (
-        await protocol(
-          new Request(`https://kabiro.test/internal/substrate-source/${attemptID}`, {
-            method: "POST",
-          }),
-        )
-      ).status,
-    ).toBe(200);
     for (const method of ["POST", "GET"]) {
-      expect(
-        (
-          await protocol(
-            new Request(`https://kabiro.test/internal/substrate-source/${attemptID}/preserve`, {
-              method,
-            }),
-          )
-        ).status,
-      ).toBe(404);
       expect(
         (
           await protocol(
@@ -673,7 +642,6 @@ describe("internal and health protocols", () => {
         ).status,
       ).toBe(404);
     }
-    expect(calls).toEqual([`restore:${attemptID}`]);
     expect(imageCalled).toBe(false);
   });
 

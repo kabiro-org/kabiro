@@ -13,16 +13,6 @@ func (runtime *childRuntime) isDevelopment() bool {
 
 func (runtime *childRuntime) handleOperation(message Message) {
 	if gate := runtime.assignment.NativeWriters(); gate != nil {
-		if message.Action == "source-drain" {
-			response := Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
-			if message.OperationID == "" {
-				response.Error = "operation identity is required"
-			} else {
-				response.Error = errorText(gate.Freeze(runtime.commands.Context()))
-			}
-			_ = runtime.send(response)
-			return
-		}
 		release, fenced := gate.EnterOperation()
 		if fenced {
 			_ = runtime.send(Message{

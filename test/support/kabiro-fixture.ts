@@ -62,9 +62,6 @@ export async function deleteKabiroProject(
           JOIN kabiro.verification verification ON verification.id=owner.owner_id
           JOIN kabiro.change change ON change.id=verification.change_id
           WHERE owner.kind='verification' AND change.project_id=${projectID}
-        UNION ALL
-        SELECT workspace.id FROM kabiro.development_workspace workspace
-          WHERE workspace.project_id=${projectID} AND workspace.source_owner IS NOT NULL
         LIMIT 1`;
       if (external)
         throw Error(

@@ -135,7 +135,6 @@ test("native transcript checkpoint retains pinned recovery references without co
   const objects = memoryPrivateObjects();
   const image = `registry.test/native@sha256:${"d".repeat(64)}`;
   const actorUID = crypto.randomUUID();
-  const checkpointID = crypto.randomUUID();
   try {
     const [approval] = await f.database.client<{ revision: string }[]>`
       SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID} AND requirement_approval_id IS NOT NULL`;
@@ -176,18 +175,6 @@ test("native transcript checkpoint retains pinned recovery references without co
       await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_prompt_text='Owned checkpoint',coding_bootstrap=true,coding_session_title='Owned native archive',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now()) WHERE id=${turn.id} AND change_id=${f.changeID}`;
       await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;
       await sql`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
-      await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
-      await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${checkpointID} WHERE id=${f.workspaceID}`;
-      await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(
-        {
-          id: checkpointID,
-          workspaceID: f.workspaceID,
-          actorUID,
-          writerEpoch: 2,
-          generation: 1,
-          bundle: { version: 1, bytes: 1024, sha256: "e".repeat(64), chunks: ["e".repeat(64)] },
-        },
-      )}::jsonb WHERE id=${f.workspaceID}`;
     });
     let exports = 0;
     const client = createOpenCodeClient(async (request, path) => {
@@ -258,14 +245,7 @@ test("native transcript checkpoint retains pinned recovery references without co
       templateUID: f.config.templateUID,
       templateSHA256: f.config.templateSHA256,
     });
-    expect(saved.source["lastConfirmedSource"]).toEqual({
-      id: checkpointID,
-      generation: 1,
-      writerEpoch: 2,
-      bundleSHA256: "e".repeat(64),
-      manifestKey: `workspace-source/v1/${f.workspaceID}/${checkpointID}/manifest.json`,
-      relationship: "last-confirmed-generation-not-turn-atomic",
-    });
+    expect(saved.source).not.toHaveProperty("lastConfirmedSource");
     expect(saved.source).not.toHaveProperty("workerID");
     expect(saved.source).not.toHaveProperty("admissionID");
     expect(JSON.stringify(saved.source)).not.toContain("must-never-archive");

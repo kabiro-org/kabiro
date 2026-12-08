@@ -4,7 +4,6 @@ import { dirname, resolve } from "node:path";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
-import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 
 const sourceRoot = "/tmp/kabiro-runtime-sources";
 
@@ -274,53 +273,4 @@ function configuredRepository(repositoryURL: string, forgeConfig?: RuntimeForgeC
   } catch {
     throw new Error("Project repository is outside the configured forge");
   }
-}
-
-// Initial Source uses the same bound Forge transport as native Git. Only this
-// short-lived initializer receives clone authorization; it is never saved in Git.
-export async function initializeSourceCheckout(
-  binary: string,
-  root: string,
-  source: {
-    workspaceID: string;
-    projectID: string;
-    repositoryURL: string;
-    revision: string;
-    branch: string;
-  },
-  forgeConfig?: RuntimeForgeConfig,
-) {
-  const repository = source.repositoryURL.startsWith("file://")
-    ? undefined
-    : configuredRepository(source.repositoryURL, forgeConfig);
-  const path = repository ? `/${repository.owner}/${repository.name}.git` : "";
-  const repositoryURL = repository ? new URL(path, repository.apiURL).href : source.repositoryURL;
-  const originURL = repository
-    ? new URL(path, repository.publicURL ?? repository.apiURL).href
-    : source.repositoryURL;
-  const result = await runEnvironmentCommand(
-    [binary, "source-initialize"],
-    { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin" },
-    { timeoutMS: 180_000, outputBytes: 16 * 1024 },
-    JSON.stringify({
-      root,
-      initialization: {
-        workspaceId: source.workspaceID,
-        projectId: source.projectID,
-        revision: source.revision,
-        repositoryUrl: repositoryURL,
-        originUrl: originURL,
-        branch: source.branch,
-      },
-      ...(repository
-        ? {
-            gitAuthorization: `Basic ${Buffer.from(`kabiro:${repository.token}`).toString("base64")}`,
-          }
-        : {}),
-    }),
-  );
-  if (result.exitCode !== 0)
-    throw new Error(
-      "Initial Source checkout failed; its original initialization intent was retained",
-    );
 }

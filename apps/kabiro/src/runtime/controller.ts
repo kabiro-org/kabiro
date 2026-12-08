@@ -8,7 +8,6 @@ import { createCodingRuntimeShutdown, type PendingWriterHandoff } from "../agent
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { requireSetupReady } from "../setup/execution-gate";
-import type { SubstrateSourceHandoff } from "../workspace/api";
 import {
   authorizePersonalWorkspaceStart,
   createProjectRecoveryTrigger,
@@ -51,7 +50,6 @@ export type RuntimeControllerOptions = {
   configuration?: SubstrateInstallationConfiguration;
   call?: SubstrateCall;
   provisionerCall?: SubstrateCall;
-  sources?: SubstrateSourceHandoff;
   stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge: ReturnType<typeof createForgejoClient>;
@@ -109,7 +107,6 @@ export function createRuntimeController(
         options.call,
         options.provisionerCall,
         repository.readWorkspaceConfiguration,
-        options.sources,
         shutdownCoding,
       ),
       verification: createSubstrateVerification(

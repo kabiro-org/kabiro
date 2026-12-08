@@ -22,7 +22,6 @@ type InternalServices = Pick<
   | "relayModel"
   | "releaseController"
   | "runtimeEnvironmentEndpoint"
-  | "workspaceSources"
   | "kabiroOrigin"
 > & {
   forgeConfig?: KabiroApplication["forgeConfig"];
@@ -38,7 +37,6 @@ export function createInternalProtocol(services: InternalServices) {
     relayModel,
     releaseController,
     runtimeEnvironmentEndpoint,
-    workspaceSources,
     kabiroOrigin,
   } = services;
   async function handlePersonalGitSource(
@@ -104,8 +102,6 @@ export function createInternalProtocol(services: InternalServices) {
   }
 
   async function routeInternalRequest(request: Request, pathname: string): Promise<Response> {
-    const nativeSource = pathname.match(/^\/internal\/substrate-source\/([0-9a-f-]{36})$/);
-    if (nativeSource?.[1]) return workspaceSources.nativeRestore(request, nativeSource[1]);
     const publicationCredentials = pathname.match(
       /^\/internal\/releases\/([0-9a-f-]{36})\/credentials$/,
     );

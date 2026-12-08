@@ -8,7 +8,6 @@ import {
   finishInstallationMaintenance,
   installationInMaintenance,
 } from "../../apps/kabiro/src/installation/maintenance";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import {
   dispatchActorRPCIn,
@@ -18,7 +17,6 @@ import {
   createSubstrateWorkspaces,
   type SubstrateWorkspaceConfiguration,
 } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
@@ -37,14 +35,12 @@ test.each([
   "running-pending-rpc",
   "busy-workspace",
   "new-stop",
-  "frozen-source",
   "active-knowledge",
 ] as const)(
   "maintenance retains an unconfirmed Stop without executing it: %s",
   async (scenario) => {
     const f = await substrateFixture("a".repeat(40), "ticket");
     const db = f.database.client;
-    const sources = createSubstrateSources(f.database, f.hub);
     const actor = f.actor();
     const calls: string[] = [];
     const readNative: SubstrateCall = async (method) => {
@@ -72,7 +68,7 @@ test.each([
         declaredApps: ["app"],
         egressHosts: [],
       });
-      await f.controller(readNative, sources);
+      await f.controller(readNative);
       actor.workerSelector = { matchLabels: f.config.workerSelector ?? {} };
       actor.metadata.version = "3";
       actor.status = {
@@ -105,39 +101,15 @@ test.each([
       }
       const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
       await db.begin(async (sql) => {
-        await admitInitialSourceSeedIn(sql, {
-          workspaceID: f.workspaceID,
-          projectID: f.projectID,
-          repositoryURL: "https://example.invalid/fixture.git",
-          revision: "a".repeat(40),
-          branch: f.branch,
-        });
         await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,
           revision,state,parent_connector_token_hash,create_intended_at,created_by,
           atespace,actor_name,binding_intent,actor_uid,create_attempted_at,observation,checkpoint)
           VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},
             'create-intended',${hashConnectorToken(tokens.parent)},now(),${f.userID},
             ${f.atespace},${actor.metadata.name},
-            ${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector, sourceRestoreProtocol: 2 })}::jsonb,
+            ${JSON.stringify({ ...f.config, actorSelector: f.config.workerSelector })}::jsonb,
             ${actor.metadata.uid},${actor.metadata.createTime},${JSON.stringify(actor)}::jsonb,
             ${paused ? JSON.stringify(snapshot) : null}::jsonb)`;
-        const source = await sources.lease(f.workspaceID, sql);
-        if (!source?.seed) throw Error("Owned Source seed missing");
-        const id = uid();
-        await sql`UPDATE kabiro.development_workspace SET source_seed_confirmed_at=now() WHERE id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${id} WHERE id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(
-          {
-            id,
-            workspaceID: f.workspaceID,
-            actorUID: null,
-            seedID: source.seed.id,
-            writerEpoch: 2,
-            generation: 1,
-            bundle: { version: 1, bytes: 1, sha256: "a".repeat(64), chunks: ["a".repeat(64)] },
-          },
-        )}::jsonb WHERE id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actor.metadata.uid},source_writable=true,source_writer_epoch=3,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
         await sql`UPDATE kabiro.runtime_attempt SET state=${paused ? "paused" : "ready"},ready_at=CASE WHEN ${scenario === "unadmitted"} THEN NULL ELSE now() END WHERE id=${f.attemptID}`;
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${f.userID},session_created_at=now(),session_updated_at=now() WHERE id=${f.changeID}`;
       });
@@ -168,8 +140,6 @@ test.each([
         );
         await dispatchActorRPCIn(db, f.attemptID, op);
       }
-      if (scenario === "frozen-source")
-        await db`UPDATE kabiro.development_workspace SET source_writer_epoch=4,source_writable=false,source_checkpoint_id=${uid()} WHERE id=${f.workspaceID}`;
       if (scenario === "active-knowledge") {
         const generationID = uid();
         await db`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
@@ -180,7 +150,6 @@ test.each([
         lock = f.database.coordination();
         await lock`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       }
-      const before = await sources.lease(f.workspaceID);
       const [stop] =
         await db`SELECT session_stop_id AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`;
       if (!stop) throw Error("Original Stop missing");
@@ -199,7 +168,6 @@ test.each([
           throw Error("Maintenance has no provisioner authority");
         },
         undefined,
-        sources,
       );
       const rpcBefore =
         await db`SELECT * FROM kabiro.operation WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${f.attemptID}`;
@@ -238,7 +206,6 @@ test.each([
         await expect(maintenance).rejects.toThrow();
       }
       expect(await installationInMaintenance(f.database)).toBe(false);
-      expect(await sources.lease(f.workspaceID)).toEqual(before);
       expect(
         Array.from(
           await db`SELECT session_stop_id AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`,
@@ -256,7 +223,6 @@ test.each([
         await lock`SELECT pg_advisory_unlock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
         await lock.end({ timeout: 1 });
       }
-      await sources.close();
       await f.dispose();
     }
   },

@@ -61,7 +61,6 @@ function fixture() {
     workerSelector: { "kabiro.dev/deployment": "owned", "kubernetes.io/arch": "arm64" },
   };
   const bootstrap = {
-    sourceHandoff: true,
     projectTemplate: { path: ".kabiro/actor-template.json", sha256: "d".repeat(64) },
     assignment: {
       version: 1,
@@ -167,7 +166,7 @@ describe("native Actor template rendering and resources", () => {
       },
     });
     expect(work["assignment"]).not.toHaveProperty("childToken");
-    for (const k of "command parentToken source sourceHandoff entryTokens".split(" "))
+    for (const k of "command parentToken source entryTokens".split(" "))
       expect(work).not.toHaveProperty(k);
     for (const s of [
       f.bootstrap.parentToken,
