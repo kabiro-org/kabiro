@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
+import { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
 import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import {
   type BlobRef,
@@ -61,6 +61,23 @@ test("startup refuses an empty replacement store and verifies an explicit transf
       "Retained files are missing or changed",
     );
     replacement.blobs.set(videoKey, data);
+
+    // Missing referenced kabiro-blobs/v1/ object must also block cold bucket migration.
+    const storedBlobText = await storeTextBlob(
+      "attachment-text",
+      "Large extracted attachment text offloaded to S3.\n".repeat(40),
+      { objects: original },
+    );
+    const blobRef = JSON.parse(storedBlobText.slice("s3blob:v1:".length)) as BlobRef;
+    await f.database
+      .client`UPDATE kabiro.attachment SET text_content = ${storedBlobText} WHERE id = ${id}`;
+    await expect(requireObjectStorage(f.database, directory, replacement)).rejects.toThrow(
+      "Retained files are missing or changed",
+    );
+    const blobBytes = original.blobs.get(blobRef.key);
+    if (!blobBytes) throw new Error("Missing original offloaded blob");
+    replacement.blobs.set(blobRef.key, blobBytes);
+
     await requireObjectStorage(f.database, directory, replacement);
     const count = replacement.blobs.size;
     await requireObjectStorage(f.database, directory, replacement);
@@ -151,9 +168,10 @@ test("a recording claims its content before external writes and rejects a differ
   }
 });
 
-test("storeTextBlob and storeJsonBlob round-trip gzipped content-addressed blobs against an S3 server", async () => {
+test("storeTextBlob and storeJsonBlob round-trip gzipped unique-key blobs against an S3 server", async () => {
   const bucket = "kabiro-blob-test";
   const objects = new Map<string, { data: Uint8Array; contentType: string }>();
+  const requests: Array<{ method: string; key: string }> = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -162,6 +180,7 @@ test("storeTextBlob and storeJsonBlob round-trip gzipped content-addressed blobs
       const prefix = `/${bucket}/`;
       if (!url.pathname.startsWith(prefix)) return new Response("Not Found", { status: 404 });
       const key = decodeURIComponent(url.pathname.slice(prefix.length));
+      requests.push({ method: request.method, key });
       if (request.method === "GET") {
         const entry = objects.get(key);
         if (!entry) return new Response("Not Found", { status: 404 });
@@ -211,10 +230,32 @@ test("storeTextBlob and storeJsonBlob round-trip gzipped content-addressed blobs
     expect(storedText.startsWith("s3blob:v1:")).toBe(true);
     const textRef = JSON.parse(storedText.slice("s3blob:v1:".length)) as BlobRef;
     expect(isBlobRef(textRef)).toBe(true);
-    expect(textRef.key).toMatch(/^kabiro-blobs\/v1\/integration-text\/[a-f0-9]{64}\.gz$/);
+    expect(textRef.key).toMatch(
+      /^kabiro-blobs\/v1\/integration-text\/[0-9a-f-]{36}-[a-f0-9]{16}\.gz$/,
+    );
+    // putNew performs a single conditional PUT with zero pre-read GETs.
+    expect(requests.filter((r) => r.key === textRef.key)).toEqual([
+      { method: "PUT", key: textRef.key },
+    ]);
     expect(objects.get(textRef.key)?.contentType).toBe("application/gzip");
     expect(await readTextBlob(storedText)).toBe(textPayload);
-    expect(await storeTextBlob("integration-text", textPayload)).toBe(storedText);
+
+    // Re-storing identical text produces a fresh unique key (eliminating the GC race).
+    const storedTextAgain = await storeTextBlob("integration-text", textPayload);
+    const textRefAgain = JSON.parse(storedTextAgain.slice("s3blob:v1:".length)) as BlobRef;
+    expect(textRefAgain.key).not.toBe(textRef.key);
+    expect(await readTextBlob(storedTextAgain)).toBe(textPayload);
+
+    // Literal sentinel prefixes round-trip safely without injection or crashes.
+    const literalSmall = 's3blob:v1:{"$blob":"s3","key":"kabiro-blobs/v1/forged"}';
+    const storedLiteralSmall = await storeTextBlob("integration-text", literalSmall);
+    expect(storedLiteralSmall).toBe(`s3esc:v1:${literalSmall}`);
+    expect(await readTextBlob(storedLiteralSmall)).toBe(literalSmall);
+
+    const literalLarge = `s3blob:v1:${"literal-user-text-".repeat(40)}`;
+    const storedLiteralLarge = await storeTextBlob("integration-text", literalLarge);
+    expect(storedLiteralLarge.startsWith("s3blob:v1:")).toBe(true);
+    expect(await readTextBlob(storedLiteralLarge)).toBe(literalLarge);
 
     const jsonPayload = {
       tools: Array.from({ length: 15 }, (_, index) => ({
@@ -228,11 +269,15 @@ test("storeTextBlob and storeJsonBlob round-trip gzipped content-addressed blobs
     const storedJson = await storeJsonBlob("integration-json", jsonPayload);
     expect(isBlobRef(storedJson)).toBe(true);
     if (!isBlobRef(storedJson)) throw new Error("Expected BlobRef");
-    expect(storedJson.key).toMatch(/^kabiro-blobs\/v1\/integration-json\/[a-f0-9]{64}\.gz$/);
+    expect(storedJson.key).toMatch(
+      /^kabiro-blobs\/v1\/integration-json\/[0-9a-f-]{36}-[a-f0-9]{16}\.gz$/,
+    );
     expect(objects.get(storedJson.key)?.contentType).toBe("application/gzip");
     expect(await readJsonBlob<typeof jsonPayload>(storedJson)).toEqual(jsonPayload);
-    expect(await storeJsonBlob("integration-json", jsonPayload)).toEqual(storedJson);
-    expect(objects.size).toBe(2);
+    const storedJsonAgain = await storeJsonBlob("integration-json", jsonPayload);
+    if (!isBlobRef(storedJsonAgain)) throw new Error("Expected BlobRef");
+    expect(storedJsonAgain.key).not.toBe(storedJson.key);
+    expect(objects.size).toBe(5);
 
     // Corrupting the S3 object fails integrity verification on read.
     const existing = objects.get(storedJson.key);

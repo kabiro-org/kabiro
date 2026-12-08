@@ -67,12 +67,16 @@ export async function readLearningCaseSnapshot(
   return learningCase.parse(stored);
 }
 
+export function calibrationReviewInputMarker(): CalibrationInputMarker {
+  return { kind: "calibration", version: calibrationInputVersion };
+}
+
 export async function storeLearningReviewInput(
   kind: "calibration" | "work",
   admittedCases: LearningCase[],
   options?: BlobOptions,
 ): Promise<CalibrationInputMarker | LearningCase[] | WorkReviewInputEntry[]> {
-  if (kind === "calibration") return { kind: "calibration", version: calibrationInputVersion };
+  if (kind === "calibration") return calibrationReviewInputMarker();
   const stored = await storeJsonBlob("learning-review-inputs", admittedCases, options);
   if (!isBlobRef(stored)) return admittedCases;
   return admittedCases.map((item, index) =>

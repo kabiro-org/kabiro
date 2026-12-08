@@ -30,6 +30,8 @@ import {
   legacyWikiCallPattern,
   maxCalibrationGrades,
 } from "#domain/conversation/learning";
+import { createUsageJournal } from "../../platform/usage/api";
+import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { CommandError } from "../../shared/command-error";
 import {
   createModelConnections,
@@ -38,11 +40,13 @@ import {
 } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";
-import { createUsageJournal } from "../../platform/usage/api";
-import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
 import { createLearningAutomation } from "./automation";
-import { readLearningCaseSnapshot, storeLearningReviewInput } from "./blobs";
+import {
+  calibrationReviewInputMarker,
+  readLearningCaseSnapshot,
+  storeLearningReviewInput,
+} from "./blobs";
 import { calibrationCases, calibrationPassed } from "./calibration";
 import { reviewWork } from "./judge";
 import { workReviewInstructions } from "./judge-contract";
@@ -227,12 +231,23 @@ async function persistAdmittedReview(params: {
   reference: unknown;
   judgeKey: string;
   cases: LearningCase[];
-  admittedCases: LearningCase[];
+  inputDigest: string;
+  storedInput: unknown;
 }) {
-  const { db, scope, actorId, kind, modelId, reference, judgeKey, cases, admittedCases } = params;
+  const {
+    db,
+    scope,
+    actorId,
+    kind,
+    modelId,
+    reference,
+    judgeKey,
+    cases,
+    inputDigest,
+    storedInput,
+  } = params;
   const id = crypto.randomUUID();
   const token = crypto.randomUUID();
-  const storedInput = await storeLearningReviewInput(kind, admittedCases);
   await db.insert(learningReview).values({
     id,
     projectId: scope.projectId,
@@ -246,7 +261,7 @@ async function persistAdmittedReview(params: {
     judgeKey,
     state: "running",
     input: storedInput,
-    inputDigest: hash(admittedCases),
+    inputDigest,
     ownerToken: token,
     ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
   });
@@ -267,14 +282,20 @@ async function persistAdmittedReview(params: {
   return { id, token };
 }
 
+type PreparedReviewInput = {
+  digest: string;
+  stored: unknown;
+};
+
 async function admitInTransaction(params: {
   sql: DatabaseTransaction;
   scope: Group;
   request?: ReviewRequest | undefined;
   models: ReturnType<typeof createModelSettingsController>;
   connections: ReturnType<typeof createModelConnections>;
+  preparedInput?: PreparedReviewInput | undefined;
 }) {
-  const { sql, scope, request, models, connections } = params;
+  const { sql, scope, request, models, connections, preparedInput } = params;
   const key = `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`;
   await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning:${key}`}, 0))`;
   const db = drizzleTransaction(sql);
@@ -319,6 +340,12 @@ async function admitInTransaction(params: {
       firstCase: admittedCases[0],
     });
   }
+  const inputDigest = hash(admittedCases);
+  if (kind === "work" && preparedInput?.digest !== inputDigest) {
+    return { needsEncode: { digest: inputDigest, admittedCases } } as const;
+  }
+  const storedInput =
+    kind === "calibration" ? calibrationReviewInputMarker() : preparedInput?.stored;
   const { id, token } = await persistAdmittedReview({
     db,
     scope,
@@ -328,7 +355,8 @@ async function admitInTransaction(params: {
     reference,
     judgeKey,
     cases,
-    admittedCases,
+    inputDigest,
+    storedInput,
   });
   return {
     ...scope,
@@ -446,9 +474,20 @@ export function createLearningWorker(
   // calibration, input bound and one running review per group. It only waives the batch trigger,
   // and it can never admit more cases than the requester was shown.
   async function admit(scope: Group, request?: ReviewRequest) {
-    return database.client.begin((sql) =>
-      admitInTransaction({ sql, scope, request, models, connections }),
-    );
+    let preparedInput: PreparedReviewInput | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const outcome = await database.client.begin((sql) =>
+        admitInTransaction({ sql, scope, request, models, connections, preparedInput }),
+      );
+      if (!outcome) return null;
+      if ("needsEncode" in outcome) {
+        const stored = await storeLearningReviewInput("work", outcome.needsEncode.admittedCases);
+        preparedInput = { digest: outcome.needsEncode.digest, stored };
+        continue;
+      }
+      return outcome;
+    }
+    return null;
   }
 
   async function execute(admitted: NonNullable<Awaited<ReturnType<typeof admit>>>) {

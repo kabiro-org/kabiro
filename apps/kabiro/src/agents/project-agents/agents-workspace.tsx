@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, Show, Switch, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
 import {
   isAgentSyncedWithRepo,
@@ -8,9 +8,8 @@ import {
   type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project/agents";
-import { zeroQueries } from "#zero-schema";
-import { useZeroQuery } from "#zero-solid";
 import { t } from "../../app/i18n/client";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
 import {
   createProjectAgent,
   getProjectAgentsStudio,
@@ -37,6 +36,7 @@ export type AgentsStudioTarget = {
 export interface AgentsWorkspaceProps {
   projectID: string;
   projectName: string;
+  active?: boolean | undefined;
   initialTarget?: AgentsStudioTarget | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onOpenStudioOrchestrator?:
@@ -123,80 +123,49 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [createOpen, setCreateOpen] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
 
-  async function refresh() {
+  let refreshGeneration = 0;
+
+  async function refresh(silent = false) {
     const projectID = props.projectID;
     if (!projectID) return;
-    setLoading(true);
+    const generation = ++refreshGeneration;
+    if (!silent) setLoading(true);
     setError("");
     try {
       const next = await serverCall(getProjectAgentsStudio({ data: [projectID] }));
-      if (props.projectID === projectID) setSnapshot(next);
+      if (props.projectID === projectID && generation === refreshGeneration) setSnapshot(next);
     } catch (cause) {
-      if (props.projectID === projectID) setError(errorText(cause));
+      if (props.projectID === projectID && generation === refreshGeneration)
+        setError(errorText(cause));
     } finally {
-      setLoading(false);
+      if (!silent && generation === refreshGeneration) setLoading(false);
     }
   }
 
-  const zeroAgents = useZeroQuery(() =>
-    props.projectID ? zeroQueries.projectAgents.byProject({ projectId: props.projectID }) : null,
-  );
-  const zeroEvals = useZeroQuery(() =>
-    props.projectID
-      ? zeroQueries.projectAgents.evalsByProject({ projectId: props.projectID })
-      : null,
-  );
-  const zeroRuns = useZeroQuery(() =>
-    props.projectID
-      ? zeroQueries.projectAgents.runsByProject({ projectId: props.projectID })
-      : null,
-  );
-  const zeroMemberships = useZeroQuery(() =>
-    props.projectID ? zeroQueries.memberships.list() : null,
-  );
-  const zeroAgentsSignature = createMemo(() => {
-    const projectID = props.projectID;
-    if (!projectID) return "";
-    const agents = (zeroAgents.data() ?? [])
-      .map((item) => `${item.id}:${item.updatedAt}:${item.publishedAt ?? ""}`)
-      .join("|");
-    const evals = (zeroEvals.data() ?? [])
-      .map((item) => `${item.id}:${item.updatedAt}:${item.lastStatus}:${item.lastRunAt ?? ""}`)
-      .join("|");
-    const runs = (zeroRuns.data() ?? [])
-      .map((item) => `${item.id}:${item.status}:${item.createdAt}`)
-      .join("|");
-    const membership = (zeroMemberships.data() ?? [])
-      .filter((item) => item.projectId === projectID)
-      .map((item) => `${item.role}:${item.manageProject}`)
-      .join("|");
-    return `${projectID}::${agents}#${evals}#${runs}#${membership}`;
-  });
-  let lastZeroAgentsSignature = "";
+  const hasReadProvider = Boolean(useKabiroReadStatus());
+
   createEffect(
     () => props.projectID,
     () => {
-      lastZeroAgentsSignature = "";
+      refreshGeneration++;
+      setSnapshot(undefined);
       setSelectedAgentKey(null);
       setSelectedWorkflowId(undefined);
       setReplayPrompt(undefined);
       setReplayWorkflowInput(undefined);
       setSection("agents");
       setSidebarPinnedOpen(false);
-      void refresh();
+      if (!hasReadProvider && props.active !== false) void refresh();
     },
   );
-  createEffect(zeroAgentsSignature, (signature) => {
-    if (!signature) return;
-    if (!lastZeroAgentsSignature) {
-      lastZeroAgentsSignature = signature;
-      return;
-    }
-    if (signature !== lastZeroAgentsSignature) {
-      lastZeroAgentsSignature = signature;
-      void refresh();
-    }
-  });
+
+  observeKabiroRead(
+    () =>
+      props.projectID && props.active !== false
+        ? { projectId: props.projectID, scope: "agents", resourceId: props.projectID }
+        : null,
+    () => refresh(Boolean(untrack(snapshot))),
+  );
 
   const unifiedAgents = createMemo(() => buildUnifiedAgents(snapshot()));
   const switcherOptions = createMemo<UnifiedAgentOption[]>(() =>

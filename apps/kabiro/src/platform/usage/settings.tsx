@@ -97,6 +97,7 @@ function UsageSettingsBanners(props: {
 }
 
 export function UsageSettings(props: {
+  active?: boolean | undefined;
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
   systemManager?: boolean | undefined;
@@ -159,11 +160,15 @@ export function UsageSettings(props: {
     retry = undefined;
     setHasRetry(false);
     setBusy(false);
-    return subscribeComputeRefresh(target, () => current === epoch, setCompute);
+    return subscribeComputeRefresh(
+      target,
+      () => current === epoch && props.active !== false,
+      setCompute,
+    );
   });
 
   observeKabiroRead(
-    () => lifecycleReadScope(activeProjectID()),
+    () => (props.active !== false ? lifecycleReadScope(activeProjectID()) : null),
     () => refreshComputeSilently(scope(), setCompute),
   );
 

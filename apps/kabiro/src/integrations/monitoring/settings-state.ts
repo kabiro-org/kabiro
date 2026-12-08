@@ -1,11 +1,15 @@
-import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import type { z } from "zod";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/conversation/mcp-library";
 import { monitoringSave, type monitoringView } from "#domain/conversation/monitoring";
-import { zeroQueries } from "#zero-schema";
-import { useZeroQuery } from "#zero-solid";
-import { APIRequestError } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
 import {
   disableProjectInput,
   getProjectInputs,
@@ -14,6 +18,8 @@ import {
 } from "../../platform/server-functions/inputs";
 import { getMCPLibrary } from "../../platform/server-functions/mcp";
 import { serverCall } from "../../platform/server-functions/result";
+import { APIRequestError } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   createMonitoringDraft,
   type MonitoringCommandState,
@@ -91,104 +97,44 @@ function createInputReads(projectID: Accessor<string | undefined>, active: Acces
     fallbackError: "Sources could not load.",
   });
 
-  const zeroIncidents = useZeroQuery(() => {
-    const id = scope();
-    return id ? zeroQueries.monitoring.incidentsByProject({ projectId: id }) : null;
-  });
-  const zeroRuns = useZeroQuery(() => {
-    const id = scope();
-    return id ? zeroQueries.projectAgents.runsByProject({ projectId: id }) : null;
-  });
-  const zeroLibraryItems = useZeroQuery(() => {
-    const id = scope();
-    return id ? zeroQueries.library.itemsByProject({ projectId: id }) : null;
-  });
-  const zeroLibraryChoices = useZeroQuery(() => {
-    const id = scope();
-    return id ? zeroQueries.library.choicesByProject({ projectId: id }) : null;
-  });
-  const zeroMemberships = useZeroQuery(() => (scope() ? zeroQueries.memberships.list() : null));
-
-  const membershipSignature = createMemo(() => {
-    const id = scope();
-    if (!id) return "";
-    return (zeroMemberships.data() ?? [])
-      .filter((item) => item.projectId === id)
-      .map((item) => `${item.role}:${item.manageProject}`)
-      .join("|");
-  });
-  const zeroInputsSignature = createMemo(() => {
-    const id = scope();
-    if (!id) return "";
-    const incidents = (zeroIncidents.data() ?? [])
-      .map((item) => `${item.id}:${item.state}:${item.occurrences}:${item.lastSeenAt}`)
-      .join("|");
-    const runs = (zeroRuns.data() ?? [])
-      .map((item) => `${item.id}:${item.status}:${item.createdAt}`)
-      .join("|");
-    return `${id}::${incidents}#${runs}#${membershipSignature()}`;
-  });
-  const zeroSourcesSignature = createMemo(() => {
-    const id = scope();
-    if (!id) return "";
-    const items = (zeroLibraryItems.data() ?? [])
-      .map(
-        (item) =>
-          `${item.id}:${item.scope}:${item.connectionState ?? ""}:${item.connectionVersion}:${item.connectionRevisionId ?? ""}:${item.connectionUpdatedAt ?? ""}`,
-      )
-      .join("|");
-    const choices = (zeroLibraryChoices.data() ?? [])
-      .map(
-        (item) =>
-          `${item.id}:${item.scope}:${item.role}:${item.state}:${item.revisionId}:${item.version}:${item.updatedAt}`,
-      )
-      .join("|");
-    return `${id}::${items}#${choices}#${membershipSignature()}`;
-  });
-
-  let lastInputsSignature = "";
-  let lastSourcesSignature = "";
-
   async function reload(id = untrack(scope)) {
     if (id) await Promise.all([inputs.read(id), sources.read(id)]);
   }
 
-  createEffect(scope, (id) => {
+  const hasReadProvider = Boolean(useKabiroReadStatus());
+
+  onCleanup(() => {
     generation++;
-    lastInputsSignature = "";
-    lastSourcesSignature = "";
-    inputs.reset();
-    sources.reset();
-    if (id) void reload(id);
-    return () => {
-      generation++;
-    };
   });
 
-  createEffect(zeroInputsSignature, (signature) => {
-    if (!signature) return;
-    if (!lastInputsSignature) {
-      lastInputsSignature = signature;
-      return;
-    }
-    if (signature !== lastInputsSignature) {
-      lastInputsSignature = signature;
-      const id = untrack(scope);
-      if (id) void inputs.read(id);
-    }
+  createEffect(scope, (id) => {
+    generation++;
+    inputs.reset();
+    sources.reset();
+    if (id && !hasReadProvider) void reload(id);
   });
-  createEffect(zeroSourcesSignature, (signature) => {
-    if (!signature) return;
-    if (!lastSourcesSignature) {
-      lastSourcesSignature = signature;
-      return;
-    }
-    if (signature !== lastSourcesSignature) {
-      lastSourcesSignature = signature;
+
+  observeKabiroRead(
+    () => {
+      const id = scope();
+      return id ? { projectId: id, scope: "inputs", resourceId: id } : null;
+    },
+    (signal) => {
       const id = untrack(scope);
-      if (id) void sources.read(id);
-    }
-  });
+      return id ? inputs.read(id, signal) : Promise.resolve();
+    },
+  );
+
+  observeKabiroRead(
+    () => {
+      const id = scope();
+      return id ? { projectId: id, scope: "sources", resourceId: id } : null;
+    },
+    (signal) => {
+      const id = untrack(scope);
+      return id ? sources.read(id, signal) : Promise.resolve();
+    },
+  );
 
   return {
     view: () => (inputs.data()?.projectID === projectID() ? inputs.data()?.view : undefined),

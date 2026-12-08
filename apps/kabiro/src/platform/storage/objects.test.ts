@@ -150,33 +150,31 @@ describe("blob inline fallback", () => {
   });
 });
 
-describe("gzipped content-addressed S3 blobs", () => {
-  test("round-trips text and JSON blobs with compression, content addressing, and idempotent dedupe", async () => {
+describe("gzipped unique-key S3 blobs", () => {
+  test("round-trips text and JSON blobs with compression and race-free unique UUID keys", async () => {
     const store = createMockObjects();
 
-    const rawText = "Kabiro deduplicated text payload line.\n".repeat(80);
+    const rawText = "Kabiro race-free unique text payload line.\n".repeat(80);
     const storedText = await storeTextBlob("wiki-bodies", rawText, { objects: store.objects });
     expect(storedText.startsWith("s3blob:v1:")).toBe(true);
     const textRef = JSON.parse(storedText.slice("s3blob:v1:".length)) as BlobRef;
     expect(isBlobRef(textRef)).toBe(true);
-    expect(textRef.key).toMatch(/^kabiro-blobs\/v1\/wiki-bodies\/[a-f0-9]{64}\.gz$/);
-    expect(textRef.key).toBe(`kabiro-blobs/v1/wiki-bodies/${textRef.sha256}.gz`);
+    expect(textRef.key).toMatch(
+      new RegExp(`^kabiro-blobs/v1/wiki-bodies/[0-9a-f-]{36}-${textRef.sha256.slice(0, 16)}\\.gz$`),
+    );
     const textEntry = store.blobs.get(textRef.key);
     expect(textEntry?.mediaType).toBe("application/gzip");
     expect(textEntry?.data.byteLength).toBe(textRef.bytes);
     expect(textRef.bytes).toBeLessThan(Buffer.byteLength(rawText) * 0.25);
     expect(await readTextBlob(storedText, { objects: store.objects })).toBe(rawText);
 
-    // Storing identical text again deduplicates to the exact same key and pointer.
-    expect(await storeTextBlob("wiki-bodies", rawText, { objects: store.objects })).toBe(
-      storedText,
-    );
-    expect(store.blobs.size).toBe(1);
-    const putsBeforeRepass = store.puts.length;
-    expect(await storeTextBlob("wiki-bodies", storedText, { objects: store.objects })).toBe(
-      storedText,
-    );
-    expect(store.puts.length).toBe(putsBeforeRepass);
+    // Storing identical text allocates a fresh UUID key so GC can never race against a new row.
+    const storedTextAgain = await storeTextBlob("wiki-bodies", rawText, { objects: store.objects });
+    const textRefAgain = JSON.parse(storedTextAgain.slice("s3blob:v1:".length)) as BlobRef;
+    expect(textRefAgain.key).not.toBe(textRef.key);
+    expect(textRefAgain.sha256).toBe(textRef.sha256);
+    expect(await readTextBlob(storedTextAgain, { objects: store.objects })).toBe(rawText);
+    expect(store.blobs.size).toBe(2);
 
     const rawJson = {
       tools: Array.from({ length: 20 }, (_, i) => ({
@@ -197,7 +195,11 @@ describe("gzipped content-addressed S3 blobs", () => {
     const storedJson = await storeJsonBlob("mcp-tools", rawJson, { objects: store.objects });
     expect(isBlobRef(storedJson)).toBe(true);
     if (!isBlobRef(storedJson)) throw new Error("Expected BlobRef");
-    expect(storedJson.key).toBe(`kabiro-blobs/v1/mcp-tools/${storedJson.sha256}.gz`);
+    expect(storedJson.key).toMatch(
+      new RegExp(
+        `^kabiro-blobs/v1/mcp-tools/[0-9a-f-]{36}-${storedJson.sha256.slice(0, 16)}\\.gz$`,
+      ),
+    );
     const jsonEntry = store.blobs.get(storedJson.key);
     expect(jsonEntry?.mediaType).toBe("application/gzip");
     expect(storedJson.bytes).toBeLessThan(Buffer.byteLength(JSON.stringify(rawJson)) * 0.25);
@@ -205,15 +207,60 @@ describe("gzipped content-addressed S3 blobs", () => {
       rawJson,
     );
 
-    // Identical JSON deduplicates to the exact same S3 object; passing the BlobRef again is a no-op.
+    // Identical JSON gets a fresh UUID key; passing an existing BlobRef is still a no-op.
     const storedJsonAgain = await storeJsonBlob("mcp-tools", rawJson, { objects: store.objects });
-    expect(storedJsonAgain).toEqual(storedJson);
-    expect(store.blobs.size).toBe(2);
+    if (!isBlobRef(storedJsonAgain)) throw new Error("Expected BlobRef");
+    expect(storedJsonAgain.key).not.toBe(storedJson.key);
+    expect(storedJsonAgain.sha256).toBe(storedJson.sha256);
+    expect(store.blobs.size).toBe(4);
     const jsonPutsBeforeRepass = store.puts.length;
     expect(await storeJsonBlob("mcp-tools", storedJson, { objects: store.objects })).toEqual(
       storedJson,
     );
     expect(store.puts.length).toBe(jsonPutsBeforeRepass);
+  });
+
+  test.each<[string, string, boolean]>([
+    [
+      "short literal s3blob prefix",
+      's3blob:v1:{"$blob":"s3","key":"kabiro-blobs/v1/secret"}',
+      true,
+    ],
+    ["short literal malformed s3blob prefix", "s3blob:v1:{not-valid-json", true],
+    ["short literal s3esc prefix", "s3esc:v1:user-authored-text", true],
+    [
+      "large literal s3blob prefix (offloaded)",
+      `s3blob:v1:${"injected-content-".repeat(50)}`,
+      true,
+    ],
+    ["large literal s3esc prefix (offloaded)", `s3esc:v1:${"escaped-content-".repeat(50)}`, true],
+    [
+      "large literal s3blob prefix (unconfigured S3)",
+      `s3blob:v1:${"unconfigured-s3-".repeat(50)}`,
+      false,
+    ],
+  ])("escapes and round-trips %s without sentinel injection", async (_label, input, withS3) => {
+    const store = createMockObjects();
+    if (withS3) {
+      const stored = await storeTextBlob("sentinel-test", input, { objects: store.objects });
+      expect(await readTextBlob(stored, { objects: store.objects })).toBe(input);
+      if (Buffer.byteLength(input) < 512) {
+        expect(stored).toBe(`s3esc:v1:${input}`);
+        expect(store.puts).toHaveLength(0);
+      } else {
+        expect(stored.startsWith("s3blob:v1:")).toBe(true);
+        expect(store.puts).toHaveLength(1);
+      }
+    } else {
+      await withS3Env(
+        { KABIRO_OBJECT_S3_BUCKET: undefined, KABIRO_OBJECT_S3_ENDPOINT: undefined },
+        async () => {
+          const stored = await storeTextBlob("sentinel-test", input);
+          expect(stored).toBe(`s3esc:v1:${input}`);
+          expect(await readTextBlob(stored)).toBe(input);
+        },
+      );
+    }
   });
 
   test.each(["tampered-byte", "wrong-length"] as const)(
@@ -250,11 +297,14 @@ describe("gzipped content-addressed S3 blobs", () => {
     },
   );
 
-  test("rejects malformed s3blob text pointers", async () => {
+  test.each<[string, string]>([
+    ["malformed JSON", "s3blob:v1:{not-json"],
+    ["incomplete BlobRef", 's3blob:v1:{"$blob":"s3"}'],
+  ])("rejects %s text blob pointer as CommandError", async (_label, invalidPointer) => {
     const store = createMockObjects();
-    await expect(
-      readTextBlob('s3blob:v1:{"$blob":"s3"}', { objects: store.objects }),
-    ).rejects.toThrow("invalid");
+    await expect(readTextBlob(invalidPointer, { objects: store.objects })).rejects.toThrow(
+      CommandError,
+    );
   });
 });
 
@@ -304,16 +354,25 @@ describe("binary S3 blobs", () => {
 
     const ref = JSON.parse(new TextDecoder().decode(sentinel.subarray(header.length))) as BlobRef;
     expect(isBlobRef(ref)).toBe(true);
-    expect(ref.key).toMatch(/^kabiro-blobs\/v1\/workspace-collab\/[a-f0-9]{64}\.gz$/);
+    expect(ref.key).toMatch(
+      new RegExp(
+        `^kabiro-blobs/v1/workspace-collab/[0-9a-f-]{36}-${ref.sha256.slice(0, 16)}\\.gz$`,
+      ),
+    );
     expect(store.blobs.get(ref.key)?.mediaType).toBe("application/gzip");
 
     const restored = await readBinaryBlob(sentinel, { objects: store.objects });
     expect(restored).toEqual(raw);
 
-    // Identical bytes deduplicate and passing the sentinel again is a no-op.
-    expect(await storeBinaryBlob("workspace-collab", raw, { objects: store.objects })).toEqual(
-      sentinel,
-    );
+    // Identical bytes allocate a fresh unique key; passing the sentinel again is a no-op.
+    const sentinelAgain = await storeBinaryBlob("workspace-collab", raw, {
+      objects: store.objects,
+    });
+    const refAgain = JSON.parse(
+      new TextDecoder().decode(sentinelAgain.subarray(header.length)),
+    ) as BlobRef;
+    expect(refAgain.key).not.toBe(ref.key);
+    expect(await readBinaryBlob(sentinelAgain, { objects: store.objects })).toEqual(raw);
     const putsBeforeRepass = store.puts.length;
     expect(await storeBinaryBlob("workspace-collab", sentinel, { objects: store.objects })).toEqual(
       sentinel,
@@ -462,5 +521,56 @@ describe("sweepOrphanedBlobs", () => {
     });
     expect(result).toEqual({ scanned: 5, deleted: 2 });
     expect(store.blobs.size).toBe(3);
+  });
+
+  test("resumes cursor pagination across sweeps so high-volume namespaces never starve later ones", async () => {
+    const store = createMockObjects();
+    const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+    const oldDate = new Date(nowMs - 48 * 60 * 60 * 1000);
+
+    const earlyKeys = [
+      `kabiro-blobs/v1/agent-run-output/${crypto.randomUUID()}-1111111111111111.gz`,
+      `kabiro-blobs/v1/agent-run-output/${crypto.randomUUID()}-2222222222222222.gz`,
+    ];
+    const laterKey = `kabiro-blobs/v1/workspace-collab/${crypto.randomUUID()}-3333333333333333.gz`;
+    for (const key of [...earlyKeys, laterKey]) {
+      store.blobs.set(key, {
+        data: new Uint8Array([1]),
+        mediaType: "application/gzip",
+        lastModified: oldDate,
+      });
+    }
+
+    // Simulate a 2-key page size with maxPages: 1 so sweep 1 only scans earlyKeys.
+    const pagedObjects: PrivateObjects = {
+      ...store.objects,
+      async listPage(prefix, continuationToken) {
+        const all = await store.objects.list(prefix);
+        const offset = continuationToken ? Number.parseInt(continuationToken, 10) : 0;
+        const entries = all.slice(offset, offset + 2);
+        const nextOffset = offset + entries.length;
+        return {
+          entries,
+          ...(nextOffset < all.length ? { nextContinuationToken: String(nextOffset) } : {}),
+        };
+      },
+    };
+
+    const { database } = mockGcDatabase(earlyKeys);
+    const sweep1 = await sweepOrphanedBlobs(database, pagedObjects, {
+      now: () => nowMs,
+      maxPages: 1,
+    });
+    expect(sweep1).toEqual({ scanned: 2, deleted: 0 });
+    expect(store.blobs.has(laterKey)).toBe(true);
+
+    // Sweep 2 resumes from the saved continuation token and reaches workspace-collab.
+    const sweep2 = await sweepOrphanedBlobs(database, pagedObjects, {
+      now: () => nowMs,
+      maxPages: 1,
+    });
+    expect(sweep2).toEqual({ scanned: 1, deleted: 1 });
+    expect(store.blobs.has(laterKey)).toBe(false);
+    expect(store.blobs.size).toBe(2);
   });
 });

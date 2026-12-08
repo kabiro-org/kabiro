@@ -176,6 +176,11 @@ export const learningReview = kabiroSchema.table(
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("learning_review_project_owner_created_idx").on(
+      table.projectId,
+      table.ownerId,
+      table.createdAt,
+    ),
     index("learning_review_judge").using(
       "btree",
       table.judgeKey.asc().nullsLast(),

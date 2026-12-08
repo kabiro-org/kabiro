@@ -143,6 +143,7 @@ export const runtimeAttempt = kabiroSchema.table(
         ))
       ) IS TRUE`,
     ),
+    check("runtime_attempt_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );
 

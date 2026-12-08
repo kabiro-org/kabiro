@@ -162,6 +162,7 @@ END) text_ops`,
       "agent_turn_review_authority",
       sql`((${table.input} ->> 'kind'::text) = 'change-review'::text) = (${table.authority} ? 'review'::text)`,
     ),
+    check("agent_turn_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );
 
@@ -228,6 +229,10 @@ export const buildBrowserSession = kabiroSchema.table(
     check(
       "build_browser_session_state_check",
       sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,
+    ),
+    check(
+      "build_browser_session_meta_object_check",
+      sql`jsonb_typeof(${table.meta}) = 'object'::text`,
     ),
   ],
 );

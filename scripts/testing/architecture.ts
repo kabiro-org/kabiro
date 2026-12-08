@@ -18,7 +18,7 @@ const browserServerLibraries =
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
 const serverImplementation =
-  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|app\/zero\/server(?:\.|$)|platform\/server-functions\/(?:context|entry)(?:\.|$)|[^/]+\/[^/]+\/(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)(?:\.|\/|$)))/;
+  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|app\/zero\/server(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$)))/;
 const serverRoute = /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//;
 const generatedRouteTree = "apps/kabiro/src/routeTree.gen.ts";
 
@@ -41,7 +41,12 @@ type Module = {
   forwardingFacade: boolean;
   esmViolations: string[];
 };
-type Options = { root?: string; compilerOptions?: ts.CompilerOptions };
+type Options = {
+  root?: string;
+  compilerOptions?: ts.CompilerOptions;
+  maxSccFeatureCount?: number;
+  maxPlatformUpwardImports?: number;
+};
 
 function serverFunctionModule(file: string, syntax: ts.SourceFile) {
   if (!file.startsWith("apps/kabiro/src/platform/server-functions/")) return false;
@@ -251,7 +256,6 @@ const contractRole = /^(?:contracts|[^/]+-contracts?)$/;
 const commandContractEntries = new Set([
   "apps/kabiro/src/platform/access/commands.ts",
   "apps/kabiro/src/agents/agent/commands.ts",
-  "apps/kabiro/src/planning/attachments/commands.ts",
   "apps/kabiro/src/integrations/mcp/commands.ts",
   "apps/kabiro/src/agents/project-agent/commands.ts",
   "apps/kabiro/src/agents/skills/commands.ts",
@@ -452,9 +456,62 @@ function cycles(graph: ReadonlyMap<string, Module>) {
   return errors;
 }
 
-// Bidirectional runtime cycles between feature directories are forbidden.
-function featureDirectoryCycles(graph: ReadonlyMap<string, Module>) {
+export const MAX_SCC_FEATURE_COUNT = 22;
+export const MAX_PLATFORM_UPWARD_IMPORTS = 7;
+const productFeatureDomain = /^(?:planning|coding|agents|integrations)\//;
+
+function tarjanSCCs(edges: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
+  const nodes = new Set<string>([...edges.keys()]);
+  for (const targets of edges.values()) for (const target of targets) nodes.add(target);
+  let nextIndex = 0;
+  const indices = new Map<string, number>();
+  const lowlinks = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const components: string[][] = [];
+
+  function strongConnect(node: string) {
+    indices.set(node, nextIndex);
+    lowlinks.set(node, nextIndex);
+    nextIndex += 1;
+    stack.push(node);
+    onStack.add(node);
+    for (const neighbor of [...(edges.get(node) ?? [])].sort()) {
+      if (!indices.has(neighbor)) {
+        strongConnect(neighbor);
+        lowlinks.set(node, Math.min(lowlinks.get(node) ?? 0, lowlinks.get(neighbor) ?? 0));
+      } else if (onStack.has(neighbor)) {
+        lowlinks.set(node, Math.min(lowlinks.get(node) ?? 0, indices.get(neighbor) ?? 0));
+      }
+    }
+    if (lowlinks.get(node) === indices.get(node)) {
+      const component: string[] = [];
+      for (;;) {
+        const member = stack.pop();
+        if (!member) break;
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) break;
+      }
+      if (component.length > 1) components.push(component.sort());
+    }
+  }
+
+  for (const node of [...nodes].sort()) {
+    if (!indices.has(node)) strongConnect(node);
+  }
+  return components;
+}
+
+// Bidirectional runtime cycles between feature directories are forbidden; multi-hop
+// SCCs and platform/ -> product upward runtime imports are strictly ratcheted.
+function featureDirectoryCycles(
+  graph: ReadonlyMap<string, Module>,
+  maxSccFeatureCount = MAX_SCC_FEATURE_COUNT,
+  maxPlatformUpwardImports = MAX_PLATFORM_UPWARD_IMPORTS,
+) {
   const edges = new Map<string, Set<string>>();
+  const upwardImports: string[] = [];
   for (const [file, module] of graph) {
     const from = featureOwner(file);
     if (!from || from === "platform/server-functions") continue;
@@ -465,6 +522,9 @@ function featureDirectoryCycles(graph: ReadonlyMap<string, Module>) {
       const set = edges.get(from) ?? new Set<string>();
       set.add(to);
       edges.set(from, set);
+      if (from.startsWith("platform/") && productFeatureDomain.test(to)) {
+        upwardImports.push(`${file}:${edge.line} -> ${edge.target} (${from} -> ${to})`);
+      }
     }
   }
   const reported = new Set<string>();
@@ -480,7 +540,19 @@ function featureDirectoryCycles(graph: ReadonlyMap<string, Module>) {
       );
     }
   }
-  return { errors };
+  const sccs = tarjanSCCs(edges);
+  const sccFeatureCount = sccs.reduce((sum, scc) => sum + scc.length, 0);
+  if (sccFeatureCount > maxSccFeatureCount) {
+    errors.push(
+      `Kabiro feature-directory SCC ratchet exceeded (${sccFeatureCount} > ${maxSccFeatureCount} features in cycles): ${sccs.map((scc) => `[${scc.join(", ")}]`).join("; ")}.`,
+    );
+  }
+  if (upwardImports.length > maxPlatformUpwardImports) {
+    errors.push(
+      `Kabiro platform/ -> product upward runtime import ratchet exceeded (${upwardImports.length} > ${maxPlatformUpwardImports}): ${upwardImports.join("; ")}.`,
+    );
+  }
+  return { errors, sccs, sccFeatureCount, platformUpwardImports: upwardImports.length };
 }
 
 export function analyzeArchitecture(sources: ReadonlyMap<string, string>, options: Options = {}) {
@@ -630,11 +702,18 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
       }
     }
   }
-  const dirCycles = featureDirectoryCycles(graph);
+  const dirCycles = featureDirectoryCycles(
+    graph,
+    options.maxSccFeatureCount,
+    options.maxPlatformUpwardImports,
+  );
   return {
     violations: [...errors, ...featureViolations(graph), ...cycles(graph), ...dirCycles.errors],
     browserModules: [...browserModules].sort(),
     ownedModules: [...graph.keys()].filter((file) => product.test(file)).length,
+    sccs: dirCycles.sccs,
+    sccFeatureCount: dirCycles.sccFeatureCount,
+    platformUpwardImports: dirCycles.platformUpwardImports,
   };
 }
 
@@ -661,6 +740,10 @@ if (import.meta.main) {
     const base = `apps/kabiro/src/${entry}`;
     if (![".ts", ".tsx", ".mts", ".cts"].some((ext) => sources.has(`${base}${ext}`)))
       result.violations.push(`stale publicFeatureEntries entry in architecture.ts: ${entry}`);
+  }
+  for (const entry of commandContractEntries) {
+    if (!sources.has(entry))
+      result.violations.push(`stale commandContractEntries entry in architecture.ts: ${entry}`);
   }
   for (const error of result.violations) console.error(error);
   console.log(

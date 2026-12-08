@@ -29,11 +29,11 @@ import {
   type SubstrateProjectTemplate,
   SubstrateProjectTemplateError,
 } from "#runtime-kubernetes/substrate-project-template";
+import { modelEnvironment } from "../../agents/models/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
-import { CommandError } from "../../shared/command-error";
-import { modelEnvironment } from "../../agents/models/api";
 import { policyIn } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { runtimeAppOrigins } from "./app-origins";
 import { resolveRepositoryRevision } from "./git-http";
 import { substrateTemplateSHA256 } from "./substrate";
@@ -79,6 +79,8 @@ export type WorkspaceProvision = BoundNativeProvisioningFacts & {
     templateSHA256: string;
     environment: { version: number; secretKey: string | null };
     systemContract: SystemContract | null;
+    initialWriterEpoch?: number;
+    initialReadOnly?: boolean;
   };
 };
 
@@ -201,8 +203,9 @@ async function advanceStoppedWorkspacePredecessor(options: {
   userID: string;
   latest: { generation: number; intent: WorkspaceProvision["intent"] };
   attemptID: string;
+  sourceOnly?: boolean | undefined;
 }) {
-  const { database, sql, editor, workspaceID, userID, latest, attemptID } = options;
+  const { database, sql, editor, workspaceID, userID, latest, attemptID, sourceOnly } = options;
   const [predecessor] = await drizzleTransaction(sql)
     .select({
       state: runtimeAttempt.state,
@@ -223,7 +226,9 @@ async function advanceStoppedWorkspacePredecessor(options: {
       "unavailable",
       "Original native cleanup is unconfirmed; no replacement was created",
     );
-  await sql.begin((tx) => substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true));
+  await sql.begin((tx) =>
+    substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, Boolean(sourceOnly)),
+  );
   if (
     await absentBoundNativeResource(editor, "GetActor", {
       actor: {
@@ -247,6 +252,7 @@ export async function classifyWorkspaceProvisionPhase(options: {
   workspaceID: string;
   userID: string;
   changeID: string | undefined;
+  sourceOnly?: boolean | undefined;
   recordStart: ((sql: DatabaseTransaction, workspaceID: string) => Promise<void>) | undefined;
   loadSaved(
     workspaceID: string,
@@ -254,8 +260,16 @@ export async function classifyWorkspaceProvisionPhase(options: {
     sql: SubstrateDatabase["client"],
   ): Promise<WorkspaceProvision>;
 }): Promise<WorkspaceProvisionPhase> {
-  const { database, sql, desiredConfiguration, workspaceID, userID, changeID, recordStart } =
-    options;
+  const {
+    database,
+    sql,
+    desiredConfiguration,
+    workspaceID,
+    userID,
+    changeID,
+    sourceOnly,
+    recordStart,
+  } = options;
   const db = drizzleTransaction(sql);
   const [latest] = await db
     .select({
@@ -304,6 +318,7 @@ export async function classifyWorkspaceProvisionPhase(options: {
       userID,
       latest,
       attemptID,
+      sourceOnly,
     }))
   ) {
     generation++;
@@ -391,6 +406,8 @@ async function loadApprovedTicketBranch(
         .orderBy(desc(changeCommitOperation.sequence))
         .limit(1)}), ${change.baseSha})`,
       branch: change.branchName,
+      writerEpoch: change.writerEpoch,
+      writerState: change.writerState,
     })
     .from(change)
     .innerJoin(ticketModel, eq(ticketModel.id, change.ticketId))
@@ -463,10 +480,11 @@ export async function prepareWorkspaceProvisionPlan(options: {
   workspaceID: string;
   userID: string;
   changeID: string | undefined;
+  sourceOnly?: boolean | undefined;
   readConfiguration: ProjectConfigurationReader | undefined;
   recordStart: ((sql: DatabaseTransaction, workspaceID: string) => Promise<void>) | undefined;
 }) {
-  const { database, sql, phase, workspaceID, userID, changeID, recordStart } = options;
+  const { database, sql, phase, workspaceID, userID, changeID, sourceOnly, recordStart } = options;
   const db = drizzleTransaction(sql);
   const { config, generation, attemptID } = phase;
   const prior = phase.phase === "resume-incomplete" ? phase.prior : undefined;
@@ -487,7 +505,14 @@ export async function prepareWorkspaceProvisionPlan(options: {
   if (!project) throw new CommandError("not-found", "Project not found");
   const revision = workspace
     ? await sql.begin(async (tx) => {
-        await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true);
+        await substrateWorkspaceGrantIn(
+          database,
+          tx,
+          workspaceID,
+          userID,
+          true,
+          Boolean(sourceOnly),
+        );
         return substrateWorkspaceRevisionIn(tx, workspaceID);
       })
     : (ticket?.revision ?? (await resolveRepositoryRevision(project.repository, project.branch)));
@@ -557,6 +582,10 @@ export async function prepareWorkspaceProvisionPlan(options: {
     })),
     runtimeAgentProcess(agent),
   ];
+  const initialWriterEpoch =
+    prior?.intent.initialWriterEpoch ?? (ticket ? Number(ticket.writerEpoch) : undefined);
+  const initialReadOnly =
+    prior?.intent.initialReadOnly ?? (ticket ? ticket.writerState !== "human" : undefined);
   const template = renderBoundSubstrateTemplate({
     config,
     secret: options.secret,
@@ -572,6 +601,8 @@ export async function prepareWorkspaceProvisionPlan(options: {
     sourceWorkspaceID: workspaceID,
     branch,
     ...(agent.browserToolsImage ? { browserToolsImage: agent.browserToolsImage } : {}),
+    ...(initialWriterEpoch !== undefined ? { initialWriterEpoch } : {}),
+    ...(initialReadOnly !== undefined ? { initialReadOnly } : {}),
   });
   const intent: WorkspaceProvision["intent"] = {
     configuration: config,
@@ -583,6 +614,8 @@ export async function prepareWorkspaceProvisionPlan(options: {
     templateSHA256: substrateTemplateSHA256(template),
     environment,
     systemContract,
+    ...(initialWriterEpoch !== undefined ? { initialWriterEpoch } : {}),
+    ...(initialReadOnly !== undefined ? { initialReadOnly } : {}),
   };
   await sql.begin(async (tx) => {
     const transaction = drizzleTransaction(tx);
@@ -609,7 +642,7 @@ export async function prepareWorkspaceProvisionPlan(options: {
               createdBy: userID,
             },
       );
-    await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true);
+    await substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, Boolean(sourceOnly));
     if ((await substrateWorkspaceRevisionIn(tx, workspaceID)) !== revision)
       throw new CommandError(
         "conflict",

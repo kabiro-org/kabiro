@@ -6,6 +6,10 @@ import { createPrivateObjects, objectStorageConfigured, type PrivateObjects } fr
 const BLOB_PREFIX = "kabiro-blobs/v1/";
 const DEFAULT_BLOB_GC_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_BLOB_GC_MAX_DELETIONS = 200;
+const DEFAULT_BLOB_GC_MAX_PAGES = 50;
+
+const storeContinuationTokens = new WeakMap<PrivateObjects, string>();
+let defaultContinuationToken: string | undefined;
 
 export type BlobGcDatabase = {
   db: Pick<ReturnType<typeof createDatabase>["db"], "execute">;
@@ -14,6 +18,7 @@ export type BlobGcDatabase = {
 export type BlobGcOptions = {
   minAgeMs?: number;
   maxDeletions?: number;
+  maxPages?: number;
   now?: () => number;
 };
 
@@ -27,7 +32,7 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
   FROM (
     SELECT meta::text AS raw FROM kabiro.agent_turn WHERE meta::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
-    SELECT text_content AS raw FROM kabiro.attachment WHERE text_content LIKE '%kabiro-blobs/v1/%'
+    SELECT text_content AS raw FROM kabiro.attachment WHERE state <> 'deleted' AND text_content LIKE '%kabiro-blobs/v1/%'
     UNION ALL
     SELECT transcript::text AS raw FROM kabiro.conversation_context WHERE transcript::text LIKE '%kabiro-blobs/v1/%'
     UNION ALL
@@ -68,7 +73,7 @@ const REFERENCED_BLOB_KEYS_QUERY = sql`
   LATERAL regexp_matches(blob_rows.raw, 'kabiro-blobs/v1/[a-z0-9/_.-]+', 'g') AS m
 `;
 
-async function collectReferencedBlobKeys(database: BlobGcDatabase): Promise<Set<string>> {
+export async function collectReferencedBlobKeys(database: BlobGcDatabase): Promise<Set<string>> {
   const rows = await database.db.execute<{ key: string }>(REFERENCED_BLOB_KEYS_QUERY);
   const keys = new Set<string>();
   for (const row of rows) {
@@ -77,10 +82,61 @@ async function collectReferencedBlobKeys(database: BlobGcDatabase): Promise<Set<
   return keys;
 }
 
+async function deleteOrphanEntries(
+  store: PrivateObjects,
+  entries: ReadonlyArray<{ key: string }>,
+  referenced: ReadonlySet<string>,
+  remainingBudget: number,
+): Promise<number> {
+  let deleted = 0;
+  for (const entry of entries) {
+    if (deleted >= remainingBudget) break;
+    if (referenced.has(entry.key)) continue;
+    try {
+      await store.remove(entry.key);
+      deleted++;
+    } catch (cause) {
+      logFailure("Orphaned S3 blob deletion failed", cause, { key: entry.key });
+    }
+  }
+  return deleted;
+}
+
+function loadContinuationToken(objects: PrivateObjects | undefined): string | undefined {
+  return objects ? storeContinuationTokens.get(objects) : defaultContinuationToken;
+}
+
+function saveContinuationToken(
+  objects: PrivateObjects | undefined,
+  cursor: string | undefined,
+): void {
+  if (!objects) {
+    defaultContinuationToken = cursor;
+    return;
+  }
+  if (cursor) storeContinuationTokens.set(objects, cursor);
+  else storeContinuationTokens.delete(objects);
+}
+
+async function sweepUnpagedBlobs(
+  database: BlobGcDatabase,
+  store: PrivateObjects,
+  cutoffMs: number,
+  maxDeletions: number,
+): Promise<BlobGcResult> {
+  const listed = await store.list(BLOB_PREFIX);
+  const stale = listed.filter((entry) => entry.lastModified.getTime() < cutoffMs);
+  if (stale.length === 0) return { scanned: listed.length, deleted: 0 };
+  const referenced = await collectReferencedBlobKeys(database);
+  const deleted = await deleteOrphanEntries(store, stale, referenced, maxDeletions);
+  return { scanned: listed.length, deleted };
+}
+
 /**
- * Race-free periodic GC sweep for unreferenced content-addressed blobs under `kabiro-blobs/v1/`.
+ * Race-free periodic GC sweep for unreferenced UUID-keyed blobs under `kabiro-blobs/v1/`.
  * Only objects strictly older than `minAgeMs` (default 24h) are eligible so in-flight writes
- * and uncommitted PostgreSQL transactions are never touched.
+ * and uncommitted PostgreSQL transactions are never touched. Uses cursor-paginated listing
+ * across sweeps so high-volume namespaces can never starve later ones past 50k objects.
  */
 export async function sweepOrphanedBlobs(
   database: BlobGcDatabase,
@@ -89,23 +145,32 @@ export async function sweepOrphanedBlobs(
 ): Promise<BlobGcResult> {
   if (!objects && !objectStorageConfigured()) return { scanned: 0, deleted: 0 };
   const store = objects ?? createPrivateObjects();
-  const listed = await store.list(BLOB_PREFIX);
   const minAgeMs = options?.minAgeMs ?? DEFAULT_BLOB_GC_MIN_AGE_MS;
   const maxDeletions = options?.maxDeletions ?? DEFAULT_BLOB_GC_MAX_DELETIONS;
+  const maxPages = options?.maxPages ?? DEFAULT_BLOB_GC_MAX_PAGES;
   const cutoffMs = (options?.now ?? Date.now)() - minAgeMs;
-  const stale = listed.filter((entry) => entry.lastModified.getTime() < cutoffMs);
-  if (stale.length === 0) return { scanned: listed.length, deleted: 0 };
 
-  const referenced = await collectReferencedBlobKeys(database);
-  const orphans = stale.filter((entry) => !referenced.has(entry.key)).slice(0, maxDeletions);
-  let deleted = 0;
-  for (const entry of orphans) {
-    try {
-      await store.remove(entry.key);
-      deleted++;
-    } catch (cause) {
-      logFailure("Orphaned S3 blob deletion failed", cause, { key: entry.key });
-    }
+  if (!store.listPage) {
+    return sweepUnpagedBlobs(database, store, cutoffMs, maxDeletions);
   }
-  return { scanned: listed.length, deleted };
+
+  let cursor = loadContinuationToken(objects);
+  let referenced: Set<string> | undefined;
+  let scanned = 0;
+  let deleted = 0;
+
+  for (let page = 0; page < maxPages; page++) {
+    const listed = await store.listPage(BLOB_PREFIX, cursor);
+    scanned += listed.entries.length;
+    const stale = listed.entries.filter((entry) => entry.lastModified.getTime() < cutoffMs);
+    if (stale.length > 0 && deleted < maxDeletions) {
+      referenced ??= await collectReferencedBlobKeys(database);
+      deleted += await deleteOrphanEntries(store, stale, referenced, maxDeletions - deleted);
+    }
+    cursor = listed.nextContinuationToken;
+    if (!cursor || deleted >= maxDeletions) break;
+  }
+
+  saveContinuationToken(objects, cursor);
+  return { scanned, deleted };
 }

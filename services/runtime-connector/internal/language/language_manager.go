@@ -157,7 +157,9 @@ func languageEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment))
 	for _, entry := range environment {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "NODE_OPTIONS" || name == "NODE_PATH" || name == "BUN_OPTIONS" || strings.HasPrefix(name, "BUN_INSPECT") || strings.HasPrefix(name, "LD_") {
+		if name == "NODE_OPTIONS" || name == "NODE_PATH" || name == "BUN_OPTIONS" ||
+			strings.HasPrefix(name, "BUN_INSPECT") || strings.HasPrefix(name, "BUN_CONFIG") ||
+			strings.HasPrefix(name, "LD_") {
 			continue
 		}
 		result = append(result, entry)

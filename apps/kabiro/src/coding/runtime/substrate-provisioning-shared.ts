@@ -155,6 +155,8 @@ export function renderBoundSubstrateTemplate(options: {
   sourceWorkspaceID: string;
   branch?: string;
   browserToolsImage?: string;
+  initialWriterEpoch?: number;
+  initialReadOnly?: boolean;
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
   const templateName = options.config.atespace
@@ -206,6 +208,10 @@ export function renderBoundSubstrateTemplate(options: {
     parentToken: tokens.parent,
     childToken: tokens.child,
     kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
+    ...(options.initialWriterEpoch !== undefined
+      ? { initialWriterEpoch: options.initialWriterEpoch }
+      : {}),
+    ...(options.initialReadOnly !== undefined ? { initialReadOnly: options.initialReadOnly } : {}),
   };
   return renderSubstrateTemplate(
     atespace,

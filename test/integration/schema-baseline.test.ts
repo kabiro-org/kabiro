@@ -270,7 +270,7 @@ for (const kind of ["staging", "publication", "verification"] as const)
           await tx`INSERT INTO kabiro.verification
             (id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
             VALUES(${ownerID},${changeID},${revision},1,1,${actorID},
-              ${JSON.stringify({ runnerUuid: intent.runnerUUID ?? null, runnerToken: "owned-token", runnerJobHandle: intent.jobHandle ?? null })}::jsonb)`;
+              ${tx.json({ runnerUuid: intent.runnerUUID ?? null, runnerToken: "owned-token", runnerJobHandle: intent.jobHandle ?? null })})`;
         }
         const provision = async (
           connection: postgres.TransactionSql,
@@ -532,42 +532,23 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     expect([...(await sql`SELECT version,source_digest FROM kabiro.schema_migration`)]).toEqual([
       { version: 1, source_digest: await fingerprint() },
     ]);
-    const publications = await sql<{ schemaname: string; tablename: string }[]>`
-      SELECT schemaname,tablename FROM pg_publication_tables
+    const publications = await sql<
+      { schemaname: string; tablename: string; attnames: string[] | null }[]
+    >`
+      SELECT schemaname,tablename,attnames FROM pg_publication_tables
       WHERE pubname='kabiro_zero_publication' ORDER BY schemaname,tablename`;
     expect(publications.map((table) => `${table.schemaname}.${table.tablename}`)).toEqual([
-      "kabiro.candidate_review",
-      "kabiro.change",
-      "kabiro.conversation_entry",
-      "kabiro.delivery_approval",
-      "kabiro.deploy_promotion",
-      "kabiro.deploy_target",
-      "kabiro.development_workspace",
       "kabiro.epic",
-      "kabiro.inbox_receipt",
       "kabiro.knowledge_page",
       "kabiro.knowledge_revision",
-      "kabiro.library_choice",
-      "kabiro.library_item",
-      "kabiro.monitoring_incident",
       "kabiro.project",
-      "kabiro.project_agent",
-      "kabiro.project_agent_eval",
-      "kabiro.project_agent_run",
       "kabiro.project_membership",
-      "kabiro.project_release",
-      "kabiro.requirement_revision",
-      "kabiro.review_feedback",
-      "kabiro.review_message",
-      "kabiro.runtime_attempt",
-      "kabiro.staging_promotion",
       "kabiro.ticket",
-      "kabiro.ticket_conversation",
       "kabiro.ticket_dependency",
-      "kabiro.ticket_follower",
-      "kabiro.verification",
-      "kabiro.workspace_coding_session",
     ]);
+    for (const table of publications) {
+      expect(Array.isArray(table.attnames) && table.attnames.length > 0).toBe(true);
+    }
     const modeledColumns: string[] = [];
     const modeledForeignKeys: string[] = [];
     for (const table of Object.values(schema)) {

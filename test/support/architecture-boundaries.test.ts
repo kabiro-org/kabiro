@@ -148,4 +148,57 @@ describe("Kabiro architecture boundaries", () => {
       ),
     ).toBe(true);
   });
+
+  test("rejects browser imports of controller-*, hub-*, and platform/server-functions/endpoint.ts", () => {
+    for (const target of [
+      "apps/kabiro/src/coding/runtime/controller-views.ts",
+      "apps/kabiro/src/coding/runtime/hub-frames.ts",
+      "apps/kabiro/src/platform/server-functions/endpoint.ts",
+    ]) {
+      const result = analyzeArchitecture(
+        new Map([
+          [target, "export const secret = 1;\n"],
+          [
+            "apps/kabiro/src/app/ui/view.tsx",
+            `import { secret } from "../../${target.slice("apps/kabiro/src/".length, -3)}";\nexport const view = secret;\n`,
+          ],
+        ]),
+      );
+      expect(result.violations.some((v) => v.includes("browser boundary rejects"))).toBe(true);
+    }
+  });
+
+  test("enforces Tarjan SCC feature-cycle ratchet and platform->product upward import ratchet", () => {
+    const threeWayCycle = analyzeArchitecture(
+      new Map([
+        ["apps/kabiro/src/planning/alpha/api.ts", 'export { b } from "../beta/api";\n'],
+        ["apps/kabiro/src/planning/beta/api.ts", 'export { g } from "../gamma/api";\n'],
+        ["apps/kabiro/src/planning/gamma/api.ts", 'export { a } from "../alpha/api";\n'],
+      ]),
+      { maxSccFeatureCount: 0 },
+    );
+    expect(threeWayCycle.sccFeatureCount).toBe(3);
+    expect(
+      threeWayCycle.violations.some((v) =>
+        v.includes("feature-directory SCC ratchet exceeded (3 > 0"),
+      ),
+    ).toBe(true);
+
+    const upward = analyzeArchitecture(
+      new Map([
+        ["apps/kabiro/src/planning/tickets/api.ts", "export const ticket = 1;\n"],
+        [
+          "apps/kabiro/src/platform/setup/check.ts",
+          'import { ticket } from "../../planning/tickets/api";\nexport const v = ticket;\n',
+        ],
+      ]),
+      { maxPlatformUpwardImports: 0 },
+    );
+    expect(upward.platformUpwardImports).toBe(1);
+    expect(
+      upward.violations.some((v) =>
+        v.includes("platform/ -> product upward runtime import ratchet exceeded (1 > 0)"),
+      ),
+    ).toBe(true);
+  });
 });

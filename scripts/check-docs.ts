@@ -78,6 +78,40 @@ function safeDecode(value: string, context: string) {
   }
 }
 
+function workflowFiles(root: string): string[] {
+  const dir = resolve(root, ".github/workflows");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name))
+    .map((entry) => resolve(dir, entry.name))
+    .sort();
+}
+
+function checkWorkflowPaths(root: string) {
+  const files = workflowFiles(root);
+  let checked = 0;
+  const pathPattern =
+    /(?:^|[\s"'=(:]|\$PWD\/|\.\/)((?:\.github\/workflows|scripts|test|deploy|services|templates)\/[A-Za-z0-9._/${}-]+)(?=$|[\s"'():,;])/g;
+  for (const file of files) {
+    const rel = relative(root, file);
+    const lines = readFileSync(file, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? "";
+      if (/^\s*#/.test(line)) continue;
+      for (const match of line.matchAll(pathPattern)) {
+        const candidate = match[1];
+        if (!candidate || candidate.includes("$") || candidate.includes("*")) continue;
+        requireValid(
+          existsSync(resolve(root, candidate)),
+          `${rel}:${i + 1}: missing referenced repository path ${candidate}`,
+        );
+        checked += 1;
+      }
+    }
+  }
+  return { workflows: files.length, workflowPaths: checked };
+}
+
 const root = resolve(import.meta.dir, "..");
 const paths = documents(root).sort();
 requireValid(paths.length > 0, "No Markdown documents found");
@@ -143,4 +177,5 @@ for (const path of paths) {
     throw new Error(`Unexpected root Markdown file (update existing doc owners instead): ${rel}`);
   }
 }
-console.log({ documents: paths.length, links, result: "passed" });
+const workflowStats = checkWorkflowPaths(root);
+console.log({ documents: paths.length, links, ...workflowStats, result: "passed" });

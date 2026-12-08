@@ -17,13 +17,12 @@ import {
   skillContentInput,
   skillRevisionInput,
 } from "#domain/conversation/skills";
-import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import {
   initializeLibraryCoverIn,
   libraryCoversIn,
   saveLibraryCoverIn,
 } from "../../integrations/library-covers/api";
+import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import {
   type BlobRef,
   isBlobRef,
@@ -31,6 +30,7 @@ import {
   readJsonBlob,
   storeJsonBlob,
 } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { checkSkillSourceUpdate, previewRepositorySkill, previewSkillImport } from "./import";
 import { starterSkills } from "./starters";
 
@@ -195,6 +195,7 @@ async function writeSkillRevisionIn(
   expected: number,
   content: SkillContent,
   userId: string,
+  storedContent: Record<string, unknown> = content,
   copiedFrom?: string,
 ) {
   const digest = hashSkillContent(content);
@@ -228,7 +229,6 @@ async function writeSkillRevisionIn(
     );
   if (latest?.revision !== expected)
     throw new CommandError("conflict", "This skill changed elsewhere. Reload before saving.");
-  const storedContent = await encodeSkillContentForStorage(content);
   await db.insert(libraryRevision).values({
     id: revisionId,
     kind: "skill",
@@ -245,7 +245,34 @@ async function writeSkillRevisionIn(
   });
 }
 
-async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
+async function prepareStarterSkills(
+  database: ReturnType<typeof createDatabase>,
+): Promise<Map<string, Record<string, unknown>>> {
+  const starterIds = starterSkills.map((starter) => starter.id);
+  const existing = await database.db
+    .select({ id: libraryItem.id })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterIds)));
+  const existingIds = new Set(existing.map((row) => row.id));
+  const missing = starterSkills.filter((starter) => !existingIds.has(starter.id));
+  if (missing.length === 0) return new Map();
+  const entries = await Promise.all(
+    missing.map(
+      async (starter) =>
+        [
+          starter.id,
+          await encodeSkillContentForStorage(skillContentInput.parse(starter.content)),
+        ] as const,
+    ),
+  );
+  return new Map(entries);
+}
+
+async function seedStarterSkillsIn(
+  sql: DatabaseTransaction,
+  userId: string,
+  preEncodedStarters?: ReadonlyMap<string, Record<string, unknown>>,
+) {
   const db = drizzleTransaction(sql);
   const [admin] = await db
     .select({ id: accountAccess.userId })
@@ -272,13 +299,15 @@ async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
       storageKey: library.storageKey,
       scope: "system",
     });
+    const parsedContent = skillContentInput.parse(starter.content);
     await writeSkillRevisionIn(
       sql,
       library,
       starter.revisionId,
       0,
-      skillContentInput.parse(starter.content),
+      parsedContent,
       admin?.id ?? userId,
+      preEncodedStarters?.get(starter.id) ?? parsedContent,
     );
     if (starter.enabled)
       for (const role of starter.content.roles)
@@ -433,7 +462,12 @@ async function inspectSkillRevisionIn(
   return parseSkillRevisionRow(row);
 }
 
-async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {
+async function saveSkillIn(
+  sql: DatabaseTransaction,
+  value: unknown,
+  userId: string,
+  storedContent?: Record<string, unknown>,
+) {
   const input = skillLibrarySaveInput.parse(value);
   await lockSkillsIn(sql);
   await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
@@ -473,6 +507,7 @@ async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: str
     input.expectedRevision,
     input.content,
     userId,
+    storedContent ?? input.content,
   );
   return { libraryId: library.id, revisionId: input.revisionId };
 }
@@ -581,17 +616,32 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       await database.client.begin((sql) => requireActiveAccountIn(sql, userId));
       return repository ? previewRepositorySkill(value) : previewSkillImport(value);
     },
-    async viewIn(sql: DatabaseTransaction, userId: string, projectId?: string) {
+    async prepareStarters() {
+      return prepareStarterSkills(database);
+    },
+    async viewIn(
+      sql: DatabaseTransaction,
+      userId: string,
+      projectId?: string,
+      preEncodedStarters?: ReadonlyMap<string, Record<string, unknown>>,
+    ) {
       await lockSkillsIn(sql);
       await skillCapabilitiesIn(sql, userId, projectId);
-      await seedStarterSkillsIn(sql, userId);
+      await seedStarterSkillsIn(sql, userId, preEncodedStarters);
       return viewSkillLibraryIn(sql, userId, projectId);
     },
-    async saveIn(sql: DatabaseTransaction, value: unknown, userId: string) {
-      return saveSkillIn(sql, value, userId);
+    async saveIn(
+      sql: DatabaseTransaction,
+      value: unknown,
+      userId: string,
+      storedContent?: Record<string, unknown>,
+    ) {
+      return saveSkillIn(sql, value, userId, storedContent);
     },
     async save(value: unknown, userId: string) {
-      return database.client.begin((sql) => saveSkillIn(sql, value, userId));
+      const input = skillLibrarySaveInput.parse(value);
+      const storedContent = await encodeSkillContentForStorage(input.content);
+      return database.client.begin((sql) => saveSkillIn(sql, input, userId, storedContent));
     },
     async cover(value: unknown, userId: string) {
       return database.client.begin((sql) => saveSkillCoverIn(sql, value, userId));

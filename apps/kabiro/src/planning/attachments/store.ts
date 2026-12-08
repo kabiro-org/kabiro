@@ -17,12 +17,12 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import {
   objectStorageConfigured,
   readTextBlob,
   storeTextBlob,
 } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { type AttachmentObjects, attachmentDigest, createAttachmentObjects } from "./objects";
 import { processAttachment } from "./process";
 import {
@@ -445,7 +445,7 @@ async function sweepUnreferencedAttachments(
     for (const object of row.objects) await objects.remove(object.key);
     await database.db
       .update(attachment)
-      .set({ state: "deleted", deletedAt: expression`now()` })
+      .set({ state: "deleted", textContent: "", deletedAt: expression`now()` })
       .where(and(eq(attachment.id, candidate.id), eq(attachment.state, "deleting")));
   }
 }

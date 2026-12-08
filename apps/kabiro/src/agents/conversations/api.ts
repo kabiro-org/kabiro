@@ -11,6 +11,7 @@ export {
   contextsIn,
   contextTranscriptIn,
   insertContextIn,
+  prepareContextTranscript,
 } from "./contexts";
 export {
   appendConversationEntry,

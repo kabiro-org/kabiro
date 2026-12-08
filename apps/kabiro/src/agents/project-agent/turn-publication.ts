@@ -1,15 +1,16 @@
 import type { z } from "zod";
 import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
-import type { AgentTurnRecord } from "../agent/turn-record";
+import { prepareTechnicalDesignRenders } from "../../planning/technical-design/api";
+import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
 import { CommandError } from "../../shared/command-error";
+import type { AgentTurnRecord } from "../agent/turn-record";
 import { retainLearningArtifactsIn } from "../learning/api";
 import {
   knownModelRejection,
   ModelExecutionBoundError,
   modelExecutionBound,
 } from "../models/execution-policy";
-import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
 import { stripUnsupportedCitationReferences, validateCitations } from "./citations";
 import { ProjectContextLimitError } from "./context";
 import { persistProjectOutput } from "./effects";
@@ -138,10 +139,13 @@ export async function publishProjectOutput(
     publicationStep = "architecture diagram rendering";
     const technical =
       output.kind === "technical-design" && technicalPlanning
-        ? {
-            base: technicalPlanning,
-            renders: await renderArchitectureDiagrams(output.design, { allowUnrendered: true }),
-          }
+        ? await (async () => {
+            const renders = await renderArchitectureDiagrams(output.design, {
+              allowUnrendered: true,
+            });
+            const preparedRenders = await prepareTechnicalDesignRenders(renders);
+            return { base: technicalPlanning, renders, preparedRenders };
+          })()
         : undefined;
 
     publicationStep = "citation reference validation";

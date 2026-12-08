@@ -742,8 +742,8 @@ describe("media routes, HTTP upload bounds, playback, and change guide", () => {
       expect(reviewTime(val, sub)).toBe(expected);
 
     for (const [path, kind] of [
-      ["apps/kabiro/src/desktop/top-dock.tsx", "core"],
-      ["apps/kabiro/src/desktop/top-dock.test.ts", "test"],
+      ["apps/kabiro/src/app/desktop/top-dock.tsx", "core"],
+      ["apps/kabiro/src/app/desktop/desktop.test.ts", "test"],
       ["test/browser/orchestrator-ux.spec.ts", "test"],
       ["packages/zero-schema/src/schema.generated.ts", "generated"],
       ["packages/db/migrations/0001_baseline.sql", "generated"],
@@ -777,7 +777,7 @@ describe("media routes, HTTP upload bounds, playback, and change guide", () => {
         severity: "blocking" as const,
         title: "Missing auth check",
         explanation: "Route skipped session guard.",
-        path: "apps/kabiro/src/server/routes.ts",
+        path: "apps/kabiro/src/platform/server/application.ts",
         line: 42,
         reproduction: "Send unauthenticated POST.",
       },

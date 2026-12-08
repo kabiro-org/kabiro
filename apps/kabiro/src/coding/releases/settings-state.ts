@@ -1,9 +1,7 @@
-import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
-import { zeroQueries } from "#zero-schema";
-import { useZeroQuery } from "#zero-solid";
-import { APIRequestError } from "../../shared/api-client";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
 import {
   createReleaseAccess,
   endProjectPublication,
@@ -14,6 +12,7 @@ import {
   rotateReleaseAccess,
 } from "../../platform/server-functions/releases";
 import { serverCall } from "../../platform/server-functions/result";
+import { APIRequestError } from "../../shared/api-client";
 
 export type Release = ReleaseSettingsView["releases"][number];
 export type ReleaseGrant = ReleaseSettingsView["access"][number];
@@ -87,7 +86,11 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
   let readSequence = 0;
   let shownProject = "";
   let accessCommand: AccessCommand | undefined;
-  let lastZeroReleasesSignature = "";
+
+  onCleanup(() => {
+    alive = false;
+    generation++;
+  });
 
   const busy = () => command().kind === "busy";
   const error = () => {
@@ -106,11 +109,25 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       const value = await serverCall(
         getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) }),
       );
-      if (!alive || current !== generation || sequence !== readSequence || signal?.aborted) return;
+      if (
+        !alive ||
+        !props.active ||
+        props.projectID !== projectID ||
+        current !== generation ||
+        sequence !== readSequence ||
+        signal?.aborted
+      )
+        return;
       setView(value);
       setLoadError("");
     } catch {
-      if (alive && current === generation && sequence === readSequence)
+      if (
+        alive &&
+        props.active &&
+        props.projectID === projectID &&
+        current === generation &&
+        sequence === readSequence
+      )
         setLoadError("Could not refresh releases. Refresh to try again.");
     }
   }
@@ -139,35 +156,12 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     }
   }
 
-  const zeroReleases = useZeroQuery(() =>
-    props.active && props.projectID
-      ? zeroQueries.releases.byProject({ projectId: props.projectID })
-      : null,
-  );
-  const zeroMemberships = useZeroQuery(() =>
-    props.active && props.projectID ? zeroQueries.memberships.list() : null,
-  );
-  const zeroReleasesSignature = createMemo(() => {
-    if (!props.active || !props.projectID) return "";
-    const releases = (zeroReleases.data() ?? [])
-      .map(
-        (item) =>
-          `${item.id}:${item.state}:${item.publishedAt ?? ""}:${item.endedAt ?? ""}:${item.runId ?? ""}:${item.failure ?? ""}`,
-      )
-      .join("|");
-    const membership = (zeroMemberships.data() ?? [])
-      .filter((item) => item.projectId === props.projectID)
-      .map((item) => `${item.role}:${item.manageProject}`)
-      .join("|");
-    return `${props.projectID}::${releases}#${membership}`;
-  });
+  const hasReadProvider = Boolean(useKabiroReadStatus());
 
   createEffect(
     () => [props.projectID, props.active] as const,
     ([projectID, active]) => {
       generation++;
-      alive = true;
-      lastZeroReleasesSignature = "";
       setDialog({ kind: "none" });
       accessCommand = undefined;
       if (shownProject !== projectID) {
@@ -181,26 +175,18 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       } else if (untrack(command).kind === "busy") {
         setCommand({ kind: "idle" });
       }
-      if (!active) return;
+      if (!active || hasReadProvider) return;
       void load(projectID);
-      return () => {
-        alive = false;
-        generation++;
-      };
     },
   );
 
-  createEffect(zeroReleasesSignature, (signature) => {
-    if (!signature) return;
-    if (!lastZeroReleasesSignature) {
-      lastZeroReleasesSignature = signature;
-      return;
-    }
-    if (signature !== lastZeroReleasesSignature) {
-      lastZeroReleasesSignature = signature;
-      void load(untrack(() => props.projectID));
-    }
-  });
+  observeKabiroRead(
+    () =>
+      props.active && props.projectID
+        ? { projectId: props.projectID, scope: "releases", resourceId: props.projectID }
+        : null,
+    (signal) => load(props.projectID, signal),
+  );
 
   const activePublication = () =>
     Boolean(

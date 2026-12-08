@@ -157,6 +157,7 @@ export const projectAgentEval = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     index("project_agent_eval_agent_idx").on(table.agentId, table.createdAt),
+    index("project_agent_eval_project_idx").on(table.projectId, table.createdAt),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],
@@ -217,6 +218,8 @@ export const projectAgentRun = kabiroSchema.table(
       table.source,
       table.createdAt,
     ),
+    index("project_agent_run_trace_idx").on(table.projectId, table.traceId),
+    index("project_agent_run_source_created_idx").on(table.source, table.createdAt),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],

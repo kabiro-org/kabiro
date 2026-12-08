@@ -56,7 +56,8 @@ COPY --from=mcp /opt/kabiro/browser-mcp /opt/kabiro/browser-mcp
 COPY --from=worker /kabiro-browser-tools /usr/local/bin/kabiro-browser-tools
 RUN ln -s kabiro-browser-tools /usr/local/bin/kabiro-native-browser \
   && ln -s kabiro-browser-tools /usr/local/bin/kabiro-browser-worker \
-  && ln -s kabiro-browser-tools /usr/local/bin/kabiro-recording-encoder \
+  && printf '#!/bin/sh\nexec /usr/local/bin/kabiro-browser-tools recording-encoder "$@"\n' > /usr/local/bin/kabiro-recording-encoder \
+  && chmod 0755 /usr/local/bin/kabiro-recording-encoder \
   && ln -s /opt/kabiro/chromium-bin/chrome /opt/kabiro/chromium \
   && ln -s /usr/bin/ffmpeg /usr/local/bin/ffmpeg \
   && node --version \

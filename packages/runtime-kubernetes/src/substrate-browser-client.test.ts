@@ -794,3 +794,67 @@ test("multiplexes VNC streams with readOnly enforcement over mTLS WSS", async ()
     },
   );
 });
+
+test("retries transient initial WebSocket router propagation errors up to 5 attempts and respects abort", async () => {
+  const c = scope();
+  let attempts = 0;
+  const srv = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { cert, key, ca: cert, requestCert: true, rejectUnauthorized: true },
+    fetch(req, server) {
+      attempts++;
+      if (attempts <= 2) return new Response("router propagating", { status: 503 });
+      return server.upgrade(req, {
+        headers: { "sec-websocket-protocol": "kabiro-native-browser-v1" },
+      })
+        ? undefined
+        : new Response(null, { status: 400 });
+    },
+    websocket: {
+      open(s) {
+        send(s, {
+          type: "browser-connected",
+          actorUID: c.actorUID,
+          sessionID: c.scope.sessionId,
+        });
+      },
+      message() {},
+    },
+  });
+  c.routerURL = `wss://127.0.0.1:${srv.port}`;
+  let conn: Awaited<ReturnType<typeof connectSubstrateBrowser>> | undefined;
+  try {
+    conn = await connectSubstrateBrowser(c, noRelay, AbortSignal.timeout(5_000));
+    expect(attempts).toBe(3);
+  } finally {
+    conn?.close();
+    await srv.stop(true);
+  }
+
+  // Respects abort signal during retry backoff without exhausting all 5 attempts.
+  const abortC = scope();
+  let abortAttempts = 0;
+  const abortSrv = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { cert, key, ca: cert, requestCert: true, rejectUnauthorized: true },
+    fetch() {
+      abortAttempts++;
+      return new Response("still propagating", { status: 502 });
+    },
+    websocket: { message() {} },
+  });
+  abortC.routerURL = `wss://127.0.0.1:${abortSrv.port}`;
+  const controller = new AbortController();
+  const abortTimer = setTimeout(() => controller.abort(), 200);
+  try {
+    await expect(connectSubstrateBrowser(abortC, noRelay, controller.signal)).rejects.toThrow(
+      "cancelled",
+    );
+    expect(abortAttempts).toBe(1);
+  } finally {
+    clearTimeout(abortTimer);
+    await abortSrv.stop(true);
+  }
+});

@@ -220,7 +220,9 @@ test("learning blob helpers store compact calibration markers and S3-offloaded s
   const snapshotData = (storedSnapshot as { data?: unknown }).data;
   expect(isBlobRef(snapshotData)).toBe(true);
   if (!isBlobRef(snapshotData)) throw new Error("Expected BlobRef");
-  expect(snapshotData.key).toMatch(/^kabiro-blobs\/v1\/learning-cases\/[a-f0-9]{64}\.gz$/);
+  expect(snapshotData.key).toMatch(
+    /^kabiro-blobs\/v1\/learning-cases\/[0-9a-f-]{36}-[a-f0-9]{16}\.gz$/,
+  );
   expect(await readLearningCaseSnapshot(storedSnapshot, { objects })).toEqual(richCase);
   expect(await readLearningCaseSnapshot(richCase, { objects })).toEqual(richCase);
 
@@ -235,7 +237,9 @@ test("learning blob helpers store compact calibration markers and S3-offloaded s
   const inputRef = (storedWorkInput[0] as { $cases?: unknown }).$cases;
   expect(isBlobRef(inputRef)).toBe(true);
   if (!isBlobRef(inputRef)) throw new Error("Expected BlobRef");
-  expect(inputRef.key).toMatch(/^kabiro-blobs\/v1\/learning-review-inputs\/[a-f0-9]{64}\.gz$/);
+  expect(inputRef.key).toMatch(
+    /^kabiro-blobs\/v1\/learning-review-inputs\/[0-9a-f-]{36}-[a-f0-9]{16}\.gz$/,
+  );
   expect(await readLearningReviewInput(storedWorkInput, { objects })).toEqual([
     richCase,
     setupCase,

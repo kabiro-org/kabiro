@@ -1,10 +1,10 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { SetupTask, SetupTaskView } from "#domain/project/setup";
-import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { observeKabiroRead } from "../../app/zero/reads";
+import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import { getSetupReadiness, retrySetupTask } from "../server-functions/setup";
-import { observeKabiroRead } from "../../app/zero/reads";
 
 const taskLabelKeys: Record<SetupTask, TranslationKey> = {
   configuration: "settingsCore.setupTaskConfiguration",
@@ -23,7 +23,11 @@ const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
   failed: "settingsCore.setupTaskStateFailed",
 };
 
-export function SetupReadiness(props: { projectID: string; canRetry?: boolean }) {
+export function SetupReadiness(props: {
+  active?: boolean | undefined;
+  projectID: string;
+  canRetry?: boolean;
+}) {
   const [rows, setRows] = createSignal<SetupTaskView[]>([]);
   const [error, setError] = createSignal("");
   const [reading, setReading] = createSignal(false);
@@ -46,10 +50,10 @@ export function SetupReadiness(props: { projectID: string; canRetry?: boolean })
     }
   }
 
-  // Push reactivity: instant updates whenever `project_setup_readiness` rows advance (replaces 2.5s timer!)
+  // Push reactivity: instant updates whenever `project.setup_readiness` advances (replaces 2.5s timer!)
   const observed = observeKabiroRead(
     () =>
-      props.projectID
+      props.projectID && props.active !== false
         ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
         : null,
     async () => {
@@ -58,8 +62,9 @@ export function SetupReadiness(props: { projectID: string; canRetry?: boolean })
   );
 
   createEffect(
-    () => ({ projectID: props.projectID, refresh: refresh() }),
-    ({ projectID, refresh: count }) => {
+    () => ({ projectID: props.projectID, active: props.active, refresh: refresh() }),
+    ({ projectID, active, refresh: count }) => {
+      if (active === false) return;
       if (!observed || count > 0) void loadReadiness(projectID);
     },
   );

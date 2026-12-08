@@ -9,7 +9,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"kabiro.dev/services/runtime-connector/internal/artifacts"
 	"kabiro.dev/services/runtime-connector/internal/browser"
 	"kabiro.dev/services/runtime-connector/internal/commands"
 	"kabiro.dev/services/runtime-connector/internal/containerfiles"
@@ -30,9 +29,8 @@ import (
 // Exported API re-exports preserving compatibility for cmd/* and callers.
 
 const (
-	AssignmentVersion     = protocol.AssignmentVersion
-	ConnectorProtocol     = protocol.ConnectorProtocol
-	OpenCodeArtifactsRoot = artifacts.OpenCodeArtifactsRoot
+	AssignmentVersion = protocol.AssignmentVersion
+	ConnectorProtocol = protocol.ConnectorProtocol
 )
 
 type (
@@ -56,10 +54,6 @@ func StopAssignedProcess(command *exec.Cmd)    { procutil.StopAssignedProcess(co
 
 func ValidateRuntimeValues(values map[string]string) error {
 	return procutil.ValidateRuntimeValues(values)
-}
-
-func OpenCodeArtifactsManifest(root string) ([]byte, error) {
-	return artifacts.OpenCodeArtifactsManifest(root)
 }
 
 func RunBrowserWorker(ctx context.Context) error {

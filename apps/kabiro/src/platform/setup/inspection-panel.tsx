@@ -1,9 +1,12 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { z } from "zod";
 import { type SetupInspectionView, setupFeedbackKey } from "#domain/project/setup";
+import { t } from "../../app/i18n/client";
+import { Textarea } from "../../app/ui/input";
+import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { observeKabiroRead } from "../../app/zero/reads";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../../app/i18n/client";
 import { serverCall } from "../server-functions/result";
 import {
   confirmSetupInspection,
@@ -11,9 +14,6 @@ import {
   startSetupInspection,
   stopSetupInspection,
 } from "../server-functions/setup";
-import { Textarea } from "../../app/ui/input";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { observeKabiroRead } from "../../app/zero/reads";
 
 const retainedCommand = z
   .object({
@@ -68,7 +68,11 @@ function storeRetainedCommand(key: string, command: RetainedCommand) {
   }
 }
 
-export function SetupInspection(props: { projectID: string; storageKey: string }) {
+export function SetupInspection(props: {
+  active?: boolean | undefined;
+  projectID: string;
+  storageKey: string;
+}) {
   const [value, setValue] = createSignal<SetupInspectionView | null>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -144,9 +148,19 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
       if (!disposed && version === readVersion) setReading(false);
     }
   }
+  // SSE reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
+  const observed = observeKabiroRead(
+    () =>
+      props.projectID && props.active !== false
+        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
+        : null,
+    async () => {
+      await load(props.projectID);
+    },
+  );
   createEffect(
-    () => ({ projectID: props.projectID, commandKey: commandKey() }),
-    ({ projectID, commandKey }) => {
+    () => ({ projectID: props.projectID, commandKey: commandKey(), active: props.active }),
+    ({ projectID, commandKey, active }) => {
       try {
         const saved = retainedCommand.safeParse(
           JSON.parse(sessionStorage.getItem(commandKey) ?? "null"),
@@ -155,17 +169,7 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
       } catch {
         /* Current work remains available without local recovery storage. */
       }
-      void load(projectID);
-    },
-  );
-  // Zero reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
-  observeKabiroRead(
-    () =>
-      props.projectID
-        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
-        : null,
-    async () => {
-      await load(props.projectID);
+      if (!observed && active !== false) void load(projectID);
     },
   );
   onCleanup(() => {

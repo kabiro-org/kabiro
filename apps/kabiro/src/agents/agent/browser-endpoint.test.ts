@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 import { buildBrowserResultInput } from "#domain/conversation/browser-tools";
 import { verificationToolCatalogue } from "#domain/conversation/verification";
+import { RuntimeParentOperationError } from "#domain/runtime/errors";
+import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import { ComputeCapacityError } from "../../platform/usage/api";
+import {
+  isTransientRenewalFailure,
+  reopenableBrowserFailure,
+  safeBrowserFailureMessage,
+} from "./browser-controller-types";
 import {
   browserMcpResult,
   createBuildBrowserEndpoint,
@@ -170,4 +178,81 @@ test("decodeBuildBrowserCall strips _meta and rejects invalid arguments; browser
 
   const err = { isError: true, content: [{ type: "text" as const, text: "No App action ran" }] };
   expect(browserMcpResult(err)).toBe(err);
+});
+
+test.each([
+  {
+    label: "Native Browser Resume unconfirmed",
+    cause: new Error("Native Browser Resume is unconfirmed; its RPC was not repeated"),
+    reopenable: true,
+    transient: true,
+    safe: "Native Browser Resume is unconfirmed; its RPC was not repeated",
+  },
+  {
+    label: "Native Browser identity unconfirmed",
+    cause: new Error("Native Browser identity was not confirmed"),
+    reopenable: true,
+    transient: true,
+    safe: "Native Browser identity was not confirmed",
+  },
+  {
+    label: "Native Browser TLS unconfirmed",
+    cause: new Error("Native Browser TLS connection was not confirmed"),
+    reopenable: true,
+    transient: true,
+    safe: "Native Browser TLS connection was not confirmed",
+  },
+  {
+    label: "Native Browser operation timed out",
+    cause: new Error("Native Browser operation timed out; do not replay it"),
+    reopenable: true,
+    transient: true,
+    safe: "Native Browser operation timed out; do not replay it",
+  },
+  {
+    label: "Native Browser connection ended",
+    cause: new Error("Native Browser connection ended; do not replay unknown operations"),
+    reopenable: true,
+    transient: true,
+    safe: "Native Browser connection ended; do not replay unknown operations",
+  },
+  {
+    label: "SubstrateRPCError Unavailable",
+    cause: new SubstrateRPCError("Unavailable", "internal router detail"),
+    reopenable: true,
+    transient: true,
+    safe: "Native Browser compute operation was not confirmed",
+  },
+  {
+    label: "SubstrateRPCError ResourceExhausted",
+    cause: new SubstrateRPCError("ResourceExhausted", "no worker capacity"),
+    reopenable: true,
+    transient: false,
+    safe: "Native Browser compute operation was not confirmed",
+  },
+  {
+    label: "ComputeCapacityError",
+    cause: new ComputeCapacityError(),
+    reopenable: true,
+    transient: true,
+    safe: "Compute allowance is occupied. Existing work and source editing remain available.",
+  },
+  {
+    label: "Untrusted RuntimeParentOperationError secret is refused",
+    cause: new RuntimeParentOperationError("browser-call", "Native Browser secret-token"),
+    reopenable: false,
+    transient: false,
+    safe: null,
+  },
+  {
+    label: "RuntimeParentOperationError Runtime channel disconnected is not reopenable",
+    cause: new RuntimeParentOperationError("browser-call", "Runtime channel disconnected"),
+    reopenable: false,
+    transient: false,
+    safe: null,
+  },
+])("classifies browser failure cleanly: $label", ({ cause, reopenable, transient, safe }) => {
+  expect(reopenableBrowserFailure(cause)).toBe(reopenable);
+  expect(isTransientRenewalFailure(cause)).toBe(transient);
+  expect(safeBrowserFailureMessage(cause)).toBe(safe);
 });

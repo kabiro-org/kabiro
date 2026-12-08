@@ -17,13 +17,8 @@ import {
   validateMCPSelection,
 } from "#domain/conversation/mcp-library";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import { type BlobRef, isBlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import {
-  type BlobRef,
-  isBlobRef,
-  readJsonBlob,
-  storeJsonBlob,
-} from "../../platform/storage/objects";
 import {
   authorizeIn,
   connectionIn,
@@ -256,7 +251,7 @@ export async function admitMCPTurnIn(
       credentialEpoch: full.credentialEpoch,
       revisionId: full.revisionId,
       policyVersion: full.version,
-      tools: await storeJsonBlob("mcp-assignments", approvedTools),
+      tools: approvedTools,
       required: choice.state === "required",
     };
     await drizzleTransaction(sql)

@@ -17,15 +17,10 @@ import {
   attachmentLimits,
   attachmentSummary,
 } from "#domain/conversation/attachments";
-import { projectAuthorityIn } from "../../platform/access/authority";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
+import { projectAuthorityIn } from "../../platform/access/authority";
+import { type BlobRef, readJsonBlob, readTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import {
-  type BlobRef,
-  readJsonBlob,
-  readTextBlob,
-  storeJsonBlob,
-} from "../../platform/storage/objects";
 import type { ConvertedAttachment } from "./conversion";
 import { type AttachmentObjects, attachmentDigest } from "./objects";
 
@@ -178,11 +173,11 @@ async function recordTurnContextIn(
     if (ignoreConflict) return;
     throw new CommandError("conflict", "Turn attachment context already recorded");
   }
-  const stored = await storeJsonBlob("turn-attachments", { ...current, [source]: content });
+  const merged = { ...current, [source]: content };
   await db
     .update(agentTurn)
     .set({
-      meta: expression`${agentTurn.meta} || jsonb_build_object('attachmentContexts', ${JSON.stringify(stored)}::jsonb)`,
+      meta: expression`${agentTurn.meta} || jsonb_build_object('attachmentContexts', ${JSON.stringify(merged)}::jsonb)`,
     })
     .where(eq(agentTurn.id, turnId));
 }

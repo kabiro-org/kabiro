@@ -5,11 +5,11 @@ import {
   executionPolicy,
 } from "#domain/conversation/execution-policy";
 import type { currentComputeView, UsageSettingsView } from "#domain/conversation/usage-view";
-import { plainErrorMessage } from "../../shared/command-error";
 import { formatCurrency, formatNumber, type TranslationKey, t } from "../../app/i18n/client";
+import type { SettingsScopeOption } from "../../app/ui/settings-controls";
+import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import { getCurrentCompute, getUsage, saveUsage } from "../server-functions/usage";
-import type { SettingsScopeOption } from "../../app/ui/settings-controls";
 
 export const SPENDING_PRESETS = [null, 50, 200, 500] as const;
 export const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
@@ -237,7 +237,7 @@ export function subscribeComputeRefresh(
   };
   void refresh();
   const onVisible = () => {
-    if (document.visibilityState === "visible") void refresh();
+    if (document.visibilityState === "visible" && isCurrent()) void refresh();
   };
   document.addEventListener("visibilitychange", onVisible);
   return () => {

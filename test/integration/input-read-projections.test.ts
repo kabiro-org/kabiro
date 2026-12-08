@@ -4,6 +4,7 @@ import { zeroQueries, zeroSchema } from "#zero-schema";
 import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
+  SYSTEM_SCOPE_PROJECT_ID,
 } from "../../apps/kabiro/src/app/zero/invalidation-hub";
 import { monitoringFixture } from "../fixtures/monitoring";
 
@@ -11,208 +12,193 @@ async function waitForScope(
   events: ReadInvalidationEvent[],
   projectId: string,
   scope: ReadInvalidationEvent["scope"],
+  resourceId?: string,
   timeoutMs = 3_000,
 ) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const found = events.find((event) => event.projectId === projectId && event.scope === scope);
+    const found = events.find(
+      (event) =>
+        event.projectId === projectId &&
+        event.scope === scope &&
+        (resourceId === undefined || event.resourceId === resourceId),
+    );
     if (found) return found;
     await Bun.sleep(20);
   }
   return undefined;
 }
 
-test("Zero synced queries isolate project, deploy, release, monitoring, library and personal scopes without leaking secrets", async () => {
+test("SSE read invalidations cover agents, system, releases, inputs, sources and personal-coding with audience isolation and no secret leakage", async () => {
   const fixture = await monitoringFixture();
   const { database, projectId, source } = fixture;
-  const zero = zeroDrizzle(zeroSchema, database.db);
   const outsiderId = crypto.randomUUID();
-  const contributorId = crypto.randomUUID();
-  const managerId = crypto.randomUUID();
   const sysAdminId = crypto.randomUUID();
   const hub = createReadInvalidationHub(database);
-  const events: ReadInvalidationEvent[] = [];
+  const memberEvents: ReadInvalidationEvent[] = [];
+  const outsiderEvents: ReadInvalidationEvent[] = [];
+  const adminEvents: ReadInvalidationEvent[] = [];
   const rawPayloads: string[] = [];
   const rawListener = database.coordination();
   let rawMeta: { unlisten(): Promise<void> } | undefined;
+  const clearAll = () => {
+    memberEvents.length = 0;
+    outsiderEvents.length = 0;
+    adminEvents.length = 0;
+  };
   try {
     for (const [id, name] of [
       [outsiderId, "Outsider"],
-      [contributorId, "Contributor"],
-      [managerId, "Project Manager"],
       [sysAdminId, "System Manager"],
     ] as const) {
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},${name},${`${id}@kabiro.test`})`;
     }
+    await database.client`INSERT INTO kabiro.account_access(user_id,administrator_since)
+      VALUES(${outsiderId},NULL),(${sysAdminId},now())
+      ON CONFLICT (user_id) DO UPDATE SET administrator_since = EXCLUDED.administrator_since`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
-      VALUES
-        (${projectId},${fixture.userId},'developer',false,${fixture.userId}),
-        (${projectId},${contributorId},'product-contributor',false,${fixture.userId}),
-        (${projectId},${managerId},'product-contributor',true,${fixture.userId})
+      VALUES(${projectId},${fixture.userId},'developer',false,${fixture.userId})
       ON CONFLICT (project_id, user_id) DO NOTHING`;
+
     rawMeta = await rawListener.listen("kabiro_read_invalidation", (payload) => {
       rawPayloads.push(payload);
     });
-    const unsub = await hub.subscribe(fixture.userId, (event) => events.push(event));
+    const unsubMember = await hub.subscribe(fixture.userId, (event) => memberEvents.push(event));
+    const unsubOutsider = await hub.subscribe(outsiderId, (event) => outsiderEvents.push(event));
+    const unsubAdmin = await hub.subscribe(sysAdminId, (event) => adminEvents.push(event));
 
-    // Monitoring incident is readable via Zero without secret/blob columns; lease updates stay silent on SSE.
+    // 1. Monitoring incident emits inbox + system + inputs; lease-only updates stay silent.
     const incidentId = await fixture.receive("owned-input-read");
-    expect(await waitForScope(events, projectId, "inbox")).toBeDefined();
-    events.length = 0;
+    expect(await waitForScope(memberEvents, projectId, "inbox")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "inputs")).toBeDefined();
+    await Bun.sleep(100);
+    expect(outsiderEvents).toEqual([]);
+    clearAll();
 
     await database.client`UPDATE kabiro.monitoring_incident
       SET owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE id=${incidentId}`;
     await Bun.sleep(100);
-    expect(events).toEqual([]);
+    expect(memberEvents).toEqual([]);
 
-    const memberIncidents = await zero.run(
-      zeroQueries.monitoring.incidentsByProject.fn({
-        args: { projectId },
-        ctx: { userId: fixture.userId, systemManager: false },
-      }),
-    );
-    expect(memberIncidents.map((row) => row.id)).toContain(incidentId);
-    expect(memberIncidents[0]).not.toHaveProperty("ownerToken");
-    expect(memberIncidents[0]).not.toHaveProperty("meta");
-    expect(memberIncidents[0]).not.toHaveProperty("modelConnection");
-    expect(memberIncidents[0]).not.toHaveProperty("context");
-    expect(
-      await zero.run(
-        zeroQueries.monitoring.incidentsByProject.fn({
-          args: { projectId },
-          ctx: { userId: outsiderId, systemManager: false },
-        }),
-      ),
-    ).toEqual([]);
-
-    // Deploy targets and promotions are strictly gated to developer / project manager / system manager.
+    // 2. Deploy targets, deploy promotions and project.otel_topology emit system; system_layout stays silent.
     const targetId = crypto.randomUUID();
     const promotionId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.deploy_target(id,project_id,state,payload,created_by)
       VALUES(${targetId},${projectId},'active',${JSON.stringify({ secretRevisionId: "openbao-secret-ref" })}::jsonb,${fixture.userId})`;
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    clearAll();
+
     await database.client`INSERT INTO kabiro.deploy_promotion(id,project_id,target_id,active_key,state,payload,result,created_by)
       VALUES(${promotionId},${projectId},${targetId},${`active:${targetId}`},'succeeded',${JSON.stringify({ secret: "hidden" })}::jsonb,${JSON.stringify({ logs: "hidden" })}::jsonb,${fixture.userId})`;
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    clearAll();
 
-    const devTargets = await zero.run(
-      zeroQueries.deploy.targetsByProject.fn({
-        args: { projectId },
-        ctx: { userId: fixture.userId, systemManager: false },
-      }),
-    );
-    expect(devTargets.map((row) => row.id)).toEqual([targetId]);
-    expect(devTargets[0]).not.toHaveProperty("payload");
-    expect(JSON.stringify(devTargets)).not.toContain("openbao-secret-ref");
+    await database.client`UPDATE kabiro.project SET system_layout=${JSON.stringify({ nodes: [] })}::jsonb WHERE id=${projectId}`;
+    await Bun.sleep(100);
+    expect(memberEvents).toEqual([]);
 
-    expect(
-      await zero.run(
-        zeroQueries.deploy.targetsByProject.fn({
-          args: { projectId },
-          ctx: { userId: managerId, systemManager: false },
-        }),
-      ),
-    ).toHaveLength(1);
-    expect(
-      await zero.run(
-        zeroQueries.deploy.targetsByProject.fn({
-          args: { projectId },
-          ctx: { userId: contributorId, systemManager: false },
-        }),
-      ),
-    ).toEqual([]);
-    expect(
-      await zero.run(
-        zeroQueries.deploy.promotionsByProject.fn({
-          args: { projectId },
-          ctx: { userId: contributorId, systemManager: false },
-        }),
-      ),
-    ).toEqual([]);
-    const devPromotions = await zero.run(
-      zeroQueries.deploy.promotionsByProject.fn({
-        args: { projectId },
-        ctx: { userId: fixture.userId, systemManager: false },
-      }),
-    );
-    expect(devPromotions.map((row) => row.id)).toEqual([promotionId]);
-    expect(devPromotions[0]).not.toHaveProperty("payload");
-    expect(devPromotions[0]).not.toHaveProperty("result");
-    expect(devPromotions[0]).not.toHaveProperty("activeKey");
+    await database.client`UPDATE kabiro.project SET otel_topology=${JSON.stringify({ services: ["api"] })}::jsonb WHERE id=${projectId}`;
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    clearAll();
 
-    // Library items & choices never leak another user's personal items even to systemManager.
+    // 3. Project agents, evals, studio runs vs production runs.
+    const agentId = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,created_by)
+      VALUES(${agentId},${projectId},'triage','Triage',${fixture.userId})`;
+    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    clearAll();
+
+    await database.client`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
+      VALUES(${crypto.randomUUID()},${projectId},${agentId},'studio','chat','triage','ok','studio prompt')`;
+    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
+    await Bun.sleep(100);
+    expect(memberEvents.some((e) => e.scope === "system" || e.scope === "inputs")).toBe(false);
+    clearAll();
+
+    await database.client`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
+      VALUES(${crypto.randomUUID()},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
+    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "inputs")).toBeDefined();
+    clearAll();
+
+    // 4. Releases, release_access_grant and releases.attempt operations emit releases.
+    const releaseId = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by)
+      VALUES(${releaseId},${projectId},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned release read',${fixture.userId})`;
+    expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    clearAll();
+
+    await database.client`INSERT INTO kabiro.release_access_grant(id,project_id,state,created_by)
+      VALUES(${crypto.randomUUID()},${projectId},'active',${fixture.userId})`;
+    expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
+    clearAll();
+
+    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,state,payload)
+      VALUES(${crypto.randomUUID()},'releases.attempt','project_release',${releaseId},'running','{}'::jsonb)`;
+    expect(await waitForScope(memberEvents, projectId, "releases")).toBeDefined();
+    clearAll();
+
+    // 5. MCP sources: personal items isolate to owner; project_grants notify granted project; system items notify all active users.
     const personalSource = await fixture.addSource("personal");
-    const ownerItems = await zero.run(
-      zeroQueries.library.itemsByProject.fn({
-        args: { projectId },
-        ctx: { userId: fixture.userId, systemManager: false },
-      }),
-    );
-    expect(ownerItems.map((row) => row.id)).toContain(source.id);
-    expect(ownerItems.map((row) => row.id)).toContain(personalSource.id);
-    expect(ownerItems[0]).not.toHaveProperty("secretKey");
-    expect(ownerItems[0]).not.toHaveProperty("projectGrants");
+    expect(
+      await waitForScope(memberEvents, SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
+    ).toBeDefined();
+    await Bun.sleep(100);
+    expect(adminEvents.filter((e) => e.scope === "sources")).toEqual([]);
+    expect(outsiderEvents.filter((e) => e.scope === "sources")).toEqual([]);
+    clearAll();
 
-    const adminItems = await zero.run(
-      zeroQueries.library.itemsByProject.fn({
-        args: { projectId },
-        ctx: { userId: sysAdminId, systemManager: true },
-      }),
-    );
-    expect(adminItems.map((row) => row.id)).toContain(source.id);
-    expect(adminItems.map((row) => row.id)).not.toContain(personalSource.id);
+    await database.client`UPDATE kabiro.library_item
+      SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('credentialEpoch',${crypto.randomUUID()}::text,'grantedBy',${fixture.userId}::text,'grantedAt',now()::text))
+      WHERE id = ${personalSource.id}`;
+    expect(await waitForScope(memberEvents, projectId, "sources", projectId)).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "inputs", projectId)).toBeDefined();
+    expect(await waitForScope(adminEvents, projectId, "sources", projectId)).toBeDefined();
+    clearAll();
 
-    // Personal coding sessions and inbox receipts never leak across users even to systemManager.
+    await database.client`UPDATE kabiro.library_item SET cover_key='amber',cover_version=1,cover_updated_by=${fixture.userId}
+      WHERE id=${source.id}`;
+    expect(await waitForScope(memberEvents, projectId, "sources", projectId)).toBeDefined();
+    clearAll();
+
+    const systemMcpId = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.library_item(id,kind,scope)
+      VALUES(${systemMcpId},'mcp','system')`;
+    expect(
+      await waitForScope(memberEvents, SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
+    ).toBeDefined();
+    expect(
+      await waitForScope(adminEvents, SYSTEM_SCOPE_PROJECT_ID, "sources", SYSTEM_SCOPE_PROJECT_ID),
+    ).toBeDefined();
+    clearAll();
+
+    // 6. Personal coding sessions notify ONLY their owner with workspace resourceId (never sysAdmin or project lifecycle).
     const workspaceId = crypto.randomUUID();
     const sessionId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
       VALUES(${workspaceId},${projectId},'personal',${fixture.userId},'main',${"a".repeat(40)},${fixture.userId})`;
     await database.client`INSERT INTO kabiro.workspace_coding_session(id,workspace_id,space,title,opencode_session_id,state,cached_messages)
       VALUES(${sessionId},${workspaceId},'system','Private session','ses_private_1','idle',${JSON.stringify([{ text: "private prompt" }])}::jsonb)`;
-    await database.client`INSERT INTO kabiro.inbox_receipt(user_id,item_id,archived)
-      VALUES(${fixture.userId},'item-1',false)`;
-
-    const ownerSessions = await zero.run(
-      zeroQueries.coding.personalSessionsByProject.fn({
-        args: { projectId },
-        ctx: { userId: fixture.userId, systemManager: false },
-      }),
-    );
-    expect(ownerSessions.map((row) => row.id)).toEqual([sessionId]);
-    expect(ownerSessions[0]).not.toHaveProperty("cachedMessages");
     expect(
-      await zero.run(
-        zeroQueries.coding.personalSessionsByProject.fn({
-          args: { projectId },
-          ctx: { userId: sysAdminId, systemManager: true },
-        }),
-      ),
-    ).toEqual([]);
-    expect(
-      await zero.run(
-        zeroQueries.inbox.myReceipts.fn({
-          args: undefined,
-          ctx: { userId: sysAdminId, systemManager: true },
-        }),
-      ),
-    ).toEqual([]);
-
-    // Releases are readable by project members via Zero.
-    const releaseId = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,created_by)
-      VALUES(${releaseId},${projectId},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned release read',${fixture.userId})`;
-    const releases = await zero.run(
-      zeroQueries.releases.byProject.fn({
-        args: { projectId },
-        ctx: { userId: fixture.userId, systemManager: false },
-      }),
-    );
-    expect(releases.map((row) => row.id)).toEqual([releaseId]);
+      await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
+    ).toBeDefined();
+    await Bun.sleep(100);
+    expect(adminEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
+    expect(outsiderEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
 
     const joined = rawPayloads.join("\n");
     expect(joined).not.toContain("Invoice exception");
     expect(joined).not.toContain("src/invoice.ts");
     expect(joined).not.toContain("openbao-secret-ref");
+    expect(joined).not.toContain("private prompt");
 
-    unsub();
+    unsubMember();
+    unsubOutsider();
+    unsubAdmin();
   } finally {
     await rawMeta?.unlisten().catch(() => {
       /* Ignore cleanup error during test teardown. */
@@ -225,7 +211,7 @@ test("Zero synced queries isolate project, deploy, release, monitoring, library 
   }
 }, 60_000);
 
-test("Project authority changes emit auth invalidation and sync membership via Zero without leaking member identity", async () => {
+test("Project authority changes emit auth and settings invalidations and sync membership via Zero without leaking member identity", async () => {
   const fixture = await monitoringFixture();
   const { database, projectId } = fixture;
   const zero = zeroDrizzle(zeroSchema, database.db);
@@ -250,7 +236,9 @@ test("Project authority changes emit auth invalidation and sync membership via Z
 
     await database.client`UPDATE kabiro.project_membership SET manage_project=false
       WHERE project_id=${projectId} AND user_id=${userId}`;
-    expect(await waitForScope(events, projectId, "inbox")).toBeDefined();
+    for (const scope of ["inbox", "agents", "system", "releases", "inputs", "sources"] as const) {
+      expect(await waitForScope(events, projectId, scope)).toBeDefined();
+    }
     expect(
       rawPayloads.some((line) => {
         const parsed = JSON.parse(line) as { kind?: string; userId?: string };

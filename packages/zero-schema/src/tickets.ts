@@ -10,24 +10,6 @@ import { canPlanTicket } from "#domain/ticket/ticket";
 import { dependencyMutators } from "./dependencies";
 import { assignTicketEpicMutator, epicMutators } from "./epics";
 import { knowledgeMutators } from "./knowledge";
-import {
-  approvalQueries,
-  changeQueries,
-  codingQueries,
-  conversationQueries,
-  deployQueries,
-  inboxQueries,
-  libraryQueries,
-  monitoringQueries,
-  projectAgentQueries,
-  releaseQueries,
-  requirementQueries,
-  reviewQueries,
-  runtimeQueries,
-  stagingQueries,
-  verificationQueries,
-  workspaceQueries,
-} from "./offline-queries";
 import { projectMutators } from "./projects";
 import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { integer, record, text, uuid, validator } from "./validation";
@@ -191,22 +173,6 @@ const projectIdValidator = validator<Json<{ projectId: string }>>((value) => {
 });
 
 export const zeroQueries = defineQueries({
-  conversations: conversationQueries,
-  requirements: requirementQueries,
-  changes: changeQueries,
-  workspaces: workspaceQueries,
-  runtimes: runtimeQueries,
-  verifications: verificationQueries,
-  reviews: reviewQueries,
-  approvals: approvalQueries,
-  projectAgents: projectAgentQueries,
-  deploy: deployQueries,
-  releases: releaseQueries,
-  monitoring: monitoringQueries,
-  inbox: inboxQueries,
-  staging: stagingQueries,
-  coding: codingQueries,
-  library: libraryQueries,
   dependencies: {
     list: defineQuery(projectIdValidator, ({ args, ctx }) => {
       const query = zql.ticketDependency.where("projectId", args.projectId);

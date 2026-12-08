@@ -51,7 +51,7 @@ export function createSubstrateExecution(
       stoppedWorkRetainedIn(ctx, sql, stopID),
     supportsInitialSourceRole: (sql: DatabaseTransaction) => supportsInitialSourceRole(ctx, sql),
     recover: () => recoverExecution(ctx),
-    start: (userID: string) => startExecution(ctx, userID),
+    start: (userID: string, sourceOnly = false) => startExecution(ctx, userID, sourceOnly),
     get: () => getExecution(ctx),
     resume: (userID: string, sourceOnly = false) => resumeExecution(ctx, userID, sourceOnly),
     suspend: () => suspendExecution(ctx),

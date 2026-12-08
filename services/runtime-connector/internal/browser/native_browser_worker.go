@@ -49,7 +49,7 @@ func runNativeBrowserCommand(ctx context.Context, executable string, arguments .
 	}
 	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "CI=1"}
 	command.Dir = "/tmp"
-	var output browserDockerOutput
+	var output BoundedOutput
 	command.Stdout, command.Stderr = &output, io.Discard
 	if command.Run() != nil {
 		return nil, errors.New("native Browser file operation was not confirmed")

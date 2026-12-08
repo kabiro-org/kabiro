@@ -63,6 +63,23 @@ export default defineConfig(() => ({
       },
     },
     ssr: {
+      resolve: {
+        noExternal: [
+          "@tiptap/core",
+          "@tiptap/extension-code-block-lowlight",
+          "@tiptap/extension-image",
+          "@tiptap/extension-table",
+          "@tiptap/extension-task-item",
+          "@tiptap/extension-task-list",
+          "@tiptap/markdown",
+          "@tiptap/pm",
+          "@tiptap/starter-kit",
+          "@novnc/novnc",
+          "hast-util-to-html",
+          "highlight.js",
+          "lowlight",
+        ],
+      },
       build: {
         rolldownOptions: { output: { entryFileNames: "entry.js" } },
       },

@@ -1,9 +1,6 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
-import { zeroQueries } from "#zero-schema";
-import { useZeroQuery } from "#zero-solid";
-import { resizeComposer } from "./assistant-interaction";
-import { plainErrorMessage } from "../../shared/command-error";
+import type { PersonalCodingSpace, PersonalCodingView } from "../../coding/workspace/contracts";
 import { serverCall } from "../../platform/server-functions/result";
 import {
   diffPersonalCodingFile,
@@ -15,8 +12,9 @@ import {
   stopPersonalCoding,
   undoPersonalCoding,
 } from "../../platform/server-functions/workspaces";
-import type { PersonalCodingSpace, PersonalCodingView } from "../../coding/workspace/contracts";
-import { observeKabiroRead } from "../zero/reads";
+import { plainErrorMessage } from "../../shared/command-error";
+import { observeKabiroRead, useKabiroReadStatus } from "../zero/reads";
+import { resizeComposer } from "./assistant-interaction";
 import type { ComposerRequest } from "./kabiro-view-models";
 import {
   PersonalCodingComposer,
@@ -51,8 +49,10 @@ function errorText(cause: unknown): string {
   return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 }
 
-function buildReadScope(projectID: string | undefined, workspaceID: string, scope: "lifecycle") {
-  return projectID && workspaceID ? { projectId: projectID, scope, resourceId: projectID } : null;
+function buildReadScope(projectID: string | undefined, workspaceID: string) {
+  return projectID && workspaceID
+    ? { projectId: projectID, scope: "personal-coding" as const, resourceId: workspaceID }
+    : null;
 }
 
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
@@ -78,6 +78,8 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   let threadRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
   let refreshInFlight = false;
+  let refreshDirty = false;
+  let refreshGeneration = 0;
 
   const sessionOptions = () => {
     const sessionId = selectedSessionId();
@@ -107,15 +109,31 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   }
 
   async function refresh() {
-    if (refreshInFlight) return;
+    if (refreshInFlight) {
+      refreshDirty = true;
+      return;
+    }
     refreshInFlight = true;
     try {
-      const next = await serverCall(
-        getPersonalCodingView({ data: [props.workspaceID, sessionOptions()] }),
-      );
-      setView(next);
-      if (next.sessionId && !selectedSessionId()) setSelectedSessionId(next.sessionId);
-      if (next.lastError) setError(next.lastError);
+      do {
+        refreshDirty = false;
+        const workspaceID = props.workspaceID;
+        const currentSpace = space();
+        const generation = refreshGeneration;
+        const next = await serverCall(
+          getPersonalCodingView({ data: [workspaceID, sessionOptions()] }),
+        );
+        if (
+          generation !== refreshGeneration ||
+          props.workspaceID !== workspaceID ||
+          space() !== currentSpace
+        ) {
+          continue;
+        }
+        setView(next);
+        if (next.sessionId && !selectedSessionId()) setSelectedSessionId(next.sessionId);
+        if (next.lastError) setError(next.lastError);
+      } while (refreshDirty);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -225,51 +243,26 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     );
   };
 
-  const zeroCodingSessions = useZeroQuery(() =>
-    props.projectID && props.workspaceID
-      ? zeroQueries.coding.personalSessionsByProject({ projectId: props.projectID })
-      : null,
-  );
-  const zeroCodingSignature = createMemo(() => {
-    if (!props.projectID || !props.workspaceID) return "";
-    const currentSpace = space();
-    const sessions = (zeroCodingSessions.data() ?? [])
-      .filter((item) => item.workspaceId === props.workspaceID && item.space === currentSpace)
-      .map(
-        (item) =>
-          `${item.id}:${item.state}:${item.updatedAt}:${item.title}:${item.lastError ?? ""}:${item.lastCheckpointTree ?? ""}`,
-      )
-      .join("|");
-    return `${props.workspaceID}:${currentSpace}::${sessions}`;
-  });
-  let lastZeroCodingSignature = "";
+  const hasReadProvider = Boolean(useKabiroReadStatus());
+  let lastObservedWorkspaceID: string | undefined;
 
   createEffect(
-    () => `${props.workspaceID}:${space()}`,
-    () => {
-      lastZeroCodingSignature = "";
+    () => [props.workspaceID, space()] as const,
+    ([workspaceID]) => {
+      refreshGeneration++;
       setSelectedSessionId(undefined);
       setDiffOpen(false);
       setActiveDiff(null);
       setShippedResult(null);
       setError("");
-      void refresh();
+      const workspaceChanged = lastObservedWorkspaceID !== workspaceID;
+      lastObservedWorkspaceID = workspaceID;
+      if (!hasReadProvider || !props.projectID || !workspaceChanged) void refresh();
     },
   );
 
-  // Pure Zero + lifecycle event-driven reactivity (no client polling).
-  observeKabiroRead(() => buildReadScope(props.projectID, props.workspaceID, "lifecycle"), refresh);
-  createEffect(zeroCodingSignature, (signature) => {
-    if (!signature) return;
-    if (!lastZeroCodingSignature) {
-      lastZeroCodingSignature = signature;
-      return;
-    }
-    if (signature !== lastZeroCodingSignature) {
-      lastZeroCodingSignature = signature;
-      void refresh();
-    }
-  });
+  // Scoped personal-coding SSE reactivity (never re-fetches on unrelated project lifecycle events).
+  observeKabiroRead(() => buildReadScope(props.projectID, props.workspaceID), refresh);
 
   const isWorking = createMemo(() => view()?.state === "working" || sending());
   const isAvailable = createMemo(() => Boolean(view()?.available));

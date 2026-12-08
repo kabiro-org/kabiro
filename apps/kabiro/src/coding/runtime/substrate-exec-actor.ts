@@ -36,11 +36,11 @@ import {
   SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
-import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import type { CodingRuntimeShutdown } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
+import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { assertUntrashedChangeTicketIn } from "../../platform/installation/maintenance";
 import { admitComputeIn } from "../../platform/usage/compute";
+import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
 import {
@@ -415,7 +415,7 @@ export type RecordedPauseSnapshot = z.infer<typeof recordedPauseSnapshot>;
 
 export function requireRecordedPause(actor: NativeActor, saved: Binding): RecordedPauseSnapshot {
   // Pinned Substrate resumes a SUSPENDING workflow using this same persisted
-  // snapshot. PENDING permits that continuation, never Source handoff or Resume.
+  // snapshot. PENDING permits that continuation, never a replacement Actor or Resume.
   const progress = recordedPauseSnapshot.safeParse(
     currentGenerationSnapshots(actor, "Recorded ROOTFS pause generation is unconfirmed"),
   );
@@ -497,6 +497,7 @@ export async function insertAttemptIntentIn(
     changeId?: string | null;
     verificationId?: string;
     isolatedKind?: "verification" | "staging" | "publication";
+    sourceOnlyStart?: boolean;
   },
 ) {
   await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
@@ -519,6 +520,7 @@ export async function insertAttemptIntentIn(
       createIntendedAt: new Date().toISOString(),
       actorName: ctx.actorName,
       bindingIntent: ctx.retainedIntent as Record<string, unknown>,
+      ...(fields.sourceOnlyStart ? { sourceOnlyStart: true } : {}),
     },
   });
 }
@@ -739,10 +741,10 @@ export async function currentGrant(
   sql: Database["client"] | DatabaseTransaction,
   userID: string,
   newExecution = false,
-  sourceOnly = false,
+  sourceOnly: boolean | "start" = false,
 ) {
   return sql.begin(async (tx) => {
-    if (sourceOnly) {
+    if (sourceOnly === true) {
       if (!ctx.workspaceID || ctx.verificationID || ctx.isolated)
         throw new CommandError("forbidden", "Current Workspace Source grant required");
       const workspace = await workspaceAuthorityIn(tx, ctx.workspaceID, userID, true);
@@ -774,6 +776,7 @@ export async function currentGrant(
       ctx.workspaceID,
       userID,
       newExecution,
+      sourceOnly === "start",
     );
     if (workspace.projectID !== ctx.config.projectID)
       throw new CommandError("forbidden", "Native Workspace Project differs from its grant");

@@ -316,19 +316,30 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       current: NonNullable<AgentRow["knowledgeDocs"]>,
     ) => NonNullable<AgentRow["knowledgeDocs"]>,
   ): Promise<ProjectAgentView> {
-    return database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const existing = await requireProjectAgent(db, projectID, agentID, { lock: true });
-      const nextDocs = mutate(existing.knowledgeDocs ?? []);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const snapshot = await requireProjectAgent(database.db, projectID, agentID);
+      const nextDocs = mutate(snapshot.knowledgeDocs ?? []);
       const storedDocs = await storeAgentKnowledgeDocs(nextDocs);
-      const [updated] = await db
-        .update(projectAgent)
-        .set({ knowledgeDocs: storedDocs, updatedAt: new Date() })
-        .where(eq(projectAgent.id, existing.id))
-        .returning();
-      if (!updated) throw new CommandError("conflict", failMessage);
-      return toAgentView({ ...updated, knowledgeDocs: nextDocs, revisions: existing.revisions });
-    });
+      const saved = await database.client.begin(async (sql) => {
+        const db = drizzleTransaction(sql);
+        const [locked] = await db
+          .select({ id: projectAgent.id, updatedAt: projectAgent.updatedAt })
+          .from(projectAgent)
+          .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
+          .for("update");
+        if (!locked) throw new CommandError("not-found", "Agent not found.");
+        if (locked.updatedAt.getTime() !== snapshot.updatedAt.getTime()) return null;
+        const [updated] = await db
+          .update(projectAgent)
+          .set({ knowledgeDocs: storedDocs, updatedAt: new Date() })
+          .where(eq(projectAgent.id, locked.id))
+          .returning();
+        if (!updated) throw new CommandError("conflict", failMessage);
+        return toAgentView({ ...updated, knowledgeDocs: nextDocs, revisions: snapshot.revisions });
+      });
+      if (saved) return saved;
+    }
+    throw new CommandError("conflict", failMessage);
   }
 
   return {
@@ -392,34 +403,45 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ProjectAgentView> {
       await requireMember(userID, projectID);
       const input = projectAgentUpdateInput.parse(raw);
-      return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const existing = await requireProjectAgent(db, projectID, agentID, { lock: true });
-        const { recordRevision: _, capabilities, ...patch } = input;
-        const defined = Object.fromEntries(
-          Object.entries(patch).filter(([, value]) => value !== undefined),
-        );
-        const nextRevisions = computeNextRevisions(existing, input);
+      const { recordRevision: _, capabilities, ...patch } = input;
+      const defined = Object.fromEntries(
+        Object.entries(patch).filter(([, value]) => value !== undefined),
+      );
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const snapshot = await requireProjectAgent(database.db, projectID, agentID);
+        const nextRevisions = computeNextRevisions(snapshot, input);
         const storedRevisions = await storeAgentRevisions(nextRevisions);
-        const [updated] = await db
-          .update(projectAgent)
-          .set({
-            ...defined,
-            ...(capabilities !== undefined
-              ? { capabilities: normalizeProjectAgentCapabilities(capabilities) }
-              : {}),
-            revisions: storedRevisions,
-            updatedAt: new Date(),
-          })
-          .where(eq(projectAgent.id, existing.id))
-          .returning();
-        if (!updated) throw new CommandError("conflict", "Failed to update agent.");
-        return toAgentView({
-          ...updated,
-          knowledgeDocs: existing.knowledgeDocs,
-          revisions: nextRevisions,
+        const saved = await database.client.begin(async (sql) => {
+          const db = drizzleTransaction(sql);
+          const [locked] = await db
+            .select({ id: projectAgent.id, updatedAt: projectAgent.updatedAt })
+            .from(projectAgent)
+            .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
+            .for("update");
+          if (!locked) throw new CommandError("not-found", "Agent not found.");
+          if (locked.updatedAt.getTime() !== snapshot.updatedAt.getTime()) return null;
+          const [updated] = await db
+            .update(projectAgent)
+            .set({
+              ...defined,
+              ...(capabilities !== undefined
+                ? { capabilities: normalizeProjectAgentCapabilities(capabilities) }
+                : {}),
+              revisions: storedRevisions,
+              updatedAt: new Date(),
+            })
+            .where(eq(projectAgent.id, locked.id))
+            .returning();
+          if (!updated) throw new CommandError("conflict", "Failed to update agent.");
+          return toAgentView({
+            ...updated,
+            knowledgeDocs: snapshot.knowledgeDocs,
+            revisions: nextRevisions,
+          });
         });
-      });
+        if (saved) return saved;
+      }
+      throw new CommandError("conflict", "Failed to update agent.");
     },
     async deleteAgent(userID: string, projectID: string, agentID: string) {
       await requireMember(userID, projectID);

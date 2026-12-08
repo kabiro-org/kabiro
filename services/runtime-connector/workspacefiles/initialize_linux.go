@@ -160,26 +160,17 @@ func preparedCheckout(ctx context.Context, directory, projectID string) bool {
 }
 
 func Initialize(ctx context.Context, parent string, input Initialization) error {
-	return initialize(ctx, parent, input, 1000, 1000)
+	return initialize(ctx, parent, input, 1000, 1000, nil)
 }
 
 // InitializeActor validates the private native namespace before publishing the
 // canonical checkout with development UID 1000. It never transfers Source ownership.
-func InitializeActor(ctx context.Context, parent string, input Initialization) error {
+// An optional verify callback runs on the staged checkout before atomic publication.
+func InitializeActor(ctx context.Context, parent string, input Initialization, verify func(checkoutDir string) error) error {
 	if err := ValidateActorSourceIdentity(parent); err != nil {
 		return err
 	}
-	// The existing initializer leaves its private staging identity after atomic
-	// publication. Missing published Source is not permission to clone over a loss.
-	if _, err := os.Lstat(filepath.Join(parent, "project")); os.IsNotExist(err) {
-		staging := filepath.Join(parent, ".kabiro-source-init-"+input.WorkspaceID)
-		if _, prior := os.Lstat(filepath.Join(staging, "identity.json")); prior == nil {
-			if _, unpublished := os.Lstat(filepath.Join(staging, "checkout")); os.IsNotExist(unpublished) {
-				return errors.New("original Actor Source is missing; reinitialization is refused")
-			}
-		}
-	}
-	return initialize(ctx, parent, input, 1000, 1000)
+	return initialize(ctx, parent, input, 1000, 1000, verify)
 }
 
 func ValidateActorSourceIdentity(parent string) error {
@@ -192,7 +183,7 @@ func ValidateActorSourceIdentity(parent string) error {
 	return nil
 }
 
-func initialize(ctx context.Context, parent string, input Initialization, uid, gid int) error {
+func initialize(ctx context.Context, parent string, input Initialization, uid, gid int, verify func(checkoutDir string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -244,6 +235,14 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		return errors.New("source checkout is unavailable")
 	}
 	staging := filepath.Join(parent, ".kabiro-source-init-"+input.WorkspaceID)
+	publishedMarker := filepath.Join(staging, "published")
+	// Refuse reinitialization only when a prior publish succeeded and canonical
+	// Source later disappeared. Interrupted pre-publish clones remain retryable.
+	if _, err := os.Lstat(publishedMarker); err == nil {
+		return errors.New("original Actor Source is missing; reinitialization is refused")
+	} else if !os.IsNotExist(err) {
+		return errors.New("source initialization staging is unavailable")
+	}
 	identity := initializationIdentity{input.WorkspaceID, input.ProjectID, input.Revision, input.OriginURL, input.Branch}
 	if err := os.Mkdir(staging, 0700); err == nil {
 		encoded, _ := json.Marshal(identity)
@@ -315,6 +314,11 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	if err != nil || head != input.Revision {
 		return errors.New("prepared source revision differs")
 	}
+	if verify != nil {
+		if err := verify(checkout); err != nil {
+			return err
+		}
+	}
 	if err := filepath.WalkDir(checkout, func(name string, entry os.DirEntry, err error) error {
 		if canceled := ctx.Err(); canceled != nil {
 			return canceled
@@ -331,6 +335,13 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	}
 	if err := os.Rename(checkout, canonical); err != nil {
 		return errors.New("source checkout could not be published")
+	}
+	if err := os.WriteFile(publishedMarker, []byte("published\n"), 0600); err != nil {
+		return errors.New("source publication marker could not be recorded")
+	}
+	if stagingFD, err := os.Open(staging); err == nil {
+		_ = stagingFD.Sync()
+		_ = stagingFD.Close()
 	}
 	parentFD, err := os.Open(parent)
 	if err != nil {

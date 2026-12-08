@@ -2,24 +2,24 @@ import { lazy, Match, Show, Switch } from "solid-js";
 import { zeroMutators } from "#zero-schema";
 import type { Ticket } from "../../coding/change/contracts";
 import { readPersonalTicketDraft } from "../../coding/change/drafts";
-import { t } from "../i18n/client";
+import { openLocalConnect } from "../../coding/workspace/client";
 import { TicketAttentionControls } from "../../planning/inbox/ticket-people";
 import { ticketReference } from "../../planning/projects/ticket-content";
+import { EpicProposalWorkspace } from "../../planning/tickets/epic-proposal-workspace";
+import { TicketDraftWorkspace } from "../../planning/tickets/ticket-draft-workspace";
+import { TicketWorkspace } from "../../planning/tickets/ticket-workspace";
+import { TrashWorkspace } from "../../planning/tickets/trash-workspace";
 import {
   getKnowledgeSources,
   restoreKnowledgePage,
 } from "../../platform/server-functions/knowledge";
 import { serverCall } from "../../platform/server-functions/result";
-import { EpicProposalWorkspace } from "../../planning/tickets/epic-proposal-workspace";
-import { TicketDraftWorkspace } from "../../planning/tickets/ticket-draft-workspace";
-import { TicketWorkspace } from "../../planning/tickets/ticket-workspace";
-import { TrashWorkspace } from "../../planning/tickets/trash-workspace";
+import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
-import { openLocalConnect } from "../../coding/workspace/client";
-import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./workspace-chunks";
 import { resolveLocalConnectContext } from "./desktop-modals";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import type { DocumentWindowModel } from "./kabiro-view-models";
+import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./workspace-chunks";
 
 const InboxWorkspace = lazy(async () => ({
   default: (await import("../../planning/inbox/workspace")).InboxWorkspace,
@@ -321,6 +321,7 @@ export function DocumentWindowPanels() {
               <AgentsWorkspace
                 projectID={projectID}
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
+                active={model.workspaceVisible() && model.workspaceView() === "agents"}
                 initialTarget={model.agentsInitialTarget()}
                 onBuildWithOrchestrator={(input) =>
                   void model.openStudioOrchestrator({
@@ -354,6 +355,7 @@ export function DocumentWindowPanels() {
                 projectID={projectID}
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
                 projectSlug={model.selectedProject()?.slug}
+                active={model.workspaceVisible() && model.workspaceView() === "system"}
                 initialTab={model.systemInitialTab()}
                 orchestratorOpen={model.secondaryPane() === "chat"}
                 onFocusForOrchestrator={(focus) => model.setActiveStudioFocus(focus)}

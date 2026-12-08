@@ -30,19 +30,6 @@ func main() {
 	if len(os.Args) < 2 {
 		fail("usage: kabiro-runtime-connector <native entrypoint|child>")
 	}
-	if os.Args[1] == "opencode-manifest" {
-		if len(os.Args) != 2 {
-			fail("OpenCode manifest accepts no arguments")
-		}
-		manifest, err := connector.OpenCodeArtifactsManifest(connector.OpenCodeArtifactsRoot)
-		if err != nil {
-			fail("OpenCode artifact manifest is unavailable")
-		}
-		if _, err := os.Stdout.Write(manifest); err != nil {
-			fail("OpenCode artifact manifest output failed")
-		}
-		return
-	}
 	if os.Args[1] == "native-project" {
 		if len(os.Args) != 2 {
 			fail("native Project entry accepts only its Kabiro configuration")

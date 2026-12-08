@@ -20,18 +20,17 @@ import {
   agentTurnCommandInput,
   assertAgentTurnAuthority,
 } from "#domain/conversation/agent-turn";
-import {
-  assertInstallationAdmittingIn,
-  assertUntrashedTicketIn,
-} from "../../platform/access/authority";
-import { freezeAttachmentContextIn } from "../../planning/attachments/api";
-import { CommandError } from "../../shared/command-error";
 import { createMCPLibrary } from "../../integrations/mcp/library-service";
 import {
   inputTicketAssignmentsIn,
   monitoringChangeAuthorityIn,
 } from "../../integrations/monitoring/authority";
-import { storeJsonBlob } from "../../platform/storage/objects";
+import { freezeAttachmentContextIn } from "../../planning/attachments/api";
+import {
+  assertInstallationAdmittingIn,
+  assertUntrashedTicketIn,
+} from "../../platform/access/authority";
+import { CommandError } from "../../shared/command-error";
 import {
   assertOutcomeSummary,
   currentAuthorityIn,
@@ -42,12 +41,15 @@ import {
   leaseDuration,
   leaseExpirySql,
   lockTurnChangeIn,
+  offloadTurnMetaBlobs,
   RECOVERABLE_TURN_STATES,
   toTurnRecord,
   turnLeasePredicate,
   validateTurnExecutionIn,
 } from "../turn-authority/api";
 import type { AgentTurnRecord } from "./turn-record";
+
+export { offloadTurnMetaBlobs };
 
 async function bindAdmittedTurnMcpIn(
   database: Database,
@@ -99,20 +101,18 @@ async function bindAdmittedTurnMcpIn(
       : []);
   if (inputSources.length) {
     const admitted = Object.fromEntries(
-      await Promise.all(
-        inputSources.map(async (source) => [
-          source.connectionId,
-          {
-            turnId: record.id,
-            connectionId: source.connectionId,
-            credentialEpoch: source.credentialEpoch,
-            revisionId: source.revisionId,
-            policyVersion: source.policyVersion,
-            tools: await storeJsonBlob("mcp-assignments", source.tools),
-            required: true,
-          },
-        ]),
-      ),
+      inputSources.map((source) => [
+        source.connectionId,
+        {
+          turnId: record.id,
+          connectionId: source.connectionId,
+          credentialEpoch: source.credentialEpoch,
+          revisionId: source.revisionId,
+          policyVersion: source.policyVersion,
+          tools: source.tools,
+          required: true,
+        },
+      ]),
     );
     await db
       .update(agentTurn)
@@ -274,11 +274,17 @@ export function createAgentTurnStore(database: Database) {
   return {
     admitIn,
 
-    admit: (
+    admit: async (
       command: AgentTurnCommand,
       authority: z.input<typeof agentTurnAuthorityInput>,
       persistInput?: (transaction: DatabaseTransaction, record: AgentTurnRecord) => Promise<void>,
-    ) => database.client.begin((tx) => admitIn(tx, command, authority, persistInput)),
+    ) => {
+      const result = await database.client.begin((tx) =>
+        admitIn(tx, command, authority, persistInput),
+      );
+      if (!result.replayed) await offloadTurnMetaBlobs(database, result.turn.id);
+      return result;
+    },
 
     async getByCommand(commandID: string, transaction?: DatabaseTransaction) {
       const rows = await drizzleTransaction(transaction ?? database.client)

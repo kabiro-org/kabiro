@@ -131,6 +131,39 @@ export function createWorkspaceComputeAccess(
     }
   }
 
+  async function startWorkspaceForSourceAccess(input: {
+    workspaceID: string;
+    userID: string;
+    access: { projectID: string; changeID: string | null };
+    write: boolean;
+    signal: AbortSignal | undefined;
+  }) {
+    const { workspaceID, userID, access, write, signal } = input;
+    const started = access.changeID
+      ? write
+        ? await runtime.startPersisted(access.changeID, userID)
+        : await runtime.startPersisted(access.changeID, userID, { sourceOnly: true })
+      : await runtime.start(access.projectID, userID, workspaceID);
+    signal?.throwIfAborted();
+    let startedAttemptID = started?.id;
+    if (!startedAttemptID) {
+      const [latest] = await database.db
+        .select({ id: runtimeAttempt.id })
+        .from(runtimeAttempt)
+        .where(eq(runtimeAttempt.workspaceId, workspaceID))
+        .orderBy(desc(runtimeAttempt.generation))
+        .limit(1);
+      startedAttemptID = latest?.id;
+    }
+    if (!startedAttemptID)
+      throw new CommandError(
+        "unavailable",
+        "Workspace compute startup is unconfirmed. Keep your editor buffer and retry.",
+      );
+    await waitForAttemptReady(workspaceID, startedAttemptID, true, signal);
+    return startedAttemptID;
+  }
+
   return async (
     workspaceID: string,
     userID: string,
@@ -171,26 +204,13 @@ export function createWorkspaceComputeAccess(
     if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
     signal?.throwIfAborted();
     if (sourceOnly && !expectedAttemptID && (!attempt || attempt.state === "stopped")) {
-      const started = access.changeID
-        ? await runtime.startPersisted(access.changeID, userID)
-        : await runtime.start(access.projectID, userID, workspaceID);
-      signal?.throwIfAborted();
-      let startedAttemptID = started?.id;
-      if (!startedAttemptID) {
-        const [latest] = await database.db
-          .select({ id: runtimeAttempt.id })
-          .from(runtimeAttempt)
-          .where(eq(runtimeAttempt.workspaceId, workspaceID))
-          .orderBy(desc(runtimeAttempt.generation))
-          .limit(1);
-        startedAttemptID = latest?.id;
-      }
-      if (!startedAttemptID)
-        throw new CommandError(
-          "unavailable",
-          "Workspace compute startup is unconfirmed. Keep your editor buffer and retry.",
-        );
-      await waitForAttemptReady(workspaceID, startedAttemptID, true, signal);
+      const startedAttemptID = await startWorkspaceForSourceAccess({
+        workspaceID,
+        userID,
+        access,
+        write,
+        signal,
+      });
       await authorize();
       signal?.throwIfAborted();
       return startedAttemptID;

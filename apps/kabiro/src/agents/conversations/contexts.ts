@@ -2,8 +2,8 @@ import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, conversationContext, conversationEntry, ticketConversation } from "#db/schema";
 import type { ConversationMode } from "#domain/conversation/conversation";
-import { CommandError } from "../../shared/command-error";
 import { readJsonBlob, storeJsonBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 
 function contextByIdWhere(conversationID: string, contextID: string) {
   return and(
@@ -17,9 +17,8 @@ function jsonbArchiveValue(value: unknown, fallback: unknown) {
   return value === null ? sql<unknown>`'null'::jsonb` : (value ?? fallback);
 }
 
-async function storedTranscriptValue(value: unknown, fallback: unknown) {
-  if (value === null) return sql<unknown>`'null'::jsonb`;
-  if (value === undefined) return fallback;
+export async function prepareContextTranscript(value: unknown): Promise<unknown> {
+  if (value === null || value === undefined) return value;
   return storeJsonBlob("conversation-transcripts", value);
 }
 
@@ -167,7 +166,7 @@ type ContextInsert = {
 /** All context kinds allocate history ordinals under the same Conversation row lock. */
 export async function insertContextIn(transaction: DatabaseTransaction, context: ContextInsert) {
   const coding = context.kind === "coding" ? context : undefined;
-  const transcript = await storedTranscriptValue(coding?.archive?.transcript, []);
+  const transcript = jsonbArchiveValue(coding?.archive?.transcript, []);
   const db = drizzleTransaction(transaction);
   await db
     .select({ id: ticketConversation.id })
@@ -202,7 +201,7 @@ export async function archiveContextIn(
   contextID: string,
   archive: { session: unknown; transcript: unknown },
 ) {
-  const transcript = await storedTranscriptValue(archive.transcript, undefined);
+  const transcript = jsonbArchiveValue(archive.transcript, undefined);
   const [saved] = await drizzleTransaction(transaction)
     .update(conversationContext)
     .set({

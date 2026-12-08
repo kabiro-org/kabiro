@@ -466,14 +466,17 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
       .filter((r) => r.apiGroups?.includes(g) && r.resources?.includes(res))
       .flatMap((r) => r.verbs ?? [])
       .sort();
-  expect(rules.filter((r) => r.apiGroups?.includes("ate.dev"))).toEqual([
-    { apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list", "create"] },
-    { apiGroups: ["ate.dev"], resources: ["sandboxconfigs"], verbs: ["get"] },
-  ]);
-  expect(granted("", "secrets")).toEqual(["create", "delete", "get", "patch"]);
+  expect(rules.filter((r) => r.apiGroups?.includes("ate.dev"))).toEqual([]);
+  expect(granted("", "namespaces")).toEqual(["create", "delete", "get"]);
+  expect(granted("", "namespaces/finalize")).toEqual([]);
+  expect(granted("", "pods")).toEqual(["create", "delete", "get"]);
+  expect(granted("", "secrets")).toEqual(["create", "get", "patch"]);
   expect(granted("", "pods/exec")).toEqual(["create", "get"]);
   expect(granted("", "pods/portforward")).toEqual(["create", "get"]);
-  expect(granted("", "nodes")).toEqual(["get", "list"]);
+  expect(granted("", "pods/log")).toEqual(["get"]);
+  expect(granted("", "nodes")).toEqual([]);
+  expect(granted("ate.dev", "workerpools")).toEqual([]);
+  expect(granted("ate.dev", "sandboxconfigs")).toEqual([]);
   expect(granted("metrics.k8s.io", "pods")).toEqual([]);
   expect(granted("", "events")).toEqual([]);
   expect(granted("storage.k8s.io", "storageclasses")).toEqual([]);
@@ -495,12 +498,11 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
     expect(granted(group, resource)).toEqual([]);
   }
   for (const r of rules) {
-    for (const v of split("* watch deletecollection escalate impersonate"))
+    for (const v of split("* list update watch deletecollection escalate impersonate"))
       expect(r.verbs).not.toContain(v);
     for (const bad of split("* clusterroles clusterrolebindings roles rolebindings"))
       expect(r.resources).not.toContain(bad);
     expect(r.apiGroups).not.toContain("*");
-    if (r.verbs?.includes("update")) expect(r.resources).toEqual(["namespaces/finalize"]);
   }
 
   const hooks = all.filter((r) => annOf(r, "helm.sh/hook") === "test");

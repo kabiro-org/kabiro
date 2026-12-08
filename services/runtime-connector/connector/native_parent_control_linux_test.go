@@ -327,3 +327,14 @@ func TestNativeBrowserInspectionRejectsWrongScopeBeforeSourceAccess(t *testing.T
 		t.Fatalf("unadmitted observation returned context or lost protocol identity: %+v", reply)
 	}
 }
+
+func TestNativeBootstrapSourceRoleDefaultsAndOverrides(t *testing.T) {
+	epoch, readOnly := resolveBootstrapSourceRole(bootstrap{})
+	if epoch != 1 || readOnly {
+		t.Fatalf("default source role mismatch: epoch=%d readOnly=%v", epoch, readOnly)
+	}
+	epoch, readOnly = resolveBootstrapSourceRole(bootstrap{InitialWriterEpoch: 7, InitialReadOnly: true})
+	if epoch != 7 || !readOnly {
+		t.Fatalf("explicit source role mismatch: epoch=%d readOnly=%v", epoch, readOnly)
+	}
+}

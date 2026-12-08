@@ -61,74 +61,27 @@ describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () =>
     const calls: string[] = [];
     const fakeRequest = async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string) => {
       calls.push(`${method} ${path}`);
-      if (path.endsWith("/missing-pool") || path.endsWith("/missing-ns"))
+      if (path.endsWith("/missing-ns") || path.endsWith("/missing-pod"))
         return { status: 404, body: '{"reason":"NotFound"}' };
       return {
         status: 200,
-        body:
-          path.includes("workerpool") || path.includes("sandbox") || path.includes("pods?")
-            ? '{"items":[]}'
-            : '{"metadata":{"uid":"u-1"}}',
+        body: '{"metadata":{"uid":"u-1"}}',
       };
     };
     const cases: Array<
       [string[], string | undefined, { exitCode: number; stdout: string; stderr: string }, string]
     > = [
       [
-        ["get", "workerpools", "--all-namespaces", "-l", "a=1,b=2", "-o", "json"],
-        undefined,
-        { exitCode: 0, stdout: '{"items":[]}', stderr: "" },
-        "GET /apis/ate.dev/v1/workerpools?labelSelector=a%3D1%2Cb%3D2",
-      ],
-      [
-        [
-          "get",
-          "pods",
-          "--all-namespaces",
-          "--field-selector=status.phase!=Succeeded,status.phase!=Failed",
-          "-o",
-          "json",
-        ],
-        undefined,
-        { exitCode: 0, stdout: '{"items":[]}', stderr: "" },
-        "GET /api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed",
-      ],
-      [
-        ["get", "sandboxconfig", "nightly-1", "-o", "json"],
-        undefined,
-        { exitCode: 0, stdout: '{"items":[]}', stderr: "" },
-        "GET /apis/ate.dev/v1/sandboxconfigs/nightly-1",
-      ],
-      [
-        [
-          "get",
-          "workerpool",
-          "missing-pool",
-          "-n",
-          "ate-system",
-          "--ignore-not-found=true",
-          "-o",
-          "json",
-        ],
-        undefined,
-        { exitCode: 0, stdout: "", stderr: "" },
-        "GET /apis/ate.dev/v1/namespaces/ate-system/workerpools/missing-pool",
-      ],
-      [
-        ["create", "-f", "-", "-o", "json"],
-        JSON.stringify({
-          apiVersion: "ate.dev/v1",
-          kind: "WorkerPool",
-          metadata: { name: "pool-1", namespace: "ate-system" },
-        }),
-        { exitCode: 0, stdout: '{"items":[]}', stderr: "" },
-        "POST /apis/ate.dev/v1/namespaces/ate-system/workerpools",
-      ],
-      [
         ["get", "namespace", "missing-ns", "-o", "json"],
         undefined,
         { exitCode: 1, stdout: "", stderr: "NotFound" },
         "GET /api/v1/namespaces/missing-ns",
+      ],
+      [
+        ["get", "pod", "missing-pod", "-n", "ns-1", "--ignore-not-found=true", "-o", "json"],
+        undefined,
+        { exitCode: 0, stdout: "", stderr: "" },
+        "GET /api/v1/namespaces/ns-1/pods/missing-pod",
       ],
       [
         ["get", "pod", "editor-1", "-n", "ns-1", "-o", "json"],
@@ -158,6 +111,25 @@ describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () =>
     for (const [args, body, expected] of cases)
       expect(await runInClusterKubernetesREST(args, body, fakeRequest)).toEqual(expected);
     expect(calls).toEqual(cases.map((c) => c[3]));
+
+    // Dropped cluster-wide list/node/Substrate CRD branches are not translated.
+    for (const [args, body] of [
+      [["get", "workerpools", "--all-namespaces", "-o", "json"], undefined],
+      [["get", "workerpool", "pool-1", "-n", "ate-system", "-o", "json"], undefined],
+      [["get", "sandboxconfig", "nightly-1", "-o", "json"], undefined],
+      [["get", "nodes", "-o", "json"], undefined],
+      [["get", "pods", "--all-namespaces", "-o", "json"], undefined],
+      [
+        ["create", "-f", "-", "-o", "json"],
+        JSON.stringify({
+          apiVersion: "ate.dev/v1",
+          kind: "WorkerPool",
+          metadata: { name: "pool-1", namespace: "ate-system" },
+        }),
+      ],
+    ] as const) {
+      expect(await runInClusterKubernetesREST(args, body, fakeRequest)).toBeNull();
+    }
   });
 
   test("kubernetesCommand, connection environment, and runtimeVolumeClaimSpec enforce strict bounds", () => {

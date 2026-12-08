@@ -5,15 +5,15 @@ import { agentTurn, change, requirementRevision, runtimeAttempt } from "#db/sche
 import { type AgentTurnCommand, agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
-import { claimAgentWriterIn } from "../../platform/access/change-writer";
 import { attachmentContextIn } from "../../planning/attachments/api";
+import { claimAgentWriterIn } from "../../platform/access/change-writer";
+import { escapeInlineTextBlob, readTextBlob } from "../../platform/storage/objects";
 import {
   createSkillController,
   nativeInputSkills,
   nativeSkillManifest,
   skillAdvertisement,
 } from "../skills/api";
-import { readTextBlob, storeTextBlob } from "../../platform/storage/objects";
 import { buildGoalInstructions } from "./build-completion";
 import {
   type AdmissionDatabase,
@@ -28,7 +28,7 @@ import {
 import { buildKnowledgeContext } from "./knowledge-context";
 import { readTerminalOutcome, type TerminalInput, type TerminalOutcome } from "./terminal-outcome";
 import type { AgentTurnRecord } from "./turn-record";
-import { createAgentTurnStore } from "./turn-store";
+import { createAgentTurnStore, offloadTurnMetaBlobs } from "./turn-store";
 
 export type { ChangeAgentInput };
 
@@ -93,7 +93,7 @@ async function recordAdmissionSideEffectsIn(
   const promptText = admittedSkills.length
     ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
     : instructions;
-  const storedPromptText = await storeTextBlob("turn-intents", promptText);
+  const storedPromptText = escapeInlineTextBlob(promptText);
   const skillAttachments = nativeInputSkills(userPrompt, admittedSkills, requiredSkillRevisionIds);
   await db
     .update(agentTurn)
@@ -314,8 +314,11 @@ export function createChangeAdmission(
     terminalObservation: (input: TerminalInput) => readTerminalObservation(database, input),
     checkpointTerminal: (input: TerminalInput, ownerToken: string, value: TerminalOutcome) =>
       saveTerminalCheckpoint(turns, input, ownerToken, value),
-    admit: (changeID: string, userID: string, input: ChangeAgentInput) =>
-      database.client.begin((sql) => admitIn(sql, changeID, userID, input)),
+    admit: async (changeID: string, userID: string, input: ChangeAgentInput) => {
+      const result = await database.client.begin((sql) => admitIn(sql, changeID, userID, input));
+      if (!result.replayed) await offloadTurnMetaBlobs(database, result.turn.id);
+      return result;
+    },
     intent: (turnID: string) => readTurnDispatchIntent(database, skills, turnID),
   };
 }

@@ -15,17 +15,18 @@ import type { implementationInput } from "#domain/change/implementation";
 import { sourceCitationInput } from "#domain/conversation/conversation";
 import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
 import type { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
-import type { createAccessController } from "../../platform/access/api";
 import type { createAgentController } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
-import { reportFailure } from "../../platform/server/failure-log";
 import type { createProjectAgentController } from "../../agents/project-agent/api";
-import { isBlobRef, readJsonBlob } from "../../platform/storage/objects";
 import {
+  prepareTechnicalDesignRenders,
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
 } from "../../planning/technical-design/api";
 import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
+import type { createAccessController } from "../../platform/access/api";
+import { reportFailure } from "../../platform/server/failure-log";
+import { isBlobRef, readJsonBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { ticketDetailSchema } from "./contracts";
 import type { createChangeController } from "./controller";
 import type { createTicketDocumentController } from "./document";
@@ -307,6 +308,7 @@ export function createTicketService(options: {
         .orderBy(desc(ticketRevision.ordinal))
         .limit(1);
       const renders = await renderArchitectureDiagrams(input.content);
+      const preparedRenders = await prepareTechnicalDesignRenders(renders);
       await database.client.begin((sql) =>
         saveTechnicalDesignIn(sql, {
           id: input.commandId,
@@ -314,6 +316,7 @@ export function createTicketService(options: {
           userID,
           content: input.content,
           renders,
+          preparedRenders,
           citations: z.array(sourceCitationInput).parse(previous.citations),
           base: {
             requirementRevisionId,

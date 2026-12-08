@@ -65,3 +65,27 @@ updates:
     labels:
       - dependencies
       - docker
+
+  - package-ecosystem: docker
+    directory: /deploy/runtime-host
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - version-update:semver-major
+    labels:
+      - dependencies
+      - docker
+
+  - package-ecosystem: docker
+    directory: /deploy/browser-tools
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - version-update:semver-major
+    labels:
+      - dependencies
+      - docker

@@ -18,7 +18,11 @@ BEGIN
       UNION SELECT user_id FROM kabiro.project_membership WHERE project_id = NEW.id) INTO targets;
     notify_id := NEW.id;
   ELSIF TG_TABLE_NAME = 'account_access' THEN
-    IF NEW.disabled_at IS NOT DISTINCT FROM OLD.disabled_at AND NEW.directory_disabled_at IS NOT DISTINCT FROM OLD.directory_disabled_at THEN RETURN NEW; END IF;
+    IF NEW.disabled_at IS NOT DISTINCT FROM OLD.disabled_at
+      AND NEW.directory_disabled_at IS NOT DISTINCT FROM OLD.directory_disabled_at
+      AND NOT (OLD.administrator_since IS NOT NULL AND NEW.administrator_since IS NULL) THEN
+      RETURN NEW;
+    END IF;
     notify_id := NEW.user_id; targets := ARRAY[notify_id];
     IF NEW.disabled_at IS NOT NULL OR NEW.directory_disabled_at IS NOT NULL THEN DELETE FROM auth.session WHERE user_id = notify_id; END IF;
   ELSE

@@ -15,6 +15,30 @@ export { SubstrateBrowserOperationError };
 
 const maximumFrameBytes = 4 << 20;
 const protocol = "kabiro-native-browser-v1";
+const maxConnectAttempts = 5;
+const connectRetryDelayMS = 500;
+const browserCallTimeoutMS = 60_000;
+
+class RetryableBrowserConnectError extends Error {}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(
+      new Error("Native Browser request was cancelled; do not replay unknown operations"),
+    );
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Native Browser request was cancelled; do not replay unknown operations"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 // The shared DOM lib hides Bun's server-side constructor overload and methods.
 const NativeWebSocket = WebSocket as typeof WebSocket & {
   new (url: string | URL, options: Bun.WebSocketOptions): Bun.WebSocket;
@@ -68,7 +92,7 @@ export type SubstrateBrowserAppSocket = {
 };
 
 // Standard native Router ingress targets Actor port 80. Bun owns mTLS and
-// WebSocket I/O; no forwarding daemon, subprocess, internal SDK or retry loop.
+// WebSocket I/O with bounded initial connect retry across router propagation.
 export async function connectSubstrateBrowser(
   input: SubstrateBrowserConfiguration,
   relay: SubstrateBrowserRelay,
@@ -85,12 +109,12 @@ export async function connectSubstrateBrowser(
   ]);
   const admission = new AbortController();
   const live = signal ? AbortSignal.any([signal, admission.signal]) : admission.signal;
-  let pending: ReturnType<typeof openNativeBrowserSocket> | undefined;
+  let pending: ReturnType<typeof openNativeBrowserSocketWithRetry> | undefined;
   try {
     await beforeConnect(() => {
       live.throwIfAborted();
       if (pending) throw new Error("Native Browser connection was already dispatched");
-      pending = openNativeBrowserSocket(config, relay, ca, credential, live);
+      pending = openNativeBrowserSocketWithRetry(config, relay, ca, credential, live);
       // Adopt failures before the SQL admission transaction can finish.
       void pending.catch(() => {});
     });
@@ -101,6 +125,31 @@ export async function connectSubstrateBrowser(
     await pending?.catch(() => {});
     throw cause;
   }
+}
+
+async function openNativeBrowserSocketWithRetry(
+  config: SubstrateBrowserConfiguration,
+  relay: SubstrateBrowserRelay,
+  ca: Buffer,
+  credential: Buffer,
+  signal: AbortSignal,
+) {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxConnectAttempts; attempt++) {
+    try {
+      return await openNativeBrowserSocket(config, relay, ca, credential, signal);
+    } catch (cause) {
+      if (!(cause instanceof RetryableBrowserConnectError) || signal.aborted) {
+        throw cause;
+      }
+      lastError = new Error(cause.message);
+      if (attempt >= maxConnectAttempts) throw lastError;
+      await sleepAbortable(connectRetryDelayMS, signal);
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Native Browser TLS connection was not confirmed");
 }
 
 async function openNativeBrowserSocket(
@@ -129,7 +178,10 @@ async function openNativeBrowserSocket(
     },
   });
   let confirmed = false,
-    closed = false;
+    closed = false,
+    sawMessage = false,
+    protocolMismatch = false,
+    timedOut = false;
   const ready = Promise.withResolvers<void>();
   const pending = new Map<string, PendingOperation>();
   const active = new Map<string, AbortController>();
@@ -142,7 +194,9 @@ async function openNativeBrowserSocket(
     clearTimeout(connectTimer);
     signal?.removeEventListener("abort", aborted);
     socket.terminate();
-    ready.reject(new Error(reason));
+    const retryable =
+      !confirmed && !sawMessage && !protocolMismatch && !timedOut && !signal.aborted;
+    ready.reject(retryable ? new RetryableBrowserConnectError(reason) : new Error(reason));
     for (const controller of active.values()) controller.abort(reason);
     active.clear();
     appSockets.clear();
@@ -160,7 +214,10 @@ async function openNativeBrowserSocket(
   const aborted = () =>
     end("Native Browser request was cancelled; do not replay unknown operations");
   signal?.addEventListener("abort", aborted, { once: true });
-  const connectTimer = setTimeout(() => end("Native Browser identity was not confirmed"), 25_000);
+  const connectTimer = setTimeout(() => {
+    timedOut = true;
+    end("Native Browser identity was not confirmed");
+  }, 25_000);
   const send = (frame: unknown) => {
     const encoded = JSON.stringify(frame);
     if (
@@ -186,9 +243,13 @@ async function openNativeBrowserSocket(
     end,
   };
   socket.addEventListener("open", () => {
-    if (socket.protocol !== protocol) end("Native Browser protocol was not confirmed");
+    if (socket.protocol !== protocol) {
+      protocolMismatch = true;
+      end("Native Browser protocol was not confirmed");
+    }
   });
   socket.addEventListener("message", (event) => {
+    sawMessage = true;
     try {
       if (typeof event.data !== "string" || Buffer.byteLength(event.data) > maximumFrameBytes)
         throw new Error("Native Browser frame is invalid");
@@ -235,7 +296,7 @@ async function openNativeBrowserSocket(
             if (pending.delete(operation.operationId))
               result.reject(new Error("Native Browser operation timed out; do not replay it"));
           },
-          operation.action === "browser-call" ? 45_000 : 25_000,
+          operation.action === "browser-call" ? browserCallTimeoutMS : 25_000,
         ),
       };
       pending.set(operation.operationId, entry);

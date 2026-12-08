@@ -12,6 +12,11 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
       blobs.set(key, data.slice());
       if (!modified.has(key)) modified.set(key, new Date());
     },
+    async putNew(key, data) {
+      if (blobs.has(key)) throw new Error("File write could not be confirmed");
+      blobs.set(key, data.slice());
+      modified.set(key, new Date());
+    },
     async read(key) {
       const data = blobs.get(key);
       if (!data) throw new Error("Owned object absent");
@@ -39,6 +44,19 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
         .filter((key) => key.startsWith(prefix))
         .sort()
         .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
+    },
+    async listPage(prefix, continuationToken) {
+      const all = [...blobs.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .sort()
+        .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
+      const offset = continuationToken ? Number.parseInt(continuationToken, 10) : 0;
+      const entries = all.slice(offset, offset + 1000);
+      const nextOffset = offset + entries.length;
+      return {
+        entries,
+        ...(nextOffset < all.length ? { nextContinuationToken: String(nextOffset) } : {}),
+      };
     },
   };
 }

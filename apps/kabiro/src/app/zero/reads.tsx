@@ -8,13 +8,26 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { t } from "../i18n/client";
 import { invalidateSharedReads } from "../../platform/server-functions/shared-reads";
+import { t } from "../i18n/client";
 import { createInvalidatedRead } from "./invalidated-read";
+
+export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 
 type ReadScope = {
   projectId: string;
-  scope: "lifecycle" | "ticket" | "conversation" | "review" | "knowledge";
+  scope:
+    | "lifecycle"
+    | "ticket"
+    | "conversation"
+    | "review"
+    | "knowledge"
+    | "agents"
+    | "system"
+    | "releases"
+    | "inputs"
+    | "sources"
+    | "personal-coding";
   resourceId: string;
 };
 type ReadSource = ReadScope | "inbox" | null;
@@ -43,11 +56,9 @@ const KabiroReads = createContext<{
 function matchesSource(current: ReadSource, payload: InvalidationPayload): boolean {
   if (!current) return false;
   if (current === "inbox") return payload.scope === "inbox";
-  return (
-    current.scope === payload.scope &&
-    current.projectId === payload.projectId &&
-    current.resourceId === payload.resourceId
-  );
+  if (current.scope !== payload.scope) return false;
+  if (current.scope === "sources" && payload.projectId === SYSTEM_SCOPE_PROJECT_ID) return true;
+  return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
 export function KabiroReadProvider(props: ParentProps) {
@@ -61,15 +72,20 @@ export function KabiroReadProvider(props: ParentProps) {
   };
 
   // Single shared lock-free SSE invalidation stream per browser tab.
+  // Avoids focus/visibility RPC storms while EventSource is OPEN and healthy.
   createEffect(
     () => true,
     () => {
-      if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+      if (typeof window === "undefined" || typeof document === "undefined") return;
       let eventSource: EventSource | undefined;
       let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
       let closed = false;
       let everConnected = false;
       let seq = 0;
+      let lastWakeAt = 0;
+
+      const isStreamOpen = () =>
+        typeof EventSource !== "undefined" && eventSource?.readyState === EventSource.OPEN;
 
       const clearReconnect = () => {
         if (reconnectTimer !== undefined) {
@@ -79,7 +95,7 @@ export function KabiroReadProvider(props: ParentProps) {
       };
 
       const connect = () => {
-        if (closed) return;
+        if (closed || typeof EventSource === "undefined") return;
         clearReconnect();
         const stream = new EventSource("/api/events/invalidation", { withCredentials: true });
         eventSource = stream;
@@ -123,34 +139,34 @@ export function KabiroReadProvider(props: ParentProps) {
         };
       };
 
-      connect();
-      return () => {
-        closed = true;
-        clearReconnect();
-        eventSource?.close();
-        eventSource = undefined;
+      const onOnline = () => {
+        if (document.hidden) return;
+        if (!isStreamOpen()) connect();
+        resyncAll("online");
       };
-    },
-  );
 
-  createEffect(
-    () => true,
-    () => {
-      if (typeof window === "undefined" || typeof document === "undefined") return;
-      let lastWakeAt = 0;
       const wake = (event: Event) => {
         if (document.hidden) return;
-        // Focus and visibilitychange often fire back-to-back on tab return; coalesce within 500ms.
+        // Focus and visibilitychange often fire back-to-back on tab return; coalesce within 2s.
         const now = Date.now();
-        if (now - lastWakeAt < 500) return;
+        if (now - lastWakeAt < 2_000) return;
         lastWakeAt = now;
+        if (!isStreamOpen() && typeof EventSource !== "undefined") connect();
         resyncAll(event);
       };
+
+      connect();
+      window.addEventListener("online", onOnline);
       window.addEventListener("focus", wake);
       document.addEventListener("visibilitychange", wake);
       return () => {
+        closed = true;
+        clearReconnect();
+        window.removeEventListener("online", onOnline);
         window.removeEventListener("focus", wake);
         document.removeEventListener("visibilitychange", wake);
+        eventSource?.close();
+        eventSource = undefined;
       };
     },
   );

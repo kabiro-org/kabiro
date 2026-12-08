@@ -23,7 +23,8 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
       "-c",
       `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
 ${nativeToolShell("bun")}
-exec "$kabiro_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`,
+export KABIRO_NATIVE_LIBC="$kabiro_libc"
+exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`,
     ],
     env: {
       KABIRO_BUILD_BROWSER_URL: agent.browserURL,

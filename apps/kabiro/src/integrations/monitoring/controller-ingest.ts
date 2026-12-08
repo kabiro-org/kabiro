@@ -9,8 +9,8 @@ import {
   projectAgentRun,
 } from "#db/schema";
 import { slugifyAgentName } from "#domain/project/agents";
-import { CommandError } from "../../shared/command-error";
 import { type BlobRef, storeJsonBlob, storeTextBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { ACTIVE_INCIDENT_STATES } from "./authority";
 import {
   deriveDeployOtelToken,
@@ -132,6 +132,35 @@ async function consumeRateLimitToken(db: DrizzleTx, id: string): Promise<boolean
   return Boolean(rate);
 }
 
+async function prepareSignalContexts(
+  signals: readonly MonitoringSignal[],
+): Promise<Map<string, string>> {
+  const entries = await Promise.all(
+    signals
+      .filter((signal) => !signal.ignored)
+      .map(
+        async (signal) =>
+          [signal.fingerprint, await storeTextBlob("monitoring-context", signal.context)] as const,
+      ),
+  );
+  return new Map(entries);
+}
+
+async function prepareTraceBlobs(
+  agentTraces: readonly OtelAgentTrace[],
+): Promise<Map<string, { outputText: string; steps: OtelAgentTrace["steps"] }>> {
+  const entries = await Promise.all(
+    agentTraces.map(async (trace) => {
+      const [outputText, steps] = await Promise.all([
+        storeTextBlob("agent-run-output", trace.outputText),
+        storeTraceSteps(trace.steps),
+      ]);
+      return [trace.traceId, { outputText, steps }] as const;
+    }),
+  );
+  return new Map(entries);
+}
+
 async function ingestIncidentSignals(
   db: DrizzleTx,
   hook: {
@@ -148,6 +177,7 @@ async function ingestIncidentSignals(
   hookId: string,
   payloadDigest: string,
   signals: readonly MonitoringSignal[],
+  storedContexts: ReadonlyMap<string, string>,
   throwOnQueueFull: boolean,
 ) {
   let accepted = 0;
@@ -196,7 +226,7 @@ async function ingestIncidentSignals(
       continue;
     }
 
-    const storedContext = await storeTextBlob("monitoring-context", signal.context);
+    const storedContext = storedContexts.get(signal.fingerprint) ?? signal.context;
     await db.insert(monitoringIncident).values({
       id: crypto.randomUUID(),
       hookId,
@@ -234,6 +264,7 @@ async function ingestProductionTraces(
   db: DrizzleTx,
   projectId: string,
   agentTraces: readonly OtelAgentTrace[],
+  storedTraces: ReadonlyMap<string, { outputText: string; steps: OtelAgentTrace["steps"] }>,
 ): Promise<number> {
   if (agentTraces.length === 0) return 0;
 
@@ -269,10 +300,9 @@ async function ingestProductionTraces(
     const matchedAgent = agents.find(
       (a) => a.slug === targetSlug || a.name.toLowerCase() === trace.entityName.toLowerCase(),
     );
-    const [storedOutputText, storedSteps] = await Promise.all([
-      storeTextBlob("agent-run-output", trace.outputText),
-      storeTraceSteps(trace.steps),
-    ]);
+    const prepared = storedTraces.get(trace.traceId);
+    const storedOutputText = prepared?.outputText ?? trace.outputText;
+    const storedSteps = prepared?.steps ?? trace.steps;
     await db.insert(projectAgentRun).values({
       id: crypto.randomUUID(),
       projectId,
@@ -344,6 +374,10 @@ export async function receiveMonitoringSignals(
   payloadDigest: string,
   signals: MonitoringSignal[],
 ) {
+  if (!(await authenticateHook(deps.database, id, presented))) {
+    throw new CommandError("not-found", "Webhook not found");
+  }
+  const storedContexts = await prepareSignalContexts(signals);
   const result = await deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, "secret");
@@ -356,7 +390,15 @@ export async function receiveMonitoringSignals(
         ignored: 0,
       };
     }
-    const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
+    const counts = await ingestIncidentSignals(
+      db,
+      hook,
+      id,
+      payloadDigest,
+      signals,
+      storedContexts,
+      true,
+    );
     return { projectId: hook.projectId, limited: false, ...counts };
   });
   if (result.accepted) deps.wake(result.projectId);
@@ -371,39 +413,76 @@ export async function receiveOtelPayload(
   rawPayload: unknown,
   authKind: "secret" | "deploy-bearer" = "secret",
 ) {
-  const result = await deps.database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, authKind);
-    if (!(await consumeRateLimitToken(db, id))) {
+  const [preview] = await deps.database.db
+    .select({
+      projectId: monitoringHook.projectId,
+      version: monitoringHook.version,
+      digest: monitoringHook.secretDigest,
+      enabled: monitoringHook.enabled,
+      captureOtelPayloads: monitoringHook.captureOtelPayloads,
+    })
+    .from(monitoringHook)
+    .where(eq(monitoringHook.id, id));
+  const previewDigest =
+    preview && authKind === "deploy-bearer"
+      ? expectedDeployOtelDigest(deps.signingKey, preview, id)
+      : (preview?.digest ?? ZERO_DIGEST);
+  if (!preview?.enabled || !matchesDigest(previewDigest, presented)) {
+    throw new CommandError("not-found", "Webhook not found");
+  }
+
+  let capturePayloads = preview.captureOtelPayloads;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const parsed = parseOtlpTraces(rawPayload, { capturePayloads });
+    const [storedContexts, storedTraces] = await Promise.all([
+      prepareSignalContexts(parsed.signals),
+      prepareTraceBlobs(parsed.agentTraces),
+    ]);
+    const outcome = await deps.database.client.begin(async (sql) => {
+      const db = drizzleTransaction(sql);
+      const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, authKind);
+      if (hook.captureOtelPayloads !== capturePayloads) {
+        return { retryCapture: hook.captureOtelPayloads } as const;
+      }
+      if (!(await consumeRateLimitToken(db, id))) {
+        return {
+          projectId: hook.projectId,
+          limited: true,
+          incidentsAccepted: 0,
+          tracesAccepted: 0,
+        };
+      }
+
+      const incidentCounts = await ingestIncidentSignals(
+        db,
+        hook,
+        id,
+        payloadDigest,
+        parsed.signals,
+        storedContexts,
+        false,
+      );
+      const tracesAccepted = await ingestProductionTraces(
+        db,
+        hook.projectId,
+        parsed.agentTraces,
+        storedTraces,
+      );
+      await upsertObservedOtelTopology(db, hook.projectId, parsed.serviceTelemetry);
+
       return {
         projectId: hook.projectId,
-        limited: true,
-        incidentsAccepted: 0,
-        tracesAccepted: 0,
+        limited: false,
+        incidentsAccepted: incidentCounts.accepted,
+        tracesAccepted,
       };
-    }
-
-    const parsed = parseOtlpTraces(rawPayload, {
-      capturePayloads: hook.captureOtelPayloads,
     });
-    const incidentCounts = await ingestIncidentSignals(
-      db,
-      hook,
-      id,
-      payloadDigest,
-      parsed.signals,
-      false,
-    );
-    const tracesAccepted = await ingestProductionTraces(db, hook.projectId, parsed.agentTraces);
-    await upsertObservedOtelTopology(db, hook.projectId, parsed.serviceTelemetry);
-
-    return {
-      projectId: hook.projectId,
-      limited: false,
-      incidentsAccepted: incidentCounts.accepted,
-      tracesAccepted,
-    };
-  });
-  if (result.incidentsAccepted > 0) deps.wake(result.projectId);
-  return result;
+    if ("retryCapture" in outcome) {
+      capturePayloads = outcome.retryCapture;
+      continue;
+    }
+    if (outcome.incidentsAccepted > 0) deps.wake(outcome.projectId);
+    return outcome;
+  }
+  throw new CommandError("conflict", "Webhook settings changed during ingestion. Retry.");
 }

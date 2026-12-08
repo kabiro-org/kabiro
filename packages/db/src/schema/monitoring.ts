@@ -51,6 +51,7 @@ export const monitoringHook = kabiroSchema.table(
     receivedCount: integer("received_count").default(0).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("monitoring_hook_project_idx").on(table.projectId),
     foreignKey({
       columns: [table.delegatedBy],
       foreignColumns: [authUser.id],
@@ -124,6 +125,7 @@ export const monitoringIncident = kabiroSchema.table(
     meta: jsonb("meta").$type<MonitoringIncidentMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("monitoring_incident_project_seen_idx").on(table.projectId, table.lastSeenAt),
     index("monitoring_pending")
       .using(
         "btree",
@@ -157,6 +159,10 @@ export const monitoringIncident = kabiroSchema.table(
     check(
       "monitoring_incident_state_check",
       sql`${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'implementing'::text, 'delivered'::text, 'blocked'::text, 'uncertain'::text])`,
+    ),
+    check(
+      "monitoring_incident_meta_object_check",
+      sql`jsonb_typeof(${table.meta}) = 'object'::text`,
     ),
   ],
 );

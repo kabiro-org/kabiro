@@ -1,12 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type {
   DeployTargetConnectionTestResult,
   DeployTargetView,
 } from "#domain/project/deploy-targets";
-import { plainErrorMessage } from "../../shared/command-error";
 import { formatTime, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
+import type { SystemDeployData } from "../../planning/system-topology/system-studio-workspace";
 import {
   deleteProjectDeployTarget,
   listProjectDeployTargets,
@@ -14,9 +17,7 @@ import {
   testDeployTargetConnection,
 } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
-import type { SystemDeployData } from "../../planning/system-topology/system-studio-workspace";
-import { Button } from "../../app/ui/button";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
+import { plainErrorMessage } from "../../shared/command-error";
 import { ProviderIcon } from "./provider-icon";
 import { DeployTargetDialog } from "./target-wizard";
 import { deployProviderLabel } from "./target-wizard-state";
@@ -56,30 +57,46 @@ export function DeployTargetSettings(props: {
     isControlled() ? Boolean(props.sharedLoading) && !activeData() : localLoading(),
   );
 
-  async function refresh() {
-    if (!props.projectID) return;
+  let refreshGeneration = 0;
+
+  async function refresh(silent = false) {
+    const projectID = props.projectID;
+    if (!projectID) return;
     if (isControlled() && props.onTargetsChanged) {
       props.onTargetsChanged();
       return;
     }
-    setLocalLoading(true);
+    const generation = ++refreshGeneration;
+    if (!silent) setLocalLoading(true);
     setError("");
     try {
-      const data = await serverCall(listProjectDeployTargets({ data: [props.projectID] }));
-      setLocalData(data);
+      const data = await serverCall(listProjectDeployTargets({ data: [projectID] }));
+      if (props.projectID === projectID && generation === refreshGeneration) setLocalData(data);
     } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+      if (props.projectID === projectID && generation === refreshGeneration)
+        setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
-      setLocalLoading(false);
+      if (!silent && generation === refreshGeneration) setLocalLoading(false);
     }
   }
+
+  const hasReadProvider = Boolean(useKabiroReadStatus());
 
   createEffect(
     () => [props.projectID, props.active] as const,
     ([id, active]) => {
-      if (!id || active === false || isControlled()) return;
+      refreshGeneration++;
+      if (!id || active === false || isControlled() || hasReadProvider) return;
       void refresh();
     },
+  );
+
+  observeKabiroRead(
+    () =>
+      !isControlled() && props.active !== false && props.projectID
+        ? { projectId: props.projectID, scope: "system", resourceId: props.projectID }
+        : null,
+    () => refresh(Boolean(untrack(localData))),
   );
 
   createEffect(

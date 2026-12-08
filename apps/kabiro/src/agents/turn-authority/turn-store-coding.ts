@@ -4,6 +4,14 @@ import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
 import { lockChangeWriterIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import {
+  type BlobRef,
+  isBlobRef,
+  objectStorageConfigured,
+  readTextBlob,
+  storeJsonBlob,
+  storeTextBlob,
+} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { lockConversation } from "../conversations/api";
 import { monitoringChangeAuthorityIn } from "../../integrations/monitoring/authority";
@@ -198,4 +206,95 @@ export async function currentAuthorityIn(
     return current?.mode === authority.mode && current.version === authority.conversationVersion;
   }
   return validateBuildAuthorityIn(sql, record, scope.command, scope.authority, renewingPreparation);
+}
+
+/**
+ * Offloads large turn metadata fields (codingPromptText, admittedMcp tools, attachmentContexts)
+ * to S3 after the admission transaction has committed and released all SQL locks.
+ */
+export async function offloadTurnMetaBlobs(database: Database, turnId: string): Promise<void> {
+  if (!objectStorageConfigured()) return;
+  const [row] = await database.db
+    .select({ meta: agentTurn.meta })
+    .from(agentTurn)
+    .where(eq(agentTurn.id, turnId));
+  if (!row) return;
+  const meta = row.meta;
+
+  let storedPromptText: string | undefined;
+  if (
+    typeof meta.codingPromptText === "string" &&
+    !meta.codingPromptText.startsWith("s3blob:v1:")
+  ) {
+    const plaintext = await readTextBlob(meta.codingPromptText);
+    const encoded = await storeTextBlob("turn-intents", plaintext);
+    if (encoded !== meta.codingPromptText) storedPromptText = encoded;
+  }
+
+  let patchedMcp: Record<string, Record<string, unknown>> | undefined;
+  if (meta.admittedMcp && typeof meta.admittedMcp === "object") {
+    const entries = await Promise.all(
+      Object.entries(meta.admittedMcp).map(async ([connectionId, rawPayload]) => {
+        if (
+          !rawPayload ||
+          typeof rawPayload !== "object" ||
+          isBlobRef(rawPayload) ||
+          !Array.isArray(rawPayload["tools"])
+        ) {
+          return null;
+        }
+        const storedTools = await storeJsonBlob("mcp-assignments", rawPayload["tools"]);
+        if (!isBlobRef(storedTools)) return null;
+        return [connectionId, { ...rawPayload, tools: storedTools }] as const;
+      }),
+    );
+    const changed = entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    if (changed.length > 0) patchedMcp = Object.fromEntries(changed);
+  }
+
+  let storedContexts: BlobRef | undefined;
+  let originalContexts: Record<string, unknown> | undefined;
+  if (
+    meta.attachmentContexts &&
+    typeof meta.attachmentContexts === "object" &&
+    !Array.isArray(meta.attachmentContexts) &&
+    !isBlobRef(meta.attachmentContexts) &&
+    Object.keys(meta.attachmentContexts).length > 0
+  ) {
+    const encoded = await storeJsonBlob("turn-attachments", meta.attachmentContexts);
+    if (isBlobRef(encoded)) {
+      storedContexts = encoded;
+      originalContexts = meta.attachmentContexts;
+    }
+  }
+
+  if (storedPromptText !== undefined) {
+    await database.db
+      .update(agentTurn)
+      .set({
+        meta: expression`jsonb_set(${agentTurn.meta}, '{codingPromptText}', to_jsonb(${storedPromptText}::text), true)`,
+      })
+      .where(eq(agentTurn.id, turnId));
+  }
+  if (patchedMcp !== undefined) {
+    await database.db
+      .update(agentTurn)
+      .set({
+        meta: expression`jsonb_set(${agentTurn.meta}, '{admittedMcp}', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(patchedMcp)}::jsonb, true)`,
+      })
+      .where(eq(agentTurn.id, turnId));
+  }
+  if (storedContexts !== undefined && originalContexts !== undefined) {
+    await database.db
+      .update(agentTurn)
+      .set({
+        meta: expression`jsonb_set(${agentTurn.meta}, '{attachmentContexts}', ${JSON.stringify(storedContexts)}::jsonb, true)`,
+      })
+      .where(
+        and(
+          eq(agentTurn.id, turnId),
+          expression`${agentTurn.meta}->'attachmentContexts' = ${JSON.stringify(originalContexts)}::jsonb`,
+        ),
+      );
+  }
 }

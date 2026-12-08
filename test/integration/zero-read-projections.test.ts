@@ -156,6 +156,25 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     await Bun.sleep(100);
     expect(userEvents).toEqual([]);
 
+    // knowledge_page writes stay live in Zero and must NOT emit SSE scope "knowledge";
+    // only knowledge.generation operations emit scope "knowledge".
+    const pageId = crypto.randomUUID();
+    await database.client`INSERT INTO kabiro.knowledge_page
+      (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
+      VALUES(${pageId},${project},'read-proof','Read Proof','Body','Body',${"a".repeat(40)},${user})`;
+    await Bun.sleep(100);
+    expect(userEvents.filter((event) => event.scope === "knowledge")).toEqual([]);
+    await database.client`INSERT INTO kabiro.operation
+      (id,kind,scope_type,scope_id,state,payload,created_by)
+      VALUES(${crypto.randomUUID()},'knowledge.generation','project',${project},'running','{}'::jsonb,${user})`;
+    expect(await waitForEvent(userEvents, (event) => event.scope === "knowledge")).toBeDefined();
+    clear();
+
+    // Deleting an unused project succeeds cleanly without trigger failures.
+    await database.client`DELETE FROM kabiro.project WHERE id=${foreign}`;
+    await Bun.sleep(100);
+    expect(userEvents).toEqual([]);
+
     // Notifications never leak prompt or source contents.
     const joined = rawPayloads.join("\n");
     expect(joined).not.toContain("Private research prompt");

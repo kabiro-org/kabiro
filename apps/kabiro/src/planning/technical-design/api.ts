@@ -1,1 +1,5 @@
-export { saveTechnicalDesignIn, technicalPlanningOutstandingIn } from "./store";
+export {
+  prepareTechnicalDesignRenders,
+  saveTechnicalDesignIn,
+  technicalPlanningOutstandingIn,
+} from "./store";

@@ -1,5 +1,5 @@
 export { createAgentTurnAuthority, validateTurnExecutionIn } from "./authority";
-export { currentAuthorityIn, lockTurnChangeIn } from "./turn-store-coding";
+export { currentAuthorityIn, lockTurnChangeIn, offloadTurnMetaBlobs } from "./turn-store-coding";
 export {
   assertOutcomeSummary,
   type Database,

@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { kabiroRead } from "./context";
+import { registerSharedReads } from "./shared-reads";
 
 export const getProjectSystemTopology = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
@@ -9,3 +10,5 @@ export const getProjectSystemTopology = createServerFn({ method: "POST" })
       context.systemTopology.snapshot(context.actorID, z.uuid().parse(projectID)),
     ),
   );
+
+registerSharedReads(getProjectSystemTopology);

@@ -1,12 +1,20 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
 import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
 import type { SystemTopologySnapshot } from "#domain/project/system-topology";
-import { zeroQueries } from "#zero-schema";
-import { useZeroQuery } from "#zero-solid";
-import { DeployTargetSettings } from "../../coding/deploy-targets/settings";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
+import { DeployTargetSettings } from "../../coding/deploy-targets/settings";
 import { listProjectDeployTargets } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
@@ -76,106 +84,56 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     },
   );
 
+  let refreshGeneration = 0;
+  let shownProjectID = "";
+
   async function refreshAll(silent = false) {
-    if (!props.projectID) return;
+    const projectID = props.projectID;
+    if (!projectID) return;
+    const generation = ++refreshGeneration;
     if (!silent) setLoading(true);
     try {
       const [topo, deploy] = await Promise.all([
-        serverCall(getProjectSystemTopology({ data: [props.projectID] })).catch(() => null),
-        serverCall(listProjectDeployTargets({ data: [props.projectID] })).catch(() => null),
+        serverCall(getProjectSystemTopology({ data: [projectID] })).catch(() => null),
+        serverCall(listProjectDeployTargets({ data: [projectID] })).catch(() => null),
       ]);
+      if (generation !== refreshGeneration || props.projectID !== projectID) return;
       if (topo) setTopology(topo);
       if (deploy) setDeployData(deploy);
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && generation === refreshGeneration) setLoading(false);
     }
   }
 
   const activeProjectId = createMemo(() =>
     props.projectID && props.active !== false ? props.projectID : null,
   );
-  const zeroTargets = useZeroQuery(() => {
-    const projectId = activeProjectId();
-    return projectId ? zeroQueries.deploy.targetsByProject({ projectId }) : null;
-  });
-  const zeroPromotions = useZeroQuery(() => {
-    const projectId = activeProjectId();
-    return projectId ? zeroQueries.deploy.promotionsByProject({ projectId }) : null;
-  });
-  const zeroReleases = useZeroQuery(() => {
-    const projectId = activeProjectId();
-    return projectId ? zeroQueries.releases.byProject({ projectId }) : null;
-  });
-  const zeroIncidents = useZeroQuery(() => {
-    const projectId = activeProjectId();
-    return projectId ? zeroQueries.monitoring.incidentsByProject({ projectId }) : null;
-  });
-  const zeroRuns = useZeroQuery(() => {
-    const projectId = activeProjectId();
-    return projectId ? zeroQueries.projectAgents.runsByProject({ projectId }) : null;
-  });
-  const zeroAgents = useZeroQuery(() => {
-    const projectId = activeProjectId();
-    return projectId ? zeroQueries.projectAgents.byProject({ projectId }) : null;
-  });
-  const zeroProjects = useZeroQuery(() => (activeProjectId() ? zeroQueries.projects.list() : null));
-  const zeroMemberships = useZeroQuery(() =>
-    activeProjectId() ? zeroQueries.memberships.list() : null,
-  );
-  const zeroSystemSignature = createMemo(() => {
-    const projectId = activeProjectId();
-    if (!projectId) return "";
-    const targets = (zeroTargets.data() ?? [])
-      .map((item) => `${item.id}:${item.state}:${item.updatedAt}:${item.completedAt ?? ""}`)
-      .join("|");
-    const promotions = (zeroPromotions.data() ?? [])
-      .map((item) => `${item.id}:${item.state}:${item.updatedAt}:${item.completedAt ?? ""}`)
-      .join("|");
-    const releases = (zeroReleases.data() ?? [])
-      .map((item) => `${item.id}:${item.state}:${item.publishedAt ?? ""}:${item.endedAt ?? ""}`)
-      .join("|");
-    const incidents = (zeroIncidents.data() ?? [])
-      .map((item) => `${item.id}:${item.state}:${item.occurrences}:${item.lastSeenAt}`)
-      .join("|");
-    const runs = (zeroRuns.data() ?? [])
-      .map((item) => `${item.id}:${item.status}:${item.source}:${item.createdAt}`)
-      .join("|");
-    const agents = (zeroAgents.data() ?? [])
-      .map((item) => `${item.id}:${item.updatedAt}`)
-      .join("|");
-    const projectUpdated = (zeroProjects.data() ?? [])
-      .filter((item) => item.id === projectId)
-      .map((item) => `${item.updatedAt}`)
-      .join("|");
-    const membership = (zeroMemberships.data() ?? [])
-      .filter((item) => item.projectId === projectId)
-      .map((item) => `${item.role}:${item.manageProject}`)
-      .join("|");
-    return `${projectId}::${targets}#${promotions}#${releases}#${incidents}#${runs}#${agents}#${projectUpdated}#${membership}`;
-  });
-  let lastZeroSystemSignature = "";
+  const hasReadProvider = Boolean(useKabiroReadStatus());
 
   createEffect(
     () => [props.projectID, props.active] as const,
     ([id, active]) => {
-      lastZeroSystemSignature = "";
-      if (!id || active === false) return;
+      if (shownProjectID && shownProjectID !== id) {
+        refreshGeneration++;
+        setTopology(null);
+        setDeployData(null);
+        setSelectedTargetId(null);
+        setLoading(true);
+      }
+      shownProjectID = id;
+      if (!id || active === false || hasReadProvider) return;
       void refreshAll(false);
     },
   );
 
-  // Zero reactivity: instant updates whenever targets, promotions, OTLP topology, releases, incidents, or agents change.
-  createEffect(zeroSystemSignature, (signature) => {
-    if (!signature) return;
-    if (!lastZeroSystemSignature) {
-      lastZeroSystemSignature = signature;
-      return;
-    }
-    if (signature !== lastZeroSystemSignature) {
-      lastZeroSystemSignature = signature;
-      void refreshAll(true);
-    }
-  });
+  // SSE reactivity: instant updates whenever targets, promotions, OTLP topology, releases, incidents, or agents change.
+  observeKabiroRead(
+    () => {
+      const projectId = activeProjectId();
+      return projectId ? { projectId, scope: "system", resourceId: projectId } : null;
+    },
+    () => refreshAll(Boolean(untrack(topology) || untrack(deployData))),
+  );
 
   const counts = createMemo(() => ({
     openIncidents: topology()?.summary.openIncidents ?? 0,

@@ -300,7 +300,11 @@ export function SettingsWorkspace(props: {
       label: () => (canManage() ? t("settingsCore.navUsageLimits") : t("settingsCore.navMyUsage")),
       available: () => Boolean(props.project || props.systemManager),
       render: () => (
-        <PANELS.limits.View project={props.project} systemManager={props.systemManager} />
+        <PANELS.limits.View
+          active={tabActive("limits")}
+          project={props.project}
+          systemManager={props.systemManager}
+        />
       ),
     },
     {
@@ -320,6 +324,7 @@ export function SettingsWorkspace(props: {
       available: () => Boolean((props.developer || canManage()) && props.project),
       render: () => (
         <PANELS.setup.View
+          active={tabActive("setup")}
           projectID={props.project?.id ?? ""}
           userID={props.userID}
           canManage={canManage()}

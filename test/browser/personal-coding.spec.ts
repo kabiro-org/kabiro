@@ -1,8 +1,8 @@
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import type { PersonalCodingView } from "../../apps/kabiro/src/coding/workspace/contracts";
+import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
 import {
   browserBootstrap,
@@ -341,8 +341,12 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await expect(panel.getByRole("button", { name: "Ship to Review", exact: true })).toHaveCount(0);
   expect(shipCalls).toBe(1);
 
-  // 5. Verify Zero push invalidation refreshes PersonalCodingPanel without client polling.
+  // 5. Verify scoped personal-coding SSE push refreshes PersonalCodingPanel without client polling,
+  // while unrelated project lifecycle events do NOT trigger redundant refreshes.
   const callsBeforePush = viewCalls;
+  await database.client`
+    SELECT kabiro.touch_read_version(${projectID}::uuid, 'lifecycle', ${projectID}::uuid)
+  `;
   codingView = {
     ...codingView,
     messages: [
@@ -350,16 +354,18 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
       {
         id: "msg-a3",
         role: "assistant",
-        text: "Zero push refreshed workspace state.",
+        text: "Scoped personal-coding SSE refreshed workspace state.",
         tools: [],
       },
     ],
   };
   await database.client`
-    SELECT kabiro.touch_read_version(${projectID}::uuid, 'lifecycle', ${projectID}::uuid)
+    SELECT kabiro.touch_read_version(${projectID}::uuid, 'personal-coding', ${workspaceID}::uuid, ${userID}::text)
   `;
-  await expect(panel.getByText("Zero push refreshed workspace state.")).toBeVisible();
-  expect(viewCalls).toBeGreaterThan(callsBeforePush);
+  await expect(
+    panel.getByText("Scoped personal-coding SSE refreshed workspace state."),
+  ).toBeVisible();
+  expect(viewCalls).toBe(callsBeforePush + 1);
 
   const codingIntervalCount = await page.evaluate(
     () => (window as IntervalProbeWindow).__codingIntervalCount ?? -1,

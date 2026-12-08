@@ -25,6 +25,8 @@ type SubstrateBootstrap = {
   childToken: string;
   kabiroCA: string;
   entryTokens: Record<string, string>;
+  initialWriterEpoch?: number;
+  initialReadOnly?: boolean;
 };
 
 export function substrateBootstrapCA(kabiroCAFile: string) {

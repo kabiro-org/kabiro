@@ -73,7 +73,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       return library.viewIn(sql, userID, projectID);
     },
     async getLibrary(userID: string, projectID?: string) {
-      return database.client.begin((sql) => this.getLibraryIn(sql, userID, projectID));
+      const starters = await library.prepareStarters();
+      return database.client.begin((sql) => library.viewIn(sql, userID, projectID, starters));
     },
     async chooseLibraryIn(
       sql: DatabaseTransaction,

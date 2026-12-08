@@ -62,9 +62,13 @@ async function withVerification(
       await writeFile(
         join(dir, "bun"),
         `#!/bin/sh
-printf '%s %s\\n' '${c}' "$1" >> "$OWNED_RUNTIME_CALLS"
-test -z "\${BUN_OPTIONS+x}\${BUN_INSPECT+x}\${NODE_OPTIONS+x}\${NODE_PATH+x}\${LD_PRELOAD+x}\${LD_AUDIT+x}\${LD_LIBRARY_PATH+x}" || exit 92
-if [ "$1" = --version ]; then exit ${c === libc ? 0 : 1}; fi
+if [ "$1" = --version ]; then
+  printf '%s %s\\n' '${c}' "$1" >> "$OWNED_RUNTIME_CALLS"
+  test -z "\${BUN_OPTIONS+x}\${BUN_INSPECT+x}\${BUN_INSPECT_CONNECT_TO+x}\${BUN_CONFIG_VERBOSE_FETCH+x}\${NODE_OPTIONS+x}\${NODE_PATH+x}\${LD_PRELOAD+x}\${LD_AUDIT+x}\${LD_LIBRARY_PATH+x}\${LD_DEBUG+x}" || exit 92
+  exit ${c === libc ? 0 : 1}
+fi
+printf '%s %s %s %s %s\\n' '${c}' "$1" "$2" "$3" "$4" >> "$OWNED_RUNTIME_CALLS"
+test -z "\${BUN_OPTIONS+x}\${BUN_INSPECT+x}\${BUN_INSPECT_CONNECT_TO+x}\${BUN_CONFIG_VERBOSE_FETCH+x}\${NODE_OPTIONS+x}\${NODE_PATH+x}\${LD_PRELOAD+x}\${LD_AUDIT+x}\${LD_LIBRARY_PATH+x}\${LD_DEBUG+x}" || exit 92
 export OWNED_NATIVE_RUNTIME=${c}
 exec "$OWNED_HOST_BUN" "$@"
 `,
@@ -121,11 +125,14 @@ else process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
           ...proc.env,
           BUN_OPTIONS: "--preload=/project/untrusted.mjs",
           BUN_INSPECT: "1",
+          BUN_INSPECT_CONNECT_TO: "ws://127.0.0.1:9999",
+          BUN_CONFIG_VERBOSE_FETCH: "curl",
           NODE_OPTIONS: "--require=/project/untrusted.cjs",
           NODE_PATH: projectBin,
           LD_PRELOAD: "",
           LD_AUDIT: "",
           LD_LIBRARY_PATH: "/project/untrusted-libraries",
+          LD_DEBUG: "libs",
           HTTP_PROXY: "http://owned-proxy.invalid:3128",
           HTTPS_PROXY: "http://owned-proxy.invalid:3128",
           NO_PROXY: "127.0.0.1",
@@ -181,7 +188,7 @@ describe("native Verification and Publication processes", () => {
           KABIRO_CHECKOUT_ROOT: f.workspace,
           KABIRO_RELEASE_SOURCE: f.workspace,
         });
-        for (const k of "NODE_OPTIONS NODE_PATH BUN_OPTIONS BUN_INSPECT LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH".split(
+        for (const k of "NODE_OPTIONS NODE_PATH BUN_OPTIONS BUN_INSPECT BUN_INSPECT_CONNECT_TO BUN_CONFIG_VERBOSE_FETCH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH LD_DEBUG KABIRO_RUNNER_CONFIG".split(
           " ",
         ))
           expect(r.env).not.toHaveProperty(k);
@@ -213,7 +220,7 @@ describe("native Verification and Publication processes", () => {
         expect(cfg.cache.enabled).toBe(false);
         expect(cfg.host.workdir_parent).toBe("/tmp/kabiro-actions");
         expect(await readFile(join(f.root, "runtime-calls"), "utf8")).toBe(
-          `${libc === "musl" ? "glibc --version\n" : ""}${libc} --version\n${libc} -e\n`,
+          `${libc === "musl" ? "glibc --version\n" : ""}${libc} --version\n${libc} --config=/dev/null --no-env-file --no-install -e\n`,
         );
         await eventually(async () => {
           const log = join(f.root, "home/.kabiro-runner/runner.log");
@@ -438,7 +445,7 @@ describe("native Agent process and OpenCode model configuration", () => {
         await mkdir(dir, { recursive: true });
         await writeFile(
           join(dir, "bun"),
-          `#!/bin/sh\nif [ "$1" = --version ]; then exit ${libc === "glibc" ? 1 : 0}; fi\ntest -z "\${BUN_OPTIONS-}" && test -z "\${NODE_OPTIONS-}" && test -z "\${LD_PRELOAD-}" || exit 9\nprintf '%s\\n' "$1" "$OPENCODE_DB"\n`,
+          `#!/bin/sh\nif [ "$1" = --version ]; then exit ${libc === "glibc" ? 1 : 0}; fi\ntest -z "\${BUN_OPTIONS-}" && test -z "\${BUN_INSPECT_CONNECT_TO-}" && test -z "\${BUN_CONFIG_VERBOSE_FETCH-}" && test -z "\${NODE_OPTIONS-}" && test -z "\${LD_PRELOAD-}" && test -z "\${LD_DEBUG-}" || exit 9\nprintf '%s\\n' "$@" "$OPENCODE_DB" "$KABIRO_NATIVE_LIBC"\n`,
           { mode: 0o555 },
         );
       }
@@ -451,7 +458,10 @@ describe("native Agent process and OpenCode model configuration", () => {
             ...globalThis.process.env,
             ...proc.env,
             BUN_OPTIONS: "--preload=/project/untrusted.mjs",
+            BUN_INSPECT_CONNECT_TO: "ws://127.0.0.1:9999",
+            BUN_CONFIG_VERBOSE_FETCH: "curl",
             NODE_OPTIONS: "--require=/project/untrusted.cjs",
+            LD_DEBUG: "libs",
           },
           stdout: "pipe",
           stderr: "pipe",
@@ -464,8 +474,12 @@ describe("native Agent process and OpenCode model configuration", () => {
       ]);
       expect({ exit, err }).toEqual({ exit: 0, err: "" });
       expect(out.trim().split("\n")).toEqual([
+        "--config=/dev/null",
+        "--no-env-file",
+        "--no-install",
         join(tools, "opt/kabiro/opencode/server/server.mjs"),
         join(ws, ".git/kabiro-opencode.db"),
+        "musl",
       ]);
 
       const startup = proc.command[2]?.split("\n")[0];
@@ -503,8 +517,9 @@ describe("native Agent process and OpenCode model configuration", () => {
       expect(proc.command.slice(0, 2)).toEqual(["sh", "-c"]);
       const cmd = proc.command[2];
       expect(cmd).toContain("/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_libc/bun");
+      expect(cmd).toContain('export KABIRO_NATIVE_LIBC="$kabiro_libc"');
       expect(cmd).toContain(
-        'exec "$kabiro_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs',
+        'exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs',
       );
       expect(cmd).toContain("git_dir=$(git rev-parse --absolute-git-dir)");
       expect(cmd).toContain('OPENCODE_DB="$git_dir/kabiro-opencode.db"');

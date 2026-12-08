@@ -16,10 +16,11 @@ import {
   developmentWorkspace,
   runtimeAttempt,
 } from "#db/schema";
+import { createAgentTurnStore } from "../../agents/agent/api";
 import { retainedSourcePreparationIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
-import { createAgentTurnStore } from "../../agents/agent/api";
+import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 
 export const substrateBootstrapContinuationBlocked =
@@ -226,12 +227,15 @@ export async function substrateRetainedSourceIn(
 
 // Runtime access is not permission to dispatch a prompt. Fresh Ticket execution
 // additionally uses the existing commissioned turn's authority and live lease.
+// Read-only source access (sourceOnly = true) allows any Developer with project
+// access to start a brand-new or stopped Ticket Workspace without starting inference.
 export async function substrateWorkspaceGrantIn(
   database: ReturnType<typeof createDatabase>,
   sql: DatabaseTransaction,
   workspaceID: string,
   userID: string,
   newExecution = false,
+  sourceOnly = false,
 ) {
   const db = drizzleTransaction(sql);
   const [workspace] = await db
@@ -261,6 +265,10 @@ export async function substrateWorkspaceGrantIn(
         "conflict",
         "Confirm the recorded Agent Stop before restarting Ticket compute",
       );
+  }
+  if (sourceOnly) {
+    await workspaceAuthorityIn(sql, workspaceID, userID, true);
+    return workspace;
   }
   if (writer.state === "human") {
     await workspaceWriteAuthorityIn(sql, workspaceID, userID);
@@ -370,8 +378,12 @@ export async function substrateWorkspaceSourceIn(
   sql: DatabaseTransaction,
   attemptID: string,
 ) {
-  const [scope] = await sql<{ workspaceID: string; repository: string }[]>`
-    SELECT w.id AS "workspaceID",project.repository_url AS repository
+  const [scope] = await sql<
+    { workspaceID: string; repository: string; sourceOnlyStart: boolean; createdBy: string }[]
+  >`
+    SELECT w.id AS "workspaceID",project.repository_url AS repository,
+      COALESCE((a.meta->>'sourceOnlyStart')::boolean, false) AS "sourceOnlyStart",
+      a.created_by AS "createdBy"
     FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w
       ON w.id=a.workspace_id AND w.kind IN ('personal','ticket')
         AND w.project_id=a.project_id AND w.change_id IS NOT DISTINCT FROM a.change_id
@@ -385,6 +397,10 @@ export async function substrateWorkspaceSourceIn(
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=w.id AND newer.generation>a.generation)`;
   if (!scope) throw new CommandError("forbidden", "Current native Workspace Source grant required");
+  if (scope.sourceOnlyStart) {
+    await substrateWorkspaceGrantIn(database, sql, scope.workspaceID, scope.createdBy, true, true);
+    return scope.repository;
+  }
   const principal = await substrateRuntimePrincipalIn(sql, attemptID);
   await substrateWorkspaceGrantIn(database, sql, scope.workspaceID, principal, true);
   return scope.repository;

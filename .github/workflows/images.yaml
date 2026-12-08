@@ -413,9 +413,7 @@ jobs:
           docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
             --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
             --volume "$PWD/scripts/kabiro/framework-image-proof.ts:/proof/framework-image-proof.ts:ro" \
-            --volume "$PWD/test/fixtures/framework-transport-security.ts:/proof/framework-transport-security.ts:ro" \
             "$IMAGE_REF" /proof/framework-image-proof.ts "$IMAGE_REF" \
-            /proof/framework-transport-security.ts \
             > "$RUNNER_TEMP/framework-security-proof.json"
       - name: Scan Kabiro image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25

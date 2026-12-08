@@ -11,7 +11,7 @@ the ServiceAccount as trusted infrastructure and restrict who can run Kabiro ima
 namespace-scoped alternative: it would need RoleBindings, which needs the RBAC administration this
 role deliberately lacks. resourceNames cannot narrow create because the targeted editor and runner
 objects have generated names. Native execution uses the Substrate API, not Kubernetes worker Pods.
-No watch, update (except namespaces/finalize), wildcard, escalate, bind or impersonate verbs.
+No watch, update, list, wildcard, escalate, bind or impersonate verbs.
 */ -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -28,18 +28,13 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
 rules:
   # Developer-editor and isolated deploy-runner Namespaces, plus release Namespace UID lookup.
-  # The finalize subresource clears a Namespace left terminating after its owned resources are gone.
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, create, delete]
-  - apiGroups: [""]
-    resources: [namespaces/finalize]
-    verbs: [update]
-  # Developer-editor, deploy-runner, and Forgejo bootstrap Pods. list also supplies native
-  # joined-node capacity admission.
+  # Developer-editor, deploy-runner, and Forgejo bootstrap Pods.
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, create, patch, delete]
+    verbs: [get, create, delete]
   # Needs get and create: kubectl's WebSocket exec and port-forward start with an upgrade GET.
   # Used for Forgejo bootstrap and developer-editor forwards, never Actor lifecycle.
   - apiGroups: [""]
@@ -52,19 +47,7 @@ rules:
   # projections (backup OpenBao AppRole) and ephemeral deploy-runner credential Secrets.
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [get, create, patch, delete]
-  # Native capacity observes joined nodes and their current admission facts.
-  - apiGroups: [""]
-    resources: [nodes]
-    verbs: [get, list]
-  # Native capacity observes the admitted profile and creates distinct pools for
-  # joined suitable nodes. It cannot patch/delete the original retained pools.
-  - apiGroups: ["ate.dev"]
-    resources: [workerpools]
-    verbs: [get, list, create]
-  - apiGroups: ["ate.dev"]
-    resources: [sandboxconfigs]
-    verbs: [get]
+    verbs: [get, create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

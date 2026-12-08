@@ -17,8 +17,9 @@ import {
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../../shared/command-error";
+import type { AgentTurnRecord } from "../agent/turn-record";
+import { offloadTurnMetaBlobs } from "../turn-authority/api";
 import {
   appendConversationEntry,
   type ConversationRow,
@@ -433,5 +434,8 @@ export async function admitProjectTurn(
   transaction?: DatabaseTransaction,
 ) {
   const admit = (tx: DatabaseTransaction) => admitProjectTurnInTransaction(deps, request, tx);
-  return transaction ? admit(transaction) : deps.database.client.begin(admit);
+  if (transaction) return admit(transaction);
+  const result = await deps.database.client.begin(admit);
+  if (!result.replayed) await offloadTurnMetaBlobs(deps.database, result.turn.id);
+  return result;
 }

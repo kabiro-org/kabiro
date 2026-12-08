@@ -166,6 +166,7 @@ export function createSubstrateWorkspaces(
       changeID?: string,
       selectedWorkspaceID?: string,
       recordStart?: (sql: DatabaseTransaction, workspaceID: string) => Promise<void>,
+      sourceOnly = false,
     ) {
       const workspaceID = await resolveWorkspaceTarget(
         database,
@@ -183,12 +184,13 @@ export function createSubstrateWorkspaces(
           workspaceID,
           userID,
           changeID,
+          sourceOnly,
           recordStart,
           loadSaved: (id, gen, conn) => saved(id, gen, conn),
         });
         if (phase.phase === "reuse-confirmed") {
           await sql.begin((tx) =>
-            substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true),
+            substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true, sourceOnly),
           );
           const [project] = await drizzleTransaction(sql)
             .select({ repository: projectModel.repositoryUrl })
@@ -221,6 +223,7 @@ export function createSubstrateWorkspaces(
           workspaceID,
           userID,
           changeID,
+          sourceOnly,
           readConfiguration,
           recordStart,
         });
@@ -247,7 +250,14 @@ export function createSubstrateWorkspaces(
           owner,
           authorize: () =>
             sql.begin((tx) =>
-              substrateWorkspaceGrantIn(database, tx, workspaceID, userID, Boolean(changeID)),
+              substrateWorkspaceGrantIn(
+                database,
+                tx,
+                workspaceID,
+                userID,
+                Boolean(changeID),
+                sourceOnly,
+              ),
             ),
           read: () => saved(workspaceID, phase.generation, sql),
           attemptID: phase.attemptID,
@@ -255,7 +265,7 @@ export function createSubstrateWorkspaces(
           revision: plan.revision,
         });
       });
-      return execution(workspaceID, row).start(userID);
+      return execution(workspaceID, row).start(userID, sourceOnly);
     },
   };
 }

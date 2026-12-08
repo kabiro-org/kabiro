@@ -29,8 +29,8 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../../platform/server/failure-log";
+import { CommandError } from "../../shared/command-error";
 import { removeRuntimeRepository } from "./git-http";
 import {
   allow,
@@ -224,7 +224,7 @@ async function requireResumeContinuationIn(
   operation: ActorRPC,
   userID: string,
   waiting: boolean,
-  sourceOnly: boolean,
+  sourceOnly: boolean | "start",
 ) {
   const db = drizzleTransaction(sql);
   if (ctx.workspaceID) {
@@ -262,7 +262,7 @@ async function requireResumeContinuationIn(
         "unavailable",
         "Recorded native Resume remains unconfirmed; its RPC was not repeated",
       );
-    if (sourceOnly) await currentGrant(ctx, sql, userID, true, true);
+    if (sourceOnly) await currentGrant(ctx, sql, userID, true, sourceOnly);
     else await substrateWorkspaceGrantIn(ctx.database, sql, ctx.workspaceID, userID, true);
     return;
   }
@@ -347,7 +347,7 @@ async function recordCapacityWaitOnExhausted(
   ctx: SubstrateExecContext,
   sql: Database["client"],
   userID: string,
-  sourceOnly: boolean,
+  sourceOnly: boolean | "start",
 ) {
   let waiting = false;
   try {
@@ -426,7 +426,7 @@ async function resumeAlreadyActiveActor(
   saved: Binding,
   before: NativeActor,
   userID: string | null,
-  sourceOnly: boolean,
+  sourceOnly: boolean | "start",
 ) {
   const origin = actorRPCOrigin(saved.checkpoint);
   if (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
@@ -461,7 +461,7 @@ export async function resumeActorIn(
   initialSaved: Binding,
   initialBefore: NativeActor,
   userID: string | null,
-  sourceOnly = false,
+  sourceOnly: boolean | "start" = false,
 ) {
   const reconciled = await reconcileUnfinishedPauseBeforeResume(
     ctx,

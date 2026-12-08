@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -19,12 +18,22 @@ import (
 )
 
 type bootstrap struct {
-	ProjectTemplate *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
-	Assignment      Assignment                    `json:"assignment"`
-	Source          workspacefiles.Initialization `json:"source"`
-	ParentToken     string                        `json:"parentToken"`
-	ChildToken      string                        `json:"childToken"`
-	KabiroCA        string                        `json:"kabiroCA"`
+	ProjectTemplate    *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
+	Assignment         Assignment                    `json:"assignment"`
+	Source             workspacefiles.Initialization `json:"source"`
+	ParentToken        string                        `json:"parentToken"`
+	ChildToken         string                        `json:"childToken"`
+	KabiroCA           string                        `json:"kabiroCA"`
+	InitialWriterEpoch uint64                        `json:"initialWriterEpoch,omitempty"`
+	InitialReadOnly    bool                          `json:"initialReadOnly,omitempty"`
+}
+
+func resolveBootstrapSourceRole(b bootstrap) (writerEpoch uint64, readOnly bool) {
+	writerEpoch = b.InitialWriterEpoch
+	if writerEpoch == 0 {
+		writerEpoch = 1
+	}
+	return writerEpoch, b.InitialReadOnly
 }
 
 func selectNativeBootstrapTrust(b bootstrap, prepare bool) (string, error) {
@@ -101,27 +110,19 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := publishNativeProjectTrust(ca); err != nil {
 		return err
 	}
-	_, existingGitErr := os.Lstat(filepath.Join(b.Assignment.WorkspaceFolder, ".git"))
-	coldClone := os.IsNotExist(existingGitErr)
 	initCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", b.Source)
+	err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", b.Source, func(checkoutDir string) error {
+		return verifyNativeProjectTemplate(checkoutDir, b.Assignment.ActorTemplatePath, b.ProjectTemplate)
+	})
 	cancel()
 	if err != nil {
 		return err
 	}
-	if coldClone {
-		if err := verifyNativeProjectTemplate(b.Assignment.WorkspaceFolder, b.Assignment.ActorTemplatePath, b.ProjectTemplate); err != nil {
-			return err
-		}
-	}
 	parentContext := ctx
 	ctx, cancelSource := context.WithCancel(ctx)
 	defer cancelSource()
-	const (
-		writerEpoch = uint64(1)
-		ownerEpoch  = uint64(1)
-		readOnly    = false
-	)
+	const ownerEpoch = uint64(1)
+	writerEpoch, readOnly := resolveBootstrapSourceRole(b)
 	handler, closeSource, err := startNativeSource(ctx, b.Source.WorkspaceID, b.Assignment.Generation, writerEpoch, readOnly, b.Assignment.ConnectorStateDir, cancelSource)
 	if err != nil {
 		return err

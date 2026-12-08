@@ -93,90 +93,49 @@ export async function inClusterKubernetesRequest(
   return { status: response.status, body: text };
 }
 
-type ParsedCapacityGetArgs = {
+type ParsedGetArgs = {
   resource: string | undefined;
   namespace: string | undefined;
-  labelSelector: string | undefined;
-  fieldSelector: string | undefined;
   ignoreNotFound: boolean;
   name: string | undefined;
 };
 
-function applyCapacityGetArg(
-  parsed: ParsedCapacityGetArgs,
-  arg: string,
-  nextArg: string | undefined,
-): number {
+function applyGetArg(parsed: ParsedGetArgs, arg: string, nextArg: string | undefined): number {
   if (arg === "-o") return 1;
   if (arg === "-n" && nextArg) {
     parsed.namespace = nextArg;
     return 1;
   }
-  if (arg === "-l" && nextArg) {
-    parsed.labelSelector = nextArg;
-    return 1;
-  }
   if (arg === "--ignore-not-found=true") {
     parsed.ignoreNotFound = true;
-  } else if (arg.startsWith("--field-selector=")) {
-    parsed.fieldSelector = arg.slice("--field-selector=".length);
-  } else if (arg !== "--all-namespaces" && arg !== "json" && !arg.startsWith("-") && !parsed.name) {
+  } else if (arg !== "json" && !arg.startsWith("-") && !parsed.name) {
     parsed.name = arg;
   }
   return 0;
 }
 
-function parseCapacityGetArgs(args: readonly string[]): ParsedCapacityGetArgs {
-  const parsed: ParsedCapacityGetArgs = {
+function parseGetArgs(args: readonly string[]): ParsedGetArgs {
+  const parsed: ParsedGetArgs = {
     resource: args[1],
     namespace: undefined,
-    labelSelector: undefined,
-    fieldSelector: undefined,
     ignoreNotFound: false,
     name: undefined,
   };
   for (let i = 2; i < args.length; i++) {
     const arg = args[i];
     if (!arg) continue;
-    i += applyCapacityGetArg(parsed, arg, args[i + 1]);
+    i += applyGetArg(parsed, arg, args[i + 1]);
   }
   return parsed;
 }
 
-function buildCapacityQuery(parsed: ParsedCapacityGetArgs): string {
-  const query = new URLSearchParams();
-  if (parsed.labelSelector) query.set("labelSelector", parsed.labelSelector);
-  if (parsed.fieldSelector) query.set("fieldSelector", parsed.fieldSelector);
-  return query.size ? `?${query.toString()}` : "";
-}
-
-function resolveCapacityGetPath(parsed: ParsedCapacityGetArgs): string | null {
-  const qs = buildCapacityQuery(parsed);
+function resolveGetPath(parsed: ParsedGetArgs): string | null {
   const { resource, name, namespace } = parsed;
-  if (resource === "workerpools" && !name) {
-    return namespace
-      ? `/apis/ate.dev/v1/namespaces/${encodeURIComponent(namespace)}/workerpools${qs}`
-      : `/apis/ate.dev/v1/workerpools${qs}`;
-  }
-  if (resource === "workerpool" && name && namespace) {
-    return `/apis/ate.dev/v1/namespaces/${encodeURIComponent(namespace)}/workerpools/${encodeURIComponent(name)}`;
-  }
-  if (resource === "sandboxconfig" && name) {
-    return `/apis/ate.dev/v1/sandboxconfigs/${encodeURIComponent(name)}`;
-  }
-  if (resource === "nodes" && !name) {
-    return `/api/v1/nodes${qs}`;
-  }
   if (resource === "namespace" && name) {
     return `/api/v1/namespaces/${encodeURIComponent(name)}`;
   }
   if (resource === "pod" && name && namespace) {
     return `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(name)}`;
-  }
-  if (resource === "pods" && !name) {
-    return namespace
-      ? `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods${qs}`
-      : `/api/v1/pods${qs}`;
   }
   return null;
 }
@@ -195,15 +154,14 @@ async function runKubernetesGet(
   args: readonly string[],
   requestImpl: typeof inClusterKubernetesRequest,
 ): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
-  const parsed = parseCapacityGetArgs(args);
-  const path = resolveCapacityGetPath(parsed);
+  const parsed = parseGetArgs(args);
+  const path = resolveGetPath(parsed);
   if (!path) return null;
   const res = await requestImpl("GET", path, undefined, { timeoutMS: 15_000 });
   if (res.status === 404 && parsed.ignoreNotFound) {
     return { exitCode: 0, stdout: "", stderr: "" };
   }
-  const treat404AsNotFound = parsed.resource === "namespace" || parsed.resource === "pod";
-  return toKubectlCommandResult(res, treat404AsNotFound);
+  return toKubectlCommandResult(res, true);
 }
 
 async function runKubernetesCreate(
@@ -211,18 +169,11 @@ async function runKubernetesCreate(
   requestImpl: typeof inClusterKubernetesRequest,
 ): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
   const parsed = JSON.parse(input) as {
-    apiVersion?: string;
     kind?: string;
     metadata?: { namespace?: string };
   };
   let path: string | null = null;
-  if (
-    parsed.apiVersion === "ate.dev/v1" &&
-    parsed.kind === "WorkerPool" &&
-    parsed.metadata?.namespace
-  ) {
-    path = `/apis/ate.dev/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/workerpools`;
-  } else if (parsed.kind === "Namespace") {
+  if (parsed.kind === "Namespace") {
     path = "/api/v1/namespaces";
   } else if (parsed.kind === "Pod" && parsed.metadata?.namespace) {
     path = `/api/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/pods`;

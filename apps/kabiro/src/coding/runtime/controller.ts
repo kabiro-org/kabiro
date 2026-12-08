@@ -3,11 +3,11 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { runtimeAttempt } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import { createAccessController } from "../../platform/access/api";
 import { createCodingRuntimeShutdown, type PendingWriterHandoff } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
+import { createAccessController } from "../../platform/access/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { requireSetupReady } from "../../platform/setup/execution-gate";
+import { CommandError } from "../../shared/command-error";
 import {
   authorizePersonalWorkspaceStart,
   createProjectRecoveryTrigger,
@@ -204,9 +204,17 @@ export function createRuntimeController(
         ),
       );
     },
-    async startPersisted(changeID: string, userID: string) {
+    async startPersisted(changeID: string, userID: string, options?: { sourceOnly?: boolean }) {
       const projectID = await resolveChangeProject(database, changeID);
-      return this.get(await project(projectID).workspaces.start(userID, changeID));
+      return this.get(
+        await project(projectID).workspaces.start(
+          userID,
+          changeID,
+          undefined,
+          undefined,
+          options?.sourceOnly,
+        ),
+      );
     },
     async ensureStaging(projectID: string, userID: string) {
       await requireSetupReady(database.client, projectID);

@@ -72,7 +72,7 @@ ENV XDG_CONFIG_HOME=/home/node/.kabiro-theia
 ENV THEIA_CONFIG_DIR=/home/node/.kabiro-theia
 ENTRYPOINT ["node", "/opt/kabiro/theia/lib/backend/main.js", "--hostname", "0.0.0.0", "--port", "4400", "--session-preference", "security.workspace.trust.enabled=false"]
 
-FROM docker.io/library/alpine:3.23 AS runtime-host-base
+FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime-host-base
 
 COPY --from=connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
@@ -92,8 +92,6 @@ COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /opt/kabiro/opencode/musl/bun
 COPY --from=verification-tool /usr/local/bin/forgejo-runner /usr/local/bin/forgejo-runner
 USER 0:0
 RUN chmod -R a+rX,go-w,ug-s,o-t /opt/kabiro/opencode/server \
-  && kabiro-runtime-connector opencode-manifest > /opt/kabiro/opencode/manifest.json \
-  && chmod 0444 /opt/kabiro/opencode/manifest.json \
   && test -x /usr/local/bin/kabiro-runtime-connector \
   && test -x /usr/bin/git
 ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector", "native-parent"]

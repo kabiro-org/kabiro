@@ -5,8 +5,8 @@ import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } fro
 import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { personalGitStatus } from "#domain/workspace/git-status";
-import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../../coding/runtime/api";
+import { CommandError } from "../../shared/command-error";
 import { createChangeAgentTransport } from "./change-transport";
 import {
   type AgentActivity,
@@ -252,6 +252,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     turnID: string,
     owned: AgentTurnRecord | null,
     dispatched: boolean,
+    promptSubmitted: boolean,
     startupRejected: boolean,
     cause: unknown,
   ) {
@@ -259,13 +260,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     const summary = bounded(readableError(cause), 2_000);
     let changed = dispatched
       ? await turns.settle(turnID, owned.ownerToken, "uncertain", summary)
-      : await turns.failPending(turnID, owned.ownerToken, summary);
+      : (await turns.failPending(turnID, owned.ownerToken, summary)) ||
+        (await turns.settle(turnID, owned.ownerToken, "failed", summary));
     if (!changed && startupRejected)
       changed = await turns.failUnboundStartup(turnID, owned.ownerToken, summary);
     if (!changed) return;
-    // A pre-dispatch failure never reaches the review tools or native
+    // A pre-prompt failure never reaches the review tools or native
     // finish path. Settle only this still-current, unreported review.
-    if (!dispatched && owned.authority.mode === "build" && owned.authority.review) {
+    if (!promptSubmitted && owned.authority.mode === "build" && owned.authority.review) {
       const superseding = alias(candidateReview, "superseding_review");
       await database.db
         .update(candidateReview)
@@ -375,6 +377,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     current: CurrentChange,
     intent: AgentIntent,
     markDispatched: () => void,
+    markPromptSubmitted: () => void,
   ) {
     const turnID = owned.id;
     if (owned.authority.mode !== "build") return;
@@ -458,6 +461,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       ownerToken,
       isReview: Boolean(reviewAuthority),
     });
+    markPromptSubmitted();
     const inbox = await promptRecordedOpenCodeInput(client, intent, true);
     if (inbox.id !== intent.promptID) throw new Error("OpenCode returned another prompt identity");
     const running = await turns.markRunning(turnID, ownerToken, async (sql) => {
@@ -508,6 +512,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     if (activity.isClosed() || starters.has(turnID)) return;
     starters.add(turnID);
     let dispatched = false;
+    let promptSubmitted = false;
     let owned: AgentTurnRecord | null = null;
     let stopRenewal: (() => Promise<void>) | undefined;
     let startupRejected = false;
@@ -551,9 +556,19 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         () => {
           dispatched = true;
         },
+        () => {
+          promptSubmitted = true;
+        },
       );
     } catch (cause) {
-      await settleDispatchFailure(turnID, owned, dispatched, startupRejected, cause);
+      await settleDispatchFailure(
+        turnID,
+        owned,
+        dispatched,
+        promptSubmitted,
+        startupRejected,
+        cause,
+      );
     } finally {
       await stopRenewal?.();
       await browser?.closeTurn(turnID);

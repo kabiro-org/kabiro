@@ -38,7 +38,7 @@ func readBrowserCheckoutContext(ctx context.Context, assignment Assignment, scop
 	}
 	read := func(arguments ...string) ([]byte, error) {
 		command := gitops.HardenedGitCommand(ctx, workspace, nil, append([]string{"--no-optional-locks"}, arguments...)...)
-		var output browser.DockerOutput
+		var output browser.BoundedOutput
 		command.Stdout, command.Stderr = &output, io.Discard
 		if err := command.Run(); err != nil {
 			return nil, err

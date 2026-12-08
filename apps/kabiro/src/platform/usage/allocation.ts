@@ -12,6 +12,7 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
         coalesce((attempt.meta#>>'{bindingIntent,resources,memoryMiB}')::int,1024) AS memory
       FROM kabiro.runtime_attempt attempt
       WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
+        AND attempt.state <> 'paused'
         AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
         AND NOT COALESCE((attempt.state='failed' AND attempt.observation#>>'{status,state}'='ACTOR_STATE_CRASHED'
           AND attempt.observation#>'{status,workerAssignment}' IS NULL),false)

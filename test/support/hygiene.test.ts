@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   findAdvisoryLock32BitViolations,
+  findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
   findDeprecatedZodV3Violations,
   findEmptyCatchViolations,
@@ -8,6 +9,7 @@ import {
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
+  findMissingMetaJsonbCheckViolations,
   findNonApiAuthorizeViolations,
   findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
@@ -15,6 +17,7 @@ import {
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
+  findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
@@ -508,6 +511,67 @@ describe("Kabiro hygiene checks", () => {
   ])("$name", ({ source, expected }) => {
     expect(
       findLifecycleTimerSprawlViolations("apps/kabiro/src/platform/server/lifecycle.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags storeTextBlob inside sql.begin transaction callback",
+      source: `await sql.begin(async (tx) => { const ref = await storeTextBlob("notes", body); return ref; });`,
+      expected: 1,
+    },
+    {
+      name: "flags storeJsonBlob and storeBinaryBlob inside database.client.begin",
+      source: `await database.client.begin(async (tx) => { await storeJsonBlob("a", x); await storeBinaryBlob("b", y); });`,
+      expected: 2,
+    },
+    {
+      name: "allows blob upload before opening database.client.begin",
+      source: `const ref = await storeTextBlob("notes", body);\nawait database.client.begin(async (tx) => { return ref; });`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findBlobStoreInTransactionViolations("apps/kabiro/src/demo/store.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags Drizzle table with meta: jsonb('meta') lacking jsonb_typeof CHECK",
+      source: `export const demo = kabiroSchema.table("demo", { id: uuid("id"), meta: jsonb("meta").default({}).notNull() }, (table) => [check("other", sql\`1 = 1\`)]);`,
+      expected: 1,
+    },
+    {
+      name: "allows Drizzle table with meta: jsonb('meta') and jsonb_typeof(meta) = 'object' CHECK",
+      source: `export const demo = kabiroSchema.table("demo", { id: uuid("id"), meta: jsonb("meta").default({}).notNull() }, (table) => [check("demo_meta_object_check", sql\`jsonb_typeof(\${table.meta}) = 'object'::text\`)]);`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findMissingMetaJsonbCheckViolations("packages/db/src/schema/demo.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags unpinned external FROM in Dockerfile",
+      source: `FROM docker.io/library/alpine:3.23 AS base\nFROM base AS final\n`,
+      expected: 1,
+    },
+    {
+      name: "allows digest-pinned FROM, stage aliases, ARG images, and scratch",
+      source: [
+        `FROM docker.io/library/alpine:3.23@sha256:${"a".repeat(64)} AS base`,
+        "FROM --platform=$BUILDPLATFORM base AS build",
+        "FROM $BASE_IMAGE AS dynamic",
+        "FROM scratch AS minimal",
+      ].join("\n"),
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findUnpinnedDockerfileFromViolations("deploy/runtime-host/Dockerfile", source),
     ).toHaveLength(expected);
   });
 });

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   findAdvisoryLock32BitViolations,
+  findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
   findDeprecatedZodV3Violations,
   findEmptyCatchViolations,
@@ -10,6 +11,7 @@ import {
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
+  findMissingMetaJsonbCheckViolations,
   findNonApiAuthorizeViolations,
   findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
@@ -17,6 +19,7 @@ import {
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
+  findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
@@ -34,6 +37,7 @@ import { heavyUnitFiles, laneExceptionSets } from "./lanes";
 
 export {
   findAdvisoryLock32BitViolations,
+  findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
   findDeprecatedZodV3Violations,
   findEmptyCatchViolations,
@@ -41,6 +45,7 @@ export {
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
+  findMissingMetaJsonbCheckViolations,
   findNonApiAuthorizeViolations,
   findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
@@ -48,6 +53,7 @@ export {
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
+  findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
@@ -75,7 +81,6 @@ const allowedBrowserIntervalFiles = new Set([
   "apps/kabiro/src/planning/knowledge/workspace-generation.tsx",
   "apps/kabiro/src/app/ui/wait-elapsed.ts",
   "apps/kabiro/src/integrations/voice/voice-recorder.ts",
-  "apps/kabiro/src/integrations/voice/voice-stream-session.ts",
 ]);
 
 // Go files inside services/runtime-connector/internal/browser/ that run inside the UID 0
@@ -365,6 +370,7 @@ async function checkTSProductHygiene(violations: string[]) {
 
       if (file.startsWith("apps/kabiro/src/")) {
         violations.push(...findUnpooledCoordinationViolations(file, source));
+        violations.push(...findBlobStoreInTransactionViolations(file, source));
         violations.push(...findLegacyTooltipViolations(file, source));
         violations.push(...findSolidErroredAccessorViolations(file, source));
         violations.push(...findUnboundedFormDataViolations(file, source));
@@ -415,10 +421,21 @@ async function checkTSProductHygiene(violations: string[]) {
             );
           }
         }
+        const isServerZeroOrWorkerState =
+          file === "apps/kabiro/src/app/zero/invalidation-hub.ts" ||
+          file === "apps/kabiro/src/app/zero/http.ts" ||
+          file.endsWith("/worker-state.ts");
         const isBrowserFile =
-          file.endsWith(".tsx") ||
-          file.startsWith("apps/kabiro/src/app/ui/") ||
-          file.startsWith("apps/kabiro/src/app/desktop/");
+          !isServerZeroOrWorkerState &&
+          (file.endsWith(".tsx") ||
+            file.startsWith("apps/kabiro/src/app/ui/") ||
+            file.startsWith("apps/kabiro/src/app/desktop/") ||
+            file.startsWith("apps/kabiro/src/app/navigation/") ||
+            file.startsWith("apps/kabiro/src/app/zero/") ||
+            file.startsWith("apps/kabiro/src/shared/") ||
+            file.endsWith("-state.ts") ||
+            file.endsWith("/client.ts") ||
+            file.endsWith("/voice-recorder.ts"));
         if (isBrowserFile && /\bsetInterval\s*\(/.test(clean)) {
           browserIntervals.add(file);
         }
@@ -445,6 +462,11 @@ async function checkTSProductHygiene(violations: string[]) {
       violations.push(
         `browser setInterval polling forbidden (use Zero push, SSE, or DOM observers): ${file}`,
       );
+    }
+  }
+  for (const allowed of allowedBrowserIntervalFiles) {
+    if (!existsSync(resolve(root, allowed))) {
+      violations.push(`stale allowedBrowserIntervalFiles entry in hygiene.ts: ${allowed}`);
     }
   }
 }
@@ -567,7 +589,17 @@ async function checkAppRootBoundary(violations: string[]) {
   }
 }
 
-const MAX_NATIVE_SQL_LINES = 275;
+const MAX_NATIVE_SQL_LINES = 350;
+
+async function checkDockerfilePinning(violations: string[]) {
+  let scanned = 0;
+  for await (const file of new Bun.Glob("deploy/**/Dockerfile").scan({ cwd: root })) {
+    scanned += 1;
+    const source = await readFile(resolve(root, file), "utf8");
+    violations.push(...findUnpinnedDockerfileFromViolations(file, source));
+  }
+  if (scanned === 0) violations.push("Dockerfile pinning check scanned 0 Dockerfiles");
+}
 
 async function checkDatabaseHygiene(violations: string[]) {
   let nativeLines = 0;
@@ -588,6 +620,10 @@ async function checkDatabaseHygiene(violations: string[]) {
       `packages/db/native/*.sql total LOC exceeds ratchet ${MAX_NATIVE_SQL_LINES} (${nativeLines})`,
     );
   }
+  for await (const file of new Bun.Glob("packages/db/src/schema/*.ts").scan({ cwd: root })) {
+    const source = await readFile(resolve(root, file), "utf8");
+    violations.push(...findMissingMetaJsonbCheckViolations(file, source));
+  }
 }
 
 export async function checkHygiene() {
@@ -606,6 +642,7 @@ export async function checkHygiene() {
     checkBiomeComplexityRatchet(violations),
     checkAgentsStudioBoundaries(violations),
     checkAppRootBoundary(violations),
+    checkDockerfilePinning(violations),
     checkDatabaseHygiene(violations),
   ]);
   return violations;

@@ -7,7 +7,7 @@ export type CodingRuntimeShutdown = (attemptID: string) => Promise<void>;
 
 // The existing input Stop owner confirms cancellation before native teardown
 // reaches this callback. Terminal inputs can still have auxiliary consumption.
-// Drain the original Attempt before Source handoff or channel revocation.
+// Drain the original Attempt before writer fencing or channel revocation.
 export function createCodingRuntimeShutdown(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,

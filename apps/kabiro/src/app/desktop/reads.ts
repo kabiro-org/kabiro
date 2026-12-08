@@ -2,16 +2,14 @@ import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createMemo, onCleanup, untrack } from "solid-js";
 import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
-import { observeAgentActivity } from "./agent-activity-stream";
-import type { Change } from "../../coding/change/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import { observeConversationStream } from "../../agents/conversations/client";
-import type { DeliveryView } from "../../coding/delivery/contracts";
-import { t } from "../i18n/client";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
-import { unavailableLink } from "../navigation/desktop";
 import type { ConversationView } from "../../agents/project-agent/contracts";
+import type { Change } from "../../coding/change/contracts";
+import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";
+import type { createWorkspaceState } from "../../coding/workspace/state";
+import type { createKnowledgeState } from "../../planning/knowledge/state";
+import { isActiveTurnState } from "../../planning/tickets/client";
 import { getAgentView } from "../../platform/server-functions/agent";
 import {
   getConversation,
@@ -25,11 +23,13 @@ import {
   getRuntimeAttempts,
 } from "../../platform/server-functions/runtime";
 import { getTicketDetail } from "../../platform/server-functions/tickets";
-import { isActiveTurnState } from "../../planning/tickets/client";
-import type { createWorkspaceState } from "../../coding/workspace/state";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
+import { t } from "../i18n/client";
+import { unavailableLink } from "../navigation/desktop";
 import { createInvalidatedRead } from "../zero/invalidated-read";
 import { observeKabiroRead } from "../zero/reads";
+import { observeAgentActivity } from "./agent-activity-stream";
 import type { TicketDetail } from "./contracts";
 import type { createConversationState } from "./conversation-state";
 
@@ -180,6 +180,13 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     return firstFailure;
   }
 
+  let lifecycleCoreUpdating = false;
+  let lastAgentDeliveryKey = "";
+
+  function agentDeliveryKey(): string {
+    return `${dependencies.selectedProjectID() ?? ""}:${dependencies.selectedChange()?.id ?? ""}`;
+  }
+
   async function readLifecycleState(signal: AbortSignal) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
@@ -189,12 +196,19 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       serverCall(getProjectPreviews({ ...{ signal }, data: [projectID] })),
     ]);
     if (dependencies.selectedProjectID() !== projectID) return;
-    let firstFailure = applyCoreLifecycleResults(
-      projectID,
-      changeResult,
-      attemptResult,
-      previewResult,
-    );
+    let firstFailure: unknown;
+    lifecycleCoreUpdating = true;
+    try {
+      firstFailure = applyCoreLifecycleResults(
+        projectID,
+        changeResult,
+        attemptResult,
+        previewResult,
+      );
+      lastAgentDeliveryKey = agentDeliveryKey();
+    } finally {
+      lifecycleCoreUpdating = false;
+    }
     if (
       dependencies.detail()?.ticket.trashedAt &&
       dependencies.detail()?.ticket.id === dependencies.selectedTicketID()
@@ -222,11 +236,29 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       ),
   });
 
+  const agentDeliveryRead = createInvalidatedRead({
+    read: async (signal) => {
+      const failure = await readLifecycleAgentAndDelivery(signal);
+      if (failure !== undefined) throw failure;
+      dependencies.setSyncError("");
+    },
+    visible: () => !document.hidden,
+    onError: (cause) =>
+      dependencies.setSyncError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("desktop.errSharedUpdatesCouldNotLoad"),
+      ),
+  });
+
   const refreshLifecycleState = lifecycleRead.refresh;
 
-  onCleanup(lifecycleRead.stop);
+  onCleanup(() => {
+    lifecycleRead.stop();
+    agentDeliveryRead.stop();
+  });
 
-  observeKabiroRead(
+  const hasLifecycleObserver = observeKabiroRead(
     () => {
       const projectId = dependencies.selectedProjectID();
       return projectId ? { projectId, scope: "lifecycle", resourceId: projectId } : null;
@@ -234,7 +266,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     () => refreshLifecycleState(),
   );
 
-  observeKabiroRead(
+  const hasTicketObserver = observeKabiroRead(
     () => {
       const projectId = dependencies.selectedProjectID(),
         resourceId = dependencies.selectedTicketID();
@@ -252,7 +284,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       ),
   );
 
-  observeKabiroRead(
+  const hasConversationObserver = observeKabiroRead(
     () => {
       const projectId = dependencies.selectedProjectID();
       return projectId && dependencies.agentOpen()
@@ -516,25 +548,73 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     if (failed) throw failed.reason;
   }
 
-  const observedContext = createMemo(() =>
-    JSON.stringify([
-      dependencies.selectedProjectID(),
-      dependencies.agentOpen(),
-      dependencies.selectedChange()?.id,
-      dependencies.selectedConversation(),
-    ]),
+  // Decoupled read triggers: avoid re-running all 5 lifecycle RPCs when Stage 1 updates
+  // selectedChange, when closing chat, or when switching conversation threads.
+  createEffect(
+    () => agentDeliveryKey(),
+    (key) => {
+      if (lifecycleCoreUpdating || key === lastAgentDeliveryKey) return;
+      lastAgentDeliveryKey = key;
+      void agentDeliveryRead.refresh();
+    },
   );
 
-  createEffect(observedContext, () => {
-    // observedContext defines the subscription; refresh is a scoped read action.
-    void untrack(refreshServerState).catch((cause) =>
-      dependencies.setSyncError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errSharedUpdatesCouldNotLoad"),
-      ),
+  let lastConversationContext: string | undefined;
+  createEffect(
+    () => {
+      if (!dependencies.agentOpen()) return "";
+      return `${dependencies.selectedProjectID() ?? ""}\0${dependencies.assistantTicketID() ?? ""}\0${dependencies.assistantSpace?.() ?? "project"}\0${dependencies.selectedConversation() ?? ""}`;
+    },
+    (key) => {
+      if (!key) {
+        lastConversationContext = undefined;
+        return;
+      }
+      const previous = lastConversationContext;
+      lastConversationContext = key;
+      const prevPrefix = previous?.split("\0").slice(0, 2).join("\0");
+      const nextPrefix = key.split("\0").slice(0, 2).join("\0");
+      if (!hasConversationObserver || (previous !== undefined && prevPrefix === nextPrefix)) {
+        void untrack(refreshConversation).catch((cause) =>
+          dependencies.setSyncError(
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("desktop.errConversationUpdatesUnavailable"),
+          ),
+        );
+      }
+    },
+  );
+
+  if (!hasLifecycleObserver) {
+    createEffect(
+      () => dependencies.selectedProjectID(),
+      () => {
+        void untrack(refreshLifecycleState).catch((cause) =>
+          dependencies.setSyncError(
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("desktop.errSharedUpdatesCouldNotLoad"),
+          ),
+        );
+      },
     );
-  });
+  }
+
+  if (!hasTicketObserver) {
+    createEffect(
+      () => [dependencies.selectedProjectID(), dependencies.selectedTicketID()] as const,
+      () => {
+        void untrack(refreshTicketDetail).catch((cause) =>
+          dependencies.setSyncError(
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("desktop.errTicketUpdatesUnavailable"),
+          ),
+        );
+      },
+    );
+  }
 
   return { refreshConversation, refreshTicketDetail, refreshServerState, refreshLifecycleState };
 }

@@ -130,12 +130,63 @@ func TestActorCheckoutRequiresItsNativeControllerIdentity(t *testing.T) {
 	repo, rev := initTestRepo(t, "source", "initial")
 	ctx := context.Background()
 	intent := Initialization{WorkspaceID: "owned-workspace", ProjectID: "owned-project", Revision: rev, RepositoryURL: "file://" + repo, OriginURL: "https://kabiro.example/owned.git", Branch: "main"}
-	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid()))
+	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
 	source := filepath.Join(parent, "project", "source")
 	must(t, os.WriteFile(source, []byte("dirty private Source"), 0600))
-	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid()))
+	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil))
 	c, _ := os.ReadFile(source)
-	check(t, string(c) == "dirty private Source" && InitializeActor(ctx, parent, intent) != nil, "native recovery overwrote Source or accepted arbitrary parent")
+	check(t, string(c) == "dirty private Source" && InitializeActor(ctx, parent, intent, nil) != nil, "native recovery overwrote Source or accepted arbitrary parent")
+}
+
+func TestSourceInitializationVerifyFailureIsAtomicAndPublishedMarkerRefusesLoss(t *testing.T) {
+	parent := t.TempDir()
+	repo, rev := initTestRepo(t, "source.txt", "verified-content")
+	ctx := context.Background()
+	intent := Initialization{
+		WorkspaceID: "workspace-atomic", ProjectID: "project-atomic", Revision: rev,
+		RepositoryURL: "file://" + repo, OriginURL: "https://kabiro.example/atomic.git",
+	}
+	// Case 1: identity.json exists with no checkout and no published marker (failed cold clone before checkout creation).
+	staging := filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID)
+	must(t, os.Mkdir(staging, 0700))
+	must(t, os.WriteFile(filepath.Join(staging, "identity.json"),
+		[]byte(fmt.Sprintf(`{"workspaceId":%q,"projectId":%q,"revision":%q,"originUrl":%q}`, intent.WorkspaceID, intent.ProjectID, intent.Revision, intent.OriginURL)), 0600))
+
+	// Case 2: pre-publish verify failure must prevent atomic rename so retries still enforce verification.
+	verifyCalls := 0
+	verifyErr := errors.New("imported Project ActorTemplate differs from admitted configuration")
+	err := initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(checkoutDir string) error {
+		verifyCalls++
+		content, rErr := os.ReadFile(filepath.Join(checkoutDir, "source.txt"))
+		check(t, rErr == nil && string(content) == "verified-content", "verify did not see staged checkout")
+		return verifyErr
+	})
+	check(t, errors.Is(err, verifyErr) && verifyCalls == 1, "verify failure was not returned", err)
+	_, canonicalErr := os.Lstat(filepath.Join(parent, "project"))
+	_, publishedErr := os.Lstat(filepath.Join(staging, "published"))
+	check(t, os.IsNotExist(canonicalErr) && os.IsNotExist(publishedErr), "failed verify published canonical checkout or marker")
+
+	// Retry still runs verify before publishing; once verify passes, checkout and published marker are created.
+	err = initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(checkoutDir string) error {
+		verifyCalls++
+		return nil
+	})
+	must(t, err)
+	check(t, verifyCalls == 2, "retry skipped pre-publish verification")
+	_, canonicalErr = os.Lstat(filepath.Join(parent, "project"))
+	_, publishedErr = os.Lstat(filepath.Join(staging, "published"))
+	check(t, canonicalErr == nil && publishedErr == nil, "successful init missing canonical checkout or published marker")
+
+	// Warm restart skips verify once published.
+	must(t, initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), func(string) error {
+		t.Fatal("warm restart re-verified already published checkout")
+		return nil
+	}))
+
+	// Case 3: Deleting canonical checkout after published marker exists must refuse reinitialization.
+	must(t, os.RemoveAll(filepath.Join(parent, "project")))
+	err = initialize(ctx, parent, intent, os.Geteuid(), os.Getegid(), nil)
+	check(t, err != nil && strings.Contains(err.Error(), "original Actor Source is missing"), "reinitialized over deleted published checkout", err)
 }
 
 func TestPersonalSourceStartsOnANamedBranchWithoutChangingTicketInitialization(t *testing.T) {

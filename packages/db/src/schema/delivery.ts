@@ -83,6 +83,7 @@ export const change = kabiroSchema.table(
     meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("change_project_created_idx").on(table.projectId, table.createdAt),
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
     uniqueIndex("change_one_active_per_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
@@ -193,6 +194,7 @@ export const change = kabiroSchema.table(
       "change_session_stop_pending_state",
       sql`(NOT ${table.sessionStopPending}) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionState} = 'stopped'::change_agent_state))`,
     ),
+    check("change_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );
 
@@ -322,6 +324,10 @@ export const changeCommitOperation = kabiroSchema.table(
       "change_commit_operation_source_check",
       sql`((${table.source})::text = ANY (ARRAY['agent'::text, 'integration'::text, 'workspace'::text])) AND (${table.runtimeAttemptId} IS NOT NULL)`,
     ),
+    check(
+      "change_commit_operation_meta_object_check",
+      sql`jsonb_typeof(${table.meta}) = 'object'::text`,
+    ),
   ],
 );
 
@@ -397,6 +403,7 @@ export const verification = kabiroSchema.table(
       "verification_summary_check",
       sql`(${table.summary} IS NULL) OR (length(${table.summary}) <= 2000)`,
     ),
+    check("verification_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );
 

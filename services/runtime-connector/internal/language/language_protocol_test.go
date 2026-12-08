@@ -157,11 +157,20 @@ func TestLanguageClientCannotChooseExecutablesRootsPluginsOrApplyChanges(t *test
 }
 
 func TestLanguageConfigurationUsesProjectEnvironmentAndStripsRuntimeLoaders(t *testing.T) {
-	filtered := languageEnvironment([]string{"PATH=/project/bin", "NODE_OPTIONS=--require=/project/hook.js", "NODE_PATH=/project/modules", "BUN_OPTIONS=--preload=hook", "BUN_INSPECT=1", "PYTHONPATH=/project/deps"})
+	filtered := languageEnvironment([]string{
+		"PATH=/project/bin",
+		"NODE_OPTIONS=--require=/project/hook.js",
+		"NODE_PATH=/project/modules",
+		"BUN_OPTIONS=--preload=hook",
+		"BUN_INSPECT=1",
+		"BUN_INSPECT_CONNECT_TO=ws://evil",
+		"BUN_CONFIG_VERBOSE_FETCH=curl",
+		"PYTHONPATH=/project/deps",
+	})
 	if !reflect.DeepEqual(filtered, []string{"PATH=/project/bin", "PYTHONPATH=/project/deps"}) {
 		t.Fatal(filtered)
 	}
-	if paths := languageEnvironment([]string{"LD_LIBRARY_PATH=/project/lib", "LD_PRELOAD=/project/loader.so", "LD_AUDIT=/project/audit.so"}); len(paths) != 0 {
+	if paths := languageEnvironment([]string{"LD_LIBRARY_PATH=/project/lib", "LD_PRELOAD=/project/loader.so", "LD_AUDIT=/project/audit.so", "LD_DEBUG=libs"}); len(paths) != 0 {
 		t.Fatal(paths)
 	}
 	sess := &languageSession{scope: languageURIs{"workspace-a", t.TempDir()}}
@@ -246,7 +255,16 @@ func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *te
 					glibc = strings.Replace(ok, "exit 0", "exit 1", 1)
 				}
 				toolsRoot, bunRoot, a, log := nativeLanguageFixture(t, glibc, ok)
-				for k, v := range map[string]string{"PATH": "/project/bin", "NODE_OPTIONS": "--require=/project/hook.js", "BUN_OPTIONS": "--preload=/project/hook.js", "LD_LIBRARY_PATH": "/project/lib", "VIRTUAL_ENV": "/wrong-image-default"} {
+				for k, v := range map[string]string{
+					"PATH":                     "/project/bin",
+					"NODE_OPTIONS":             "--require=/project/hook.js",
+					"BUN_OPTIONS":              "--preload=/project/hook.js",
+					"BUN_CONFIG_VERBOSE_FETCH": "curl",
+					"BUN_INSPECT_CONNECT_TO":   "ws://127.0.0.1:9999",
+					"LD_LIBRARY_PATH":          "/project/lib",
+					"LD_DEBUG":                 "libs",
+					"VIRTUAL_ENV":              "/wrong-image-default",
+				} {
 					t.Setenv(k, v)
 				}
 				cmd, err := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, lang)
@@ -255,8 +273,12 @@ func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *te
 				if lang == "python" {
 					script = "pyright/langserver.index.js"
 				}
-				if cmd.Path != filepath.Join(bunRoot, libc, "bun") || cmd.Dir != a.WorkspaceFolder || !reflect.DeepEqual(cmd.Args, []string{cmd.Path, filepath.Join(toolsRoot, "node_modules", script), "--stdio"}) {
+				wantArgs := []string{cmd.Path, "--config=/dev/null", "--no-env-file", "--no-install", filepath.Join(toolsRoot, "node_modules", script), "--stdio"}
+				if cmd.Path != filepath.Join(bunRoot, libc, "bun") || cmd.Dir != a.WorkspaceFolder || !reflect.DeepEqual(cmd.Args, wantArgs) {
 					t.Fatalf("wrong native execution: %#v", cmd)
+				}
+				if cmd.Stderr == nil || cmd.Stderr == io.Discard {
+					t.Fatalf("expected capped stderr writer, got %#v", cmd.Stderr)
 				}
 				envStr := "\n" + strings.Join(cmd.Env, "\n") + "\n"
 				for _, exp := range []string{"PATH=/project/bin", "VIRTUAL_ENV=/project/.venv", "PYTHONPATH=/project/deps"} {
@@ -264,17 +286,33 @@ func TestNativeLanguageCommandUsesMountedLibcVariantsAndProjectEnvironment(t *te
 						t.Fatalf("missing %s in %v", exp, cmd.Env)
 					}
 				}
-				for _, forbidden := range []string{"NODE_OPTIONS=", "BUN_OPTIONS=", "LD_LIBRARY_PATH="} {
+				for _, forbidden := range []string{"NODE_OPTIONS=", "BUN_OPTIONS=", "BUN_CONFIG_VERBOSE_FETCH=", "BUN_INSPECT_CONNECT_TO=", "LD_LIBRARY_PATH=", "LD_DEBUG="} {
 					if strings.Contains(envStr, "\n"+forbidden) {
 						t.Fatalf("Project loader option %s reached packaged Bun", forbidden)
 					}
+				}
+				// Re-attaching in the same container must reuse the cached Bun path without re-probing.
+				otherLang := "python"
+				if lang == "python" {
+					otherLang = "typescript"
+				}
+				second, err := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, otherLang)
+				must(t, err)
+				if second.Path != cmd.Path {
+					t.Fatalf("cached bun mismatch: %s != %s", second.Path, cmd.Path)
 				}
 				wantProbes := filepath.Join(bunRoot, "glibc/bun") + "\n"
 				if libc == "musl" {
 					wantProbes += filepath.Join(bunRoot, "musl/bun") + "\n"
 				}
 				if probes, err := os.ReadFile(log); err != nil || string(probes) != wantProbes {
-					t.Fatalf("wrong libc probes: %q %v", probes, err)
+					t.Fatalf("wrong libc probes (expected cached single probe): %q %v", probes, err)
+				}
+				var capped bytes.Buffer
+				cw := newCappedWriter(&capped, 5)
+				n, wErr := cw.Write([]byte("abcdefg"))
+				if wErr != nil || n != 7 || capped.String() != "abcde" {
+					t.Fatalf("capped writer failed: n=%d err=%v got=%q", n, wErr, capped.String())
 				}
 			})
 		}

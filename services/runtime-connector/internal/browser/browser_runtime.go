@@ -93,14 +93,12 @@ func sameBrowserScope(left, right browserRuntimeRequest) bool {
 
 // Bounded native tool output and read-only Source observations. This buffer does
 // not dispatch commands or own an execution lifecycle.
-type DockerOutput struct{ buffer bytes.Buffer }
+type BoundedOutput struct{ buffer bytes.Buffer }
 
-type browserDockerOutput = DockerOutput
+func (output *BoundedOutput) Bytes() []byte { return output.buffer.Bytes() }
+func (output *BoundedOutput) Len() int      { return output.buffer.Len() }
 
-func (output *DockerOutput) Bytes() []byte { return output.buffer.Bytes() }
-func (output *DockerOutput) Len() int      { return output.buffer.Len() }
-
-func (output *DockerOutput) Write(data []byte) (int, error) {
+func (output *BoundedOutput) Write(data []byte) (int, error) {
 	if output.Len()+len(data) > 128<<10 {
 		return 0, errors.New("browser observation exceeds its bound")
 	}

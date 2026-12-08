@@ -17,12 +17,12 @@ import {
   findingCheckInstructions,
 } from "#domain/conversation/candidate-review";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
+import { freezeFeedbackAttachmentsIn } from "../../planning/attachments/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../platform/access/change-writer";
-import { freezeFeedbackAttachmentsIn } from "../../planning/attachments/api";
+import { escapeInlineTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
-import { storeTextBlob } from "../../platform/storage/objects";
-import { createAgentTurnStore } from "./turn-store";
+import { createAgentTurnStore, offloadTurnMetaBlobs } from "./turn-store";
 
 type ReviewChangeRow = {
   projectID: string;
@@ -148,8 +148,7 @@ async function persistAdmittedReviewIntentIn(
     comments: evidence,
   });
   const policy = buildReviewPolicyText(change);
-  const storedPromptText = await storeTextBlob(
-    "turn-intents",
+  const storedPromptText = escapeInlineTextBlob(
     `${policy}\n\n${buildBrowserInstructions(recordID)}`,
   );
   const sessionTitle = `Review: ${change.title}`.slice(0, 200);
@@ -183,8 +182,8 @@ export function createReviewAdmission(
   workspaceReview?: WorkspaceReviewResolver,
 ) {
   const turns = createAgentTurnStore(database);
-  return async (changeID: string, reviewID: string, userID: string) =>
-    database.client.begin(async (sql) => {
+  return async (changeID: string, reviewID: string, userID: string) => {
+    const result = await database.client.begin(async (sql) => {
       await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${reviewID}`}, 0))`;
       const locked = await lockChangeWriterIn(sql, changeID);
       const db = drizzleTransaction(sql);
@@ -306,4 +305,7 @@ export function createReviewAdmission(
           persistAdmittedReviewIntentIn(transaction, record.id, changeID, reviewID, userID, change),
       );
     });
+    if (!result.replayed) await offloadTurnMetaBlobs(database, result.turn.id);
+    return result;
+  };
 }

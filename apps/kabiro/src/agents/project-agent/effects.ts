@@ -4,15 +4,15 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
 import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import type { TechnicalPlanningBase } from "#domain/requirement/technical-design";
-import type { AgentTurnRecord } from "../agent/turn-record";
+import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
+import type { AgentTurnRecord } from "../agent/turn-record";
 import {
   appendConversationEntry,
   type BroadcastPhraser,
   broadcastWorkerGateIn,
   lockConversation,
 } from "../conversations/api";
-import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 
 async function resolveProposedTicket(
   db: ReturnType<typeof drizzleTransaction>,
@@ -74,7 +74,11 @@ export async function persistProjectOutput(
   turn: AgentTurnRecord,
   output: ProjectAgentOutput,
   developerOnly = false,
-  technical?: { base: TechnicalPlanningBase; renders: (string | null)[] },
+  technical?: {
+    base: TechnicalPlanningBase;
+    renders: (string | null)[];
+    preparedRenders?: (string | null)[];
+  },
   fullPlanningSource?: string,
   broadcastPhraser?: BroadcastPhraser,
 ) {
@@ -123,6 +127,7 @@ export async function persistProjectOutput(
       content: output.design,
       citations: output.citations,
       renders: technical.renders,
+      preparedRenders: technical.preparedRenders,
       turnID: turn.id,
     });
     await appendAgentEntry(

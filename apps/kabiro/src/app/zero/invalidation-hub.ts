@@ -7,6 +7,7 @@ import { json } from "../../platform/server/http";
 
 const CHANNEL = "kabiro_read_invalidation";
 const KEEPALIVE_MS = 25_000;
+export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 
 const readInvalidationScope = z.enum([
   "lifecycle",
@@ -15,6 +16,12 @@ const readInvalidationScope = z.enum([
   "review",
   "inbox",
   "knowledge",
+  "agents",
+  "system",
+  "releases",
+  "inputs",
+  "sources",
+  "personal-coding",
 ]);
 
 type ReadInvalidationScope = z.infer<typeof readInvalidationScope>;
@@ -77,6 +84,10 @@ function isAuthorized(
   event: Extract<RawInvalidationPayload, { projectId: string }>,
 ): boolean {
   if (!authority.active) return false;
+  if (event.projectId === SYSTEM_SCOPE_PROJECT_ID) {
+    if (event.audience === "shared") return true;
+    return event.audience === userID;
+  }
   const role = authority.projects.get(event.projectId);
   const member = authority.systemManager || role !== undefined;
   if (!member) return false;

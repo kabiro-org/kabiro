@@ -3,8 +3,10 @@ import type { createDatabase, DatabaseTransaction } from "#db/client";
 import type { BuildBrowserCall } from "#domain/conversation/browser-tools";
 import type { DesktopCall } from "#domain/conversation/desktop-tools";
 import { RuntimeParentOperationError } from "#domain/runtime/errors";
+import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { createReviewMedia } from "../../coding/review/api";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
+import { ComputeCapacityError } from "../../platform/usage/api";
 import type { createAgentTurnStore } from "./turn-store";
 
 export type BrowserControllerDatabase = ReturnType<typeof createDatabase>;
@@ -180,6 +182,22 @@ const safeBrowserFailures = new Set([
   "Browser tools could not prepare the approved image; check registry connectivity and CA trust, then restart the Workspace",
   "Browser tools could not prepare the approved image; check Registry availability and approved access before retrying this work",
   "Browser observation does not match this execution scope",
+  "Native Browser Resume is unconfirmed; its RPC was not repeated",
+  "Native Browser Resume is unconfirmed",
+  "Native Browser identity was not confirmed",
+  "Native Browser TLS connection was not confirmed",
+  "Native Browser operation timed out; do not replay it",
+  "Native Browser operation timed out",
+  "Native Browser connection ended; do not replay unknown operations",
+  "Native Browser connection ended",
+  "Native Browser running identity is unconfirmed",
+  "Native Browser Create outcome is unknown; do not repeat it",
+  "Native Browser protocol was not confirmed",
+  "Native Browser frame could not be sent",
+  "Native Browser response is invalid; do not replay unknown operations",
+  "Native Browser request was cancelled; do not replay unknown operations",
+  "Native Browser dispatch was not confirmed",
+  "Compute allowance is occupied. Existing work and source editing remain available.",
 ]);
 
 // An unknown renewal acknowledgement does not confirm authority loss. Only the
@@ -191,6 +209,15 @@ const transientRenewalFailures = new Set([
   "Runtime parent connection changed before dispatch",
   "Runtime parent operation could not be sent",
   "Runtime channel disconnected",
+  "Native Browser Resume is unconfirmed; its RPC was not repeated",
+  "Native Browser Resume is unconfirmed",
+  "Native Browser identity was not confirmed",
+  "Native Browser TLS connection was not confirmed",
+  "Native Browser operation timed out; do not replay it",
+  "Native Browser operation timed out",
+  "Native Browser connection ended; do not replay unknown operations",
+  "Native Browser connection ended",
+  "Native Browser frame could not be sent",
 ]);
 
 const reopenableFailures = new Set([
@@ -205,23 +232,63 @@ const reopenableFailures = new Set([
   "browser tool exceeded its execution authority or deadline",
 ]);
 
+const nativeBrowserTransientPrefixes = [
+  "Native Browser Resume is unconfirmed",
+  "Native Browser identity was not confirmed",
+  "Native Browser TLS connection was not confirmed",
+  "Native Browser operation timed out",
+  "Native Browser connection ended",
+  "Native Browser frame could not be sent",
+];
+
+const nativeBrowserReopenablePrefixes = [
+  ...nativeBrowserTransientPrefixes,
+  "Native Browser running identity is unconfirmed",
+  "Native Browser Create outcome is unknown",
+  "Native Browser protocol was not confirmed",
+  "Native Browser response is invalid",
+  "Native Browser request was cancelled",
+  "Native Browser dispatch was not confirmed",
+];
+
 export function reopenableBrowserFailure(cause: unknown): boolean {
+  if (cause instanceof RuntimeParentOperationError) {
+    return reopenableFailures.has(cause.message);
+  }
+  if (cause instanceof SubstrateRPCError || cause instanceof ComputeCapacityError) {
+    return true;
+  }
+  if (!(cause instanceof Error)) return false;
   return (
-    (cause instanceof RuntimeParentOperationError && reopenableFailures.has(cause.message)) ||
-    (cause instanceof Error &&
-      !(cause instanceof RuntimeParentOperationError) &&
-      cause.message === "Runtime channel disconnected")
+    cause.message === "Runtime channel disconnected" ||
+    nativeBrowserReopenablePrefixes.some((prefix) => cause.message.startsWith(prefix))
   );
 }
 
 export function isTransientRenewalFailure(cause: unknown): boolean {
+  if (cause instanceof RuntimeParentOperationError) return false;
+  if (cause instanceof SubstrateRPCError) {
+    return cause.code === "Unavailable" || cause.code === "DeadlineExceeded";
+  }
+  if (cause instanceof ComputeCapacityError) return true;
+  if (!(cause instanceof Error)) return false;
   return (
-    cause instanceof Error &&
-    !(cause instanceof RuntimeParentOperationError) &&
-    transientRenewalFailures.has(cause.message)
+    transientRenewalFailures.has(cause.message) ||
+    nativeBrowserTransientPrefixes.some((prefix) => cause.message.startsWith(prefix))
   );
 }
 
 export function safeBrowserFailureMessage(cause: unknown): string | null {
-  return cause instanceof Error && safeBrowserFailures.has(cause.message) ? cause.message : null;
+  if (cause instanceof ComputeCapacityError) return cause.message;
+  if (cause instanceof SubstrateRPCError)
+    return "Native Browser compute operation was not confirmed";
+  if (!(cause instanceof Error)) return null;
+  if (safeBrowserFailures.has(cause.message)) return cause.message;
+  if (
+    !(cause instanceof RuntimeParentOperationError) &&
+    cause.message.startsWith("Native Browser")
+  ) {
+    return cause.message;
+  }
+  return null;
 }

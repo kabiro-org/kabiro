@@ -321,7 +321,7 @@ export function findUnboundedFormDataViolations(file: string, source: string): s
   }
   if (/\brequest\.json\s*\(/.test(clean)) {
     found.push(
-      `unbounded request.json() forbidden (use readBoundedJSON from ../server/http): ${file}`,
+      `unbounded request.json() forbidden (use readBoundedJSON from platform/server/http): ${file}`,
     );
   }
   return found;
@@ -410,18 +410,7 @@ export function findZeroProjectionEnumDriftViolations(file: string, source: stri
   const found: string[] = [];
   // PostgreSQL-backed enum columns in Zero projection must derive from Drizzle's
   // enumValues or $inferSelect instead of hand-writing string literal unions.
-  const requiredDerivations = [
-    "ticketState.enumValues",
-    "knowledgePageState.enumValues",
-    "conversationMode.enumValues",
-    "conversationEntryKind.enumValues",
-    "conversationActor.enumValues",
-    "changeState.enumValues",
-    "workspaceKind.enumValues",
-    "runtimeAttemptState.enumValues",
-    "isolatedRuntimeKind.enumValues",
-    "verificationState.enumValues",
-  ];
+  const requiredDerivations = ["ticketState.enumValues", "knowledgePageState.enumValues"];
   for (const required of requiredDerivations) {
     if (!clean.includes(required)) {
       found.push(
@@ -475,6 +464,123 @@ export function findSuppressionViolations(file: string, source: string): string[
         found.push(`biome-ignore requires an explicit ": <reason>" explanation: ${file}:${i + 1}`);
       }
     }
+  }
+  return found;
+}
+
+const BLOB_STORE_FUNCTIONS = new Set(["storeTextBlob", "storeJsonBlob", "storeBinaryBlob"]);
+
+export function findBlobStoreInTransactionViolations(file: string, source: string): string[] {
+  if (!/store(?:Text|Json|Binary)Blob/.test(source) || !/\.begin\s*\(/.test(source)) return [];
+  const syntax = ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const found: string[] = [];
+  function visit(node: ts.Node, inTransaction: boolean) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "begin"
+    ) {
+      visit(node.expression, inTransaction);
+      for (const arg of node.arguments) {
+        const isCallback = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg);
+        visit(arg, inTransaction || isCallback);
+      }
+      return;
+    }
+    if (inTransaction && ts.isCallExpression(node)) {
+      const callee = ts.isIdentifier(node.expression)
+        ? node.expression.text
+        : ts.isPropertyAccessExpression(node.expression)
+          ? node.expression.name.text
+          : "";
+      if (BLOB_STORE_FUNCTIONS.has(callee)) {
+        const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+        found.push(
+          `${callee}() called inside a database .begin() transaction (upload blobs before opening the transaction to avoid holding PG connections/locks during S3 I/O): ${file}:${line}`,
+        );
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, inTransaction));
+  }
+  visit(syntax, false);
+  return found;
+}
+
+export function findMissingMetaJsonbCheckViolations(file: string, source: string): string[] {
+  if (!source.includes('jsonb("meta")') && !source.includes("jsonb('meta')")) return [];
+  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const found: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node)) {
+      const isTableDef =
+        (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "table") ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "pgTable");
+      const [nameArg, columnsArg, extraArg] = node.arguments;
+      if (
+        isTableDef &&
+        nameArg &&
+        ts.isStringLiteral(nameArg) &&
+        columnsArg &&
+        ts.isObjectLiteralExpression(columnsArg)
+      ) {
+        const hasMetaJsonb = columnsArg.properties.some(
+          (prop) =>
+            ts.isPropertyAssignment(prop) &&
+            ((ts.isIdentifier(prop.name) && prop.name.text === "meta") ||
+              (ts.isStringLiteral(prop.name) && prop.name.text === "meta")) &&
+            /\bjsonb\s*\(\s*["']meta["']\s*\)/.test(prop.initializer.getText(syntax)),
+        );
+        if (hasMetaJsonb) {
+          const extraText = extraArg ? stripComments(extraArg.getText(syntax)) : "";
+          const hasObjectCheck =
+            /\bcheck\s*\([\s\S]*?jsonb_typeof\s*\(\s*\$\{\s*[a-zA-Z0-9_]+\.meta\s*\}\s*\)\s*=\s*'object'(?:::text)?/i.test(
+              extraText,
+            );
+          if (!hasObjectCheck) {
+            const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+            found.push(
+              `Drizzle table "${nameArg.text}" defines meta: jsonb("meta") without a jsonb_typeof(meta) = 'object' CHECK constraint: ${file}:${line}`,
+            );
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(syntax);
+  return found;
+}
+
+export function findUnpinnedDockerfileFromViolations(file: string, source: string): string[] {
+  const found: string[] = [];
+  const stages = new Set<string>(["scratch"]);
+  const lines = source.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = (lines[i] ?? "").replace(/#.*$/, "").trim();
+    if (!/^FROM\s+/i.test(raw)) continue;
+    const tokens = raw.split(/\s+/).slice(1);
+    let idx = 0;
+    while (idx < tokens.length && tokens[idx]?.startsWith("--")) idx += 1;
+    const image = tokens[idx];
+    if (!image) continue;
+    const asIndex = tokens.findIndex((tok, pos) => pos > idx && tok.toUpperCase() === "AS");
+    const alias = asIndex >= 0 ? tokens[asIndex + 1] : undefined;
+    if (
+      !stages.has(image.toLowerCase()) &&
+      !image.includes("$") &&
+      !/@sha256:[a-f0-9]{64}$/.test(image)
+    ) {
+      found.push(
+        `Dockerfile FROM image must pin an exact @sha256:<64-hex> digest: ${file}:${i + 1} (${image})`,
+      );
+    }
+    if (alias) stages.add(alias.toLowerCase());
   }
   return found;
 }

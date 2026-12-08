@@ -28,7 +28,6 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
     test -s /opt/kabiro/opencode/server/server.mjs
     test -s /opt/kabiro/opencode/server/retained-events.mjs
     test -s /opt/kabiro/opencode/server/install-skills.mjs
-    test -s /opt/kabiro/opencode/manifest.json
     test -r /opt/kabiro/opencode/server/config/AGENTS.md
     test -r /opt/kabiro/opencode/server/config/opencode.json
     for executable in node npm docker dockerd docker-compose docker-buildx devcontainer \

@@ -513,7 +513,7 @@ func TestObservedPageUsesOnlyAssignedStructuredIdentity(t *testing.T) {
 }
 
 func TestBrowserNativeToolObservationIsBounded(t *testing.T) {
-	var out browserDockerOutput
+	var out BoundedOutput
 	_, err := io.Copy(&out, strings.NewReader(strings.Repeat("x", 128<<10)))
 	mustOK(t, err)
 	_, err = out.Write([]byte("x"))

@@ -8,6 +8,9 @@ BEGIN
     CASE TG_TABLE_NAME
       WHEN 'agent_turn' THEN IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
       WHEN 'project_membership' THEN IF (OLD.role,OLD.manage_project) IS NOT DISTINCT FROM (NEW.role,NEW.manage_project) THEN RETURN NULL; END IF;
+      WHEN 'project' THEN
+        IF (OLD.name,OLD.slug,OLD.repository_url,OLD.default_branch,OLD.delivery_queue_change_id,OLD.staging_preview,COALESCE(OLD.setup_readiness,'{}'::jsonb),OLD.otel_topology)
+          IS NOT DISTINCT FROM (NEW.name,NEW.slug,NEW.repository_url,NEW.default_branch,NEW.delivery_queue_change_id,NEW.staging_preview,COALESCE(NEW.setup_readiness,'{}'::jsonb),NEW.otel_topology) THEN RETURN NULL; END IF;
       WHEN 'conversation_context' THEN
         -- Compare lightweight metadata directly instead of serializing multi-MB transcript/archived_session JSONB.
         IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original)
@@ -31,6 +34,25 @@ BEGIN
     PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',(record->>'user_id')::uuid)::text);
   END IF;
   project := (CASE WHEN TG_TABLE_NAME = 'project' THEN record->>'id' WHEN record->>'scope_type' = 'project' THEN record->>'scope_id' ELSE record->>'project_id' END)::uuid;
+  IF TG_TABLE_NAME = 'project' THEN
+    IF TG_OP = 'DELETE' OR project IS NULL THEN RETURN NULL; END IF;
+    IF TG_OP = 'INSERT' THEN
+      PERFORM kabiro.touch_read_version(project,'inbox',project);
+      PERFORM kabiro.touch_read_version(project,'lifecycle',project);
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF (OLD.name,OLD.slug,OLD.repository_url,OLD.default_branch) IS DISTINCT FROM (NEW.name,NEW.slug,NEW.repository_url,NEW.default_branch) THEN
+        PERFORM kabiro.touch_read_version(project,'inbox',project);
+      END IF;
+      IF (OLD.delivery_queue_change_id,OLD.staging_preview,COALESCE(OLD.setup_readiness,'{}'::jsonb))
+        IS DISTINCT FROM (NEW.delivery_queue_change_id,NEW.staging_preview,COALESCE(NEW.setup_readiness,'{}'::jsonb)) THEN
+        PERFORM kabiro.touch_read_version(project,'lifecycle',project);
+      END IF;
+      IF OLD.otel_topology IS DISTINCT FROM NEW.otel_topology THEN
+        PERFORM kabiro.touch_read_version(project,'system',project);
+      END IF;
+    END IF;
+    RETURN NULL;
+  END IF;
   ticket := (CASE WHEN TG_TABLE_NAME = 'ticket' THEN record->>'id' WHEN record->>'scope_type' = 'ticket' THEN record->>'scope_id' ELSE record->>'ticket_id' END)::uuid;
   change := CASE WHEN TG_TABLE_NAME = 'change' THEN (record->>'id')::uuid
     WHEN TG_TABLE_NAME = 'review_message' THEN (SELECT change_id FROM kabiro.review_feedback WHERE id = (record->>'feedback_id')::uuid)
@@ -51,6 +73,9 @@ BEGIN
   ) THEN audience := 'developer'; END IF;
   IF project IS NULL OR audience IS NULL THEN RETURN NULL; END IF;
   PERFORM kabiro.touch_read_version(project,'inbox',project,audience);
+  IF TG_TABLE_NAME = 'project_membership' THEN
+    PERFORM kabiro.touch_read_version(project,s,project,'shared') FROM unnest(ARRAY['agents','system','releases','inputs','sources']) AS s;
+  END IF;
   IF TG_NARGS > 0 AND TG_ARGV[0] = 'conversation' THEN PERFORM kabiro.touch_read_version(project,'conversation',COALESCE(ticket,project),audience); END IF;
   IF ticket IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'ticket',ticket,audience); END IF;
   IF change IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'review',change,audience); END IF;
@@ -59,20 +84,70 @@ BEGIN
     OR (TG_TABLE_NAME = 'operation' AND record->>'kind' = 'project.setup_inspection') THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
-  IF TG_TABLE_NAME = 'knowledge_page' OR (TG_TABLE_NAME = 'operation' AND record->>'kind' = 'knowledge.generation') THEN PERFORM kabiro.touch_read_version(project,'knowledge',project); END IF;
-  IF TG_TABLE_NAME = 'project' THEN
-    IF TG_OP = 'INSERT' THEN
-      PERFORM kabiro.touch_read_version(project,'lifecycle',project);
-    ELSIF TG_OP = 'UPDATE' AND (OLD.delivery_queue_change_id,OLD.staging_preview,COALESCE(OLD.setup_readiness,'{}'::jsonb))
-      IS DISTINCT FROM (NEW.delivery_queue_change_id,NEW.staging_preview,NEW.setup_readiness) THEN
-      PERFORM kabiro.touch_read_version(project,'lifecycle',project);
-    END IF;
+  IF TG_TABLE_NAME = 'operation' AND record->>'kind' = 'knowledge.generation' THEN PERFORM kabiro.touch_read_version(project,'knowledge',project); END IF;
+  RETURN NULL;
+END $$;
+
+CREATE FUNCTION kabiro.invalidate_settings_reads() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  nil CONSTANT uuid := '00000000-0000-0000-0000-000000000000';
+  row_data jsonb; project uuid; resource uuid; audience text := 'shared';
+  item_scope text; item_owner uuid; grants jsonb; grant_project text; i int;
+BEGIN
+  IF TG_OP = 'UPDATE' AND
+    (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token','received_window','received_count','lease_owner','lease_expires_at']) =
+    (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token','received_window','received_count','lease_owner','lease_expires_at'])
+  THEN RETURN NULL; END IF;
+  row_data := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
+  IF TG_TABLE_NAME IN ('workspace_coding_session','runtime_attempt') THEN
+    resource := (row_data->>'workspace_id')::uuid;
+    IF resource IS NULL THEN RETURN NULL; END IF;
+    SELECT project_id, owner_user_id::text INTO project, audience FROM kabiro.development_workspace WHERE id = resource AND kind = 'personal';
+    IF project IS NOT NULL AND audience IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'personal-coding',resource,audience); END IF;
+    RETURN NULL;
   END IF;
+  IF TG_TABLE_NAME IN ('library_item','library_revision','library_choice') THEN
+    IF row_data->>'kind' <> 'mcp' THEN RETURN NULL; END IF;
+    IF TG_TABLE_NAME = 'library_choice' THEN
+      item_scope := row_data->>'scope';
+      project := CASE WHEN item_scope = 'system' THEN nil ELSE (row_data->>'context_id')::uuid END;
+      audience := CASE WHEN item_scope = 'personal' THEN row_data->>'user_id' ELSE 'shared' END;
+      PERFORM kabiro.touch_read_version(project,'sources',project,audience);
+      RETURN NULL;
+    END IF;
+    IF TG_TABLE_NAME = 'library_revision' THEN
+      SELECT scope,project_id,owner_id,project_grants INTO item_scope,project,item_owner,grants FROM kabiro.library_item WHERE id = (row_data->>'library_id')::uuid;
+    ELSE
+      item_scope := row_data->>'scope'; project := (row_data->>'project_id')::uuid; item_owner := (row_data->>'owner_id')::uuid;
+      grants := COALESCE(CASE WHEN TG_OP = 'INSERT' THEN '{}'::jsonb ELSE to_jsonb(OLD)->'project_grants' END,'{}'::jsonb)
+        || COALESCE(CASE WHEN TG_OP = 'DELETE' THEN '{}'::jsonb ELSE to_jsonb(NEW)->'project_grants' END,'{}'::jsonb);
+    END IF;
+    IF item_scope = 'system' THEN PERFORM kabiro.touch_read_version(nil,'sources',nil,'shared');
+    ELSIF item_scope = 'project' AND project IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'sources',project,'shared');
+    ELSIF item_scope = 'personal' AND item_owner IS NOT NULL THEN
+      PERFORM kabiro.touch_read_version(nil,'sources',nil,item_owner::text);
+      FOR grant_project IN SELECT jsonb_object_keys(COALESCE(grants,'{}'::jsonb)) LOOP
+        PERFORM kabiro.touch_read_version(grant_project::uuid,'sources',grant_project::uuid,'shared');
+        PERFORM kabiro.touch_read_version(grant_project::uuid,'inputs',grant_project::uuid,'shared');
+      END LOOP;
+    END IF;
+    RETURN NULL;
+  END IF;
+  IF TG_TABLE_NAME = 'operation' THEN
+    IF row_data->>'kind' <> 'releases.attempt' OR row_data->>'scope_type' <> 'project_release' THEN RETURN NULL; END IF;
+    SELECT project_id INTO project FROM kabiro.project_release WHERE id = (row_data->>'scope_id')::uuid;
+  ELSE project := (row_data->>'project_id')::uuid; END IF;
+  IF project IS NULL THEN RETURN NULL; END IF;
+  FOR i IN 0..TG_NARGS-1 LOOP
+    IF TG_ARGV[i] LIKE 'prod:%' THEN
+      IF row_data->>'source' = 'production' THEN PERFORM kabiro.touch_read_version(project,substring(TG_ARGV[i] FROM 6),project,'shared'); END IF;
+    ELSE PERFORM kabiro.touch_read_version(project,TG_ARGV[i],project,'shared'); END IF;
+  END LOOP;
   RETURN NULL;
 END $$;
 
 CREATE FUNCTION kabiro.touch_read_version(project uuid, target_scope text, resource uuid, target_audience text DEFAULT 'shared'::text) RETURNS void LANGUAGE sql AS $$
   -- Lock-free transactional notification: Postgres buffers NOTIFY in memory, deduplicates per tx, delivers on COMMIT.
   SELECT pg_notify('kabiro_read_invalidation', json_build_object('projectId',$1,'scope',$2,'resourceId',$3,'audience',$4)::text)
-  FROM kabiro.project WHERE id = $1 AND $3 IS NOT NULL;
+  WHERE $3 IS NOT NULL AND ($1 = '00000000-0000-0000-0000-000000000000'::uuid OR EXISTS(SELECT 1 FROM kabiro.project WHERE id = $1));
 $$;

@@ -28,8 +28,8 @@ import {
   nativeSnapshot,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { templateInitialSourceRole } from "../../platform/access/api";
 import type { PendingWriterHandoff } from "../../agents/agent/api";
+import { templateInitialSourceRole } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { trackNativeOperation } from "./native-lock";
 import {
@@ -123,10 +123,18 @@ async function createWorkspaceAttemptIntentIn(
   ctx: SubstrateExecContext,
   tx: ExecTx,
   userID: string,
+  sourceOnly = false,
 ) {
   if (!ctx.workspaceID) throw new Error("Native Workspace identity is missing");
   const db = drizzleTransaction(tx);
-  const grant = await substrateWorkspaceGrantIn(ctx.database, tx, ctx.workspaceID, userID, true);
+  const grant = await substrateWorkspaceGrantIn(
+    ctx.database,
+    tx,
+    ctx.workspaceID,
+    userID,
+    true,
+    sourceOnly,
+  );
   const revision = await substrateWorkspaceRevisionIn(tx, ctx.workspaceID);
   const [provision] = await db
     .select({ revision: expression<string>`${substrateProvision.intent}->>'revision'` })
@@ -149,6 +157,7 @@ async function createWorkspaceAttemptIntentIn(
     changeId: grant.changeID,
     revision,
     userID,
+    ...(sourceOnly ? { sourceOnlyStart: true } : {}),
   });
 }
 
@@ -157,6 +166,7 @@ async function persistInitialStartIntentIn(
   sql: ExecSQL,
   userID: string,
   changeID: string | null,
+  sourceOnly = false,
 ) {
   await assertWorkspaceSuccessorEligible(ctx, sql);
   await sql.begin(async (tx) => {
@@ -164,7 +174,7 @@ async function persistInitialStartIntentIn(
     if (ctx.verificationID)
       await createVerificationStartIntentIn(ctx, tx, ctx.verificationID, userID);
     else if (ctx.isolated) await createIsolatedStartIntentIn(ctx, tx, ctx.isolated, userID);
-    else await createWorkspaceAttemptIntentIn(ctx, tx, userID);
+    else await createWorkspaceAttemptIntentIn(ctx, tx, userID, sourceOnly);
     if (ctx.config.environment) {
       const environment =
         "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
@@ -210,8 +220,13 @@ async function persistInitialStartIntentIn(
   });
 }
 
-async function createNativeActorOnce(ctx: SubstrateExecContext, sql: ExecSQL, userID: string) {
-  await currentGrant(ctx, sql, userID, true);
+async function createNativeActorOnce(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  userID: string,
+  grantMode: boolean | "start" = false,
+) {
+  await currentGrant(ctx, sql, userID, true, grantMode);
   if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
   await drizzleTransaction(sql)
     .update(runtimeAttempt)
@@ -252,9 +267,10 @@ async function createNativeActorOnce(ctx: SubstrateExecContext, sql: ExecSQL, us
   return binding(ctx, sql);
 }
 
-export function startExecution(ctx: SubstrateExecContext, userID: string) {
+export function startExecution(ctx: SubstrateExecContext, userID: string, sourceOnly = false) {
+  const grantMode = sourceOnly ? ("start" as const) : false;
   return locked(ctx, async (sql) => {
-    const workspace = await currentGrant(ctx, sql, userID);
+    const workspace = await currentGrant(ctx, sql, userID, false, grantMode);
     if (
       ctx.workspaceID &&
       !workspace.changeID &&
@@ -268,12 +284,13 @@ export function startExecution(ctx: SubstrateExecContext, userID: string) {
       .select({ attemptID: runtimeAttempt.id })
       .from(runtimeAttempt)
       .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
-    if (!existing) await persistInitialStartIntentIn(ctx, sql, userID, workspace.changeID);
+    if (!existing)
+      await persistInitialStartIntentIn(ctx, sql, userID, workspace.changeID, sourceOnly);
     let saved = await binding(ctx, sql);
     if (saved.stopping || saved.deleting || saved.deleted)
       throw new Error("Native name is retired; it cannot be recreated");
     await profile(ctx);
-    if (!saved.attemptedAt) saved = await createNativeActorOnce(ctx, sql, userID);
+    if (!saved.attemptedAt) saved = await createNativeActorOnce(ctx, sql, userID, grantMode);
     let actor = await observe(ctx, sql, saved);
     await requireSettledBootstrap(ctx, sql, saved, actor.status.lastAssignedGeneration);
     await egress(ctx);
@@ -295,7 +312,7 @@ export function startExecution(ctx: SubstrateExecContext, userID: string) {
     await markStarting(false);
     // Create produces a natively SUSPENDED Actor. Resume uses that same
     // original identity; no source hooks, prompts or model queues are replayed.
-    actor = await resumeActorIn(ctx, sql, saved, actor, userID);
+    actor = await resumeActorIn(ctx, sql, saved, actor, userID, grantMode);
     if (actor.status.state === "ACTOR_STATE_RUNNING") {
       await markStarting(true);
       allow(ctx, actor.metadata.uid);
@@ -516,7 +533,10 @@ async function recoverRunningExecutionIn(
   }
   const db = drizzleTransaction(sql);
   const [attempt] = await db
-    .select({ userID: runtimeAttempt.createdBy })
+    .select({
+      userID: runtimeAttempt.createdBy,
+      sourceOnlyStart: expression<boolean>`COALESCE((${runtimeAttempt.meta}->>'sourceOnlyStart')::boolean, false)`,
+    })
     .from(runtimeAttempt)
     .where(
       and(
@@ -547,8 +567,13 @@ async function recoverRunningExecutionIn(
       ),
     );
   if (!attempt) return;
-  const principal = await resolveExecutionPrincipal(ctx, sql, Boolean(ctx.workspaceID));
-  await currentGrant(ctx, sql, principal);
+  try {
+    const principal = await resolveExecutionPrincipal(ctx, sql, Boolean(ctx.workspaceID));
+    await currentGrant(ctx, sql, principal);
+  } catch (cause) {
+    if (!attempt.sourceOnlyStart) throw cause;
+    await currentGrant(ctx, sql, attempt.userID, false, "start");
+  }
   allow(ctx, actorUID);
 }
 
@@ -674,12 +699,22 @@ async function authorizeStandardConnector(
   sql: ExecSQL,
   saved: Awaited<ReturnType<typeof binding>>,
   retainedSourceParent: boolean,
+  sourceOnlyUserID: string | null,
   allocation: () => Promise<Awaited<ReturnType<typeof validateObservation>>>,
 ) {
-  const principal = await resolveExecutionPrincipal(ctx, sql, retainedSourceParent);
-  await currentGrant(ctx, sql, principal);
+  let grantMode: boolean | "start" = false;
+  let principal: string;
+  try {
+    principal = await resolveExecutionPrincipal(ctx, sql, retainedSourceParent);
+    await currentGrant(ctx, sql, principal);
+  } catch (cause) {
+    if (!sourceOnlyUserID) throw cause;
+    principal = sourceOnlyUserID;
+    grantMode = "start";
+    await currentGrant(ctx, sql, principal, false, grantMode);
+  }
   const actor = await allocation();
-  await currentGrant(ctx, sql, principal);
+  await currentGrant(ctx, sql, principal, false, grantMode);
   if (actor.status.state === "ACTOR_STATE_RUNNING") return true;
   if (actor.status.state !== "ACTOR_STATE_RESUMING") return false;
   const origin = actorRPCOrigin(saved.checkpoint);
@@ -713,7 +748,10 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
     );
     const allocation = () => observeConnectorAllocation(ctx, sql, saved, actorUID);
     const [attempt] = await db
-      .select({ userID: runtimeAttempt.createdBy })
+      .select({
+        userID: runtimeAttempt.createdBy,
+        sourceOnlyStart: expression<boolean>`COALESCE((${runtimeAttempt.meta}->>'sourceOnlyStart')::boolean, false)`,
+      })
       .from(runtimeAttempt)
       .where(
         and(
@@ -741,7 +779,14 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
       )
         return authorizeRetainedSourceReconnect(ctx, sql, workspaceID, saved, actorUID, allocation);
     }
-    return authorizeStandardConnector(ctx, sql, saved, retainedSourceParent, allocation);
+    return authorizeStandardConnector(
+      ctx,
+      sql,
+      saved,
+      retainedSourceParent,
+      attempt.sourceOnlyStart ? attempt.userID : null,
+      allocation,
+    );
   };
   return trackNativeOperation(authorize()).catch(() => false);
 }

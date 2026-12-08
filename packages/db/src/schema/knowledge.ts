@@ -103,10 +103,6 @@ export const knowledgePage = kabiroSchema.table(
       table.sortOrder.asc().nullsLast(),
       table.id.asc().nullsLast(),
     ),
-    index("knowledge_page_search_idx").using(
-      "gin",
-      sql`to_tsvector('simple'::regconfig, (title || ' '::text) || current_body) tsvector_ops`,
-    ),
     index("knowledge_research_idx").using(
       "gin",
       sql`research_vector(title, current_body) tsvector_ops`,
@@ -132,7 +128,6 @@ export const knowledgePage = kabiroSchema.table(
       foreignColumns: [project.id],
       name: "knowledge_page_project_id_fkey",
     }),
-    unique("knowledge_page_id_project_id_key").on(table.id, table.projectId),
     unique("knowledge_page_project_identity").on(table.projectId, table.id),
     unique("knowledge_page_project_id_slug_key").on(table.projectId, table.slug),
     check(

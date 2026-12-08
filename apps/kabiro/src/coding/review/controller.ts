@@ -24,13 +24,14 @@ import {
   pendingReviewThreads,
   visualReviewSchema,
 } from "#domain/conversation/visual-review";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { offloadTurnMetaBlobs } from "../../agents/turn-authority/api";
+import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import {
   assertMessageAttachmentsIn,
   freezeFeedbackAttachmentsIn,
 } from "../../planning/attachments/api";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -689,7 +690,7 @@ export function createVisualReviewController(
       const input = feedbackDispatchInput.parse(raw);
       if (new Set(input.feedback.map((item) => item.id)).size !== input.feedback.length)
         throw new CommandError("conflict", "A revision batch cannot contain duplicate Threads");
-      return command(changeID, userID, input, async (sql, current) => {
+      const dispatched = await command(changeID, userID, input, async (sql, current) => {
         const pending = pendingReviewThreads(await feedbackIn(sql, changeID));
         if (
           pending.length !== input.feedback.length ||
@@ -719,6 +720,8 @@ export function createVisualReviewController(
         await freezeFeedbackAttachmentsIn(sql, turnId, current.projectID, userID, pending);
         return { turnId };
       });
+      if (dispatched.turnId) await offloadTurnMetaBlobs(database, dispatched.turnId);
+      return dispatched;
     },
   };
 }

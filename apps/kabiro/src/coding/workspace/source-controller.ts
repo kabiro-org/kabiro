@@ -30,6 +30,7 @@ import {
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import type { WorkspaceSourceState } from "#domain/workspace/source";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+import { createAgentTurnStore } from "../../agents/agent/api";
 import {
   initialSourceRoleIn,
   retainedSourcePreparationIn,
@@ -38,7 +39,6 @@ import {
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
-import { createAgentTurnStore } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import { type RuntimeHub, resolveRepositoryRevision } from "../runtime/api";
 import { boundedSourceBody } from "./source-body";
@@ -340,6 +340,26 @@ export function createWorkspaceSourceController(
       );
   }
 
+  function classifySourceWakeState(
+    before: Awaited<ReturnType<typeof nativeRow>>,
+    mutation: boolean,
+  ): "ready" | "paused" | "stopped" | "starting" {
+    const state = before?.runtimeState;
+    if (state === "pausing" || (mutation && state === "resuming"))
+      throw new CommandError(
+        "unavailable",
+        "Compute is changing state. Keep your editor buffer and retry after it settles.",
+      );
+    if (state === "paused" || state === "resuming") return "paused";
+    if (!before?.attemptID || state === "stopped") return "stopped";
+    if (
+      state === "create-intended" ||
+      (state === "starting" && (!before.readable || !hub.sourceConnected(before.attemptID)))
+    )
+      return "starting";
+    return "ready";
+  }
+
   async function wakePausedSourceIfNeeded(input: {
     workspaceID: string;
     userID: string;
@@ -354,15 +374,11 @@ export function createWorkspaceSourceController(
       else await authority(workspaceID, userID, sql);
       return nativeRow(workspaceID, sql);
     });
-    const state = before?.runtimeState;
-    if (state === "pausing" || (mutation && state === "resuming"))
-      throw new CommandError(
-        "unavailable",
-        "Compute is changing state. Keep your editor buffer and retry after it settles.",
-      );
-    const isPausedOrResuming = state === "paused" || state === "resuming";
-    const isStoppedOrMissing = !before?.attemptID || state === "stopped";
-    if (!isPausedOrResuming && !isStoppedOrMissing) {
+    const wakeKind = classifySourceWakeState(before, mutation);
+    if (
+      wakeKind === "ready" ||
+      (wakeKind === "starting" && (!wakeCompute || !options?.wakeForAccess))
+    ) {
       controller.signal.throwIfAborted();
       if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
       return undefined;
@@ -370,7 +386,7 @@ export function createWorkspaceSourceController(
     if (!wakeCompute)
       throw new CommandError(
         "unavailable",
-        isPausedOrResuming
+        wakeKind === "paused"
           ? "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained."
           : "Workspace compute is stopped. Start compute to access its files.",
       );

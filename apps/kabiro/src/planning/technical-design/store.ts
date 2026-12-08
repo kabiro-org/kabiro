@@ -12,8 +12,8 @@ import {
   validateTechnicalDesignCoverage,
 } from "#domain/requirement/technical-design";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import { isBlobRef, storeJsonBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { diagramRendererVersion } from "./diagrams";
 
 export async function technicalPlanningOutstandingIn(
@@ -57,6 +57,14 @@ export async function technicalPlanningOutstandingIn(
   return Boolean(outstanding);
 }
 
+export async function prepareTechnicalDesignRenders(
+  renders: (string | null)[],
+): Promise<(string | null)[]> {
+  const storedRenders = await storeJsonBlob("diagram-renders", renders);
+  // Keep meta->'diagramRenders' a JSON array to satisfy ticket_revision_technical_design_check.
+  return (isBlobRef(storedRenders) ? [storedRenders] : storedRenders) as (string | null)[];
+}
+
 export async function saveTechnicalDesignIn(
   sql: DatabaseTransaction,
   input: {
@@ -67,6 +75,7 @@ export async function saveTechnicalDesignIn(
     content: TechnicalDesignContent;
     citations: z.infer<typeof sourceCitationInput>[];
     renders: (string | null)[];
+    preparedRenders?: (string | null)[] | undefined;
     turnID?: string;
   },
 ) {
@@ -166,12 +175,7 @@ export async function saveTechnicalDesignIn(
   }
   if (input.renders.length !== content.diagrams.length)
     throw new CommandError("conflict", "Every architecture diagram needs a rendering outcome.");
-  const storedRenders = await storeJsonBlob("diagram-renders", input.renders);
-  // Keep meta->'diagramRenders' a JSON array to satisfy ticket_revision_technical_design_check.
-  const diagramRenders = (isBlobRef(storedRenders) ? [storedRenders] : storedRenders) as (
-    | string
-    | null
-  )[];
+  const diagramRenders = input.preparedRenders ?? input.renders;
   await db.insert(ticketRevision).values({
     id: input.id,
     ticketId: input.ticketID,

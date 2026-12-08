@@ -1,12 +1,19 @@
 import { createHash } from "node:crypto";
 import { CommandError } from "../../shared/command-error";
 
+type ObjectListPage = {
+  entries: Array<{ key: string; lastModified: Date }>;
+  nextContinuationToken?: string;
+};
+
 export type PrivateObjects = {
   put(key: string, data: Uint8Array, mediaType: string): Promise<void>;
+  putNew?(key: string, data: Uint8Array, mediaType: string): Promise<void>;
   read(key: string): Promise<Uint8Array>;
   remove(key: string): Promise<void>;
   open(key: string, range?: { start: number; end: number }): Promise<Response>;
   list(prefix: string): Promise<Array<{ key: string; lastModified: Date }>>;
+  listPage?(prefix: string, continuationToken?: string): Promise<ObjectListPage>;
 };
 export function objectDigest(data: Uint8Array) {
   return createHash("sha256").update(data).digest("hex");
@@ -184,6 +191,13 @@ export function createPrivateObjects(): PrivateObjects {
       if (!response.ok && response.status !== 412)
         throw new Error("File write could not be confirmed");
     },
+    async putNew(key, data, mediaType) {
+      // Fresh UUID keys never collide with existing objects; issue a single
+      // conditional PUT without wasting a guaranteed-404 pre-read GET.
+      const response = await request(key, "PUT", data, mediaType);
+      await response.body?.cancel();
+      if (!response.ok) throw new Error("File write could not be confirmed");
+    },
     async read(key) {
       const data = await read(key);
       if (!data) throw new CommandError("not-found", "The retained file is unavailable.");
@@ -192,6 +206,19 @@ export function createPrivateObjects(): PrivateObjects {
     async remove(key) {
       const response = await request(key, "DELETE");
       await response.body?.cancel();
+    },
+    async listPage(prefix, continuationToken) {
+      const response = await listObjectPage(storage(), prefix, continuationToken);
+      const entries = (response.contents ?? []).map((item) => ({
+        key: item.key,
+        lastModified: parseLastModified(item.lastModified),
+      }));
+      return {
+        entries,
+        ...(response.isTruncated && response.nextContinuationToken
+          ? { nextContinuationToken: response.nextContinuationToken }
+          : {}),
+      };
     },
     async list(prefix) {
       const results: Array<{ key: string; lastModified: Date }> = [];
@@ -218,9 +245,17 @@ export type BlobRef = {
 };
 
 const TEXT_BLOB_PREFIX = "s3blob:v1:";
+const TEXT_BLOB_ESCAPE = "s3esc:v1:";
 const BINARY_BLOB_MAGIC = Buffer.from("KABIRO_S3BLOB_V1:");
 const DEFAULT_BLOB_THRESHOLD = 512;
 const DEFAULT_BINARY_BLOB_THRESHOLD = 4096;
+
+export function escapeInlineTextBlob(text: string): string {
+  if (text.startsWith(TEXT_BLOB_PREFIX) || text.startsWith(TEXT_BLOB_ESCAPE)) {
+    return `${TEXT_BLOB_ESCAPE}${text}`;
+  }
+  return text;
+}
 
 function hasBinaryBlobMagic(bytes: Uint8Array): boolean {
   if (bytes.byteLength < BINARY_BLOB_MAGIC.byteLength) return false;
@@ -250,8 +285,13 @@ async function putCompressedBlob(
 ): Promise<BlobRef> {
   const compressed = new Uint8Array(Bun.gzipSync(raw));
   const sha256 = objectDigest(compressed);
-  const key = `kabiro-blobs/v1/${namespace}/${sha256}.gz`;
-  await objects.put(key, compressed, "application/gzip");
+  // Unique UUID prefix ensures a new write never reuses a >24h key eligible for GC deletion.
+  const key = `kabiro-blobs/v1/${namespace}/${crypto.randomUUID()}-${sha256.slice(0, 16)}.gz`;
+  if (objects.putNew) {
+    await objects.putNew(key, compressed, "application/gzip");
+  } else {
+    await objects.put(key, compressed, "application/gzip");
+  }
   return { $blob: "s3", key, sha256, bytes: compressed.byteLength, encoding: "gzip" };
 }
 
@@ -267,12 +307,12 @@ export async function storeTextBlob(
   text: string,
   options?: { minBytes?: number; objects?: PrivateObjects },
 ): Promise<string> {
-  if (!text || text.startsWith(TEXT_BLOB_PREFIX)) return text;
+  if (!text) return text;
   const raw = new TextEncoder().encode(text);
   const threshold = options?.minBytes ?? DEFAULT_BLOB_THRESHOLD;
-  if (raw.byteLength < threshold) return text;
+  if (raw.byteLength < threshold) return escapeInlineTextBlob(text);
   const objects = options?.objects ?? (objectStorageConfigured() ? createPrivateObjects() : null);
-  if (!objects) return text;
+  if (!objects) return escapeInlineTextBlob(text);
   const ref = await putCompressedBlob(namespace, raw, objects);
   return `${TEXT_BLOB_PREFIX}${JSON.stringify(ref)}`;
 }
@@ -281,8 +321,14 @@ export async function readTextBlob(
   stored: string,
   options?: { objects?: PrivateObjects },
 ): Promise<string> {
+  if (stored.startsWith(TEXT_BLOB_ESCAPE)) return stored.slice(TEXT_BLOB_ESCAPE.length);
   if (!stored.startsWith(TEXT_BLOB_PREFIX)) return stored;
-  const parsed: unknown = JSON.parse(stored.slice(TEXT_BLOB_PREFIX.length));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored.slice(TEXT_BLOB_PREFIX.length));
+  } catch {
+    throw new CommandError("unavailable", "The stored blob reference is invalid.");
+  }
   if (!isBlobRef(parsed))
     throw new CommandError("unavailable", "The stored blob reference is invalid.");
   const objects = options?.objects ?? createPrivateObjects();

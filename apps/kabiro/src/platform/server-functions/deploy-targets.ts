@@ -5,6 +5,7 @@ import type {
   DeployTargetVerifyDraftInput,
 } from "#domain/project/deploy-targets";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
+import { registerSharedReads } from "./shared-reads";
 
 export const listProjectDeployTargets = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
@@ -113,3 +114,5 @@ export const verifyDeployTargetDraft = createServerFn({ method: "POST" })
       context.deployTargets.verifyDraft(context.actorID, z.uuid().parse(projectID), input),
     ),
   );
+
+registerSharedReads(listProjectDeployTargets);

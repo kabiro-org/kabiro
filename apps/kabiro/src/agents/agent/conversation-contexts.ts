@@ -11,6 +11,7 @@ import {
   contextCommandIn,
   ensureConversationIn,
   insertContextIn,
+  prepareContextTranscript,
 } from "../conversations/api";
 
 /** Rotates only conversational context. Source, Sandbox and approved scope stay unchanged. */
@@ -21,8 +22,9 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
     commandID: string,
     expectedContextID: string | null,
     transcript: { turn?: { id: string } | null; [key: string]: unknown },
-  ) =>
-    database.client.begin(async (sql) => {
+  ) => {
+    const storedTranscript = await prepareContextTranscript(transcript);
+    return database.client.begin(async (sql) => {
       const writer = await lockChangeWriterIn(sql, changeID);
       const db = drizzleTransaction(sql);
       await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
@@ -101,7 +103,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
       if (conversation.contextID) {
         await archiveContextIn(sql, conversation.id, conversation.contextID, {
           session: settled.session,
-          transcript,
+          transcript: storedTranscript,
         });
       } else {
         await insertContextIn(sql, {
@@ -114,7 +116,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           changeID,
           nativeSessionID: settled.nativeID,
           original: true,
-          archive: { session: settled.session, transcript },
+          archive: { session: settled.session, transcript: storedTranscript },
           mode: "build",
         });
       }
@@ -154,4 +156,5 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         .where(eq(change.id, changeID));
       return id;
     });
+  };
 }

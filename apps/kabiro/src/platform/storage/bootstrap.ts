@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, installationSetting, reviewMedia } from "#db/schema";
+import { collectReferencedBlobKeys } from "./blob-gc";
 import { createPrivateObjects, objectDigest, type PrivateObjects } from "./objects";
 
 export async function requireObjectStorage(
@@ -67,6 +68,7 @@ export async function requireObjectStorage(
         };
       }),
     ];
+    const referencedBlobs = await collectReferencedBlobKeys(database);
     async function checkedObject(item: { key: string; sha256: string; bytes: number }) {
       const data = await objects.read(item.key);
       if (data.byteLength !== item.bytes || objectDigest(data) !== item.sha256)
@@ -75,6 +77,11 @@ export async function requireObjectStorage(
     }
     try {
       for (const item of retained) await checkedObject(item);
+      for (const blobKey of referencedBlobs) {
+        const response = await objects.open(blobKey);
+        await response.body?.cancel();
+        if (response.status === 404 || !response.ok) throw new Error("Retained blob missing");
+      }
     } catch {
       throw new Error(
         "Retained files are missing or changed in this object store. Complete and verify their explicit transfer before startup; retained references were not changed.",

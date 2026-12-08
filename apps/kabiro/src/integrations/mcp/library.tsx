@@ -1,10 +1,13 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { MCPDefinition, MCPLibraryView } from "#domain/conversation/mcp-library";
-import { zeroQueries } from "#zero-schema";
-import { useZeroQuery } from "#zero-solid";
 import { t } from "../../app/i18n/client";
 import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
+import {
+  observeKabiroRead,
+  SYSTEM_SCOPE_PROJECT_ID,
+  useKabiroReadStatus,
+} from "../../app/zero/reads";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
@@ -104,50 +107,41 @@ export function MCPLibrary(props: {
     setWorkType("all");
   }
 
-  const zeroLibraryItems = useZeroQuery(() =>
-    props.active !== false && props.projectId
-      ? zeroQueries.library.itemsByProject({ projectId: props.projectId })
-      : null,
-  );
-  const zeroLibraryChoices = useZeroQuery(() =>
-    props.active !== false && props.projectId
-      ? zeroQueries.library.choicesByProject({ projectId: props.projectId })
-      : null,
-  );
-  const zeroMemberships = useZeroQuery(() =>
-    props.active !== false && props.projectId ? zeroQueries.memberships.list() : null,
-  );
-  const zeroSourcesSignature = createMemo(() => {
-    if (props.active === false || !props.projectId) return "";
-    const items = (zeroLibraryItems.data() ?? [])
-      .map(
-        (item) =>
-          `${item.id}:${item.scope}:${item.connectionState ?? ""}:${item.connectionVersion}:${item.connectionRevisionId ?? ""}:${item.connectionUpdatedAt ?? ""}:${item.coverVersion ?? ""}`,
-      )
-      .join("|");
-    const choices = (zeroLibraryChoices.data() ?? [])
-      .map(
-        (item) =>
-          `${item.id}:${item.scope}:${item.role}:${item.state}:${item.revisionId}:${item.version}:${item.updatedAt}`,
-      )
-      .join("|");
-    const membership = (zeroMemberships.data() ?? [])
-      .filter((item) => item.projectId === props.projectId)
-      .map((item) => `${item.role}:${item.manageProject}`)
-      .join("|");
-    return `${props.projectId}::${items}#${choices}#${membership}`;
-  });
-  let lastZeroSourcesSignature = "";
+  const hasReadProvider = Boolean(useKabiroReadStatus());
+  let pendingRefresh = false;
+
+  async function refreshFromObserver() {
+    if (untrack(busy)) return;
+    if (untrack(loading)) {
+      pendingRefresh = true;
+      return;
+    }
+    pendingRefresh = false;
+    await commands.load(props.projectId, Boolean(untrack(view)));
+  }
 
   createEffect(
     () => ({ active: props.active, projectId: props.projectId }),
     ({ active, projectId }) => {
-      lastZeroSourcesSignature = "";
+      pendingRefresh = false;
       setActivity((prev) => ({ ...prev, readError: "" }));
-      if (active !== false) void commands.load(projectId);
+      if (active !== false && !hasReadProvider) void commands.load(projectId);
       return commands.invalidateLoads;
     },
   );
+  // SSE reactivity: instant updates when MCP OAuth completes, connections change, project grants update, or choices update.
+  // Works for both project scope and system scope (when projectId is undefined), queuing if a read is in flight.
+  observeKabiroRead(() => {
+    if (props.active === false) return null;
+    const resourceId = props.projectId ?? SYSTEM_SCOPE_PROJECT_ID;
+    return { projectId: resourceId, scope: "sources", resourceId };
+  }, refreshFromObserver);
+  createEffect(loading, (isLoading) => {
+    if (!isLoading && pendingRefresh && !untrack(busy) && props.active !== false) {
+      pendingRefresh = false;
+      void commands.load(props.projectId, Boolean(untrack(view)));
+    }
+  });
   createEffect(
     () => props.monitoringSetup?.id,
     (id) => {
@@ -161,19 +155,6 @@ export function MCPLibrary(props: {
       requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
     },
   );
-  // Zero reactivity: instant updates when MCP OAuth completes, connections change, or choices update.
-  createEffect(zeroSourcesSignature, (signature) => {
-    if (!signature) return;
-    if (!lastZeroSourcesSignature) {
-      lastZeroSourcesSignature = signature;
-      return;
-    }
-    if (signature !== lastZeroSourcesSignature) {
-      lastZeroSourcesSignature = signature;
-      if (untrack(busy) || untrack(loading)) return;
-      void commands.load(props.projectId, true);
-    }
-  });
   createEffect(
     () =>
       `${props.active !== false && setupHere() ? "1" : "0"}:${entry()?.connection?.state === "authorizing" ? "1" : "0"}:${props.projectId ?? ""}`,
