@@ -4,7 +4,6 @@ import {
   auditEvent,
   authUser,
   change,
-  changeAgentTurnIntent,
   conversationEntry,
   monitoringIncident,
   reviewFeedback,
@@ -88,16 +87,16 @@ export async function collectActivitySources(
       preview: sql<string>`${agentTurn.input}->>'text'`,
       createdAt: agentTurn.createdAt,
       target: sql<AttentionSource["target"]>`'coding'`,
-      targetId: changeAgentTurnIntent.promptId,
+      targetId: sql<string>`${agentTurn.codingPromptId}`,
       contextId: sql<string | null>`(${agentTurn.input}->>'contextId')::uuid`,
       capability: sql<AttentionCapability>`'develop'`,
     })
     .from(agentTurn)
     .innerJoin(change, eq(change.id, agentTurn.changeId))
-    .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
     .where(
       and(
         inArray(agentTurn.projectId, projectIDs),
+        isNotNull(agentTurn.codingPromptId),
         sql<boolean>`${agentTurn.input}->>'kind'='change-prompt'`,
         ne(agentTurn.createdBy, userID),
         or(

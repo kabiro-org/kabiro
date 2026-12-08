@@ -8,14 +8,14 @@ import {
 } from "#domain/conversation/model-inheritance";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { Checkbox } from "../ui/checkbox";
-import { ChoiceSelect } from "../ui/select";
 import {
   getProjectModels,
   savePersonalModels,
   saveProjectModels,
 } from "../server-functions/models";
 import { serverCall } from "../server-functions/result";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsCard, SettingsCardSkeleton } from "../ui/settings-controls";
 
 export function ProjectModelSettings(props: {
@@ -87,18 +87,25 @@ export function ProjectModelSettings(props: {
       if (!disposed) setBusy(false);
     }
   }
+  function updateProjectRole(
+    role: ModelRole,
+    updater: (current: ProjectSettings[ModelRole]) => ProjectSettings[ModelRole],
+  ) {
+    setProject((previous) =>
+      previous ? { ...previous, [role]: updater(previous[role]) } : previous,
+    );
+    setSaved(false);
+  }
   function select(role: ModelRole, id: string | null) {
-    if (management())
-      setProject((previous) =>
-        previous ? { ...previous, [role]: { ...previous[role], modelId: id } } : previous,
-      );
-    else
+    if (management()) updateProjectRole(role, (current) => ({ ...current, modelId: id }));
+    else {
       setPersonal((previous) =>
         previous
           ? { ...previous, [role === "planning" ? "planningModelId" : "buildModelId"]: id }
           : previous,
       );
-    setSaved(false);
+      setSaved(false);
+    }
   }
   function selection(role: ModelRole) {
     return management()
@@ -280,18 +287,12 @@ export function ProjectModelSettings(props: {
                                 <Checkbox
                                   checked={project()?.[role].allowOverride !== false}
                                   disabled={busy() || locked()}
-                                  onCheckedChange={(checked) => {
-                                    const allowOverride = checked === true ? null : false;
-                                    setProject((previous) =>
-                                      previous
-                                        ? {
-                                            ...previous,
-                                            [role]: { ...previous[role], allowOverride },
-                                          }
-                                        : previous,
-                                    );
-                                    setSaved(false);
-                                  }}
+                                  onCheckedChange={(checked) =>
+                                    updateProjectRole(role, (current) => ({
+                                      ...current,
+                                      allowOverride: checked === true ? null : false,
+                                    }))
+                                  }
                                 />
                                 {t("settingsCore.modelsAllowPersonalOverrides")}
                               </label>
@@ -307,20 +308,15 @@ export function ProjectModelSettings(props: {
                                         checked={project()?.[role].models?.includes(id) ?? true}
                                         onCheckedChange={(next) => {
                                           const checked = next === true;
-                                          setProject((previous) => {
-                                            if (!previous) return previous;
-                                            const ids = previous[role].models ?? allowed();
+                                          updateProjectRole(role, (current) => {
+                                            const ids = current.models ?? allowed();
                                             return {
-                                              ...previous,
-                                              [role]: {
-                                                ...previous[role],
-                                                models: checked
-                                                  ? [...new Set([...ids, id])]
-                                                  : ids.filter((model) => model !== id),
-                                              },
+                                              ...current,
+                                              models: checked
+                                                ? [...new Set([...ids, id])]
+                                                : ids.filter((model) => model !== id),
                                             };
                                           });
-                                          setSaved(false);
                                         }}
                                       />
                                       {id}
@@ -332,21 +328,13 @@ export function ProjectModelSettings(props: {
                                 type="button"
                                 class="quiet-button justify-self-start"
                                 disabled={busy()}
-                                onClick={() => {
-                                  setProject((previous) =>
-                                    previous
-                                      ? {
-                                          ...previous,
-                                          [role]: {
-                                            modelId: null,
-                                            models: null,
-                                            allowOverride: null,
-                                          },
-                                        }
-                                      : previous,
-                                  );
-                                  setSaved(false);
-                                }}
+                                onClick={() =>
+                                  updateProjectRole(role, () => ({
+                                    modelId: null,
+                                    models: null,
+                                    allowOverride: null,
+                                  }))
+                                }
                               >
                                 {t("settingsCore.modelsResetRoleRules", { role: label() })}
                               </button>

@@ -169,9 +169,9 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
     const [admitted] = await database.client<
       Array<{ kind: string; revisionID: string; sessionID: string }>
     >`
-      SELECT turn.input->>'kind' AS kind, turn.authority->>'requirementRevisionId' AS "revisionID", intent.session_id AS "sessionID"
-      FROM kabiro.agent_turn turn JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = turn.id
-      WHERE turn.command_id = ${correctionID}`;
+      SELECT turn.input->>'kind' AS kind, turn.authority->>'requirementRevisionId' AS "revisionID", turn.coding_session_id AS "sessionID"
+      FROM kabiro.agent_turn turn
+      WHERE turn.command_id = ${correctionID} AND turn.coding_prompt_id IS NOT NULL`;
     expect(admitted?.kind).toBe("change-prompt");
     expect(admitted?.revisionID).toBe(owned.revisionID);
     expect(admitted?.sessionID).toBe(owned.sessionID);

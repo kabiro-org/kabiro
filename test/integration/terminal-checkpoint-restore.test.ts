@@ -50,16 +50,31 @@ async function snapshot(database: Database, changeID: string, commandID: string)
       workspace: unknown;
     }[]
   >`
-    SELECT turn.state,turn.input,turn.authority,to_jsonb(intent) AS intent,
-      intent.model_request_epoch::text AS epoch,to_jsonb(session) AS session,
+    SELECT turn.state,turn.input,turn.authority,
+      jsonb_build_object(
+        'turn_id',turn.id,
+        'change_id',turn.change_id,
+        'session_id',turn.coding_session_id,
+        'prompt_id',turn.coding_prompt_id,
+        'prompt_text',turn.coding_prompt_text,
+        'bootstrap',turn.coding_bootstrap,
+        'session_title',turn.coding_session_title,
+        'runtime_attempt_id',turn.coding_runtime_attempt_id,
+        'created_at',turn.coding_intent_created_at,
+        'skill_manifest',turn.coding_skill_manifest,
+        'skill_attachments',turn.coding_skill_attachments,
+        'model_request_epoch',turn.coding_model_request_epoch,
+        'terminal_outcome',turn.coding_terminal_outcome
+      ) AS intent,
+      turn.coding_model_request_epoch::text AS epoch,to_jsonb(session) AS session,
       to_jsonb(attempt) AS runtime,to_jsonb(workspace) AS workspace
     FROM kabiro.agent_turn turn
-    JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id
     JOIN kabiro.change session ON session.session_active_turn_id=turn.id
       AND session.id=turn.change_id
-    JOIN kabiro.runtime_attempt attempt ON attempt.id=intent.runtime_attempt_id
+    JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
     JOIN kabiro.development_workspace workspace ON workspace.id=attempt.workspace_id
-    WHERE turn.change_id=${changeID} AND turn.command_id=${commandID}`;
+    WHERE turn.change_id=${changeID} AND turn.command_id=${commandID}
+      AND turn.coding_prompt_id IS NOT NULL`;
   if (!row) throw new Error("Exact owned controller input and terminal checkpoint are missing");
   return row;
 }

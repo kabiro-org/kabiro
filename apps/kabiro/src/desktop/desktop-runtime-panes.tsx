@@ -9,8 +9,8 @@ import { WorkspaceSharingBar } from "../workspace/workspace-sharing";
 import type { AvailableWorkspace } from "../workspace/workspace-sharing-state";
 import {
   LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
-  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
   prefetchDeveloperWorkspaceChunks,
+  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
 } from "../workspace-chunks";
 import { workspaceTabRuntimeURL } from "../workspace-tabs";
 import { browserWarmupEnvironment, scheduleWarmup } from "../workspace-warmup";
@@ -26,6 +26,26 @@ function splitChannelLabel(label: string): { channel?: string; title: string } {
   const channel = label.slice(0, separator).trim();
   const title = label.slice(separator + 3).trim();
   return title ? { channel, title } : { title: label };
+}
+
+function ExternalLinkAction(props: { href: string | undefined; ariaLabel: string }) {
+  return (
+    <Show when={props.href}>
+      {(url) => (
+        <a
+          class="workspace-action"
+          data-icon-only="true"
+          aria-label={props.ariaLabel}
+          title={t("desktop.openInNewTab")}
+          href={url()}
+          target="_blank"
+          rel="noopener"
+        >
+          <Icon name="external" />
+        </a>
+      )}
+    </Show>
+  );
 }
 
 export function DesktopRuntimePanes(props: {
@@ -418,24 +438,39 @@ export function DesktopRuntimePanes(props: {
     return label.startsWith("Preview · ") ? label.slice(10) : label;
   };
 
+  function openSharedWorkspace(workspace: AvailableWorkspace) {
+    const sharedID = `shared:${workspace.workspaceID}`;
+    setPinnedIDETargetID(sharedID);
+    return doc.openIDETarget(
+      {
+        id: sharedID,
+        label:
+          workspace.kind === "ticket"
+            ? workspace.name
+            : t("desktop.sharedWorkspaceOf", { name: workspace.name }),
+        detail: t("desktop.sharedSource"),
+        workspaceId: workspace.workspaceID,
+      },
+      { activate: doc.activeWorkspaceTab()?.view === "ide" },
+    );
+  }
+
+  function enterSplitIDEPreview() {
+    doc.setSecondaryPane(null);
+    doc.setPanesSwapped(false);
+    if (space() === "ticket") {
+      doc.setTicketChatOpen(false);
+      doc.setTicketArtifactMode("split-ide-preview");
+    } else {
+      doc.setRuntimeSplit("ide-preview");
+    }
+  }
+
   function selectIDETarget(targetID: string) {
     if (targetID.startsWith("shared:")) {
       const workspaceID = targetID.slice("shared:".length);
       const shared = sharedWorkspaces().find((row) => row.workspaceID === workspaceID);
-      if (!shared) return;
-      setPinnedIDETargetID(targetID);
-      void doc.openIDETarget(
-        {
-          id: targetID,
-          label:
-            shared.kind === "ticket"
-              ? shared.name
-              : t("desktop.sharedWorkspaceOf", { name: shared.name }),
-          detail: t("desktop.sharedSource"),
-          workspaceId: shared.workspaceID,
-        },
-        { activate: doc.activeWorkspaceTab()?.view === "ide" },
-      );
+      if (shared) void openSharedWorkspace(shared);
       return;
     }
     const target = doc.ideTargets().find((candidate) => candidate.id === targetID);
@@ -474,14 +509,7 @@ export function DesktopRuntimePanes(props: {
     if (!doc.canDevelopProject()) return;
     setIDEMounted(true);
     setIDEFocusLogs({ id: crypto.randomUUID(), process });
-    doc.setSecondaryPane(null);
-    doc.setPanesSwapped(false);
-    if (space() === "ticket") {
-      doc.setTicketChatOpen(false);
-      doc.setTicketArtifactMode("split-ide-preview");
-    } else {
-      doc.setRuntimeSplit("ide-preview");
-    }
+    enterSplitIDEPreview();
   }
 
   return (
@@ -519,39 +547,10 @@ export function DesktopRuntimePanes(props: {
                   workspaceID={resolvedIDETab()?.workspaceID}
                   userID={doc.bootstrap.session.user.id}
                   onAvailableWorkspaces={setSharedWorkspaces}
-                  onOpen={(workspace) => {
-                    const sharedID = `shared:${workspace.workspaceID}`;
-                    setPinnedIDETargetID(sharedID);
-                    return doc.openIDETarget(
-                      {
-                        id: sharedID,
-                        label:
-                          workspace.kind === "ticket"
-                            ? workspace.name
-                            : t("desktop.sharedWorkspaceOf", { name: workspace.name }),
-                        detail: t("desktop.sharedSource"),
-                        workspaceId: workspace.workspaceID,
-                      },
-                      { activate: doc.activeWorkspaceTab()?.view === "ide" },
-                    );
-                  }}
+                  onOpen={openSharedWorkspace}
                 />
               </Show>
-              <Show when={ideExternalURL()}>
-                {(url) => (
-                  <a
-                    class="workspace-action"
-                    data-icon-only="true"
-                    aria-label={t("desktop.openIdeNewTab")}
-                    title={t("desktop.openInNewTab")}
-                    href={url()}
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    <Icon name="external" />
-                  </a>
-                )}
-              </Show>
+              <ExternalLinkAction href={ideExternalURL()} ariaLabel={t("desktop.openIdeNewTab")} />
             </>
           }
           split={props.isSplit()}
@@ -599,14 +598,7 @@ export function DesktopRuntimePanes(props: {
                   );
                   if (!tabID) return;
                   setPinnedPreviewTargetID(tabID);
-                  doc.setSecondaryPane(null);
-                  doc.setPanesSwapped(false);
-                  if (space() === "ticket") {
-                    doc.setTicketChatOpen(false);
-                    doc.setTicketArtifactMode("split-ide-preview");
-                  } else {
-                    doc.setRuntimeSplit("ide-preview");
-                  }
+                  enterSplitIDEPreview();
                 }}
                 navigation={doc.ideNavigation()}
                 onNavigationOutcome={(id, error) => {
@@ -700,21 +692,10 @@ export function DesktopRuntimePanes(props: {
             </div>
           }
           actions={
-            <Show when={previewExternalURL()}>
-              {(url) => (
-                <a
-                  class="workspace-action"
-                  data-icon-only="true"
-                  aria-label={t("desktop.openPreviewNewTab")}
-                  title={t("desktop.openInNewTab")}
-                  href={url()}
-                  target="_blank"
-                  rel="noopener"
-                >
-                  <Icon name="external" />
-                </a>
-              )}
-            </Show>
+            <ExternalLinkAction
+              href={previewExternalURL()}
+              ariaLabel={t("desktop.openPreviewNewTab")}
+            />
           }
           split={props.isSplit()}
           onSwap={doc.swapPanes}

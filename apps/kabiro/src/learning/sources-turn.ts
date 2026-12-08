@@ -13,7 +13,6 @@ import {
 import {
   agentTurn,
   candidateReview,
-  changeAgentTurnIntent,
   changeCommitOperation,
   conversationEntry,
   skillLibrary,
@@ -165,12 +164,7 @@ export async function collectTurnEvidence(
       state: agentTurn.state,
       createdAt: agentTurn.createdAt,
       updatedAt: agentTurn.updatedAt,
-      nativeCoding: exists(
-        db
-          .select({ id: changeAgentTurnIntent.turnId })
-          .from(changeAgentTurnIntent)
-          .where(eq(changeAgentTurnIntent.turnId, agentTurn.id)),
-      ),
+      nativeCoding: typedSQL<boolean>`${agentTurn.codingPromptId} IS NOT NULL`,
     })
     .from(agentTurn)
     .where(

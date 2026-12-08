@@ -7,11 +7,21 @@ import { Icon } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
-import { BuildComposerSection } from "./assistant-build-composer";
-import { AGENT_INPUT_SHELL_CLASS } from "./assistant-composer-helpers";
-import { ConversationComposerForm } from "./assistant-conversation-composer";
+import { BuildComposerSection, ConversationComposerForm } from "./assistant-composer-forms";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
+
+const AGENT_INPUT_SHELL_CLASS = [
+  "agent-input-shell pointer-events-auto flex flex-col shrink-0 gap-1 mt-0 mx-3.5 mb-3.5",
+  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
+  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
+  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
+  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
+  "has-[.agent-composer[data-drop-target=true]]:border-river-deep",
+  "has-[.agent-composer[data-drop-target=true]]:bg-[color-mix(in_srgb,var(--material-accent)_46%,var(--material-popover))]",
+  "has-[.agent-composer[data-drop-target=true]]:[box-shadow:var(--shadow-focus),0_6px_24px_color-mix(in_srgb,var(--color-river-deep)_14%,transparent)]",
+  "[&:not(:has(>.assistant-context-row>*,>:not(.assistant-context-row)))]:hidden",
+].join(" ");
 
 function HistoricalCodingNotice(props: { model: AssistantPanelModel }) {
   return (

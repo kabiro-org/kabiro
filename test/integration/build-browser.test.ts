@@ -40,8 +40,8 @@ async function setup() {
   const claimed = await turns.claimPending(turn.id);
   if (!claimed?.ownerToken) throw new Error("Owned browser test lease required");
   const ownerToken = claimed.ownerToken;
-  await owned.database.client`UPDATE kabiro.change_agent_turn_intent
-    SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
+  await owned.database.client`UPDATE kabiro.agent_turn
+    SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${turn.id}`;
   await owned.database.client`UPDATE kabiro.change
     SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
   expect(await turns.beginDispatch(turn.id, ownerToken)).not.toBeNull();

@@ -273,10 +273,9 @@ test.each([
       const original = await admit("change-start");
       const sessionID = `ses_owned_${original.id.replaceAll("-", "")}`;
       await sql`UPDATE kabiro.change SET writer_state='agent' WHERE id=${f.changeID}`;
-      await sql`INSERT INTO kabiro.change_agent_turn_intent(
-        turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id)
-        VALUES(${original.id},${f.changeID},${sessionID},${`msg_owned_${original.id.replaceAll("-", "")}`},
-          'Owned completed Coding',true,'Owned Coding',${f.attemptID})`;
+      await sql`UPDATE kabiro.agent_turn
+        SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${original.id.replaceAll("-", "")}`},coding_prompt_text='Owned completed Coding',coding_bootstrap=true,coding_session_title='Owned Coding',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+        WHERE id=${original.id} AND change_id=${f.changeID}`;
       await sql`UPDATE kabiro.change SET
         session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${original.id},session_native_session_confirmed_at=now()
         WHERE id=${f.changeID}`;
@@ -304,12 +303,12 @@ test.each([
         repair = { ...owned, ownerToken: owned.ownerToken };
         if (scenario.startsWith("repair-after-review")) {
           const [intent] = await sql<{ sessionID: string }[]>`
-            SELECT session_id AS "sessionID" FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
+            SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
           if (!intent) throw Error("Owned historical review input missing");
           reviewSessionID = intent.sessionID;
           await sql`UPDATE kabiro.change SET writer_state='agent',session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
             session_implementation_session_id=${sessionID},session_implementation_session_confirmed_at=session_native_session_confirmed_at WHERE id=${f.changeID}`;
-          await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${turn.id}`;
+          await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
           expect(await turns.beginDispatch(repair.id, repair.ownerToken)).not.toBeNull();
           expect(
             await turns.settle(
@@ -332,8 +331,9 @@ test.each([
             : scenario === "repair-after-review-wrong-session"
               ? (reviewSessionID ?? "ses_missing_review")
               : sessionID;
-        await sql`INSERT INTO kabiro.change_agent_turn_intent(turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title)
-          VALUES(${repair.id},${f.changeID},${sid},${`msg_owned_${repair.id.replaceAll("-", "")}`},'Owned commissioned repair',${scenario === "bootstrap-input"},'Owned repair')`;
+        await sql`UPDATE kabiro.agent_turn
+          SET coding_session_id=${sid},coding_prompt_id=${`msg_owned_${repair.id.replaceAll("-", "")}`},coding_prompt_text='Owned commissioned repair',coding_bootstrap=${scenario === "bootstrap-input"},coding_session_title='Owned repair',coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+          WHERE id=${repair.id} AND change_id=${f.changeID}`;
       }
       const expire = () =>
         sql`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 millisecond' WHERE id=${repair.id}`.then(
@@ -368,7 +368,7 @@ test.each([
       if (scenario === "uncertain-native-operation") actor.status.state = "ACTOR_STATE_SUSPENDING";
       if (scenario === "wrong-actor") actor.metadata.uid = uid();
       if (scenario === "bound-input")
-        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${repair.id}`;
+        await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${repair.id}`;
       if (scenario === "frozen-source")
         await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=4,checkpoint_id=${uid()} WHERE workspace_id=${f.workspaceID}`;
       const writers = createChangeWriterController({
@@ -433,10 +433,10 @@ test.each([
       expect(await sources.lease(f.workspaceID)).toEqual(before);
       const [input] = await sql<
         { sessionID: string }[]
-      >`SELECT session_id AS "sessionID" FROM kabiro.change_agent_turn_intent WHERE turn_id=${repair.id}`;
+      >`SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${repair.id} AND coding_prompt_id IS NOT NULL`;
       if (!input) throw Error("Owned pending input missing");
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${repair.id}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${repair.id}`;
       await sql`UPDATE kabiro.change SET session_active_turn_id=${repair.id},opencode_session_id=${input.sessionID},session_state='starting' WHERE id=${f.changeID}`;
       const confirmation = writers.confirmSource(
         f.changeID,

@@ -1,8 +1,7 @@
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
-import type { createModelConnections } from "./connections";
+import { type createModelConnections, deploymentModelConnections } from "./connections";
 import type { createModelSettingsController } from "./controller";
-import { deploymentModelConnections } from "./deployment";
 import { providerCatalogue } from "./native";
 
 export function createModelService(dependencies: {

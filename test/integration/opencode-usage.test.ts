@@ -90,8 +90,8 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
   });
   try {
     const recorder = createRecordedOpenCodeUsage(owned.database);
-    await owned.database.client`UPDATE kabiro.change_agent_turn_intent
-      SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${owned.initial.id}`;
+    await owned.database.client`UPDATE kabiro.agent_turn
+      SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${owned.initial.id}`;
     const review = await owned.activeReview();
     const initialID = `turn:${owned.initial.id}`;
     const nextID = `turn:${review.id}`;

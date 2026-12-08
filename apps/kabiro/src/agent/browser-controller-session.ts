@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, buildBrowserSession, changeAgentTurnIntent, runtimeAttempt } from "#db/schema";
+import { agentTurn, buildBrowserSession, runtimeAttempt } from "#db/schema";
 import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { projectAuthorityIn } from "../access/authority";
@@ -93,7 +93,6 @@ export async function validateBrowserAuthorityIn(
       EXTRACT(EPOCH FROM (turn.owner_expires_at - clock_timestamp()))::float8 * 1000 AS "remainingMS"
     FROM kabiro.build_browser_session browser
     JOIN kabiro.agent_turn turn ON turn.id = browser.turn_id
-    JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = turn.id
     JOIN kabiro.change change ON change.id = browser.change_id
     JOIN kabiro.runtime_attempt attempt ON attempt.id = browser.runtime_attempt_id
     WHERE browser.id = ${session.id}
@@ -101,8 +100,9 @@ export async function validateBrowserAuthorityIn(
         (${purpose === "reopen"} AND browser.state = 'closed' AND browser.reopen_allowed))
       AND turn.id = ${session.turnID} AND turn.owner_token = ${ownerToken}
       AND turn.owner_expires_at > clock_timestamp() AND turn.state IN ('dispatching', 'running')
-      AND intent.runtime_attempt_id = browser.runtime_attempt_id AND intent.change_id = browser.change_id
-      AND intent.session_id = browser.agent_session_id AND attempt.generation = browser.generation
+      AND turn.coding_prompt_id IS NOT NULL
+      AND turn.coding_runtime_attempt_id = browser.runtime_attempt_id AND turn.change_id = browser.change_id
+      AND turn.coding_session_id = browser.agent_session_id AND attempt.generation = browser.generation
       AND change.runtime_attempt_id = browser.runtime_attempt_id AND attempt.state = 'ready'
       AND change.session_runtime_attempt_id = browser.runtime_attempt_id AND change.session_active_turn_id = browser.turn_id
       AND change.opencode_session_id = browser.agent_session_id AND NOT change.session_stop_pending
@@ -153,21 +153,20 @@ export async function prepareBrowserSession(
           .select({
             id: query<string>`${id}::uuid`.as("id"),
             turnId: agentTurn.id,
-            changeId: changeAgentTurnIntent.changeId,
-            runtimeAttemptId: query<string>`${changeAgentTurnIntent.runtimeAttemptId}`.as(
+            changeId: query<string>`${agentTurn.changeId}`.as("change_id"),
+            runtimeAttemptId: query<string>`${agentTurn.codingRuntimeAttemptId}`.as(
               "runtime_attempt_id",
             ),
             generation: runtimeAttempt.generation,
-            agentSessionId: changeAgentTurnIntent.sessionId,
+            agentSessionId: query<string>`${agentTurn.codingSessionId}`.as("agent_session_id"),
             ownerId: query<string>`${ownerID}::text`.as("owner_id"),
             ...intendedSessionDefaults,
             ordinal: query<number>`1::integer`.as("ordinal"),
             reopenAllowed: query<boolean>`false`.as("reopen_allowed"),
           })
           .from(agentTurn)
-          .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
-          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentTurnIntent.runtimeAttemptId))
-          .where(eq(agentTurn.id, turnID)),
+          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
+          .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.codingPromptId))),
       )
       .onConflictDoNothing({
         target: [

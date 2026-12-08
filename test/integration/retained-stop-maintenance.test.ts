@@ -146,7 +146,7 @@ test.each([
           text,
         });
       const admitted = await admit("Previously admitted input");
-      await db`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${admitted.turn.id}`;
+      await db`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${admitted.turn.id}`;
       await db`UPDATE kabiro.change SET session_state='working',session_active_turn_id=${admitted.turn.id} WHERE id=${f.changeID}`;
       await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
       if (scenario === "native-transition") actor.status.state = "ACTOR_STATE_SUSPENDING";

@@ -20,12 +20,12 @@ async function waitingReview(bind = true, failedReview?: "pending" | "incomplete
     if (!turn?.ownerToken) throw new Error("Missing owned pending review");
     await f.writers.prepareAgent(f.changeID, turn.id);
     const [intent] = await f.database.client<{ sessionID: string }[]>`
-      SELECT session_id AS "sessionID" FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
+      SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
     if (!intent) throw new Error("Missing review intent");
     await f.database.client.begin(async (sql) => {
       if (bind)
-        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID}
-          WHERE turn_id=${turn.id}`;
+        await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID}
+          WHERE id=${turn.id}`;
       await sql`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
         opencode_session_id=${intent.sessionID},session_native_session_confirmed_at=NULL,session_state='starting'
         WHERE id=${f.changeID}`;

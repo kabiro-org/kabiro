@@ -3,7 +3,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentTurnIntent,
   changeCommitOperation,
   change as changeTable,
   conversationContext,
@@ -226,16 +225,16 @@ export function createAgentViews(deps: AgentViewsDeps) {
       return archives.retainedMessages(context.id).catch(() => undefined);
     const intents = await database.db
       .select({
-        promptID: changeAgentTurnIntent.promptId,
+        promptID: expression<string>`${agentTurn.codingPromptId}`,
         text: expression<
           string | null
         >`CASE WHEN ${agentTurn.input}->>'kind'='change-start' THEN NULL ELSE ${agentTurn.input}->>'text' END`,
       })
-      .from(changeAgentTurnIntent)
-      .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
+      .from(agentTurn)
       .where(
         and(
-          eq(changeAgentTurnIntent.changeId, context.changeID),
+          eq(agentTurn.changeId, context.changeID),
+          isNotNull(agentTurn.codingPromptId),
           expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${context.original ? null : context.id}::text`,
         ),
       );
@@ -282,19 +281,19 @@ export function createAgentViews(deps: AgentViewsDeps) {
   async function readHistoryIntents(changeID: string): Promise<TurnIntentRow[]> {
     return database.db
       .select({
-        turnID: changeAgentTurnIntent.turnId,
+        turnID: agentTurn.id,
         commandID: agentTurn.commandId,
-        sessionID: changeAgentTurnIntent.sessionId,
-        promptID: changeAgentTurnIntent.promptId,
+        sessionID: expression<string>`${agentTurn.codingSessionId}`,
+        promptID: expression<string>`${agentTurn.codingPromptId}`,
         bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
         text: expression<string | null>`${agentTurn.input}->>'text'`,
         at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
       })
-      .from(changeAgentTurnIntent)
-      .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
+      .from(agentTurn)
       .where(
         and(
-          eq(changeAgentTurnIntent.changeId, changeID),
+          eq(agentTurn.changeId, changeID),
+          isNotNull(agentTurn.codingPromptId),
           expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
             .select({
               contextID: expression<
@@ -306,7 +305,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
             .where(eq(changeTable.id, changeID))})`,
         ),
       )
-      .orderBy(desc(changeAgentTurnIntent.createdAt), desc(changeAgentTurnIntent.turnId))
+      .orderBy(desc(agentTurn.codingIntentCreatedAt), desc(agentTurn.id))
       .limit(100);
   }
 

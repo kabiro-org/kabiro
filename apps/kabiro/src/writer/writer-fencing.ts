@@ -127,11 +127,11 @@ export async function fenceAgentForTakeover(
       AND change.session_runtime_attempt_id=${fenceAttemptID}
       AND change.runtime_attempt_id=change.session_runtime_attempt_id
       AND attempt.state IN ('failed','cleanup-failed')
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent intent
-        JOIN kabiro.agent_turn turn ON turn.id=intent.turn_id
-        WHERE turn.change_id=change.id AND intent.runtime_attempt_id=change.session_runtime_attempt_id
-          AND (intent.bootstrap IS DISTINCT FROM true
-            OR intent.session_id IS DISTINCT FROM change.opencode_session_id))
+      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn turn
+        WHERE turn.change_id=change.id AND turn.coding_prompt_id IS NOT NULL
+          AND turn.coding_runtime_attempt_id=change.session_runtime_attempt_id
+          AND (turn.coding_bootstrap IS DISTINCT FROM true
+            OR turn.coding_session_id IS DISTINCT FROM change.opencode_session_id))
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn
         WHERE change_id=change.id AND state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation

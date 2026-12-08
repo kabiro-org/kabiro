@@ -75,10 +75,10 @@ export async function candidateReviewFixture(
     if (!turn?.ownerToken) throw new Error("Missing owned review lease");
     await owned.writers.prepareAgent(owned.changeID, turn.id);
     const [intent] = await owned.database.client<{ session: string }[]>`
-      SELECT session_id AS session FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
+      SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;
     if (!intent) throw new Error("Missing owned review intent");
     await owned.database
-      .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
+      .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
     await owned.database.client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
       opencode_session_id=${intent.session},session_state='starting' WHERE id=${owned.changeID}`;
     await turns.beginDispatch(turn.id, turn.ownerToken);

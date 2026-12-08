@@ -1,42 +1,27 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { SetupTask, SetupTaskView } from "#domain/project/setup";
 import { plainErrorMessage } from "../command-error";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getSetupReadiness, retrySetupTask } from "../server-functions/setup";
 import { observeKabiroRead } from "../zero/reads";
 
-function taskLabel(task: SetupTask): string {
-  switch (task) {
-    case "configuration":
-      return t("settingsCore.setupTaskConfiguration");
-    case "development-secrets":
-      return t("settingsCore.setupTaskDevSecrets");
-    case "preview-secrets":
-      return t("settingsCore.setupTaskPreviewSecrets");
-    case "protection":
-      return t("settingsCore.setupTaskProtection");
-    case "hook":
-      return t("settingsCore.setupTaskHook");
-    case "wiki":
-      return t("settingsCore.setupTaskWiki");
-    case "main-preview":
-      return t("settingsCore.setupTaskMainPreview");
-  }
-}
+const taskLabelKeys: Record<SetupTask, TranslationKey> = {
+  configuration: "settingsCore.setupTaskConfiguration",
+  "development-secrets": "settingsCore.setupTaskDevSecrets",
+  "preview-secrets": "settingsCore.setupTaskPreviewSecrets",
+  protection: "settingsCore.setupTaskProtection",
+  hook: "settingsCore.setupTaskHook",
+  wiki: "settingsCore.setupTaskWiki",
+  "main-preview": "settingsCore.setupTaskMainPreview",
+};
 
-function taskStateLabel(state: SetupTaskView["state"]): string {
-  switch (state) {
-    case "pending":
-      return t("settingsCore.setupTaskStatePending");
-    case "running":
-      return t("settingsCore.setupTaskStateRunning");
-    case "ready":
-      return t("settingsCore.setupTaskStateReady");
-    case "failed":
-      return t("settingsCore.setupTaskStateFailed");
-  }
-}
+const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
+  pending: "settingsCore.setupTaskStatePending",
+  running: "settingsCore.setupTaskStateRunning",
+  ready: "settingsCore.setupTaskStateReady",
+  failed: "settingsCore.setupTaskStateFailed",
+};
 
 export function SetupReadiness(props: { projectID: string; canRetry?: boolean }) {
   const [rows, setRows] = createSignal<SetupTaskView[]>([]);
@@ -111,12 +96,12 @@ export function SetupReadiness(props: { projectID: string; canRetry?: boolean })
               <span
                 class="setup-task-indicator size-4 border border-line-default rounded-full flex-none grid place-items-center group-data-[state=running]:border-t-river-deep group-data-[state=running]:animate-spin motion-reduce:animate-none group-data-[state=ready]:text-river-deep group-data-[state=ready]:border-transparent"
                 role="img"
-                aria-label={taskStateLabel(row().state)}
+                aria-label={t(taskStateKeys[row().state])}
               >
                 {row().state === "ready" ? "✓" : row().state === "failed" ? "!" : ""}
               </span>
               <span class="flex-1">
-                {taskLabel(row().task)}
+                {t(taskLabelKeys[row().task])}
                 <Show when={row().failure && row().state === "failed"}>
                   <small class="block text-ink-muted mt-1">
                     {plainErrorMessage(row().failure ?? "")}

@@ -1,4 +1,5 @@
 import type { ModelProvider } from "#domain/conversation/model-connection";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import type { UsageCounters } from "#domain/conversation/usage";
 
 export type ResolvedModelConnection = {
@@ -19,4 +20,13 @@ export type ModelUsageSink = {
     occurredAt: string;
   }): Promise<void>;
   settle(outcome: ModelUsageOutcome): Promise<void>;
+};
+
+export type ModelProbeInput = {
+  connection: ResolvedModelConnection;
+  modelId: string;
+  signal: AbortSignal;
+  role?: "planning" | "build";
+  usageSink?: ModelUsageSink;
+  reasoningEffort?: CodingReasoning;
 };

@@ -69,15 +69,15 @@ test("the admitted model can receive retained browser screenshots beyond the old
     if (!owner?.ownerToken) throw new Error("Owned media turn was not claimed");
     await turns.beginDispatch(turn.id, owner.ownerToken);
     await owned.database
-      .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
+      .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
     await owned.database
       .client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},session_state='working',
-      opencode_session_id=(SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}) WHERE id=${owned.changeID}`;
+      opencode_session_id=(SELECT coding_session_id FROM kabiro.agent_turn WHERE id=${turn.id}) WHERE id=${owned.changeID}`;
 
     const secret = "owned-media-relay-secret";
     const epoch = async () => {
       const [row] = await owned.database.client<{ epoch: string }[]>`
-        SELECT model_request_epoch::text AS epoch FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
+        SELECT coding_model_request_epoch::text AS epoch FROM kabiro.agent_turn WHERE id=${turn.id}`;
       if (!row) throw new Error("Owned relay epoch missing");
       return BigInt(row.epoch);
     };
@@ -90,7 +90,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
         expect(turnID).toBe(turn.id);
         expect(attemptID).toBe(owned.attemptID);
         const [intent] = await owned.database
-          .client`SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
+          .client`SELECT coding_session_id AS session_id FROM kabiro.agent_turn WHERE id=${turn.id}`;
         expect(sessionID).toBe(intent?.["session_id"]);
         if (revokeDuringDrain)
           await owned.database

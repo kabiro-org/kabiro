@@ -19,7 +19,6 @@ import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#d
 import {
   agentTurn,
   change,
-  changeAgentTurnIntent,
   conversationContext,
   operation,
   requirementApproval,
@@ -78,9 +77,9 @@ export function createSessionArchives(
             payload: sql<Record<string, unknown>>`
         jsonb_build_object(
           'turnId', ${agentTurn.id}::text,
-          'runtimeAttemptId', ${changeAgentTurnIntent.runtimeAttemptId}::text,
-          'sessionId', ${changeAgentTurnIntent.sessionId},
-          'promptId', ${changeAgentTurnIntent.promptId},
+          'runtimeAttemptId', ${agentTurn.codingRuntimeAttemptId}::text,
+          'sessionId', ${agentTurn.codingSessionId},
+          'promptId', ${agentTurn.codingPromptId},
           'sourceRefs',
             jsonb_build_object('projectID',${agentTurn.projectId},'workspaceID',${runtimeAttempt.workspaceId},
               'revision',${runtimeAttempt.revision},'requirementApprovalID',${change.requirementApprovalId},
@@ -116,8 +115,7 @@ export function createSessionArchives(
             completedAt: sql<null>`NULL::timestamptz`.as("completed_at"),
           })
           .from(agentTurn)
-          .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
-          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentTurnIntent.runtimeAttemptId))
+          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
           .innerJoin(
             change,
             and(eq(change.id, agentTurn.changeId), eq(change.id, runtimeAttempt.changeId)),
@@ -135,6 +133,7 @@ export function createSessionArchives(
           .where(
             and(
               eq(agentTurn.state, "completed"),
+              isNotNull(agentTurn.codingPromptId),
               isNotNull(runtimeAttempt.atespace),
               notExists(
                 database.db
@@ -369,16 +368,16 @@ export function createSessionArchives(
         throw new Error("Native transcript checkpoint differs from its retained context");
       const inputs = await database.db
         .select({
-          promptID: changeAgentTurnIntent.promptId,
+          promptID: sql<string>`${agentTurn.codingPromptId}`,
           text: sql<string | null>`CASE WHEN ${agentTurn.input}->>'kind'='change-start'
           THEN NULL ELSE ${agentTurn.input}->>'text' END`,
         })
-        .from(changeAgentTurnIntent)
-        .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
+        .from(agentTurn)
         .where(
           and(
-            eq(changeAgentTurnIntent.changeId, saved.changeID),
-            eq(changeAgentTurnIntent.sessionId, saved.sessionID),
+            eq(agentTurn.changeId, saved.changeID),
+            isNotNull(agentTurn.codingPromptId),
+            eq(agentTurn.codingSessionId, saved.sessionID),
             sql`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${saved.contextID}`,
           ),
         );

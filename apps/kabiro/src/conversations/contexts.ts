@@ -1,8 +1,20 @@
 import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
-import type { ConversationMode } from "#domain/conversation/conversation";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, conversationContext, conversationEntry, ticketConversation } from "#db/schema";
+import type { ConversationMode } from "#domain/conversation/conversation";
 import { CommandError } from "../command-error";
+
+function contextByIdWhere(conversationID: string, contextID: string) {
+  return and(
+    eq(conversationContext.id, contextID),
+    eq(conversationContext.conversationId, conversationID),
+  );
+}
+
+// JSON null is a retained archive value, distinct from SQL NULL and the default transcript.
+function jsonbArchiveValue(value: unknown, fallback: unknown) {
+  return value === null ? sql<unknown>`'null'::jsonb` : (value ?? fallback);
+}
 
 export async function contextIn(
   transaction: DatabaseTransaction,
@@ -18,12 +30,7 @@ export async function contextIn(
       mode: conversationContext.mode,
     })
     .from(conversationContext)
-    .where(
-      and(
-        eq(conversationContext.id, contextID),
-        eq(conversationContext.conversationId, conversationID),
-      ),
-    );
+    .where(contextByIdWhere(conversationID, contextID));
   if (!context) throw new CommandError("not-found", "Conversation not found.");
   return { ...context, kind: context.kind as "research" | "coding" };
 }
@@ -173,15 +180,8 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
     nativeSessionId: coding?.nativeSessionID ?? null,
     previousContextId: coding?.previousContextID ?? null,
     original: coding?.original ?? false,
-    // JSON null is a retained archive value, distinct from SQL NULL and the default transcript.
-    archivedSession:
-      coding?.archive?.session === null
-        ? sql<unknown>`'null'::jsonb`
-        : (coding?.archive?.session ?? null),
-    transcript:
-      coding?.archive?.transcript === null
-        ? sql<unknown>`'null'::jsonb`
-        : (coding?.archive?.transcript ?? []),
+    archivedSession: jsonbArchiveValue(coding?.archive?.session, null),
+    transcript: jsonbArchiveValue(coding?.archive?.transcript, []),
   });
 }
 
@@ -194,15 +194,10 @@ export async function archiveContextIn(
   const [saved] = await drizzleTransaction(transaction)
     .update(conversationContext)
     .set({
-      archivedSession: archive.session === null ? sql<unknown>`'null'::jsonb` : archive.session,
-      transcript: archive.transcript === null ? sql<unknown>`'null'::jsonb` : archive.transcript,
+      archivedSession: jsonbArchiveValue(archive.session, undefined),
+      transcript: jsonbArchiveValue(archive.transcript, undefined),
     })
-    .where(
-      and(
-        eq(conversationContext.id, contextID),
-        eq(conversationContext.conversationId, conversationID),
-      ),
-    )
+    .where(contextByIdWhere(conversationID, contextID))
     .returning({ id: conversationContext.id });
   if (!saved) throw new CommandError("conflict", "Conversation context changed.");
 }

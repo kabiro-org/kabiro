@@ -177,9 +177,9 @@ async function ownedBrowser() {
       (tx, record) => claimAgentWriterIn(tx, f.changeID, record.id, f.userID),
     );
     const agentSessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
-    await sql`INSERT INTO kabiro.change_agent_turn_intent(
-      turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id)
-      VALUES(${turn.id},${f.changeID},${agentSessionID},${`msg_${turn.id.replaceAll("-", "")}`},'Inspect native App',true,'Owned browser',NULL)`;
+    await sql`UPDATE kabiro.agent_turn
+      SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Inspect native App',coding_bootstrap=true,coding_session_title='Owned browser',coding_runtime_attempt_id=NULL,coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+      WHERE id=${turn.id} AND change_id=${f.changeID}`;
     const claimed = await store.claimPending(turn.id);
     if (!claimed?.ownerToken) throw new Error("Owned browser turn lease missing");
     const ownerToken = claimed.ownerToken;
@@ -194,7 +194,7 @@ async function ownedBrowser() {
     expect(await writers.prepareAgent(f.changeID, turn.id, ownerToken)).toBe(true);
     await f.execution(rpc).start(f.userID);
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
-    await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${turn.id}`;
+    await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
     await sql`UPDATE kabiro.change SET
       session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=now()
       WHERE id=${f.changeID}`;

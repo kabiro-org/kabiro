@@ -109,27 +109,26 @@ export async function claimAgentWriterIn(
   if (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== turnID) {
     const [settled] = await sql<{ requiresFence: boolean | null }[]>`SELECT previous.id,
         ((session.session_state='failed' AND previous.state='failed')
-          OR (session.session_state IS NOT NULL AND intent.runtime_attempt_id IS NULL
+          OR (session.session_state IS NOT NULL AND previous.coding_runtime_attempt_id IS NULL
             AND previous.state IN ('failed','stopped'))
           OR (session.session_state='waiting' AND previous.state='completed')) AS "requiresFence"
         FROM kabiro.agent_turn previous
         JOIN kabiro.change session ON session.id=previous.change_id
-        LEFT JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=previous.id
         WHERE previous.id=${writer.turnID} AND previous.change_id=${changeID}
           AND ((NOT session.session_stop_pending AND (session.session_state IN ('committed','stopped')
           OR (session.session_state='failed' AND session.session_active_turn_id=${writer.turnID}
             AND previous.state='failed')
           OR (session.session_state='waiting' AND session.session_active_turn_id=previous.id
-            AND previous.state='completed' AND session.session_runtime_attempt_id=intent.runtime_attempt_id
-            AND session.opencode_session_id=intent.session_id
+            AND previous.state='completed' AND session.session_runtime_attempt_id=previous.coding_runtime_attempt_id
+            AND session.opencode_session_id=previous.coding_session_id
             AND EXISTS(SELECT 1 FROM kabiro.change_commit_operation operation
               WHERE operation.id=previous.id AND operation.change_id=${changeID}
-                AND operation.source='agent' AND operation.runtime_attempt_id=intent.runtime_attempt_id
+                AND operation.source='agent' AND operation.runtime_attempt_id=previous.coding_runtime_attempt_id
                 AND operation.state='failed' AND operation.commit_sha IS NULL AND operation.completed_at IS NOT NULL)
             AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation operation
               WHERE operation.change_id=${changeID} AND operation.state NOT IN ('succeeded','failed')))))
           OR (previous.state IN ('failed','stopped')
-            AND intent.turn_id IS NOT NULL AND intent.runtime_attempt_id IS NULL
+            AND previous.coding_prompt_id IS NOT NULL AND previous.coding_runtime_attempt_id IS NULL
             AND (session.session_state IS NULL OR NOT session.session_stop_pending)))
           AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND id<>${turnID} AND state IN ('pending','dispatching','running','uncertain'))`;
     // Known failures and completed empty turns can still own hooks or background

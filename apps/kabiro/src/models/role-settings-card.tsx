@@ -6,7 +6,7 @@ import {
   type PlanningReasoning,
   planningReasoningInput,
 } from "#domain/conversation/model-settings";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import {
@@ -28,49 +28,40 @@ function endpointOrigin(endpoint: string | null | undefined) {
   }
 }
 
+const probeExplanationKeys: Record<
+  Exclude<ModelProbeResult["status"], "unavailable">,
+  TranslationKey
+> = {
+  ready: "settingsCore.modelsProbeReady",
+  "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
+  "model-denied": "settingsCore.modelsProbeModelDenied",
+  "rate-limited": "settingsCore.modelsProbeRateLimited",
+  unsupported: "settingsCore.modelsProbeUnsupported",
+  timeout: "settingsCore.modelsProbeTimeout",
+  stopped: "settingsCore.modelsProbeStopped",
+  superseded: "settingsCore.modelsProbeSuperseded",
+};
+
 function localizedProbeExplanation(
   status: ModelProbeResult["status"],
   endpoint?: string | null,
 ): string {
-  const custom = endpointOrigin(endpoint);
-  switch (status) {
-    case "ready":
-      return t("settingsCore.modelsProbeReady");
-    case "invalid-credentials":
-      return t("settingsCore.modelsProbeInvalidCredentials");
-    case "model-denied":
-      return t("settingsCore.modelsProbeModelDenied");
-    case "rate-limited":
-      return t("settingsCore.modelsProbeRateLimited");
-    case "unsupported":
-      return t("settingsCore.modelsProbeUnsupported");
-    case "unavailable":
-      return custom
-        ? t("settingsCore.modelsProbeUnavailableCustom", { origin: custom })
-        : t("settingsCore.modelsProbeUnavailableDefault");
-    case "timeout":
-      return t("settingsCore.modelsProbeTimeout");
-    case "stopped":
-      return t("settingsCore.modelsProbeStopped");
-    case "superseded":
-      return t("settingsCore.modelsProbeSuperseded");
+  if (status === "unavailable") {
+    const custom = endpointOrigin(endpoint);
+    return custom
+      ? t("settingsCore.modelsProbeUnavailableCustom", { origin: custom })
+      : t("settingsCore.modelsProbeUnavailableDefault");
   }
+  return t(probeExplanationKeys[status]);
 }
 
-function localizedReasoningLabel(value: PlanningReasoning): string {
-  switch (value) {
-    case "low":
-      return t("settingsCore.modelsReasoningLow");
-    case "medium":
-      return t("settingsCore.modelsReasoningMedium");
-    case "high":
-      return t("settingsCore.modelsReasoningHigh");
-    case "xhigh":
-      return t("settingsCore.modelsReasoningXhigh");
-    case "max":
-      return t("settingsCore.modelsReasoningMax");
-  }
-}
+const reasoningLabelKeys: Record<PlanningReasoning, TranslationKey> = {
+  low: "settingsCore.modelsReasoningLow",
+  medium: "settingsCore.modelsReasoningMedium",
+  high: "settingsCore.modelsReasoningHigh",
+  xhigh: "settingsCore.modelsReasoningXhigh",
+  max: "settingsCore.modelsReasoningMax",
+};
 
 export function ModelRoleSettingsCard(props: {
   role: ModelRole;
@@ -270,7 +261,7 @@ export function ModelRoleSettingsCard(props: {
                 disabled={props.disabled}
                 options={reasoningOptions().map((value) => ({
                   value,
-                  label: localizedReasoningLabel(value),
+                  label: t(reasoningLabelKeys[value]),
                 }))}
                 onChange={(value) =>
                   updateDraft({

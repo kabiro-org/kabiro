@@ -4,6 +4,7 @@ import { auditEvent, monitoringHook, monitoringIncident } from "#db/schema";
 import { inputInstructions } from "#domain/conversation/monitoring";
 import { CommandError } from "../command-error";
 import {
+  ACTIVE_INCIDENT_STATES,
   manageMonitoringIn,
   retainedInputAssignments,
   validateInputAssignmentsIn,
@@ -54,7 +55,7 @@ export async function editInputInstructionsIn(
     .where(
       and(
         eq(monitoringIncident.hookId, input.hookId),
-        inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
+        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
     )
     .limit(1);

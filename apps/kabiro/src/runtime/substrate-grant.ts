@@ -10,8 +10,8 @@ import {
 } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  agentTurn,
   change,
-  changeAgentTurnIntent,
   changeCommitOperation,
   developmentWorkspace,
   runtimeAttempt,
@@ -99,9 +99,9 @@ export async function substrateBootstrapRetentionIn(
         isNull(substrateSource.checkpoint),
         notExists(
           db
-            .select({ attemptID: changeAgentTurnIntent.runtimeAttemptId })
-            .from(changeAgentTurnIntent)
-            .where(eq(changeAgentTurnIntent.runtimeAttemptId, runtimeAttempt.id)),
+            .select({ attemptID: agentTurn.codingRuntimeAttemptId })
+            .from(agentTurn)
+            .where(eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id)),
         ),
       ),
     );
@@ -132,8 +132,8 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
       AND original.created_by=a.created_by AND original.authority->>'mode'='build'
       AND original.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
       AND original.state IN ('failed','completed','stopped')
-    JOIN kabiro.change_agent_turn_intent input ON input.turn_id=original.id
-      AND input.runtime_attempt_id=a.id AND input.session_id=c.opencode_session_id
+      AND original.coding_prompt_id IS NOT NULL
+      AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
     JOIN kabiro.substrate_source s ON s.workspace_id=w.id AND s.actor_uid=a.actor_uid
       AND s.owner='actor' AND s.writable AND s.checkpoint_id IS NULL
     JOIN kabiro.operation pause ON pause.kind='runtime.actor_rpc'

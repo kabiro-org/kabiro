@@ -1,12 +1,7 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  changeAgentTurnIntent,
-  change as changeTable,
-  runtimeAttempt,
-} from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt } from "#db/schema";
 import type { RuntimeHub } from "../runtime/api";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
@@ -57,21 +52,17 @@ async function readPendingStopCandidate(
       dispatched: changeTable.sessionStopDispatched,
       stopID: changeTable.sessionStopId,
       turnID: changeTable.sessionStopTurnId,
-      promptID: changeAgentTurnIntent.promptId,
-      intentAttemptID: changeAgentTurnIntent.runtimeAttemptId,
+      promptID: agentTurn.codingPromptId,
+      intentAttemptID: agentTurn.codingRuntimeAttemptId,
       currentAttemptID: changeTable.runtimeAttemptId,
-      bootstrap: changeAgentTurnIntent.bootstrap,
-      intendedSessionID: changeAgentTurnIntent.sessionId,
+      bootstrap: agentTurn.codingBootstrap,
+      intendedSessionID: agentTurn.codingSessionId,
       sessionConfirmed: query<boolean>`${changeTable.sessionNativeSessionConfirmedAt} IS NOT NULL`,
       implementationConfirmed: query<boolean>`${changeTable.sessionImplementationSessionConfirmedAt} IS NOT NULL`,
       turnState: agentTurn.state,
     })
     .from(changeTable)
     .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
-    .leftJoin(
-      changeAgentTurnIntent,
-      eq(changeAgentTurnIntent.turnId, changeTable.sessionStopTurnId),
-    )
     .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionStopTurnId))
     .where(pendingStopSessionPredicate(changeID, { stopID: expectedStopID }));
   return row;
@@ -291,11 +282,11 @@ export function createChangeAgentStop(
         .set({
           sessionLastError: query`'Stop remains unconfirmed. The last confirmation check ended without confirmation. ' || CASE
             WHEN ${changeTable.runtimeAttemptId} IS DISTINCT FROM ${changeTable.sessionRuntimeAttemptId}
-              OR (${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL AND ${changeAgentTurnIntent.runtimeAttemptId} <> ${changeTable.sessionRuntimeAttemptId})
+              OR (${agentTurn.codingRuntimeAttemptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} <> ${changeTable.sessionRuntimeAttemptId})
               THEN 'The stopped input belongs to a different Workspace generation; its outcome still needs confirmation.'
-            WHEN ${runtimeAttempt.state} = 'stopped' AND ${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL
+            WHEN ${runtimeAttempt.state} = 'stopped' AND ${agentTurn.codingRuntimeAttemptId} IS NOT NULL
               THEN 'Stopped compute cannot prove that assigned input was canceled. Restarting alone does not confirm Stop.'
-            WHEN ${runtimeAttempt.state} = 'paused' AND ${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL
+            WHEN ${runtimeAttempt.state} = 'paused' AND ${agentTurn.codingRuntimeAttemptId} IS NOT NULL
               THEN 'Paused compute retains assigned input. A durable Source checkpoint does not confirm its cancellation.'
             WHEN ${changeTable.opencodeSessionId} IS NULL
               THEN 'The OpenCode Session is not yet identifiable; its create outcome still needs confirmation.'
@@ -309,10 +300,7 @@ export function createChangeAgentStop(
         })
         .from(current)
         .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, current.sessionRuntimeAttemptId))
-        .leftJoin(
-          changeAgentTurnIntent,
-          eq(changeAgentTurnIntent.turnId, current.sessionStopTurnId),
-        )
+        .leftJoin(agentTurn, eq(agentTurn.id, current.sessionStopTurnId))
         .where(
           and(
             pendingStopSessionPredicate(changeID, {

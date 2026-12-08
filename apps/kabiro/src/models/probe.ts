@@ -1,5 +1,5 @@
 import type { ModelProbeResult } from "#domain/conversation/model-connection";
-import type { ModelProbeInput } from "./probe-contracts";
+import type { ModelProbeInput } from "./inference-contracts";
 
 export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResult> {
   // The engine retains the existing stopped/timeout result if this check is

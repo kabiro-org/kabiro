@@ -182,8 +182,8 @@ test.each([
       const turn = await f.turns.claimPending(admitted.turn.id);
       if (!turn?.ownerToken) throw new Error("Owned failed turn was not claimed");
       await f.writers.prepareAgent(f.changeID, turn.id);
-      await f.database.client`UPDATE kabiro.change_agent_turn_intent
-      SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${turn.id}`;
+      await f.database.client`UPDATE kabiro.agent_turn
+      SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
       await f.database.client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
       session_state='working' WHERE id=${f.changeID}`;
       await f.turns.beginDispatch(turn.id, turn.ownerToken);

@@ -21,6 +21,12 @@ import { Input } from "../ui/input";
 import { SetupInspection } from "./inspection-panel";
 import { SetupReadiness } from "./readiness-panel";
 
+const slugifySetupName = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
 export function createProjectSetupInteraction(userID: string, openPanel: () => void) {
   const [draft, setDraft] = createSignal<ProjectSetupView>();
   const [visible, setVisible] = createSignal(false);
@@ -370,19 +376,8 @@ export function ProjectSetupPanel(props: {
                       const prior = fields();
                       update({
                         name,
-                        ...(!prior.slug ||
-                        prior.slug ===
-                          prior.name
-                            .toLowerCase()
-                            .replace(/[^a-z0-9]+/g, "-")
-                            .replace(/^-|-$/g, "")
-                          ? {
-                              slug: name
-                                .toLowerCase()
-                                .replace(/[^a-z0-9]+/g, "-")
-                                .replace(/^-|-$/g, "")
-                                .slice(0, 63),
-                            }
+                        ...(!prior.slug || prior.slug === slugifySetupName(prior.name)
+                          ? { slug: slugifySetupName(name).slice(0, 63) }
                           : {}),
                       });
                     }}

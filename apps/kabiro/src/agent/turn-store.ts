@@ -487,9 +487,8 @@ export function createAgentTurnStore(database: Database) {
           WHERE turn.id=${id} AND turn.change_id=${record.command.changeId}
             AND turn.state='pending' AND turn.owner_token=${ownerToken}
             AND turn.owner_expires_at<=clock_timestamp()
-            AND EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent intent
-              WHERE intent.turn_id=turn.id AND intent.change_id=turn.change_id
-                AND intent.runtime_attempt_id IS NULL)
+            AND turn.coding_prompt_id IS NOT NULL
+            AND turn.coding_runtime_attempt_id IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.change c
               WHERE c.id=turn.change_id AND c.writer_turn_id=turn.id
                 AND c.writer_state='agent' AND NOT c.writer_fence_required

@@ -109,10 +109,6 @@ export async function deleteKabiroProject(
         DELETE FROM kabiro.build_browser_session
         WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})
       `;
-      await transaction`
-        DELETE FROM kabiro.change_agent_turn_intent
-        WHERE turn_id IN (SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectID})
-      `;
       await transaction`DELETE FROM kabiro.candidate_review WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;
       await transaction`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
       await transaction`

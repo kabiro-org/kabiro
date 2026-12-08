@@ -23,6 +23,20 @@ export type DraftSaveState =
   | { kind: "saving"; wasEditing: boolean }
   | { kind: "conflict"; error: string };
 
+function toDraftBlocks(items: readonly string[]) {
+  return (items.length ? items : [""]).map(createDraftBlock);
+}
+
+function syncStoredTicketDraft(storageKey: string | undefined, draft: TicketDraft | undefined) {
+  if (!storageKey) return;
+  try {
+    if (draft) localStorage.setItem(storageKey, JSON.stringify(draft));
+    else localStorage.removeItem(storageKey);
+  } catch {
+    /* In-memory draft remains available if browser storage is unavailable. */
+  }
+}
+
 function readStoredTicketDraft(storageKey: string): TicketDraft | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(storageKey) ?? "null") as TicketDraft | null;
@@ -98,14 +112,7 @@ function settleDisposedSaveIntoDraft(params: {
       };
   if (next) ownerDrafts.set(ticketID, next);
   else ownerDrafts.delete(ticketID);
-  try {
-    if (storageKey) {
-      if (next) localStorage.setItem(storageKey, JSON.stringify(next));
-      else localStorage.removeItem(storageKey);
-    }
-  } catch {
-    /* The original Ticket's draft remains retained in memory. */
-  }
+  syncStoredTicketDraft(storageKey, next);
 }
 
 export function createTicketDraft(options: {
@@ -189,13 +196,10 @@ export function createTicketDraft(options: {
   const [draftDescription, setDraftDescription] = draftSignal((source) => source.description);
   const [draftSummary, setDraftSummary] = draftSignal((source) => source.requirement.summary);
   const [draftAcceptance, setDraftAcceptance] = draftSignal((source) =>
-    (source.requirement.acceptanceCriteria.length
-      ? source.requirement.acceptanceCriteria
-      : [""]
-    ).map(createDraftBlock),
+    toDraftBlocks(source.requirement.acceptanceCriteria),
   );
   const [draftNonGoals, setDraftNonGoals] = draftSignal((source) =>
-    (source.requirement.nonGoals.length ? source.requirement.nonGoals : [""]).map(createDraftBlock),
+    toDraftBlocks(source.requirement.nonGoals),
   );
   const requirementHeadings = () => ({
     acceptanceCriteria: t("tickets.acceptanceCriteria"),
@@ -221,10 +225,8 @@ export function createTicketDraft(options: {
     setDraftBodyMarkdown(markdown);
     const parsed = parseRequirementMarkdown(markdown);
     setDraftSummary(parsed.summary);
-    setDraftAcceptance(
-      (parsed.acceptanceCriteria.length ? parsed.acceptanceCriteria : [""]).map(createDraftBlock),
-    );
-    setDraftNonGoals((parsed.nonGoals.length ? parsed.nonGoals : [""]).map(createDraftBlock));
+    setDraftAcceptance(toDraftBlocks(parsed.acceptanceCriteria));
+    setDraftNonGoals(toDraftBlocks(parsed.nonGoals));
     if (!separateSummary()) {
       setDraftDescription(parsed.summary);
     }
@@ -246,6 +248,11 @@ export function createTicketDraft(options: {
       acceptanceCriteria: draftAcceptance().map((block) => block.value()),
       nonGoals: draftNonGoals().map((block) => block.value()),
     });
+  const currentSnapshot = () => ({
+    title: draftTitle().trim(),
+    description: draftDescription().trim(),
+    requirement: currentRequirement(),
+  });
   const planningChanged = () =>
     draftTitle().trim() !== options.props.current.ticket.title ||
     draftDescription().trim() !== options.props.current.ticket.description;
@@ -253,20 +260,28 @@ export function createTicketDraft(options: {
     canEditSpecification() && !sameRequirement(currentRequirement(), originalRequirement());
   const hasChanges = () => planningChanged() || specificationChanged();
 
-  function resetDrafts(source = draftSource()) {
-    const requirement = source.requirement;
+  function applyDraftFields(
+    source: { title: string; description: string; requirement: RequirementContent },
+    padEmpty: boolean,
+  ) {
     setDraftTitle(source.title);
     setDraftDescription(source.description);
-    setDraftSummary(requirement.summary);
+    setDraftSummary(source.requirement.summary);
     setDraftAcceptance(
-      (requirement.acceptanceCriteria.length ? requirement.acceptanceCriteria : [""]).map(
-        createDraftBlock,
-      ),
+      padEmpty
+        ? toDraftBlocks(source.requirement.acceptanceCriteria)
+        : source.requirement.acceptanceCriteria.map(createDraftBlock),
     );
     setDraftNonGoals(
-      (requirement.nonGoals.length ? requirement.nonGoals : [""]).map(createDraftBlock),
+      padEmpty
+        ? toDraftBlocks(source.requirement.nonGoals)
+        : source.requirement.nonGoals.map(createDraftBlock),
     );
-    setDraftBodyMarkdown(composeBody(requirement, source.description));
+    setDraftBodyMarkdown(composeBody(source.requirement, source.description));
+  }
+
+  function resetDrafts(source = draftSource()) {
+    applyDraftFields(source, true);
     setSaveState((prev) =>
       prev.kind === "pristine"
         ? { kind: "pristine", saved: prev.saved }
@@ -293,15 +308,7 @@ export function createTicketDraft(options: {
         },
       });
     else options.props.drafts.delete(draftKey);
-    try {
-      const draft = options.props.drafts.get(draftKey);
-      if (draftStorageKey) {
-        if (draft) localStorage.setItem(draftStorageKey, JSON.stringify(draft));
-        else localStorage.removeItem(draftStorageKey);
-      }
-    } catch {
-      /* In-memory draft remains available if browser storage is unavailable. */
-    }
+    syncStoredTicketDraft(draftStorageKey, options.props.drafts.get(draftKey));
   }
 
   onCleanup(() => {
@@ -365,14 +372,7 @@ export function createTicketDraft(options: {
               !sameRequirement(draft.requirement, source.requirement)),
         );
         setSaveState(isDirty ? { kind: "dirty" } : { kind: "pristine", saved: false });
-        if (draft) {
-          setDraftTitle(draft.title);
-          setDraftDescription(draft.description);
-          setDraftSummary(draft.requirement.summary);
-          setDraftAcceptance(draft.requirement.acceptanceCriteria.map(createDraftBlock));
-          setDraftNonGoals(draft.requirement.nonGoals.map(createDraftBlock));
-          setDraftBodyMarkdown(composeBody(draft.requirement, draft.description));
-        }
+        if (draft) applyDraftFields(draft, false);
       }
       if (draft && !mismatchedProposal && !proposalID) onSettled(scheduleAutosave);
       options.onResetPopovers();
@@ -485,28 +485,23 @@ export function createTicketDraft(options: {
     retainDraft();
   }
 
-  function applyConfirmedSave(
+  function settleConfirmedSnapshot(
     saved: TicketDocumentSave,
-    snapshot: { title: string; description: string; requirement: RequirementContent },
-    key: string | undefined,
+    snapshot: { title: string; description: string; requirement: RequirementContent | null },
+    key?: string,
   ) {
     baseVersion = saved.ticketVersion;
     baseDocumentID = saved.id;
     baseRequirementRevisionID = saved.requirementRevisionId;
-    if (
-      JSON.stringify(snapshot) !==
-      JSON.stringify({
-        title: draftTitle().trim(),
-        description: draftDescription().trim(),
-        requirement: currentRequirement(),
-      })
-    ) {
+    if (JSON.stringify(snapshot) !== JSON.stringify(currentSnapshot())) {
       setSaveState({ kind: "dirty" });
       scheduleAutosave();
       return;
     }
-    if (key) options.props.drafts.delete(key);
-    if (draftKey !== key) return;
+    if (key !== undefined) {
+      if (key) options.props.drafts.delete(key);
+      if (draftKey !== key) return;
+    }
     setSaveState({ kind: "pristine", saved: true });
     retainDraft();
   }
@@ -560,7 +555,7 @@ export function createTicketDraft(options: {
       handleUnconfirmedSave();
       return;
     }
-    applyConfirmedSave(saved, snapshot, key);
+    settleConfirmedSnapshot(saved, snapshot, key ?? "");
   }
 
   async function confirmProposal() {
@@ -605,24 +600,8 @@ export function createTicketDraft(options: {
         ticketID,
       );
       if (saved && options.props.current.ticket.id === ticketID) {
-        baseVersion = saved.ticketVersion;
-        baseDocumentID = saved.id;
-        baseRequirementRevisionID = saved.requirementRevisionId;
         settled = true;
-        if (
-          JSON.stringify(snapshot) !==
-          JSON.stringify({
-            title: draftTitle().trim(),
-            description: draftDescription().trim(),
-            requirement: currentRequirement(),
-          })
-        ) {
-          setSaveState({ kind: "dirty" });
-          scheduleAutosave();
-        } else {
-          setSaveState({ kind: "pristine", saved: true });
-          retainDraft();
-        }
+        settleConfirmedSnapshot(saved, snapshot);
       }
     } finally {
       if (!settled && ownsEditor())

@@ -56,6 +56,19 @@ export const agentTurn = kabiroSchema.table(
       .$type<Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>>()
       .default([])
       .notNull(),
+    codingSessionId: text("coding_session_id"),
+    codingPromptId: text("coding_prompt_id"),
+    codingPromptText: text("coding_prompt_text"),
+    codingBootstrap: boolean("coding_bootstrap"),
+    codingSessionTitle: text("coding_session_title"),
+    codingRuntimeAttemptId: uuid("coding_runtime_attempt_id"),
+    codingSkillManifest: jsonb("coding_skill_manifest"),
+    codingSkillAttachments: jsonb("coding_skill_attachments").default([]).notNull(),
+    codingModelRequestEpoch: bigint("coding_model_request_epoch", { mode: "number" })
+      .default(0)
+      .notNull(),
+    codingTerminalOutcome: jsonb("coding_terminal_outcome"),
+    codingIntentCreatedAt: timestamp("coding_intent_created_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -92,6 +105,11 @@ END) text_ops`,
       name: "agent_turn_change_id_fkey",
     }).onDelete("cascade"),
     foreignKey({
+      columns: [table.codingRuntimeAttemptId, table.changeId],
+      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
+      name: "agent_turn_coding_runtime_attempt_id_change_id_fkey",
+    }),
+    foreignKey({
       columns: [table.conversationId],
       foreignColumns: [ticketConversation.id],
       name: "agent_turn_conversation_id_fkey",
@@ -111,6 +129,7 @@ END) text_ops`,
       foreignColumns: [ticket.id],
       name: "agent_turn_ticket_id_fkey",
     }).onDelete("cascade"),
+    unique("agent_turn_coding_prompt_id_key").on(table.codingPromptId),
     unique("agent_turn_command_id_key").on(table.commandId),
     check(
       "agent_turn_authority_check",
@@ -135,6 +154,31 @@ END) text_ops`,
     check(
       "agent_turn_check4",
       sql`(${table.state} <> ALL (ARRAY['completed'::agent_turn_state, 'failed'::agent_turn_state, 'stopped'::agent_turn_state, 'uncertain'::agent_turn_state])) OR (${table.ownerToken} IS NULL)`,
+    ),
+    check(
+      "agent_turn_coding_intent_presence_check",
+      sql`(((${table.codingPromptId} IS NULL) AND (${table.codingSessionId} IS NULL) AND (${table.codingPromptText} IS NULL) AND (${table.codingBootstrap} IS NULL) AND (${table.codingSessionTitle} IS NULL) AND (${table.codingIntentCreatedAt} IS NULL)) OR ((${table.codingPromptId} IS NOT NULL) AND (${table.codingSessionId} IS NOT NULL) AND (${table.codingPromptText} IS NOT NULL) AND (${table.codingBootstrap} IS NOT NULL) AND (${table.codingSessionTitle} IS NOT NULL) AND (${table.codingIntentCreatedAt} IS NOT NULL))) AND ((${table.codingRuntimeAttemptId} IS NULL) OR (${table.codingPromptId} IS NOT NULL)) AND ((${table.codingTerminalOutcome} IS NULL) OR (${table.codingPromptId} IS NOT NULL)) AND ((${table.codingPromptId} IS NULL) OR (${table.changeId} IS NOT NULL))`,
+    ),
+    check("agent_turn_coding_model_epoch_check", sql`${table.codingModelRequestEpoch} >= 0`),
+    check(
+      "agent_turn_coding_prompt_id_check",
+      sql`(${table.codingPromptId} IS NULL) OR ((${table.codingPromptId} ~~ 'msg_%'::text) AND (length(${table.codingPromptId}) <= 200))`,
+    ),
+    check(
+      "agent_turn_coding_prompt_text_check",
+      sql`(${table.codingPromptText} IS NULL) OR ((length(btrim(${table.codingPromptText})) > 0) AND (octet_length(${table.codingPromptText}) <= 4000000))`,
+    ),
+    check(
+      "agent_turn_coding_session_id_check",
+      sql`(${table.codingSessionId} IS NULL) OR ((${table.codingSessionId} ~~ 'ses%'::text) AND (length(${table.codingSessionId}) <= 200))`,
+    ),
+    check(
+      "agent_turn_coding_session_title_check",
+      sql`(${table.codingSessionTitle} IS NULL) OR ((length(${table.codingSessionTitle}) >= 1) AND (length(${table.codingSessionTitle}) <= 200))`,
+    ),
+    check(
+      "agent_turn_coding_terminal_check",
+      sql`(${table.codingTerminalOutcome} IS NULL) OR ((jsonb_typeof(${table.codingTerminalOutcome}) = 'object'::text) AND (octet_length((${table.codingTerminalOutcome})::text) <= 8192) AND (${table.codingTerminalOutcome} ?& ARRAY['version'::text, 'turnID'::text, 'attemptID'::text, 'sessionID'::text, 'promptID'::text, 'outcome'::text]) AND ((${table.codingTerminalOutcome} ->> 'turnID'::text) = (${table.id})::text) AND (${table.codingRuntimeAttemptId} IS NOT NULL) AND ((${table.codingTerminalOutcome} ->> 'attemptID'::text) = (${table.codingRuntimeAttemptId})::text) AND ((${table.codingTerminalOutcome} ->> 'sessionID'::text) = ${table.codingSessionId}) AND ((${table.codingTerminalOutcome} ->> 'promptID'::text) = ${table.codingPromptId}) AND (jsonb_typeof((${table.codingTerminalOutcome} -> 'outcome'::text)) = 'object'::text) AND ((((${table.codingTerminalOutcome} -> 'outcome'::text) ->> 'state'::text) = ANY (ARRAY['succeeded'::text, 'failed'::text]))))`,
     ),
     check(
       "agent_turn_input_check",
@@ -235,64 +279,6 @@ export const buildBrowserSession = kabiroSchema.table(
     check(
       "build_browser_session_state_check",
       sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,
-    ),
-  ],
-);
-
-export const changeAgentTurnIntent = kabiroSchema.table(
-  "change_agent_turn_intent",
-  {
-    turnId: uuid("turn_id").primaryKey().notNull(),
-    changeId: uuid("change_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    promptId: text("prompt_id").notNull(),
-    promptText: text("prompt_text").notNull(),
-    bootstrap: boolean("bootstrap").notNull(),
-    sessionTitle: text("session_title").notNull(),
-    runtimeAttemptId: uuid("runtime_attempt_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    skillManifest: jsonb("skill_manifest"),
-    skillAttachments: jsonb("skill_attachments").default([]).notNull(),
-    modelRequestEpoch: bigint("model_request_epoch", { mode: "number" }).default(0).notNull(),
-    terminalOutcome: jsonb("terminal_outcome"),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "change_agent_turn_intent_change_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.runtimeAttemptId, table.changeId],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
-      name: "change_agent_turn_intent_runtime_attempt_id_change_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "change_agent_turn_intent_turn_id_fkey",
-    }).onDelete("cascade"),
-    unique("change_agent_turn_intent_prompt_id_key").on(table.promptId),
-    check("change_agent_turn_intent_model_epoch_check", sql`${table.modelRequestEpoch} >= 0`),
-    check(
-      "change_agent_turn_intent_terminal_check",
-      sql`(${table.terminalOutcome} IS NULL) OR ((jsonb_typeof(${table.terminalOutcome}) = 'object'::text) AND (octet_length((${table.terminalOutcome})::text) <= 8192) AND (${table.terminalOutcome} ?& ARRAY['version'::text, 'turnID'::text, 'attemptID'::text, 'sessionID'::text, 'promptID'::text, 'outcome'::text]) AND ((${table.terminalOutcome} ->> 'turnID'::text) = (${table.turnId})::text) AND (${table.runtimeAttemptId} IS NOT NULL) AND ((${table.terminalOutcome} ->> 'attemptID'::text) = (${table.runtimeAttemptId})::text) AND ((${table.terminalOutcome} ->> 'sessionID'::text) = ${table.sessionId}) AND ((${table.terminalOutcome} ->> 'promptID'::text) = ${table.promptId}) AND (jsonb_typeof((${table.terminalOutcome} -> 'outcome'::text)) = 'object'::text) AND ((((${table.terminalOutcome} -> 'outcome'::text) ->> 'state'::text) = ANY (ARRAY['succeeded'::text, 'failed'::text]))))`,
-    ),
-    check(
-      "change_agent_turn_intent_prompt_id_check",
-      sql`(${table.promptId} ~~ 'msg_%'::text) AND (length(${table.promptId}) <= 200)`,
-    ),
-    check(
-      "change_agent_turn_intent_prompt_text_check",
-      sql`(length(btrim(${table.promptText})) > 0) AND (octet_length(${table.promptText}) <= 4000000)`,
-    ),
-    check(
-      "change_agent_turn_intent_session_id_check",
-      sql`(${table.sessionId} ~~ 'ses%'::text) AND (length(${table.sessionId}) <= 200)`,
-    ),
-    check(
-      "change_agent_turn_intent_session_title_check",
-      sql`(length(${table.sessionTitle}) >= 1) AND (length(${table.sessionTitle}) <= 200)`,
     ),
   ],
 );

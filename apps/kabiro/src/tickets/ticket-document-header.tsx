@@ -8,6 +8,7 @@ import { serverCall } from "../server-functions/result";
 import { sourceReviewURL } from "../source-review";
 import { Feedback, SaveFeedback } from "../ui/feedback";
 import { localizeTicketActionLabel, TicketActionBar } from "../ui/ticket-action-bar";
+import { formatLocalizedBoardStatus } from "./ticket-board-helpers";
 import { TicketChecks } from "./ticket-checks";
 import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
 import { TicketSecondaryActions } from "./ticket-secondary-actions";
@@ -53,32 +54,15 @@ const TECHNICAL_BADGE_KEYS: Readonly<Record<string, TranslationKey>> = {
   "Technical planning in progress": "tickets.badgeTechPlanningInProgress",
 };
 
-const STATUS_KEYS: Readonly<Record<string, TranslationKey>> = {
-  Delivered: "tickets.statusDelivered",
-  Cancelled: "tickets.statusCancelled",
-  Completed: "tickets.statusCompleted",
-  Delivering: "tickets.statusDelivering",
-  Cancelling: "tickets.statusCancelling",
-  "Review needs attention": "tickets.statusReviewNeedsAttention",
-  "Preparing independent review": "tickets.statusPreparingReview",
-  "Independent review": "tickets.statusIndependentReview",
-  "Change starting": "tickets.statusChangeStarting",
-  "Change failed": "tickets.statusChangeFailed",
-  "Needs attention": "tickets.statusNeedsAttention",
-  Implementation: "tickets.statusImplementation",
-  "Implementation paused": "tickets.statusImplementationPaused",
-  Stopped: "tickets.statusStopped",
-  Verified: "tickets.statusVerified",
-  "Verification failed": "tickets.statusVerificationFailed",
-  "Verification running": "tickets.statusVerificationRunning",
-  "Verification starting": "tickets.statusVerificationStarting",
-  "Verification pending": "tickets.statusVerificationPending",
-  Requirements: "tickets.statusRequirements",
-  Idea: "tickets.statusIdea",
-};
+const PROGRESS_BANNER_CLASS =
+  "ticket-progress mt-3 mb-0 min-w-0 rounded-e-sm border-0 border-s-2 border-s-river bg-metadata px-3 py-2 text-sm leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:border-s-river-deep data-[actionable=true]:text-ink";
+const META_ACCENT_PILL_CLASS =
+  "ticket-meta-accent inline-flex min-h-[28px] items-center whitespace-nowrap rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep";
+const RELATED_LINK_CLASS =
+  "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline";
 
-function localizeLabel(value: string, map: Readonly<Record<string, TranslationKey>>): string {
-  const key = map[value];
+function localizeTechnicalBadge(value: string): string {
+  const key = TECHNICAL_BADGE_KEYS[value];
   return key ? t(key) : value;
 }
 
@@ -269,7 +253,7 @@ export function TicketDocumentHeader(props: {
               when={workflowSteps()}
               fallback={
                 <span class="ticket-eyebrow-status whitespace-nowrap text-xs font-medium leading-[var(--leading-label)] text-ink-muted">
-                  {localizeLabel(props.actions.effectiveStatus(), STATUS_KEYS)}
+                  {formatLocalizedBoardStatus(props.actions.effectiveStatus())}
                 </span>
               }
             >
@@ -423,7 +407,7 @@ export function TicketDocumentHeader(props: {
                   <TicketChecks
                     details={props.workspace.delivery}
                     agentEvals={agentEvalSummary()}
-                    fallback={localizeLabel(props.actions.effectiveStatus(), STATUS_KEYS)}
+                    fallback={formatLocalizedBoardStatus(props.actions.effectiveStatus())}
                     alertsOnly={Boolean(props.workspace.userID)}
                     {...checksFlags()}
                   />
@@ -433,18 +417,13 @@ export function TicketDocumentHeader(props: {
                 </Show>
                 <Show when={!props.workspace.change && visibleTechnicalBadge()}>
                   {(badge) => (
-                    <span
-                      class="ticket-meta-accent inline-flex min-h-[28px] items-center whitespace-nowrap rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep"
-                      role={badge().live ? "status" : undefined}
-                    >
-                      {localizeLabel(badge().label, TECHNICAL_BADGE_KEYS)}
+                    <span class={META_ACCENT_PILL_CLASS} role={badge().live ? "status" : undefined}>
+                      {localizeTechnicalBadge(badge().label)}
                     </span>
                   )}
                 </Show>
                 <Show when={!props.workspace.change && props.draft.proposal()}>
-                  <span class="ticket-meta-accent inline-flex min-h-[28px] items-center whitespace-nowrap rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep">
-                    {t("tickets.reviewProposalPill")}
-                  </span>
+                  <span class={META_ACCENT_PILL_CLASS}>{t("tickets.reviewProposalPill")}</span>
                 </Show>
                 <Show when={!props.workspace.change && visibleClarificationStatus()}>
                   {(label) => (
@@ -463,7 +442,7 @@ export function TicketDocumentHeader(props: {
         <Show when={actionableProgressBanner()}>
           {(banner) => (
             <p
-              class="ticket-progress mt-3 mb-0 min-w-0 rounded-e-sm border-0 border-s-2 border-s-river bg-metadata px-3 py-2 text-sm leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:border-s-river-deep data-[actionable=true]:text-ink"
+              class={PROGRESS_BANNER_CLASS}
               data-actionable={progressBannerActionable(banner().kind) ? "true" : undefined}
               role="status"
               aria-label={t("tickets.ticketProgressAria")}
@@ -483,11 +462,7 @@ export function TicketDocumentHeader(props: {
           }
         >
           {(reason) => (
-            <p
-              class="ticket-progress mt-3 mb-0 min-w-0 rounded-e-sm border-0 border-s-2 border-s-river bg-metadata px-3 py-2 text-sm leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:border-s-river-deep data-[actionable=true]:text-ink"
-              id="ticket-action-reason"
-              data-actionable="true"
-            >
+            <p class={PROGRESS_BANNER_CLASS} id="ticket-action-reason" data-actionable="true">
               {reason()}
             </p>
           )}
@@ -499,9 +474,7 @@ export function TicketDocumentHeader(props: {
             (openThreads() ?? 0) > (props.reviewActions.revision.count ?? 0)
           }
         >
-          <p class="ticket-progress mt-3 mb-0 min-w-0 rounded-e-sm border-0 border-s-2 border-s-river bg-metadata px-3 py-2 text-sm leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere]">
-            {t("tickets.revisionThreadsExcluded")}
-          </p>
+          <p class={PROGRESS_BANNER_CLASS}>{t("tickets.revisionThreadsExcluded")}</p>
         </Show>
         <Show when={props.workspace.current.proposal && !props.draft.proposal()}>
           <span
@@ -521,7 +494,7 @@ export function TicketDocumentHeader(props: {
         {(origin) => (
           <button
             type="button"
-            class="ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline"
+            class={RELATED_LINK_CLASS}
             onClick={() => props.workspace.onOpenTicket(origin().id)}
           >
             {t("tickets.followUpTo", { title: origin().title })}
@@ -532,7 +505,7 @@ export function TicketDocumentHeader(props: {
         {(ticket) => (
           <button
             type="button"
-            class="ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline"
+            class={RELATED_LINK_CLASS}
             onClick={() => props.workspace.onOpenTicket(ticket.id)}
           >
             {ticket.title}

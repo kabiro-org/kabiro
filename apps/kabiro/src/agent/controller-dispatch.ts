@@ -1,13 +1,7 @@
 import { and, eq, sql as expression, gt, inArray, isNotNull, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  candidateReview,
-  changeAgentTurnIntent,
-  change as changeTable,
-  runtimeAttempt,
-} from "#db/schema";
+import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
 import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { personalGitStatus } from "#domain/workspace/git-status";
@@ -138,12 +132,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           if (apps.some((app) => !hub.hasAppChannel(attemptID, app)))
             throw new CommandError("unavailable", "Review declared Apps are not connected");
           const [matched] = await sql`
-            SELECT intent.turn_id FROM kabiro.change_agent_turn_intent intent
-            JOIN kabiro.agent_turn turn ON turn.id=intent.turn_id
-            JOIN kabiro.change change ON change.id=intent.change_id
-            JOIN kabiro.runtime_attempt attempt ON attempt.id=intent.runtime_attempt_id
-            WHERE intent.turn_id=${turnID} AND intent.session_id=${intent.sessionID}
-              AND intent.runtime_attempt_id=${attemptID} AND change.runtime_attempt_id=${attemptID}
+            SELECT turn.id FROM kabiro.agent_turn turn
+            JOIN kabiro.change change ON change.id=turn.change_id
+            JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
+            WHERE turn.id=${turnID} AND turn.coding_prompt_id IS NOT NULL
+              AND turn.coding_session_id=${intent.sessionID}
+              AND turn.coding_runtime_attempt_id=${attemptID} AND change.runtime_attempt_id=${attemptID}
               AND change.session_runtime_attempt_id=${attemptID} AND change.session_active_turn_id=${turnID}
               AND change.opencode_session_id=${intent.sessionID} AND change.session_state='starting'
               AND NOT change.session_stop_pending AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
@@ -219,12 +213,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         .for("update");
       if (!active) return false;
       await db
-        .update(changeAgentTurnIntent)
-        .set({ runtimeAttemptId: attemptID })
+        .update(agentTurn)
+        .set({ codingRuntimeAttemptId: attemptID })
         .where(
           and(
-            eq(changeAgentTurnIntent.turnId, turnID),
-            isNull(changeAgentTurnIntent.runtimeAttemptId),
+            eq(agentTurn.id, turnID),
+            isNotNull(agentTurn.codingPromptId),
+            isNull(agentTurn.codingRuntimeAttemptId),
           ),
         );
       const implementationSessionID = isReview ? null : intent.sessionID;

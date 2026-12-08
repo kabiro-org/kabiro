@@ -3,7 +3,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   agentTurn,
   candidateReview,
-  changeAgentTurnIntent,
   changeCommitOperation,
   change as changes,
   reviewFeedback,
@@ -148,15 +147,17 @@ async function persistAdmittedReviewIntentIn(
     comments: evidence,
   });
   const policy = buildReviewPolicyText(change);
-  await db.insert(changeAgentTurnIntent).values({
-    turnId: recordID,
-    changeId: changeID,
-    sessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
-    promptId: `msg_kabiro_${recordID.replaceAll("-", "")}`,
-    promptText: `${policy}\n\n${buildBrowserInstructions(recordID)}`,
-    bootstrap: true,
-    sessionTitle: `Review: ${change.title}`.slice(0, 200),
-  });
+  await db
+    .update(agentTurn)
+    .set({
+      codingSessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
+      codingPromptId: `msg_kabiro_${recordID.replaceAll("-", "")}`,
+      codingPromptText: `${policy}\n\n${buildBrowserInstructions(recordID)}`,
+      codingBootstrap: true,
+      codingSessionTitle: `Review: ${change.title}`.slice(0, 200),
+      codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,
+    })
+    .where(and(eq(agentTurn.id, recordID), eq(agentTurn.changeId, changeID)));
   await db
     .update(candidateReview)
     .set({ turnId: recordID })

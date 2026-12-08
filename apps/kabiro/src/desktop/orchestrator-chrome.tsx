@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Change, Ticket } from "../change/contracts";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon, type IconName } from "../icon";
 import type { InboxItem } from "../inbox/contracts";
 import { ticketReference } from "../projects/ticket-content";
 import { Input } from "../ui/input";
 import { bindSurfaceLayer, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import type { AssistantPanelModel } from "./kabiro-view-models";
+import { type AssistantPanelModel, isRunningProjectChange } from "./kabiro-view-models";
 
 interface CompletedReceipt {
   readonly id: string;
@@ -34,17 +34,6 @@ function inboxKindTag(item: InboxItem): string {
   if (item.target === "coding") return t("desktop.inboxKindBuildNeedsYou");
   if (item.target === "conversation") return t("desktop.statusNeedsYourReply");
   return t("desktop.statusReadyForReview");
-}
-
-function isRunningChange(change: Change, projectID: string | undefined): boolean {
-  if (!projectID || change.projectId !== projectID) return false;
-  return (
-    change.buildTurnState === "running" ||
-    change.buildTurnState === "queued" ||
-    change.state === "working" ||
-    change.state === "verifying" ||
-    change.state === "delivering"
-  );
 }
 
 function buildStatusSummary(change: Change): string {
@@ -98,6 +87,44 @@ function ThreadRowButton(props: {
   );
 }
 
+function SpaceRowButton(props: {
+  icon: IconName;
+  iconClass: string;
+  rowClass?: string;
+  active: boolean;
+  title: string;
+  subtitle: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      class={props.rowClass ? `${THREAD_ROW_CLASS} ${props.rowClass}` : THREAD_ROW_CLASS}
+      data-active={props.active ? "true" : "false"}
+      onClick={props.onClick}
+    >
+      <span
+        class={`chat-thread-icon inline-grid place-items-center flex-none ${props.iconClass} [&_svg]:size-[14px]`}
+        aria-hidden="true"
+      >
+        <Icon name={props.icon} />
+      </span>
+      <span class={THREAD_META_CLASS}>
+        <strong>{props.title}</strong>
+        <small>{props.subtitle}</small>
+      </span>
+      <Show when={props.active}>
+        <span
+          class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
+          aria-hidden="true"
+        >
+          <Icon name="check" />
+        </span>
+      </Show>
+    </button>
+  );
+}
+
 export function OrchestratorThreadSwitcher(props: {
   model: AssistantPanelModel;
   open: boolean;
@@ -115,7 +142,7 @@ export function OrchestratorThreadSwitcher(props: {
     const tickets = props.model.ticketList();
     return props.model
       .changes()
-      .filter((change) => isRunningChange(change, projectID))
+      .filter((change) => isRunningProjectChange(change, projectID))
       .map((change) => ({
         change,
         ticket: tickets.find((candidate) => candidate.id === change.ticketId),
@@ -276,40 +303,18 @@ export function OrchestratorThreadSwitcher(props: {
         </Show>
 
         <Show when={!normalizedFilter() || "orchestrator".includes(normalizedFilter())}>
-          <button
-            type="button"
-            class={`${THREAD_ROW_CLASS} is-main`}
-            data-active={
-              !props.model.assistantTicketID() && props.model.assistantSpace() === "project"
-                ? "true"
-                : "false"
-            }
+          <SpaceRowButton
+            icon="agent"
+            iconClass="text-river-deep"
+            rowClass="is-main"
+            active={!props.model.assistantTicketID() && props.model.assistantSpace() === "project"}
+            title={t("desktop.orchestrator")}
+            subtitle={props.model.selectedProject()?.name ?? t("desktop.projectAssistant")}
             onClick={() => {
               props.model.switchAssistantSpace("project");
               props.onClose();
             }}
-          >
-            <span
-              class="chat-thread-icon inline-grid place-items-center flex-none text-river-deep [&_svg]:size-[14px]"
-              aria-hidden="true"
-            >
-              <Icon name="agent" />
-            </span>
-            <span class={THREAD_META_CLASS}>
-              <strong>{t("desktop.orchestrator")}</strong>
-              <small>{props.model.selectedProject()?.name ?? t("desktop.projectAssistant")}</small>
-            </span>
-            <Show
-              when={!props.model.assistantTicketID() && props.model.assistantSpace() === "project"}
-            >
-              <span
-                class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
-                aria-hidden="true"
-              >
-                <Icon name="check" />
-              </span>
-            </Show>
-          </button>
+          />
         </Show>
 
         <Show
@@ -332,81 +337,35 @@ export function OrchestratorThreadSwitcher(props: {
                 "topology".includes(normalizedFilter())
               }
             >
-              <button
-                type="button"
-                class={THREAD_ROW_CLASS}
-                data-active={
+              <SpaceRowButton
+                icon="system"
+                iconClass="text-ink-muted"
+                active={
                   !props.model.assistantTicketID() && props.model.assistantSpace() === "system"
-                    ? "true"
-                    : "false"
                 }
+                title={t("desktop.system")}
+                subtitle={t("desktop.systemTitle")}
                 onClick={() => {
                   props.model.switchAssistantSpace("system");
                   props.onClose();
                 }}
-              >
-                <span
-                  class="chat-thread-icon inline-grid place-items-center flex-none text-ink-muted [&_svg]:size-[14px]"
-                  aria-hidden="true"
-                >
-                  <Icon name="system" />
-                </span>
-                <span class={THREAD_META_CLASS}>
-                  <strong>{t("desktop.system")}</strong>
-                  <small>{t("desktop.systemTitle")}</small>
-                </span>
-                <Show
-                  when={
-                    !props.model.assistantTicketID() && props.model.assistantSpace() === "system"
-                  }
-                >
-                  <span
-                    class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
-                    aria-hidden="true"
-                  >
-                    <Icon name="check" />
-                  </span>
-                </Show>
-              </button>
+              />
             </Show>
 
             <Show when={!normalizedFilter() || "agents".includes(normalizedFilter())}>
-              <button
-                type="button"
-                class={THREAD_ROW_CLASS}
-                data-active={
+              <SpaceRowButton
+                icon="agents"
+                iconClass="text-ink-muted"
+                active={
                   !props.model.assistantTicketID() && props.model.assistantSpace() === "agents"
-                    ? "true"
-                    : "false"
                 }
+                title={t("desktop.agents")}
+                subtitle={t("desktop.agentsSpaceSubtitle")}
                 onClick={() => {
                   props.model.switchAssistantSpace("agents");
                   props.onClose();
                 }}
-              >
-                <span
-                  class="chat-thread-icon inline-grid place-items-center flex-none text-ink-muted [&_svg]:size-[14px]"
-                  aria-hidden="true"
-                >
-                  <Icon name="agents" />
-                </span>
-                <span class={THREAD_META_CLASS}>
-                  <strong>{t("desktop.agents")}</strong>
-                  <small>{t("desktop.agentsSpaceSubtitle")}</small>
-                </span>
-                <Show
-                  when={
-                    !props.model.assistantTicketID() && props.model.assistantSpace() === "agents"
-                  }
-                >
-                  <span
-                    class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
-                    aria-hidden="true"
-                  >
-                    <Icon name="check" />
-                  </span>
-                </Show>
-              </button>
+              />
             </Show>
           </div>
         </Show>
@@ -757,7 +716,7 @@ export function RunningTasksFooter(props: {
     if (!projectID) return [];
     const excluded = props.excludeTicketID;
     return props.changes
-      .filter((change) => isRunningChange(change, projectID) && change.ticketId !== excluded)
+      .filter((change) => isRunningProjectChange(change, projectID) && change.ticketId !== excluded)
       .map((change) => {
         const ticket = props.tickets.find((candidate) => candidate.id === change.ticketId);
         return {

@@ -377,7 +377,7 @@ test("execution history uses only recorded implementation ancestry, bounded page
         SET version=excluded.version,manifest=excluded.manifest,secret_key=excluded.secret_key,updated_by=excluded.updated_by,updated_at=now()`;
   });
   const [intent] = await f.database.client<{ sessionID: string }[]>`
-    SELECT session_id AS "sessionID" FROM kabiro.change_agent_turn_intent WHERE turn_id=${f.initial.id}`;
+    SELECT coding_session_id AS "sessionID" FROM kabiro.agent_turn WHERE id=${f.initial.id} AND coding_prompt_id IS NOT NULL`;
   if (!intent) throw new Error("Missing implementation intent");
   const root = intent.sessionID;
   const child = "owned-child";
@@ -448,7 +448,7 @@ test("execution history uses only recorded implementation ancestry, bounded page
   const read = createReviewExecutionReader(f.database, native, secrets);
   try {
     await f.database
-      .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${f.initial.id}`;
+      .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${f.initial.id}`;
     const turn = await f.activeReview();
     const scope = {
       id: f.reviewID,
@@ -603,7 +603,7 @@ test.each([
           recordEnvironment: false,
         });
         await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${missingEnv} WHERE turn_id=${f.initial.id}`;
+        await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${missingEnv} WHERE id=${f.initial.id}`;
       }
       await f.activeReview();
       expect(

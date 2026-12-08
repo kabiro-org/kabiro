@@ -11,6 +11,7 @@ import { activeIDEContext } from "./ide-coding-bridge";
 import type { InterviewReplyTarget } from "./kabiro-view-models";
 import { OrchestratorThreadSwitcher } from "./orchestrator-chrome";
 import { PersonalCodingPanel } from "./personal-coding-panel";
+import { WindowExpandCloseControls } from "./window-header";
 
 /**
  * Radical 3-Zone DeepSeek Super-agent Chat Panel:
@@ -249,42 +250,15 @@ export function AssistantPanel(props: {
           </div>
 
           <div class="chat-header-right inline-flex items-center gap-1.5 min-w-0">
-            <Show when={props.onToggleExpand}>
-              {(onToggleExpand) => (
-                <button
-                  type="button"
-                  class="bare-icon window-utility-button"
-                  aria-label={props.split ? t("desktop.expandChatAria") : t("desktop.dockChatAria")}
-                  data-tip={
-                    props.split ? t("desktop.expandToFullWidth") : t("desktop.dockAsSidePanel")
-                  }
-                  data-tip-speed="quick"
-                  onClick={() => onToggleExpand()()}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <Show
-                      when={!props.split}
-                      fallback={<path d="M15 4h5v5m0-5-6 6M9 20H4v-5m0 5 6-6" />}
-                    >
-                      <path d="M14 10h5V5m-5 5 6-6M10 14H5v5m5-5-6 6" />
-                    </Show>
-                  </svg>
-                </button>
-              )}
-            </Show>
-            <button
-              type="button"
-              class="bare-icon window-utility-button"
-              aria-label={t("desktop.closeAssistant")}
-              data-tip={t("desktop.closeAssistant")}
-              data-tip-kbd="⌘J"
-              onClick={() => {
+            <WindowExpandCloseControls
+              split={props.split}
+              onToggleExpand={props.onToggleExpand}
+              closeKbd="⌘J"
+              onClose={() => {
                 if (props.onCloseWindow) props.onCloseWindow();
                 else model.collapseTicketChat();
               }}
-            >
-              <Icon name="close" />
-            </button>
+            />
           </div>
 
           <OrchestratorThreadSwitcher

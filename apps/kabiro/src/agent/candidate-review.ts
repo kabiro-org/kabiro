@@ -73,12 +73,12 @@ export function createCandidateReviewController(
       JOIN kabiro.project project ON project.id=change.project_id
       JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
       JOIN kabiro.requirement_revision revision ON revision.id=approval.requirement_revision_id
-      JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
-      JOIN kabiro.runtime_attempt attempt ON attempt.id=intent.runtime_attempt_id
+      JOIN kabiro.agent_turn turn ON turn.id=review.turn_id AND turn.coding_prompt_id IS NOT NULL
+      JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
       WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
         AND change.session_active_turn_id=review.turn_id
         AND change.session_runtime_attempt_id=attempt.id AND change.runtime_attempt_id=attempt.id
-        AND change.opencode_session_id=intent.session_id AND attempt.state='ready'
+        AND change.opencode_session_id=turn.coding_session_id AND attempt.state='ready'
         AND NOT change.session_stop_pending AND change.session_state IN ('starting','working')
       FOR UPDATE OF review`;
     if (!row) throw new CommandError("conflict", "Independent review authority changed");

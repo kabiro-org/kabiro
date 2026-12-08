@@ -2,12 +2,12 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import type { DocumentEditor } from "../editor/client";
 import { t } from "../i18n/client";
 import type { ReviewActions } from "../review/panel";
+import { TicketDocumentHeader } from "./ticket-document-header";
 import { documentChangedSinceImplementation } from "./ticket-document-notice";
 import { TicketChapterNavigation } from "./ticket-planning";
 import { createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
 import {
-  TicketDocumentHeader,
   TicketHistoricalDocument,
   TicketReviewSection,
   TicketSaveErrorBanner,

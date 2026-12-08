@@ -125,6 +125,38 @@ function isCheckBusy(
   );
 }
 
+function TicketCheckPromotionDetails(props: {
+  details: TicketCheckDetails | undefined;
+  requirePromotionFailure?: boolean;
+}) {
+  return (
+    <>
+      <Show
+        when={
+          props.details?.promotionState &&
+          (!props.requirePromotionFailure || props.details.promotionFailure)
+        }
+      >
+        <p>
+          {t("tickets.checksMainPreviewState", {
+            state: localizePromotionState(props.details?.promotionState),
+          })}
+        </p>
+      </Show>
+      <Show when={props.details?.promotionFailure}>
+        {(failure) => <p role="note">{failure()}</p>}
+      </Show>
+      <Show when={props.details?.cleanupError}>
+        <p>
+          {props.details?.promotionState === "succeeded"
+            ? deliveryCleanupProgress(props.details?.cleanupError)
+            : t("tickets.checksMainPreviewNotReady")}
+        </p>
+      </Show>
+    </>
+  );
+}
+
 function TicketCheckAlertsFallback(props: {
   details: TicketCheckDetails | undefined;
   waitingForCapacity: boolean;
@@ -145,23 +177,7 @@ function TicketCheckAlertsFallback(props: {
           })}
         </p>
       </Show>
-      <Show when={props.details?.promotionState && props.details?.promotionFailure}>
-        <p>
-          {t("tickets.checksMainPreviewState", {
-            state: localizePromotionState(props.details?.promotionState),
-          })}
-        </p>
-      </Show>
-      <Show when={props.details?.promotionFailure}>
-        {(failure) => <p role="note">{failure()}</p>}
-      </Show>
-      <Show when={props.details?.cleanupError}>
-        <p>
-          {props.details?.promotionState === "succeeded"
-            ? deliveryCleanupProgress(props.details?.cleanupError)
-            : t("tickets.checksMainPreviewNotReady")}
-        </p>
-      </Show>
+      <TicketCheckPromotionDetails details={props.details} requirePromotionFailure />
     </>
   );
 }
@@ -329,23 +345,7 @@ export function TicketChecks(props: {
                 </Collapsible>
               )}
             </For>
-            <Show when={props.details?.promotionState}>
-              <p>
-                {t("tickets.checksMainPreviewState", {
-                  state: localizePromotionState(props.details?.promotionState),
-                })}
-              </p>
-            </Show>
-            <Show when={props.details?.promotionFailure}>
-              {(failure) => <p role="note">{failure()}</p>}
-            </Show>
-            <Show when={props.details?.cleanupError}>
-              <p>
-                {props.details?.promotionState === "succeeded"
-                  ? deliveryCleanupProgress(props.details?.cleanupError)
-                  : t("tickets.checksMainPreviewNotReady")}
-              </p>
-            </Show>
+            <TicketCheckPromotionDetails details={props.details} />
           </Show>
         </CollapsiblePanel>
       </Collapsible>

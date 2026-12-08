@@ -17,7 +17,6 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentTurnIntent,
   developmentWorkspace,
   installationSetting,
   operation as operationTable,
@@ -428,18 +427,14 @@ export async function stoppedWorkRetainedIn(
       ),
     )
     .innerJoin(
-      changeAgentTurnIntent,
-      and(
-        eq(changeAgentTurnIntent.turnId, change.sessionStopTurnId),
-        eq(changeAgentTurnIntent.changeId, change.id),
-        eq(changeAgentTurnIntent.runtimeAttemptId, runtimeAttempt.id),
-        eq(changeAgentTurnIntent.sessionId, change.opencodeSessionId),
-        isNotNull(changeAgentTurnIntent.promptId),
-      ),
-    )
-    .innerJoin(
       agentTurn,
-      and(eq(agentTurn.id, changeAgentTurnIntent.turnId), eq(agentTurn.changeId, change.id)),
+      and(
+        eq(agentTurn.id, change.sessionStopTurnId),
+        eq(agentTurn.changeId, change.id),
+        eq(agentTurn.codingRuntimeAttemptId, runtimeAttempt.id),
+        eq(agentTurn.codingSessionId, change.opencodeSessionId),
+        isNotNull(agentTurn.codingPromptId),
+      ),
     )
     .innerJoin(substrateSource, eq(substrateSource.workspaceId, developmentWorkspace.id))
     .where(

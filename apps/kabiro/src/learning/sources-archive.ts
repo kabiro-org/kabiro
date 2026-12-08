@@ -1,13 +1,12 @@
 import { and, eq, sql as typedSQL } from "drizzle-orm";
-import type { LearningCase } from "#domain/conversation/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentTurnIntent,
   operation as operationRecord,
   runtimeAttempt,
   learningCase as savedCase,
 } from "#db/schema";
+import type { LearningCase } from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
 import type { PrivateObjects } from "../storage/objects";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
@@ -72,25 +71,12 @@ export async function resolveNativeToolEvidence(
           eq(typedSQL<string>`${agentTurn.id}::text`, operationRecord.scopeId),
           eq(agentTurn.state, "completed"),
           typedSQL`${agentTurn.authority}->>'mode'='build'`,
-        ),
-      )
-      .innerJoin(
-        changeAgentTurnIntent,
-        and(
-          eq(changeAgentTurnIntent.turnId, agentTurn.id),
           eq(
-            typedSQL<string>`${changeAgentTurnIntent.runtimeAttemptId}::text`,
+            typedSQL<string>`${agentTurn.codingRuntimeAttemptId}::text`,
             typedSQL<string>`${operationRecord.payload}->>'runtimeAttemptId'`,
           ),
-          eq(
-            changeAgentTurnIntent.sessionId,
-            typedSQL<string>`${operationRecord.payload}->>'sessionId'`,
-          ),
-          eq(
-            changeAgentTurnIntent.promptId,
-            typedSQL<string>`${operationRecord.payload}->>'promptId'`,
-          ),
-          eq(changeAgentTurnIntent.changeId, agentTurn.changeId),
+          eq(agentTurn.codingSessionId, typedSQL<string>`${operationRecord.payload}->>'sessionId'`),
+          eq(agentTurn.codingPromptId, typedSQL<string>`${operationRecord.payload}->>'promptId'`),
         ),
       )
       .innerJoin(

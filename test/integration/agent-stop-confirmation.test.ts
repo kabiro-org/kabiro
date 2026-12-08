@@ -32,8 +32,8 @@ test.each(["stopped", "paused"] as const)(
         },
       );
       const [intent] = await sql<{ bootstrap: boolean }[]>`
-        UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID}
-        WHERE turn_id=${admitted.turn.id} RETURNING bootstrap`;
+        UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID}
+        WHERE id=${admitted.turn.id} RETURNING coding_bootstrap AS bootstrap`;
       expect(intent?.bootstrap).toBe(false);
       await sql`UPDATE kabiro.change SET session_native_session_confirmed_at=NULL,session_active_turn_id=${admitted.turn.id},session_state='starting' WHERE id=${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
@@ -62,8 +62,8 @@ test.each([false, true])(
         { kind: "change-start", commandId: uid() },
       );
       const [intent] = await sql<{ sessionID: string; bootstrap: boolean }[]>`
-        UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID}
-        WHERE turn_id=${admitted.turn.id} RETURNING session_id AS "sessionID",bootstrap`;
+        UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID}
+        WHERE id=${admitted.turn.id} RETURNING coding_session_id AS "sessionID",coding_bootstrap AS bootstrap`;
       if (!intent?.bootstrap) throw new Error("Expected a fresh native Session");
       await sql`UPDATE kabiro.change SET session_runtime_attempt_id=${owned.attemptID},opencode_session_id=${intent.sessionID},session_state='starting',session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${admitted.turn.id},session_native_session_confirmed_at=CASE WHEN ${confirmed} THEN now() ELSE NULL END WHERE id=${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);

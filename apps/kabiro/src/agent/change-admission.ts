@@ -1,13 +1,7 @@
 import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  change,
-  changeAgentTurnIntent,
-  requirementRevision,
-  runtimeAttempt,
-} from "#db/schema";
+import { agentTurn, change, requirementRevision, runtimeAttempt } from "#db/schema";
 import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
 import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
@@ -96,35 +90,41 @@ async function recordAdmissionSideEffectsIn(
     buildBrowserInstructions(record.id),
     buildGoalInstructions(specification.acceptanceCriteria.length),
   ].join("\n\n");
-  await db.insert(changeAgentTurnIntent).values({
-    turnId: record.id,
-    changeId: changeID,
-    sessionId: current.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
-    promptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
-    promptText: admittedSkills.length
-      ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
-      : instructions,
-    bootstrap: input.kind === "change-start" || !current.nativeConfirmed,
-    sessionTitle: current.title,
-    skillManifest: nativeSkillManifest(admittedSkills),
-    skillAttachments: nativeInputSkills(userPrompt, admittedSkills, requiredSkillRevisionIds),
-  });
+  await db
+    .update(agentTurn)
+    .set({
+      codingSessionId: current.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
+      codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
+      codingPromptText: admittedSkills.length
+        ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
+        : instructions,
+      codingBootstrap: input.kind === "change-start" || !current.nativeConfirmed,
+      codingSessionTitle: current.title,
+      codingSkillManifest: nativeSkillManifest(admittedSkills),
+      codingSkillAttachments: nativeInputSkills(
+        userPrompt,
+        admittedSkills,
+        requiredSkillRevisionIds,
+      ),
+      codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,
+    })
+    .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, changeID)));
 }
 
 async function readTerminalObservation(database: AdmissionDatabase, input: TerminalInput) {
   const [row] = await database.db
     .select({
-      epoch: query<string>`${changeAgentTurnIntent.modelRequestEpoch}::text`,
-      terminal: changeAgentTurnIntent.terminalOutcome,
+      epoch: query<string>`${agentTurn.codingModelRequestEpoch}::text`,
+      terminal: agentTurn.codingTerminalOutcome,
     })
-    .from(changeAgentTurnIntent)
+    .from(agentTurn)
     .where(
       and(
-        eq(changeAgentTurnIntent.turnId, input.turnID),
-        eq(changeAgentTurnIntent.changeId, input.changeID),
-        eq(changeAgentTurnIntent.sessionId, input.sessionID),
-        eq(changeAgentTurnIntent.promptId, input.promptID),
-        query`${changeAgentTurnIntent.runtimeAttemptId} IS NOT DISTINCT FROM ${input.attemptID}::uuid`,
+        eq(agentTurn.id, input.turnID),
+        eq(agentTurn.changeId, input.changeID),
+        eq(agentTurn.codingSessionId, input.sessionID),
+        eq(agentTurn.codingPromptId, input.promptID),
+        query`${agentTurn.codingRuntimeAttemptId} IS NOT DISTINCT FROM ${input.attemptID}::uuid`,
       ),
     );
   if (!row) throw new Error("Terminal observation no longer owns its recorded intent");
@@ -145,39 +145,36 @@ async function saveTerminalCheckpoint(
   let saved = false;
   const allowed = await turns.validateExecution(input.turnID, ownerToken, async (sql) => {
     const rows = await drizzleTransaction(sql)
-      .update(changeAgentTurnIntent)
-      .set({ terminalOutcome: checkpoint })
+      .update(agentTurn)
+      .set({ codingTerminalOutcome: checkpoint })
       .from(change)
       .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
       .where(
         and(
-          eq(changeAgentTurnIntent.turnId, input.turnID),
-          eq(changeAgentTurnIntent.changeId, input.changeID),
-          eq(changeAgentTurnIntent.runtimeAttemptId, checkpoint.attemptID),
-          eq(changeAgentTurnIntent.sessionId, input.sessionID),
-          eq(changeAgentTurnIntent.promptId, input.promptID),
-          isNull(changeAgentTurnIntent.terminalOutcome),
-          eq(
-            changeAgentTurnIntent.modelRequestEpoch,
-            query`${checkpoint.modelRequestEpoch}::bigint`,
-          ),
-          eq(change.id, changeAgentTurnIntent.changeId),
-          eq(change.sessionActiveTurnId, changeAgentTurnIntent.turnId),
-          eq(change.opencodeSessionId, changeAgentTurnIntent.sessionId),
-          eq(change.sessionActiveInboxId, changeAgentTurnIntent.promptId),
+          eq(agentTurn.id, input.turnID),
+          eq(agentTurn.changeId, input.changeID),
+          eq(agentTurn.codingRuntimeAttemptId, checkpoint.attemptID),
+          eq(agentTurn.codingSessionId, input.sessionID),
+          eq(agentTurn.codingPromptId, input.promptID),
+          isNull(agentTurn.codingTerminalOutcome),
+          eq(agentTurn.codingModelRequestEpoch, query`${checkpoint.modelRequestEpoch}::bigint`),
+          eq(change.id, agentTurn.changeId),
+          eq(change.sessionActiveTurnId, agentTurn.id),
+          eq(change.opencodeSessionId, agentTurn.codingSessionId),
+          eq(change.sessionActiveInboxId, agentTurn.codingPromptId),
           eq(change.sessionState, "working"),
           isNotNull(change.sessionNativeSessionConfirmedAt),
           eq(change.sessionStopPending, false),
-          eq(change.sessionRuntimeAttemptId, changeAgentTurnIntent.runtimeAttemptId),
-          eq(change.runtimeAttemptId, changeAgentTurnIntent.runtimeAttemptId),
-          eq(runtimeAttempt.id, changeAgentTurnIntent.runtimeAttemptId),
+          eq(change.sessionRuntimeAttemptId, agentTurn.codingRuntimeAttemptId),
+          eq(change.runtimeAttemptId, agentTurn.codingRuntimeAttemptId),
+          eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId),
           eq(runtimeAttempt.state, "ready"),
           eq(change.writerState, "agent"),
-          eq(change.writerTurnId, changeAgentTurnIntent.turnId),
+          eq(change.writerTurnId, agentTurn.id),
           eq(change.writerFenceRequired, false),
         ),
       )
-      .returning({ turnID: changeAgentTurnIntent.turnId });
+      .returning({ turnID: agentTurn.id });
     saved = rows.length === 1;
   });
   return allowed && saved;
@@ -186,28 +183,42 @@ async function saveTerminalCheckpoint(
 async function readTurnDispatchIntent(database: AdmissionDatabase, turnID: string) {
   const [row] = await database.db
     .select({
-      turnID: changeAgentTurnIntent.turnId,
-      changeID: changeAgentTurnIntent.changeId,
-      sessionID: changeAgentTurnIntent.sessionId,
-      promptID: changeAgentTurnIntent.promptId,
-      text: changeAgentTurnIntent.promptText,
-      bootstrap: changeAgentTurnIntent.bootstrap,
-      title: changeAgentTurnIntent.sessionTitle,
-      attemptID: changeAgentTurnIntent.runtimeAttemptId,
-      skillManifest: changeAgentTurnIntent.skillManifest,
-      skills: changeAgentTurnIntent.skillAttachments,
+      turnID: agentTurn.id,
+      changeID: agentTurn.changeId,
+      sessionID: agentTurn.codingSessionId,
+      promptID: agentTurn.codingPromptId,
+      text: agentTurn.codingPromptText,
+      bootstrap: agentTurn.codingBootstrap,
+      title: agentTurn.codingSessionTitle,
+      attemptID: agentTurn.codingRuntimeAttemptId,
+      skillManifest: agentTurn.codingSkillManifest,
+      skills: agentTurn.codingSkillAttachments,
       criteria: query<number>`jsonb_array_length(${requirementRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
     })
-    .from(changeAgentTurnIntent)
-    .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
+    .from(agentTurn)
     .innerJoin(
       requirementRevision,
       eq(requirementRevision.id, query`(${agentTurn.authority}->>'requirementRevisionId')::uuid`),
     )
-    .where(eq(changeAgentTurnIntent.turnId, turnID));
-  if (!row) throw new Error("Change Agent dispatch intent not found");
+    .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.codingPromptId)));
+  if (
+    !row?.changeID ||
+    !row.sessionID ||
+    !row.promptID ||
+    !row.text ||
+    row.bootstrap === null ||
+    !row.title
+  )
+    throw new Error("Change Agent dispatch intent not found");
   return {
-    ...row,
+    turnID: row.turnID,
+    changeID: row.changeID,
+    sessionID: row.sessionID,
+    promptID: row.promptID,
+    bootstrap: row.bootstrap,
+    title: row.title,
+    attemptID: row.attemptID,
+    criteria: row.criteria,
     text: [row.text, await database.client.begin((sql) => attachmentContextIn(sql, turnID))]
       .filter(Boolean)
       .join("\n\n"),

@@ -160,7 +160,7 @@ test.each(["continue", "stop"] as const)(
         await owned.writers.prepareAgent(owned.changeID, first.turn.id);
         const claimed = await turns.claimPending(first.turn.id);
         if (!claimed?.ownerToken) throw Error("Owned predecessor lease missing");
-        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${first.turn.id}`;
+        await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${first.turn.id}`;
         expect(
           await turns.failPending(first.turn.id, claimed.ownerToken, "Owned known failure"),
         ).toBe(true);
@@ -250,7 +250,7 @@ test.each(["active", "failed"] as const)(
       await createChangeWriterController(options).prepareAgent(owned.changeID, first.turn.id);
       const claimed = await turns.claimPending(first.turn.id);
       if (!claimed?.ownerToken) throw new Error("Owned startup turn lease missing");
-      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${first.turn.id}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${first.turn.id}`;
       expect(
         await turns.failPending(first.turn.id, claimed.ownerToken, "Owned Sandbox startup failed"),
       ).toBe(true);
@@ -560,7 +560,7 @@ test(
         text: "Assigned input settles cleanly on paused takeover",
       });
       const sql = owned.database.client;
-      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${admitted.turn.id}`;
       await sql`UPDATE kabiro.change SET session_state='working',session_active_turn_id=${admitted.turn.id} WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
       expect(await controller.takeOver(owned.changeID, owned.userID, uid())).toMatchObject({

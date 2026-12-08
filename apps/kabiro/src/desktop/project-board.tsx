@@ -1,15 +1,150 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import type { DesktopBackground } from "../artworks";
 import type { Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
 import { TicketBoardContents } from "../tickets/ticket-board";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
+import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
 import { DesktopEmpty } from "../workspace-chrome";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { HomeBrainDump } from "./home-brain-dump";
 import { writeDockDragPayload } from "./top-dock";
-import { WallpaperPickerPopover } from "./wallpaper-picker-popover";
+
+function WallpaperOptionBody(props: { background: DesktopBackground | undefined }) {
+  return (
+    <>
+      <span
+        class="background-preview h-[2.8rem] w-[4.5rem] rounded-sm border border-[var(--line-inverse)] bg-cover bg-center shadow-card"
+        style={{
+          "background-image": props.background?.key
+            ? `url("/art/${props.background.key}-thumb.jpg")`
+            : undefined,
+        }}
+        aria-hidden="true"
+      />
+      <span class="background-copy grid min-w-0 gap-1">
+        <strong class="overflow-hidden leading-[1.05] font-medium whitespace-normal">
+          {props.background?.title}
+        </strong>
+        <small class="leading-[1.35] whitespace-normal">
+          {props.background?.artist}, {props.background?.date}
+        </small>
+      </span>
+    </>
+  );
+}
+
+function WallpaperPickerPopover() {
+  const { projectBoardModel: model } = useDesktopWorkspace();
+  const open = () => model.activeMenu() === "wallpaper-menu";
+  const saving = () => Boolean(model.backgroundSaves()[model.selectedProjectID() ?? ""]);
+
+  return (
+    <Dialog
+      open={open()}
+      onOpenChange={(next) => {
+        if (!next) model.setActiveMenu("none");
+      }}
+    >
+      <DialogBackdrop />
+      <DialogContent
+        class="floating-menu settings-menu wallpaper-menu grid max-h-[calc(100dvh-6rem)] w-[min(var(--menu-settings-width),calc(100vw-2rem))] gap-2 overflow-y-auto p-3"
+        id="wallpaper-popover"
+        aria-label={t("desktop.projectBackground")}
+      >
+        <Show when={open()}>
+          <Show
+            when={model.selectedProject()}
+            fallback={
+              <p class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted">
+                {t("desktop.selectProjectForBackground")}
+              </p>
+            }
+          >
+            {(project) => (
+              <fieldset
+                class="background-picker m-0 grid min-w-0 gap-2 border-0 p-0"
+                aria-busy={saving() ? "true" : "false"}
+              >
+                <legend class="mb-1 px-1 font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
+                  {t("desktop.projectBackground")}
+                </legend>
+                <p class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted">
+                  {t("desktop.backgroundSharedWith", { project: project().name })}
+                  <Show when={!model.canManageProject()}>
+                    {" "}
+                    {t("desktop.backgroundManagersOnly")}
+                  </Show>
+                </p>
+                <div class="background-options grid gap-1.5" id="background-options">
+                  <For each={model.backgroundChoices()}>
+                    {(background, index) => (
+                      <button
+                        type="button"
+                        class={`background-option background-${background.key} group grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left transition-[translate,scale,color,border-color,background-color,box-shadow] duration-150 ease-standard hover:not-disabled:not-aria-disabled:border-line-accent hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:border-line-accent aria-pressed:bg-accent [&[hidden]]:hidden`}
+                        hidden={!model.backgroundPickerExpanded() && index() >= 2}
+                        aria-pressed={
+                          model.desktopBackgroundKey() === background.key ? "true" : "false"
+                        }
+                        disabled={!model.canManageProject()}
+                        aria-disabled={saving() ? "true" : undefined}
+                        onClick={() => void model.chooseDesktopBackground(background.key)}
+                      >
+                        <WallpaperOptionBody background={background} />
+                        <span
+                          class="background-selection size-2 rounded-full border border-line-strong group-aria-pressed:border-river-deep group-aria-pressed:bg-river-deep group-aria-pressed:shadow-[var(--shadow-accent-ring)]"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <button
+                  type="button"
+                  class="background-expand group w-full rounded-popover-item bg-transparent p-0 text-left hover:bg-transparent aria-expanded:[&_svg]:rotate-180"
+                  aria-expanded={model.backgroundPickerExpanded() ? "true" : "false"}
+                  aria-controls="background-options"
+                  onClick={() => model.setBackgroundPickerExpanded((expanded) => !expanded)}
+                >
+                  <Show when={!model.backgroundPickerExpanded()}>
+                    <span
+                      class="background-peek block h-8 overflow-hidden [mask-image:linear-gradient(#000,transparent)]"
+                      aria-hidden="true"
+                    >
+                      <span
+                        class={`background-option background-${model.backgroundChoices()[2]?.key} grid min-h-[3.25rem] w-full grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 rounded-popover-item border border-transparent p-1.5 text-left`}
+                      >
+                        <WallpaperOptionBody background={model.backgroundChoices()[2]} />
+                      </span>
+                    </span>
+                  </Show>
+                  <span class="background-expand-label flex min-h-9 items-center justify-center gap-2 rounded-popover-item p-1.5 font-medium group-hover:bg-accent">
+                    {model.backgroundPickerExpanded()
+                      ? t("desktop.showFewerBackgrounds")
+                      : t("desktop.showAllBackgrounds", {
+                          count: model.backgroundChoices().length,
+                        })}
+                    <Icon name="chevron" />
+                  </span>
+                </button>
+                <Show when={saving()}>
+                  <p
+                    class="background-hint m-0 mb-1.5 px-1 text-xs leading-[1.6] text-ink-muted"
+                    role="status"
+                  >
+                    {t("desktop.savingProjectBackground")}
+                  </p>
+                </Show>
+              </fieldset>
+            )}
+          </Show>
+        </Show>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function ProjectBoard(props: { visible?: boolean }) {
   // The model identity is stable; its accessors retain live state.
@@ -212,19 +347,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
         }
       >
         {/* WallpaperPicker triggered from canvas right-click or ⌘K */}
-        <WallpaperPickerPopover
-          open={model.activeMenu() === "wallpaper-menu"}
-          onClose={() => model.setActiveMenu("none")}
-          selectedProject={model.selectedProject}
-          selectedProjectID={model.selectedProjectID}
-          canManageProject={model.canManageProject}
-          backgroundSaves={model.backgroundSaves}
-          backgroundChoices={model.backgroundChoices}
-          backgroundPickerExpanded={model.backgroundPickerExpanded}
-          desktopBackgroundKey={model.desktopBackgroundKey}
-          chooseDesktopBackground={model.chooseDesktopBackground}
-          setBackgroundPickerExpanded={model.setBackgroundPickerExpanded}
-        />
+        <WallpaperPickerPopover />
 
         {/* Whisper-quiet History Pill Bar (only when viewing History) */}
         <Show when={model.boardHistoryOpen()}>

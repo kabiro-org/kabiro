@@ -11,7 +11,6 @@ import {
   ticketDocumentRevision,
 } from "#db/schema";
 import { createRequirementRevision } from "#domain/requirement/requirement";
-import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { createKnowledgeController } from "../knowledge/api";
@@ -30,7 +29,7 @@ import {
 } from "../project-agent/api";
 import type { createSkillController } from "../skills/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
-import { monitoringAuthorityIn } from "./authority";
+import { hasProjectDevelopmentAuthorityIn, monitoringAuthorityIn } from "./authority";
 import { diagnoseMonitoringIncident } from "./diagnosis";
 import { MonitoringDiagnosisError } from "./diagnosis-contract";
 import {
@@ -196,13 +195,11 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           userID: authority.userId,
           personal: false,
         });
-        let codeAccess = false;
-        try {
-          await projectDevelopmentAuthorityIn(sql, authority.userId, incident.projectId);
-          codeAccess = true;
-        } catch (cause) {
-          if (!(cause instanceof CommandError) || cause.code !== "forbidden") throw cause;
-        }
+        const codeAccess = await hasProjectDevelopmentAuthorityIn(
+          sql,
+          authority.userId,
+          incident.projectId,
+        );
         const skillAssignment = {
           ...assigned,
           projectContext: await admittedProjectContext(sql, incident.projectId, null),

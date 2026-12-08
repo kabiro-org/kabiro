@@ -5,6 +5,7 @@ import type { DeliveryBlock } from "#domain/interface/ticket-progress";
 import type { RequirementContent } from "#domain/requirement/content";
 import { ticketDocumentInput } from "#domain/requirement/document";
 import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
+import type { PrerequisiteView } from "#domain/ticket/dependency";
 import type {
   RequirementProposal,
   TechnicalDesignRevision,
@@ -14,7 +15,24 @@ import type {
 import type { DocumentBlock, DocumentEditor } from "../editor/client";
 import type { Epic } from "../projects/contracts";
 import type { TicketCheckDetails } from "./ticket-checks";
-import type { TicketWorkspaceDependencies } from "./ticket-dependencies";
+
+export type TicketDependenciesProps = {
+  prerequisites: readonly PrerequisiteView[];
+  pending: boolean;
+  onOpen(ticketId: string): void;
+  onRemove(ticketId: string): void;
+};
+
+export type TicketDependencyPickerProps = {
+  candidates: readonly { id: string; title: string }[];
+  admitted: boolean;
+  onAdd(ticketId: string): Promise<boolean>;
+};
+
+type TicketWorkspaceDependencies = Omit<TicketDependenciesProps, "pending"> &
+  TicketDependencyPickerProps & {
+    pending?: boolean | undefined;
+  };
 
 export type TicketView = {
   id: string;

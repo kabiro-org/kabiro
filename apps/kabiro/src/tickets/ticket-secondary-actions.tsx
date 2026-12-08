@@ -8,12 +8,39 @@ import { forgejoSsoURL } from "../source-review";
 import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { localizeTicketActionLabel, type TicketHeaderAction } from "../ui/ticket-action-bar";
-import type { TicketDependencyPickerProps } from "./ticket-dependencies";
+import type { TicketDependencyPickerProps } from "./ticket-workspace-types";
 
 type ActionView = "actions" | "epic" | "dependency" | "diagnostics" | "request";
 
 const menuItemClass =
   "flex w-full min-w-0 items-center gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left font-[inherit] no-underline shadow-none backdrop-blur-none hover:bg-accent hover:translate-none [&>span]:min-w-0 [&>span]:flex-1 [&>span]:[overflow-wrap:anywhere] [&>span+svg]:-rotate-90 [&>span+svg]:text-ink-muted";
+
+function SecondaryMenuButton(props: {
+  icon: Parameters<typeof Icon>[0]["name"];
+  label: string;
+  class?: string;
+  disabled?: boolean;
+  expanded?: boolean;
+  chevron?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      class={`${props.class ?? "quiet-button"} ${menuItemClass}`}
+      aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <Icon name={props.icon} />
+      <span>{props.label}</span>
+      <Show when={props.chevron}>
+        <Icon name="chevron" />
+      </Show>
+    </button>
+  );
+}
 
 function actionViewLabel(view: ActionView | undefined): string {
   if (view === "actions") return t("tickets.ticketActions");
@@ -225,119 +252,86 @@ export function TicketSecondaryActions(props: {
               )}
             </For>
             <Show when={props.onReloadReview}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button ${menuItemClass}`}
+              <SecondaryMenuButton
+                icon="history"
+                label={t("tickets.reloadReview")}
                 onClick={() => {
                   finish();
                   props.onReloadReview?.();
                 }}
-              >
-                <Icon name="history" />
-                <span>{t("tickets.reloadReview")}</span>
-              </button>
+              />
             </Show>
             <Show when={props.onRetryReview}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button ${menuItemClass}`}
+              <SecondaryMenuButton
+                icon="agent"
+                label={t("tickets.retryAutoReview")}
                 disabled={props.pending}
                 onClick={() => {
                   finish();
                   props.onRetryReview?.();
                 }}
-              >
-                <Icon name="agent" />
-                <span>{t("tickets.retryAutoReview")}</span>
-              </button>
+              />
             </Show>
             <Show when={props.requestDetails}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button ${menuItemClass}`}
+              <SecondaryMenuButton
+                icon="ticket"
+                label={t("tickets.requestDetails")}
                 onClick={() => show("request")}
-              >
-                <Icon name="ticket" />
-                <span>{t("tickets.requestDetails")}</span>
-              </button>
+              />
             </Show>
             <Show when={props.onConnectLocalAgent && !props.trashed && !props.converted}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button ${menuItemClass}`}
+              <SecondaryMenuButton
+                icon="agent"
+                label={t("workspace.localAgentMenuAction")}
                 onClick={() => {
                   finish();
                   props.onConnectLocalAgent?.();
                 }}
-              >
-                <Icon name="agent" />
-                <span>{t("workspace.localAgentMenuAction")}</span>
-              </button>
+              />
             </Show>
             <Show when={props.technicalAvailable && props.onTechnicalNotes}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button ${menuItemClass}`}
-                aria-expanded={props.technicalOpen ? "true" : "false"}
+              <SecondaryMenuButton
+                icon="file"
+                label={t("tickets.technicalNotes")}
+                expanded={Boolean(props.technicalOpen)}
                 onClick={() => {
                   props.onTechnicalNotes?.();
                   close();
                 }}
-              >
-                <Icon name="file" />
-                <span>{t("tickets.technicalNotes")}</span>
-              </button>
+              />
             </Show>
             <Show when={props.historyAvailable}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button history-trigger cursor-pointer ${menuItemClass} text-ink-muted focus-visible:bg-code focus-visible:text-ink aria-expanded:bg-code aria-expanded:text-ink`}
-                aria-expanded={props.historyOpen ? "true" : "false"}
+              <SecondaryMenuButton
+                icon="history"
+                label={t("tickets.history")}
+                class="quiet-button history-trigger cursor-pointer text-ink-muted focus-visible:bg-code focus-visible:text-ink aria-expanded:bg-code aria-expanded:text-ink"
+                expanded={props.historyOpen}
                 onClick={() => {
                   props.onHistory();
                   close();
                 }}
-              >
-                <Icon name="history" />
-                <span>{t("tickets.history")}</span>
-              </button>
+              />
             </Show>
             <Show when={!props.converted}>
-              <button
-                type="button"
-                role="menuitem"
-                class={`quiet-button ${menuItemClass}`}
+              <SecondaryMenuButton
+                icon="epic"
+                label={t("tickets.assignToEpicMenu")}
                 disabled={props.pending || props.trashed}
+                chevron
                 onClick={() => show("epic")}
-              >
-                <Icon name="epic" />
-                <span>{t("tickets.assignToEpicMenu")}</span>
-                <Icon name="chevron" />
-              </button>
+              />
               <Show when={!props.trashed && props.dependencies.candidates.length}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={`quiet-button ${menuItemClass}`}
-                  disabled={props.pending || props.dependencies.admitted}
-                  onClick={() => show("dependency")}
-                >
-                  <Icon name="link" />
-                  <span>
-                    {props.dependencies.admitted
+                <SecondaryMenuButton
+                  icon="link"
+                  label={
+                    props.dependencies.admitted
                       ? t("tickets.depsFixedOnceStarted")
-                      : t("tickets.addDependencyMenu")}
-                  </span>
-                  <Show when={!props.dependencies.admitted}>
-                    <Icon name="chevron" />
-                  </Show>
-                </button>
+                      : t("tickets.addDependencyMenu")
+                  }
+                  disabled={props.pending || props.dependencies.admitted}
+                  chevron={!props.dependencies.admitted}
+                  onClick={() => show("dependency")}
+                />
               </Show>
               <Show when={gitURL()}>
                 {(href) => (
@@ -354,46 +348,35 @@ export function TicketSecondaryActions(props: {
                 )}
               </Show>
               <Show when={props.canStop}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={`quiet-button ${menuItemClass}`}
+                <SecondaryMenuButton
+                  icon="stop"
+                  label={t("tickets.stopImplementation")}
                   disabled={props.pending}
                   onClick={() => {
                     props.onStop();
                     finish();
                   }}
-                >
-                  <Icon name="stop" />
-                  <span>{t("tickets.stopImplementation")}</span>
-                </button>
+                />
               </Show>
               <Show when={props.failure || props.cleanupError}>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={`quiet-button ${menuItemClass}`}
+                <SecondaryMenuButton
+                  icon="settings"
+                  label={t("tickets.diagnostics")}
                   onClick={() => show("diagnostics")}
-                >
-                  <Icon name="settings" />
-                  <span>{t("tickets.diagnostics")}</span>
-                </button>
+                />
               </Show>
               <Show when={!props.trashed}>
                 <hr class="ticket-menu-separator mx-2 my-1 h-px border-0 bg-line-subtle" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={`danger-link ${menuItemClass}`}
+                <SecondaryMenuButton
+                  icon="trash"
+                  label={t("tickets.moveToTrash")}
+                  class="danger-link"
                   disabled={props.pending}
                   onClick={() => {
                     props.onTrash();
                     finish();
                   }}
-                >
-                  <Icon name="trash" />
-                  <span>{t("tickets.moveToTrash")}</span>
-                </button>
+                />
               </Show>
             </Show>
           </Show>

@@ -1,5 +1,7 @@
 import { and, sql as drizzleSQL, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { accountAccess, modelConnectionVersion, modelSettings } from "#db/schema";
 import { modelProvider } from "#domain/conversation/model-connection";
 import {
   type InheritedModelSettingsView,
@@ -18,8 +20,6 @@ import {
   type modelDefaultsInput,
   modelRulesInput,
 } from "#domain/conversation/model-settings";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { modelConnectionVersion, modelSettings, accountAccess } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { providerCatalogue } from "./native";
@@ -32,6 +32,15 @@ type DefaultModelSettingsPayload = {
   buildModelId: string;
   roleRules?: unknown;
 };
+
+export async function requireSystemManagerIn(sql: DatabaseTransaction, userID: string) {
+  const [row] = await drizzleTransaction(sql)
+    .select({ userID: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
+    .for("share");
+  if (!row) throw new CommandError("forbidden", "System Manager access required");
+}
 
 export async function codingReasoningIn(sql: DatabaseTransaction) {
   await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('kabiro-model-settings', 0))`;
@@ -100,6 +109,53 @@ function validateSystemModelDefaults(
       throw new CommandError("conflict", "System defaults must use approved permitted models");
   }
   return rules;
+}
+
+async function upsertVersionedModelSettingsIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  params: {
+    scopeType: "default" | "project" | "personal";
+    scopeKey: string;
+    version: number;
+    settings: Record<string, unknown>;
+    projectId?: string;
+    userId?: string;
+    updatedBy?: string;
+  },
+): Promise<void> {
+  const [changed] =
+    params.version === 0
+      ? await db
+          .insert(modelSettings)
+          .values({
+            scopeType: params.scopeType,
+            scopeKey: params.scopeKey,
+            version: 1,
+            settings: params.settings,
+            ...(params.projectId ? { projectId: params.projectId } : {}),
+            ...(params.userId ? { userId: params.userId } : {}),
+            ...(params.updatedBy ? { updatedBy: params.updatedBy } : {}),
+          })
+          .onConflictDoNothing()
+          .returning({ version: modelSettings.version })
+      : await db
+          .update(modelSettings)
+          .set({
+            version: drizzleSQL`${modelSettings.version} + 1`,
+            settings: params.settings,
+            ...(params.updatedBy ? { updatedBy: params.updatedBy } : {}),
+            updatedAt: drizzleSQL`now()`,
+          })
+          .where(
+            and(
+              eq(modelSettings.scopeType, params.scopeType),
+              eq(modelSettings.scopeKey, params.scopeKey),
+              eq(modelSettings.version, params.version),
+            ),
+          )
+          .returning({ version: modelSettings.version });
+  if (!changed)
+    throw new CommandError("conflict", "Model settings changed elsewhere. Reload before saving.");
 }
 
 export function createModelSettingsController(
@@ -260,13 +316,13 @@ export function createModelSettingsController(
           buildModelId: personalRow.settings["buildModelId"] ?? null,
         })
       : { version: 0, planningModelId: null, buildModelId: null };
-    const resolve = (role: ModelRole, personalSelection = true) =>
+    const resolve = (role: ModelRole, includePersonal = true) =>
       resolveRoleModel({
         systemModelId: role === "planning" ? system.planningModelId : system.buildModelId,
         systemRule: system.rules[role],
         catalogue: system.models,
         project: project[role],
-        personalModelId: personalSelection
+        personalModelId: includePersonal
           ? role === "planning"
             ? personal.planningModelId
             : personal.buildModelId
@@ -280,9 +336,6 @@ export function createModelSettingsController(
       projectEffective: { planning: resolve("planning", false), build: resolve("build", false) },
       canManageProject,
     };
-  }
-  function changedElsewhere() {
-    return new CommandError("conflict", "Model settings changed elsewhere. Reload before saving.");
   }
   return {
     get,
@@ -320,37 +373,14 @@ export function createModelSettingsController(
         const db = drizzleTransaction(sql);
         const system = await get(sql);
         validateProjectModelRules(input, system);
-        const [changed] =
-          input.version === 0
-            ? await db
-                .insert(modelSettings)
-                .values({
-                  scopeType: "project",
-                  scopeKey: projectID,
-                  projectId: projectID,
-                  version: 1,
-                  settings: { planning: input.planning, build: input.build },
-                  updatedBy: userID,
-                })
-                .onConflictDoNothing()
-                .returning({ version: modelSettings.version })
-            : await db
-                .update(modelSettings)
-                .set({
-                  version: drizzleSQL`${modelSettings.version} + 1`,
-                  settings: { planning: input.planning, build: input.build },
-                  updatedBy: userID,
-                  updatedAt: drizzleSQL`now()`,
-                })
-                .where(
-                  and(
-                    eq(modelSettings.scopeType, "project"),
-                    eq(modelSettings.scopeKey, projectID),
-                    eq(modelSettings.version, input.version),
-                  ),
-                )
-                .returning({ version: modelSettings.version });
-        if (!changed) throw changedElsewhere();
+        await upsertVersionedModelSettingsIn(db, {
+          scopeType: "project",
+          scopeKey: projectID,
+          version: input.version,
+          settings: { planning: input.planning, build: input.build },
+          projectId: projectID,
+          updatedBy: userID,
+        });
         return inherited(sql, projectID, userID);
       });
     },
@@ -371,42 +401,17 @@ export function createModelSettingsController(
               "Personal selection is locked or not approved by the current rules",
             );
         }
-        const [changed] =
-          input.version === 0
-            ? await db
-                .insert(modelSettings)
-                .values({
-                  scopeType: "personal",
-                  scopeKey: personalScopeKey(projectID, userID),
-                  projectId: projectID,
-                  userId: userID,
-                  version: 1,
-                  settings: {
-                    planningModelId: input.planningModelId,
-                    buildModelId: input.buildModelId,
-                  },
-                })
-                .onConflictDoNothing()
-                .returning({ version: modelSettings.version })
-            : await db
-                .update(modelSettings)
-                .set({
-                  version: drizzleSQL`${modelSettings.version} + 1`,
-                  settings: {
-                    planningModelId: input.planningModelId,
-                    buildModelId: input.buildModelId,
-                  },
-                  updatedAt: drizzleSQL`now()`,
-                })
-                .where(
-                  and(
-                    eq(modelSettings.scopeType, "personal"),
-                    eq(modelSettings.scopeKey, personalScopeKey(projectID, userID)),
-                    eq(modelSettings.version, input.version),
-                  ),
-                )
-                .returning({ version: modelSettings.version });
-        if (!changed) throw changedElsewhere();
+        await upsertVersionedModelSettingsIn(db, {
+          scopeType: "personal",
+          scopeKey: personalScopeKey(projectID, userID),
+          version: input.version,
+          settings: {
+            planningModelId: input.planningModelId,
+            buildModelId: input.buildModelId,
+          },
+          projectId: projectID,
+          userId: userID,
+        });
         return inherited(sql, projectID, userID);
       });
     },
@@ -414,56 +419,20 @@ export function createModelSettingsController(
       return database.client.begin(async (sql) => {
         await lock(sql, true);
         const db = drizzleTransaction(sql);
-        const [manager] = await db
-          .select({ userId: accountAccess.userId })
-          .from(accountAccess)
-          .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
-          .for("share");
-        if (!manager) throw new CommandError("forbidden", "System Manager access required");
+        await requireSystemManagerIn(sql, userID);
         const current = await get(sql);
         const rules = validateSystemModelDefaults(input, current);
-        const [changed] =
-          input.version === 0
-            ? await db
-                .insert(modelSettings)
-                .values({
-                  scopeType: "default",
-                  scopeKey: DEFAULT_SCOPE_KEY,
-                  version: 1,
-                  settings: {
-                    planningModelId: input.planningModelId,
-                    buildModelId: input.buildModelId,
-                    roleRules: rules,
-                  },
-                  updatedBy: userID,
-                })
-                .onConflictDoNothing()
-                .returning({ version: modelSettings.version })
-            : await db
-                .update(modelSettings)
-                .set({
-                  version: drizzleSQL`${modelSettings.version} + 1`,
-                  settings: {
-                    planningModelId: input.planningModelId,
-                    buildModelId: input.buildModelId,
-                    roleRules: rules,
-                  },
-                  updatedBy: userID,
-                  updatedAt: drizzleSQL`now()`,
-                })
-                .where(
-                  and(
-                    eq(modelSettings.scopeType, "default"),
-                    eq(modelSettings.scopeKey, DEFAULT_SCOPE_KEY),
-                    eq(modelSettings.version, input.version),
-                  ),
-                )
-                .returning({ version: modelSettings.version });
-        if (!changed)
-          throw new CommandError(
-            "conflict",
-            "Model settings changed elsewhere. Reload before saving.",
-          );
+        await upsertVersionedModelSettingsIn(db, {
+          scopeType: "default",
+          scopeKey: DEFAULT_SCOPE_KEY,
+          version: input.version,
+          settings: {
+            planningModelId: input.planningModelId,
+            buildModelId: input.buildModelId,
+            roleRules: rules,
+          },
+          updatedBy: userID,
+        });
         return get(sql);
       });
     },

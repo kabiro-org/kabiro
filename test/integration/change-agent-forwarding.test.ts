@@ -28,7 +28,7 @@ async function forwarding(databaseConnections?: number) {
   const claimed = await store.claimPending(turn.id);
   if (!claimed?.ownerToken) throw new Error("Owned forwarding claim required");
   await store.beginDispatch(turn.id, claimed.ownerToken);
-  await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
+  await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${turn.id}`;
   await sql`UPDATE kabiro.change SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
   const frames: Array<{ type: string; streamId: string; method: string }> = [];
   const hub = new RuntimeHub(async () => {});
@@ -212,7 +212,7 @@ test.each(["before", "after"] as const)(
                 new Proxy(tx, {
                   apply(fn, self, args) {
                     const parts = args[0] as TemplateStringsArray;
-                    if (!parts.join("").includes("SELECT intent.turn_id AS id"))
+                    if (!parts.join("").includes("SELECT turn.id AS id"))
                       return Reflect.apply(fn, self, args);
                     return (async () => {
                       const res =

@@ -43,7 +43,7 @@ test.each([
       });
       await writers.prepareAgent(f.changeID, turn.id);
       expect(await store.beginDispatch(turn.id, turn.ownerToken)).not.toBeNull();
-      await database.client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID},session_id=${sessionID} WHERE turn_id=${turn.id}`;
+      await database.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID},coding_session_id=${sessionID} WHERE id=${turn.id}`;
 
       let hasLateConsumption = false;
       const occurredAt = Date.now();

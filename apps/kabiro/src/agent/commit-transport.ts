@@ -30,15 +30,15 @@ export function createAgentCommitTransport(
             attempt.binding_intent AS "nativeIntent" FROM kabiro.change_commit_operation operation
           JOIN kabiro.change change ON change.id = operation.change_id
           JOIN kabiro.project project ON project.id=change.project_id
-          JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = operation.id
+          JOIN kabiro.agent_turn turn ON turn.id = operation.id AND turn.coding_prompt_id IS NOT NULL
           JOIN kabiro.runtime_attempt attempt ON attempt.id = operation.runtime_attempt_id
           WHERE operation.id = ${operation.operationId} AND operation.source = 'agent'
             AND operation.runtime_attempt_id = ${attemptID} AND change.runtime_attempt_id = ${attemptID}
             AND change.writer_state='agent' AND change.writer_turn_id=operation.id
-            AND attempt.state = 'ready' AND attempt.stop_intended_at IS NULL AND intent.runtime_attempt_id = ${attemptID}
+            AND attempt.state = 'ready' AND attempt.stop_intended_at IS NULL AND turn.coding_runtime_attempt_id = ${attemptID}
             AND attempt.atespace IS NOT NULL AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL
             AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = operation.id
-            AND change.opencode_session_id = intent.session_id AND change.session_state = 'waiting'
+            AND change.opencode_session_id = turn.coding_session_id AND change.session_state = 'waiting'
             AND NOT change.session_stop_pending AND operation.expected_parent_sha = ${operation.expectedSha ?? ""}
             AND CASE WHEN operation.is_merge THEN operation.integration_base_sha ELSE '' END = ${operation["mergeParentSha"] ?? ""}
             AND operation.state = ${operation.action !== "git-push" ? "commit-intended" : "push-intended"}
@@ -95,15 +95,15 @@ export function createAgentCommitTransport(
           const [current] = await sql<Array<{ id: string }>>`
             SELECT current.id FROM kabiro.change_commit_operation operation
             JOIN kabiro.change change ON change.id = operation.change_id
-            JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = operation.id
+            JOIN kabiro.agent_turn turn ON turn.id = operation.id AND turn.coding_prompt_id IS NOT NULL
             JOIN kabiro.runtime_attempt original ON original.id = operation.runtime_attempt_id
             JOIN kabiro.runtime_attempt current ON current.id = change.runtime_attempt_id
             WHERE operation.id = ${operation.operationId} AND operation.runtime_attempt_id = ${attemptID}
               AND operation.source = 'agent' AND operation.state = 'commit-intended' AND operation.expected_parent_sha = ${operation.expectedSha}
               AND CASE WHEN operation.is_merge THEN operation.integration_base_sha ELSE '' END = ${operation.mergeParentSha ?? ""}
               AND change.session_active_turn_id = operation.id AND change.session_state = 'waiting' AND NOT change.session_stop_pending
-              AND change.session_runtime_attempt_id = original.id AND intent.runtime_attempt_id = original.id
-              AND change.opencode_session_id = intent.session_id AND original.state IN ('stopped', 'failed')
+              AND change.session_runtime_attempt_id = original.id AND turn.coding_runtime_attempt_id = original.id
+              AND change.opencode_session_id = turn.coding_session_id AND original.state IN ('stopped', 'failed')
               AND original.workspace_id IS NOT NULL AND current.workspace_id = original.workspace_id
               AND current.id = ${replacement.id} AND current.state = 'ready' AND current.generation > original.generation
               AND current.change_id = operation.change_id AND current.project_id = original.project_id`;

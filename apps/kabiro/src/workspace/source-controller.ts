@@ -447,11 +447,10 @@ export function createWorkspaceSourceController(
             JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.state='pending'
               AND turn.change_id=change.id AND turn.project_id=a.project_id
               AND turn.owner_token=${commission.ownerToken} AND turn.owner_expires_at>clock_timestamp()
-            JOIN kabiro.change_agent_turn_intent input ON input.turn_id=change.writer_turn_id
-              AND input.change_id=change.id
-              AND input.runtime_attempt_id=a.id AND input.session_id=${commission.sessionID}
-              AND change.opencode_session_id=input.session_id
-              AND change.session_active_turn_id=input.turn_id
+              AND turn.coding_prompt_id IS NOT NULL
+              AND turn.coding_runtime_attempt_id=a.id AND turn.coding_session_id=${commission.sessionID}
+              AND change.opencode_session_id=turn.coding_session_id
+              AND change.session_active_turn_id=turn.id
             JOIN kabiro.substrate_source source ON source.workspace_id=a.workspace_id
               AND source.actor_uid=a.actor_uid AND source.owner='actor' AND source.writable
             WHERE a.id=${commission.attemptID} AND a.workspace_id=${workspace.id}

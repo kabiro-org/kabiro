@@ -172,7 +172,7 @@ test.each([
           owned.userID,
           { kind: "change-prompt", commandId: uid(), text: "Owned assigned input" },
         );
-        await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${admitted.turn.id}`;
+        await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${admitted.turn.id}`;
         await sql`UPDATE kabiro.runtime_attempt SET state = ${prerequisite === "assigned-paused" ? "paused" : "stopped"} WHERE id = ${owned.attemptID}`;
       }
       if (prerequisite === "disconnected") owned.hub.connected = () => false;
@@ -263,7 +263,7 @@ test("a later pending Stop gets its own observer while the previous observer sle
       { kind: "change-prompt", commandId: uid(), text: "Owned later Stop target" },
     );
     await owned.database.client.begin(async (tx) => {
-      await tx`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${next.turn.id}`;
+      await tx`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${next.turn.id}`;
       await tx`UPDATE kabiro.change SET session_state='starting',session_active_turn_id=${next.turn.id} WHERE id=${owned.changeID}`;
     });
     await persistDispatchedStop(owned);

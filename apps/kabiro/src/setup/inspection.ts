@@ -1,11 +1,19 @@
 import { eq, sql as expression } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
-import { setupInspectionCommand } from "#domain/project/setup";
+import {
+  type SetupInspectionOutput,
+  setupFeedbackKey,
+  setupInspectionCommand,
+  setupInspectionOutput,
+} from "#domain/project/setup";
+import { SystemContractError } from "#domain/system-contract/system-contract";
 import type { createForgejoClient } from "#forge/forge";
+import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError, plainErrorMessage } from "../command-error";
+import { readableCodePath } from "../knowledge/code-read";
 import { kabiroForgeSource } from "../knowledge/forge-source";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { createUsageJournal } from "../usage/api";
@@ -13,19 +21,18 @@ import { recordedMastraUsage } from "../usage/record-mastra";
 import {
   configurationPath,
   requiredConfiguration,
+  SetupConfigurationError,
+  setupConfigurationFeedback,
+  setupInspectionTimeoutMS,
+  setupQuestionRoundLimit,
   validateConfiguration,
   validateSetupProposal,
 } from "./configuration";
 import { inspectConfiguration } from "./inspection-agent";
-import { createSetupInspectionConfirmer, validateAndSupersedeParentIn } from "./inspection-confirm";
-import {
-  formatInspectionFailure,
-  loadInspectionQuestionContext,
-  readableSetupSource,
-} from "./inspection-context";
 import {
   type Database,
   hasActiveInspection,
+  type InspectionDb,
   type InspectionRow,
   type InspectionState,
   listConfirmedOrCompleteInspections,
@@ -35,12 +42,177 @@ import {
   SETUP_INSPECTION_KIND,
   setupInspectionActiveKey,
   setupInspectionKey,
+  transitionInspectionToConfirmed,
+  transitionInspectionToConfirmingIn,
   transitionInspectionToFailed,
   transitionInspectionToProposal,
   transitionInspectionToSuperseded,
 } from "./inspection-store";
-import { setupInspectionTimeoutMS } from "./limits";
-import { withSetupCoordinationLock } from "./setup-lock";
+
+type InspectionProject = {
+  url: string;
+  branch: string;
+  repository: { owner: string; name: string };
+};
+
+function readableSetupSource(path: string) {
+  const parts = path.split("/");
+  if (parts.some((part) => /^\.env(?:$|\.)/i.test(part))) return false;
+  if (readableCodePath(path) || configurationPath(path)) return true;
+  return (
+    /^(?:Dockerfile(?:\.[A-Za-z0-9._-]+)?|[A-Za-z0-9][A-Za-z0-9._-]*\.Dockerfile)$/i.test(
+      parts.at(-1) ?? "",
+    ) &&
+    !parts.some((part) => /secret|credential|private[-_]?key/i.test(part)) &&
+    readableCodePath(`${path}.sh`)
+  );
+}
+
+function formatInspectionFailure(cause: unknown, signal: AbortSignal | undefined): string {
+  const timedOut =
+    (signal?.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError") ||
+    (cause instanceof Error && cause.name === "TimeoutError");
+  if (timedOut)
+    return "Inspection timed out. Previous answers and source are unchanged. Retry explicitly when ready.";
+  if (cause instanceof Error && cause.message === "Inspection model was not admitted")
+    return "No planning model is connected. Ask a Kabiro administrator to connect one in Settings, then retry.";
+  if (cause instanceof SetupConfigurationError) return cause.recovery;
+  if (cause instanceof SystemContractError && cause.message.trim().length > 0)
+    return `Proposed System Contract was invalid (${cause.message}). Previous answers and source are unchanged; retry when ready.`;
+  if (cause instanceof SubstrateProjectTemplateError && cause.message.trim().length > 0)
+    return `Proposed ActorTemplate was invalid (${cause.message}). Previous answers and source are unchanged; retry when ready.`;
+  if (cause instanceof CommandError && cause.message.trim().length > 0)
+    return plainErrorMessage(cause.message, cause.reason);
+  return "Inspection could not finish. Previous answers and source are unchanged; retry when ready.";
+}
+
+async function loadInspectionQuestionContext(
+  db: InspectionDb,
+  value: InspectionRow,
+  signal: AbortSignal,
+) {
+  const rounds: { question: string; answer: string }[][] = [];
+  const seen = new Set([value.id]);
+  let configurationFeedback: string | undefined;
+  let previousProposal: SetupInspectionOutput | undefined;
+  let questionRounds = 0;
+  let child = value;
+  while (child.parentID) {
+    signal.throwIfAborted();
+    if (seen.has(child.parentID)) throw new Error("Question context is unavailable");
+    seen.add(child.parentID);
+    const parent = await loadInspectionRow(db, child.parentID);
+    if (!parent || parent.projectID !== value.projectID)
+      throw new Error("Question context is unavailable");
+    if (child === value && parent.state === "failed")
+      configurationFeedback = setupConfigurationFeedback(parent.failure);
+    if (parent.state === "failed") {
+      child = parent;
+      continue;
+    }
+    const output = setupInspectionOutput.parse(parent.output);
+    if (!previousProposal && output.files.length) previousProposal = output;
+    if (output.questions.length && ++questionRounds > setupQuestionRoundLimit)
+      throw new Error("Setup question round bound reached");
+    const round =
+      !output.questions.length && child.answers[setupFeedbackKey]
+        ? [
+            {
+              question: "Requested configuration changes",
+              answer: child.answers[setupFeedbackKey],
+            },
+          ]
+        : output.questions.map((question) => ({
+            question: question.question,
+            answer: child.answers[question.id] ?? "",
+          }));
+    if (round.length) {
+      // Explicit edits review a retained proposal; they are not another
+      // discovery question round. The existing model-input bound still
+      // covers all retained answers and the single latest draft.
+      rounds.unshift(round);
+    }
+    child = parent;
+  }
+  return { confirmedAnswers: rounds.flat(), configurationFeedback, previousProposal };
+}
+
+async function validateAndSupersedeParentIn(
+  tx: InspectionDb,
+  projectID: string,
+  headSha: string,
+  command: { parentID: string; answers: Record<string, string> },
+): Promise<void> {
+  const parent = await loadInspectionRow(tx, command.parentID, true);
+  if (!parent || parent.projectID !== projectID || !["proposal", "failed"].includes(parent.state))
+    throw new CommandError("conflict", "The setup question changed");
+  // A failed inspection retained no proposal. A changed default branch is the usual
+  // reason to retry, so only a proposal or open questions are bound to their commit.
+  if (parent.sourceCommit !== headSha && parent.state !== "failed")
+    throw new CommandError("conflict", "Source changed. Inspect the current configuration again.");
+  if (parent.state === "failed") {
+    if (Object.keys(command.answers).length)
+      throw new CommandError("conflict", "Retry keeps the confirmed answers unchanged");
+    return;
+  }
+  const output = setupInspectionOutput.parse(parent.output);
+  const refining = output.files.length > 0 && !output.questions.length;
+  if (
+    (refining && !command.answers[setupFeedbackKey]) ||
+    output.questions.some((question) => !command.answers[question.id]) ||
+    Object.keys(command.answers).some(
+      (key) =>
+        !(refining && key === setupFeedbackKey) &&
+        !output.questions.some((question) => question.id === key),
+    )
+  ) {
+    throw new CommandError(
+      "conflict",
+      refining
+        ? "Describe the required configuration changes before continuing"
+        : "Answer the current setup questions before continuing",
+    );
+  }
+  await transitionInspectionToSuperseded(tx, parent.id, ["proposal"], false);
+}
+
+async function mergeSetupPullRequest(
+  forge: ReturnType<typeof createForgejoClient>,
+  params: {
+    current: InspectionProject;
+    branchName: string;
+    sourceCommit: string;
+    commit: string;
+    hasVerificationWorkflow: boolean;
+  },
+): Promise<void> {
+  const pull = await forge.ensurePullRequest({
+    repository: params.current.repository,
+    baseBranch: params.current.branch,
+    headBranch: params.branchName,
+    expectedHeadSha: params.commit,
+    title: "Configure Project for Kabiro",
+    body: "Exact human-confirmed Project setup. No application code changes.",
+  });
+  if (pull.baseSha !== params.sourceCommit)
+    throw new CommandError("conflict", "Main branch changed before setup merge");
+  if (params.hasVerificationWorkflow) {
+    await forge.mergeInitialSetupWorkflow(
+      params.current.repository,
+      pull.number,
+      params.commit,
+      params.current.branch,
+      params.sourceCommit,
+    );
+    return;
+  }
+  await forge.mergeFastForward(
+    params.current.repository,
+    pull.number,
+    params.commit,
+    params.current.branch,
+  );
+}
 
 export function createSetupInspection(input: {
   database: Database;
@@ -67,7 +239,7 @@ export function createSetupInspection(input: {
   const executions = new Map<string, Promise<void>>();
   const aborts = new Map<string, AbortController>();
 
-  async function loadProject(projectID: string, userID: string) {
+  async function loadProject(projectID: string, userID: string): Promise<InspectionProject> {
     await access.requireProject(userID, projectID, true);
     const [value] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
@@ -90,17 +262,83 @@ export function createSetupInspection(input: {
     return loadLatestInspection(db, projectID);
   }
 
-  const confirm = createSetupInspectionConfirmer({
-    database: input.database,
-    forge: input.forge,
-    access,
-    loadProject,
-    view,
-    ready: input.ready,
-  });
+  async function confirm(projectID: string, userID: string, id: string) {
+    const current = await loadProject(projectID, userID);
+    const connection = await sql.reserve();
+    try {
+      const [lock] = await connection<
+        { held: boolean }[]
+      >`SELECT pg_try_advisory_lock(hashtextextended(${`setup-confirm:${id}`}, 0)) AS held`;
+      if (!lock?.held) throw new CommandError("conflict", "Confirmation is already running");
+      try {
+        const value = await loadInspectionRow(db, id);
+        if (
+          !value ||
+          value.projectID !== projectID ||
+          !["proposal", "confirming", "confirmed"].includes(value.state)
+        )
+          throw new CommandError("conflict", "Setup proposal is unavailable");
+        if (value.state === "confirmed") return view(projectID, userID);
+        const output = setupInspectionOutput.parse(value.output);
+        if (output.questions.length || !output.files.length)
+          throw new CommandError("conflict", "Answer the remaining setup questions first");
+        const head = await input.forge.getDefaultBranch(current.repository);
+        await input.forge.ensureDefaultBranchProtection(current.repository, current.branch, false);
+        const branchName = `kabiro/setup-${id}`;
+        if (value.state === "proposal" && head.headSha !== value.sourceCommit) {
+          throw new CommandError(
+            "conflict",
+            "Source changed. Inspect its current configuration again before confirming",
+          );
+        }
+        await sql.begin(async (transaction) => {
+          await transitionInspectionToConfirmingIn(
+            drizzleTransaction(transaction),
+            id,
+            projectID,
+            userID,
+          );
+        });
+        const commit = await input.forge.applySetupFiles({
+          repository: current.repository,
+          branch: branchName,
+          baseCommit: value.sourceCommit,
+          files: output.files,
+          proposalID: id,
+        });
+        await access.requireProject(userID, projectID, true);
+        const observed = await input.forge.getDefaultBranch(current.repository);
+        if (observed.headSha !== value.sourceCommit && observed.headSha !== commit) {
+          throw new CommandError(
+            "conflict",
+            "Main branch changed; confirmed files were not merged",
+          );
+        }
+        if (observed.headSha !== commit) {
+          await mergeSetupPullRequest(input.forge, {
+            current,
+            branchName,
+            sourceCommit: value.sourceCommit,
+            commit,
+            hasVerificationWorkflow: output.files.some(
+              (file) => file.path === ".forgejo/workflows/kabiro-verification.yml",
+            ),
+          });
+        }
+        await input.forge.protectSetupWorkflow(current.repository, current.branch);
+        await transitionInspectionToConfirmed(db, id);
+        await input.ready(projectID, userID);
+        return view(projectID, userID);
+      } finally {
+        await connection`SELECT pg_advisory_unlock(hashtextextended(${`setup-confirm:${id}`}, 0))`;
+      }
+    } finally {
+      connection.release();
+    }
+  }
 
-  async function inspect(value: InspectionRow) {
-    return withSetupCoordinationLock(input.database, `setup-inspect:${value.id}`, async () => {
+  async function inspect(value: InspectionRow): Promise<void> {
+    await withTryAdvisoryLock(input.database, `setup-inspect:${value.id}`, async () => {
       let signal: AbortSignal | undefined;
       try {
         const current = await loadProject(value.projectID, value.userID);
@@ -279,7 +517,7 @@ export function createSetupInspection(input: {
         await input.ready(mapped.projectID, mapped.userID);
       }
       for (const value of await listPendingInspections(db)) {
-        await withSetupCoordinationLock(input.database, `setup-inspect:${value.id}`, async () => {
+        await withTryAdvisoryLock(input.database, `setup-inspect:${value.id}`, async () => {
           await createUsageJournal(input.database).abandon(`setup:${value.id}`);
           await transitionInspectionToFailed(
             db,

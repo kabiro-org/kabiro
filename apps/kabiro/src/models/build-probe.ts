@@ -7,7 +7,7 @@ import type { ModelProbeResult } from "#domain/conversation/model-connection";
 import { codingReasoningInput } from "#domain/conversation/model-settings";
 import { unknownCounters, usageCounters } from "#domain/conversation/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/opencode-model";
-import type { ModelProbeInput } from "./probe-contracts";
+import type { ModelProbeInput } from "./inference-contracts";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
 const probeOutput = z.object({

@@ -470,8 +470,9 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
       VALUES(${turn},${command},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${JSON.stringify(input)}::jsonb,${"a".repeat(64)},
         ${JSON.stringify({ mode: "build", requirementRevisionId: o.revisionID, modelId: "owned", skillRevisionIds: skills.map((s) => s.id) })}::jsonb,
         'running',${uid()},now()+interval '1 minute',${"An implementation claim is not Verification. ".repeat(45).slice(0, 2_000)},now()-interval '11 minutes',now()-interval '10 minutes')`;
-    await db.client`INSERT INTO kabiro.change_agent_turn_intent(turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id)
-      VALUES(${turn},${o.changeID},'ses_owned_budget','msg_owned_budget','Owned retained intent',false,'Owned budget',${o.attemptID})`;
+    await db.client`UPDATE kabiro.agent_turn
+      SET coding_session_id='ses_owned_budget',coding_prompt_id='msg_owned_budget',coding_prompt_text='Owned retained intent',coding_bootstrap=false,coding_session_title='Owned budget',coding_runtime_attempt_id=${o.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+      WHERE id=${turn} AND change_id=${o.changeID}`;
     for (const [i, s] of skills.entries()) {
       await addSkill(
         db,

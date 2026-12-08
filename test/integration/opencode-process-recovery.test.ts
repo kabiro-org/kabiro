@@ -303,8 +303,8 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
       const claimed = await store.claimPending(turn.id);
       if (!claimed?.ownerToken) throw new Error("Owned queued dispatch required");
       await store.beginDispatch(turn.id, claimed.ownerToken);
-      await queuedOwned.database.client`UPDATE kabiro.change_agent_turn_intent
-        SET runtime_attempt_id = ${queuedOwned.attemptID} WHERE turn_id = ${turn.id}`;
+      await queuedOwned.database.client`UPDATE kabiro.agent_turn
+        SET coding_runtime_attempt_id = ${queuedOwned.attemptID} WHERE id = ${turn.id}`;
       await queuedOwned.database.client`UPDATE kabiro.change
         SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${queuedOwned.changeID}`;
       await queuedOwned.database.client`UPDATE kabiro.agent_turn

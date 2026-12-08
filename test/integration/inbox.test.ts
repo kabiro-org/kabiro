@@ -113,8 +113,9 @@ async function retainedCodingTurn(
   await o.database.client.begin(async (sql) => {
     await sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,outcome_summary,created_at)
       VALUES(${id},${uid()},${o.projectID},${o.ticketID},${o.changeID},${o.userID},${input}::jsonb,${createHash("sha256").update(input).digest("hex")},${auth}::jsonb,${state},'Owned retained outcome',${at.toISOString()})`;
-    await sql`INSERT INTO kabiro.change_agent_turn_intent(turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title)
-      VALUES(${id},${o.changeID},${o.sessionID},${promptID},${text},false,'Owned Inbox context')`;
+    await sql`UPDATE kabiro.agent_turn
+      SET coding_session_id=${o.sessionID},coding_prompt_id=${promptID},coding_prompt_text=${text},coding_bootstrap=false,coding_session_title='Owned Inbox context',coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+      WHERE id=${id} AND change_id=${o.changeID}`;
   });
   return { id, promptID };
 }

@@ -1,4 +1,4 @@
-import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, desc, eq, sql as expression, inArray, type SQL } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent, operation } from "#db/schema";
 import { type SetupInspectionOutput, setupInspectionView } from "#domain/project/setup";
@@ -138,47 +138,45 @@ export async function hasActiveInspection(db: InspectionDb, projectID: string): 
   return active.length > 0;
 }
 
+async function updateInspectionOperation(
+  db: InspectionDb,
+  id: string,
+  stateFilter: SQL,
+  values: {
+    state: InspectionState;
+    activeKey?: string | null;
+    error?: string | null;
+    payload?: SQL;
+    completedAt?: SQL;
+  },
+) {
+  await db
+    .update(operation)
+    .set({ ...values, updatedAt: expression`now()` })
+    .where(and(eq(operation.id, id), eq(operation.kind, SETUP_INSPECTION_KIND), stateFilter));
+}
+
 export async function transitionInspectionToProposal(
   db: InspectionDb,
   id: string,
   projectID: string,
   output: SetupInspectionOutput,
 ) {
-  await db
-    .update(operation)
-    .set({
-      state: "proposal",
-      activeKey: setupInspectionActiveKey(projectID, "proposal"),
-      payload: expression`jsonb_set(${operation.payload}, '{output}', ${JSON.stringify(output)}::jsonb, true)`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, id),
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        eq(operation.state, "inspecting"),
-      ),
-    );
+  await updateInspectionOperation(db, id, eq(operation.state, "inspecting"), {
+    state: "proposal",
+    activeKey: setupInspectionActiveKey(projectID, "proposal"),
+    payload: expression`jsonb_set(${operation.payload}, '{output}', ${JSON.stringify(output)}::jsonb, true)`,
+  });
 }
 
 export async function transitionInspectionToFailed(db: InspectionDb, id: string, failure: string) {
-  await db
-    .update(operation)
-    .set({
-      state: "failed",
-      activeKey: null,
-      error: failure,
-      payload: expression`jsonb_set(${operation.payload}, '{failure}', to_jsonb(${failure}::text), true)`,
-      completedAt: expression`now()`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, id),
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        eq(operation.state, "inspecting"),
-      ),
-    );
+  await updateInspectionOperation(db, id, eq(operation.state, "inspecting"), {
+    state: "failed",
+    activeKey: null,
+    error: failure,
+    payload: expression`jsonb_set(${operation.payload}, '{failure}', to_jsonb(${failure}::text), true)`,
+    completedAt: expression`now()`,
+  });
 }
 
 export async function transitionInspectionToSuperseded(
@@ -187,27 +185,17 @@ export async function transitionInspectionToSuperseded(
   fromStates: readonly ("inspecting" | "proposal")[],
   clearFailure = false,
 ) {
-  await db
-    .update(operation)
-    .set({
-      state: "superseded",
-      activeKey: null,
-      ...(clearFailure
-        ? {
-            error: null,
-            payload: expression`jsonb_set(${operation.payload}, '{failure}', 'null'::jsonb, true)`,
-          }
-        : {}),
-      completedAt: expression`now()`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, id),
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        inArray(operation.state, [...fromStates]),
-      ),
-    );
+  await updateInspectionOperation(db, id, inArray(operation.state, [...fromStates]), {
+    state: "superseded",
+    activeKey: null,
+    ...(clearFailure
+      ? {
+          error: null,
+          payload: expression`jsonb_set(${operation.payload}, '{failure}', 'null'::jsonb, true)`,
+        }
+      : {}),
+    completedAt: expression`now()`,
+  });
 }
 
 export async function transitionInspectionToConfirmingIn(
@@ -228,40 +216,20 @@ export async function transitionInspectionToConfirmingIn(
       payload: { inspectionId: id },
     })
     .onConflictDoNothing({ target: auditEvent.dedupeKey });
-  await tx
-    .update(operation)
-    .set({
-      state: "confirming",
-      activeKey: setupInspectionActiveKey(projectID, "confirming"),
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, id),
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        eq(operation.state, "proposal"),
-      ),
-    );
+  await updateInspectionOperation(tx, id, eq(operation.state, "proposal"), {
+    state: "confirming",
+    activeKey: setupInspectionActiveKey(projectID, "confirming"),
+  });
 }
 
 export async function transitionInspectionToConfirmed(db: InspectionDb, id: string) {
-  await db
-    .update(operation)
-    .set({
-      state: "confirmed",
-      activeKey: null,
-      error: null,
-      payload: expression`jsonb_set(${operation.payload}, '{failure}', 'null'::jsonb, true)`,
-      completedAt: expression`now()`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(operation.id, id),
-        eq(operation.kind, SETUP_INSPECTION_KIND),
-        eq(operation.state, "confirming"),
-      ),
-    );
+  await updateInspectionOperation(db, id, eq(operation.state, "confirming"), {
+    state: "confirmed",
+    activeKey: null,
+    error: null,
+    payload: expression`jsonb_set(${operation.payload}, '{failure}', 'null'::jsonb, true)`,
+    completedAt: expression`now()`,
+  });
 }
 
 export async function listConfirmedOrCompleteInspections(

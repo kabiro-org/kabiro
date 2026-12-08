@@ -1,9 +1,9 @@
-import { and, eq, gt, inArray, lt, sql as query } from "drizzle-orm";
+import { and, eq, gt, inArray, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { monitoringIncident } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { InputClarification } from "../project-agent/api";
-import { monitoringAuthorityIn } from "./authority";
+import { ACTIVE_INCIDENT_STATES, monitoringAuthorityIn } from "./authority";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type TransactionDb = ReturnType<typeof drizzleTransaction>;
@@ -19,9 +19,7 @@ export type IncidentState =
   | "blocked"
   | "uncertain";
 
-const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing", "implementing"] as const;
 const BUSY_INCIDENT_STATES = ["diagnosing", "implementing"] as const;
-export const SWEEPABLE_INCIDENT_STATES = ["queued", "implementing"] as const;
 
 export type Incident = {
   id: string;
@@ -113,33 +111,6 @@ export async function settleIncidentFailure(
         options.token === undefined ? undefined : eq(monitoringIncident.ownerToken, options.token),
       ),
     );
-}
-
-export async function markIncidentDelivered(database: Database, id: string): Promise<void> {
-  await database.db
-    .update(monitoringIncident)
-    .set({ state: "delivered", reason: null, settledAt: query<Date>`now()` })
-    .where(and(eq(monitoringIncident.id, id), eq(monitoringIncident.state, "implementing")));
-}
-
-export async function expireStaleDiagnoses(database: Database): Promise<{ id: string }[]> {
-  return database.db
-    .update(monitoringIncident)
-    .set({
-      state: "uncertain",
-      reason:
-        "Diagnosis ownership expired. The provider outcome is unknown; no automatic retry was started.",
-      ownerToken: null,
-      ownerExpiresAt: null,
-      settledAt: query<Date>`now()`,
-    })
-    .where(
-      and(
-        eq(monitoringIncident.state, "diagnosing"),
-        lt(monitoringIncident.ownerExpiresAt, query`now()`),
-      ),
-    )
-    .returning({ id: monitoringIncident.id });
 }
 
 export function createIncidentLease(

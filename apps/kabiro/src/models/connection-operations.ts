@@ -1,14 +1,19 @@
-import { and, eq, sql as expression, isNull, lt } from "drizzle-orm";
+import { createHmac } from "node:crypto";
+import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   installationSetting,
+  modelConnectionVersion,
   modelSettings,
   operation as operationTable,
   usageOperation,
 } from "#db/schema";
 import {
+  type ModelConnectionView,
+  type ModelConnectionWrite,
   type ModelProbeResult,
+  modelConnectionWrite,
   modelProbeResult,
   modelRoleConnectionInput,
 } from "#domain/conversation/model-connection";
@@ -18,19 +23,44 @@ import { CommandError } from "../command-error";
 import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import {
-  CONNECTION_SCOPE_TYPE,
-  connectionConflict,
-  lockConnection,
-  type ModelsDatabase,
-  readCurrentConnectionVersion,
-  requireSystemManager,
-} from "./connection-writes";
-import { codingReasoningIn, createModelSettingsController, modelEnvironment } from "./controller";
+  codingReasoningIn,
+  createModelSettingsController,
+  modelEnvironment,
+  requireSystemManagerIn,
+} from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
+import { validateModelEndpoint } from "./native";
 import type { probeModel } from "./probe";
+import type { ModelSecrets, StoredModelConnection } from "./secrets";
 
+export type ModelsDatabase = ReturnType<typeof createDatabase>;
+
+export const MODEL_CONNECTION_WRITE_KIND = "models.connection_write";
 export const MODEL_ROLE_PROBE_KIND = "models.role_probe";
+export const CONNECTION_SCOPE_TYPE = "connection";
+
+const connectionWriteActiveKey = (connectionID: string) =>
+  `${MODEL_CONNECTION_WRITE_KIND}:${connectionID}`;
+const connectionWriteIdempotencyKey = (secretKey: string) =>
+  `${MODEL_CONNECTION_WRITE_KIND}:${secretKey}`;
 const roleProbeIdempotencyKey = (commandID: string) => `${MODEL_ROLE_PROBE_KIND}:${commandID}`;
+
+type ConnectionWritePhase = "write-intended" | "committed";
+
+export type ConnectionWritePayload = {
+  connectionID: string;
+  baseVersion: number;
+  provider: "openai" | "anthropic" | "deepseek";
+  endpoint: string;
+  fingerprint: string;
+  secretKey: string;
+};
+
+type ConnectionWriteIntent = ConnectionWritePayload & {
+  commandID: string;
+  state: ConnectionWritePhase;
+  createdBy: string;
+};
 
 type RoleProbePayload = {
   role: "planning" | "build";
@@ -42,8 +72,247 @@ type RoleProbePayload = {
 };
 
 type RoleSelectionInput = z.output<typeof modelRoleConnectionInput>;
-
 type TransactionDB = ReturnType<typeof drizzleTransaction>;
+
+function connectionConflict(): CommandError {
+  return new CommandError(
+    "conflict",
+    "Model connection changed or a save is pending. Reload or retry the same save.",
+  );
+}
+
+async function lockConnection(sql: DatabaseTransaction, id: string) {
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`model-connection:${id}`}, 0))`;
+}
+
+export async function readCurrentConnectionVersion(sql: DatabaseTransaction, id: string) {
+  const [row] = await drizzleTransaction(sql)
+    .select({
+      version: modelConnectionVersion.version,
+      provider: modelConnectionVersion.provider,
+      endpoint: modelConnectionVersion.endpoint,
+      secretKey: modelConnectionVersion.secretKey,
+    })
+    .from(modelConnectionVersion)
+    .where(eq(modelConnectionVersion.connectionId, id))
+    .orderBy(desc(modelConnectionVersion.version))
+    .limit(1);
+  return row;
+}
+
+async function readConnectionWriteIntent(
+  sql: DatabaseTransaction,
+  commandID: string,
+): Promise<ConnectionWriteIntent | undefined> {
+  const [row] = await drizzleTransaction(sql)
+    .select({
+      commandID: operationTable.id,
+      connectionID: operationTable.scopeId,
+      state: operationTable.state,
+      createdBy: operationTable.createdBy,
+      payload: operationTable.payload,
+    })
+    .from(operationTable)
+    .where(
+      and(eq(operationTable.id, commandID), eq(operationTable.kind, MODEL_CONNECTION_WRITE_KIND)),
+    );
+  if (!row?.createdBy) return undefined;
+  const payload = row.payload as ConnectionWritePayload;
+  return {
+    commandID: row.commandID,
+    connectionID: payload.connectionID ?? row.connectionID,
+    baseVersion: Number(payload.baseVersion),
+    provider: payload.provider,
+    endpoint: payload.endpoint,
+    fingerprint: payload.fingerprint,
+    secretKey: payload.secretKey,
+    state: row.state as ConnectionWritePhase,
+    createdBy: row.createdBy,
+  };
+}
+
+async function settleConnectionWrite(
+  database: ModelsDatabase,
+  row: ConnectionWriteIntent,
+  stored: StoredModelConnection,
+): Promise<void> {
+  if (
+    stored.commandID !== row.commandID ||
+    stored.connectionID !== row.connectionID ||
+    stored.fingerprint !== row.fingerprint ||
+    stored.provider !== row.provider ||
+    stored.endpoint !== row.endpoint
+  )
+    throw new CommandError("unavailable", "Stored model connection does not match its save intent");
+  await database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    await lockConnection(sql, row.connectionID);
+    await requireSystemManagerIn(sql, row.createdBy);
+    const latest = await readConnectionWriteIntent(sql, row.commandID);
+    if (latest?.state === "committed") return;
+    if (
+      latest?.state !== "write-intended" ||
+      ((await readCurrentConnectionVersion(sql, row.connectionID))?.version ?? 0) !==
+        row.baseVersion
+    )
+      throw connectionConflict();
+    await db.insert(modelConnectionVersion).values({
+      connectionId: row.connectionID,
+      version: row.baseVersion + 1,
+      provider: row.provider,
+      endpoint: row.endpoint,
+      secretKey: row.secretKey,
+      createdBy: row.createdBy,
+    });
+    await db
+      .update(operationTable)
+      .set({
+        state: "committed",
+        activeKey: null,
+        updatedAt: expression`now()`,
+        completedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(operationTable.id, row.commandID),
+          eq(operationTable.kind, MODEL_CONNECTION_WRITE_KIND),
+          eq(operationTable.state, "write-intended"),
+        ),
+      );
+  });
+}
+
+export async function saveModelConnection(params: {
+  database: ModelsDatabase;
+  secrets: ModelSecrets;
+  signingKey: string;
+  endpointOrigins: readonly string[];
+  getView: (connectionID: string, userID: string) => Promise<ModelConnectionView>;
+  userID: string;
+  value: ModelConnectionWrite;
+}): Promise<ModelConnectionView> {
+  const { database, secrets, signingKey, endpointOrigins, getView, userID, value } = params;
+  const input = modelConnectionWrite.parse(value);
+  const endpoint = validateModelEndpoint(input, endpointOrigins);
+  const fingerprint = createHmac("sha256", signingKey)
+    .update(JSON.stringify({ ...input, endpoint }))
+    .digest("hex");
+  const row = await database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    await lockConnection(sql, input.connectionID);
+    await requireSystemManagerIn(sql, userID);
+    if (!secrets.configured)
+      throw new CommandError("unavailable", "Connect OpenBao before saving provider credentials");
+    const previous = await readConnectionWriteIntent(sql, input.commandID);
+    if (previous) {
+      if (
+        previous.fingerprint !== fingerprint ||
+        previous.createdBy !== userID ||
+        previous.connectionID !== input.connectionID
+      )
+        throw connectionConflict();
+      return previous;
+    }
+    const active = await readCurrentConnectionVersion(sql, input.connectionID);
+    if ((active?.version ?? 0) !== input.version) throw connectionConflict();
+    if (active && active.provider !== input.provider)
+      throw new CommandError("conflict", "Create a separate connection for a different provider");
+    const [pending] = await db
+      .select({ commandID: operationTable.id })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.kind, MODEL_CONNECTION_WRITE_KIND),
+          eq(operationTable.scopeType, CONNECTION_SCOPE_TYPE),
+          eq(operationTable.scopeId, input.connectionID),
+          eq(operationTable.state, "write-intended"),
+        ),
+      );
+    if (pending) throw connectionConflict();
+    const next: ConnectionWriteIntent = {
+      commandID: input.commandID,
+      connectionID: input.connectionID,
+      baseVersion: input.version,
+      provider: input.provider,
+      endpoint,
+      fingerprint,
+      secretKey: `models/${input.connectionID}/${input.commandID}`,
+      state: "write-intended",
+      createdBy: userID,
+    };
+    await db.insert(operationTable).values({
+      id: next.commandID,
+      kind: MODEL_CONNECTION_WRITE_KIND,
+      scopeType: CONNECTION_SCOPE_TYPE,
+      scopeId: next.connectionID,
+      idempotencyKey: connectionWriteIdempotencyKey(next.secretKey),
+      activeKey: connectionWriteActiveKey(next.connectionID),
+      state: "write-intended",
+      payload: {
+        connectionID: next.connectionID,
+        baseVersion: next.baseVersion,
+        provider: next.provider,
+        endpoint,
+        fingerprint,
+        secretKey: next.secretKey,
+      },
+      result: null,
+      error: null,
+      createdBy: userID,
+      completedAt: null,
+    });
+    return next;
+  });
+  if (row.state === "committed") return getView(input.connectionID, userID);
+  let stored = await secrets.read(row.secretKey);
+  if (!stored) {
+    const candidate: StoredModelConnection = {
+      commandID: row.commandID,
+      connectionID: row.connectionID,
+      provider: row.provider,
+      endpoint: row.endpoint,
+      fingerprint: row.fingerprint,
+      apiKey: input.apiKey,
+    };
+    try {
+      await secrets.create(row.secretKey, candidate);
+      stored = candidate;
+    } catch {
+      stored = await secrets.read(row.secretKey);
+      if (!stored)
+        throw new CommandError(
+          "unavailable",
+          "Model save is unconfirmed. Retry the same save; current settings remain active.",
+        );
+    }
+  }
+  await settleConnectionWrite(database, row, stored);
+  return getView(input.connectionID, userID);
+}
+
+export async function recoverPendingConnectionWrites(
+  database: ModelsDatabase,
+  secrets: ModelSecrets,
+): Promise<void> {
+  if (!secrets.configured) return;
+  const rows = await database.db
+    .select({ commandID: operationTable.id })
+    .from(operationTable)
+    .where(
+      and(
+        eq(operationTable.kind, MODEL_CONNECTION_WRITE_KIND),
+        eq(operationTable.state, "write-intended"),
+      ),
+    )
+    .orderBy(asc(operationTable.createdAt))
+    .limit(32);
+  for (const { commandID } of rows) {
+    const row = await database.client.begin((sql) => readConnectionWriteIntent(sql, commandID));
+    if (row?.state !== "write-intended") continue;
+    const stored = await secrets.read(row.secretKey);
+    if (stored) await settleConnectionWrite(database, row, stored);
+  }
+}
 
 async function findRoleProbeReplayIn(
   db: TransactionDB,
@@ -108,7 +377,7 @@ async function admitRoleProbe(
   const replayed = await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-model-settings', 0))`;
-    await requireSystemManager(sql, userID);
+    await requireSystemManagerIn(sql, userID);
     const replay = await findRoleProbeReplayIn(db, userID, input);
     if (replay) return replay;
     const [defaults] = await db
@@ -163,23 +432,26 @@ async function settleRoleProbe(params: {
     const db = drizzleTransaction(sql);
     await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-model-settings', 0))`;
     await lockConnection(sql, input.connectionID);
-    await requireSystemManager(sql, userID);
+    await requireSystemManagerIn(sql, userID);
+    const probeWhere = and(
+      eq(operationTable.id, input.commandID),
+      eq(operationTable.kind, MODEL_ROLE_PROBE_KIND),
+      eq(operationTable.state, "probing"),
+    );
     const [probe] = await db
       .select({ commandID: operationTable.id, state: operationTable.state })
       .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.id, input.commandID),
-          eq(operationTable.kind, MODEL_ROLE_PROBE_KIND),
-          eq(operationTable.state, "probing"),
-        ),
-      )
+      .where(probeWhere)
       .for("update");
     if (!probe) return;
+    const defaultWhere = and(
+      eq(modelSettings.scopeType, "default"),
+      eq(modelSettings.scopeKey, "default"),
+    );
     const [defaults] = await db
       .select({ version: modelSettings.version, settings: modelSettings.settings })
       .from(modelSettings)
-      .where(and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, "default")))
+      .where(defaultWhere)
       .for("update");
     if (
       result.status === "ready" &&
@@ -195,13 +467,7 @@ async function settleRoleProbe(params: {
         updatedAt: expression`now()`,
         completedAt: expression`now()`,
       })
-      .where(
-        and(
-          eq(operationTable.id, input.commandID),
-          eq(operationTable.kind, MODEL_ROLE_PROBE_KIND),
-          eq(operationTable.state, "probing"),
-        ),
-      );
+      .where(probeWhere);
     if (result.status !== "ready") return;
     await db
       .insert(modelSettings)
@@ -242,7 +508,7 @@ async function settleRoleProbe(params: {
           updatedBy: userID,
           updatedAt: expression`now()`,
         })
-        .where(and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, "default")));
+        .where(defaultWhere);
     } else {
       const environment = modelEnvironment();
       await db.insert(modelSettings).values({

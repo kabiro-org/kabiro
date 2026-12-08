@@ -31,8 +31,8 @@ async function withEmptySession(
       const claimed = await store.claimPending(turn.id);
       if (!claimed?.ownerToken) throw new Error("Owned empty Session Turn claim required");
       await store.beginDispatch(turn.id, claimed.ownerToken);
-      await owned.database.client`UPDATE kabiro.change_agent_turn_intent
-        SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
+      await owned.database.client`UPDATE kabiro.agent_turn
+        SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${turn.id}`;
       await owned.database.client`UPDATE kabiro.change
         SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
       const boundaryClient = boundary.client;
@@ -116,10 +116,10 @@ test.each(["before-prompt", "promoted"] as const)(
     await withEmptySession(async (owned, boundary, process) => {
       await ensureOpenCodeMessageBoundary(boundary.client, owned.sessionID);
       const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-        SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
-        FROM kabiro.change_agent_turn_intent intent
-        JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
-        WHERE session.id = ${owned.changeID}`;
+        SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+        FROM kabiro.agent_turn turn
+        JOIN kabiro.change session ON session.session_active_turn_id = turn.id
+        WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
       const input = turns[0];
       if (!input) throw new Error("Owned assigned input required");
       if (state === "promoted") {
@@ -216,10 +216,10 @@ test("lost native cancellation response recovers queued Stop without replaying m
     const before = await boundary.client.message.list({ sessionID: owned.sessionID, limit: 100 });
     expect(before.data.some((message) => message.id === previousPrompt)).toBe(true);
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-      SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
-      FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
-      WHERE session.id = ${owned.changeID}`;
+      SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+      FROM kabiro.agent_turn turn
+      JOIN kabiro.change session ON session.session_active_turn_id = turn.id
+      WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
     const input = turns[0];
     if (!input) throw new Error("Owned assigned input required");
     await boundary.client.session.prompt({
@@ -269,10 +269,10 @@ test("lost cancellation before native acceptance retains the queue and never rep
   await withEmptySession(async (owned, boundary, process) => {
     await ensureOpenCodeMessageBoundary(boundary.client, owned.sessionID);
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-      SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
-      FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
-      WHERE session.id = ${owned.changeID}`;
+      SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+      FROM kabiro.agent_turn turn
+      JOIN kabiro.change session ON session.session_active_turn_id = turn.id
+      WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
     const input = turns[0];
     if (!input) throw new Error("Owned assigned input required");
     await boundary.client.session.prompt({
@@ -376,10 +376,10 @@ test.each(["empty", "nonempty"] as const)(
 test("read-only recovery cannot treat a native queued input without messages as empty", async () => {
   await withEmptySession(async (owned, boundary, process) => {
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
-      SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
-      FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
-      WHERE session.id = ${owned.changeID}`;
+      SELECT turn.coding_prompt_id AS "promptID", turn.coding_prompt_text AS text
+      FROM kabiro.agent_turn turn
+      JOIN kabiro.change session ON session.session_active_turn_id = turn.id
+      WHERE session.id = ${owned.changeID} AND turn.coding_prompt_id IS NOT NULL`;
     const input = turns[0];
     if (!input) throw new Error("Owned assigned input required");
     await boundary.client.session.prompt({

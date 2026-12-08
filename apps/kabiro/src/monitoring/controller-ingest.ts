@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { and, count, eq, inArray, lt, or, sql as query } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   monitoringHook,
   monitoringIncident,
@@ -10,7 +10,7 @@ import {
 } from "#db/schema";
 import { slugifyAgentName } from "#domain/project/agents";
 import { CommandError } from "../command-error";
-import type { MonitoringControllerDeps, MonitoringDatabase } from "./controller-hooks";
+import { ACTIVE_INCIDENT_STATES } from "./authority";
 import {
   deriveDeployOtelToken,
   mergeObservedOtelTopology,
@@ -20,7 +20,40 @@ import {
 } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 
+export type MonitoringDatabase = ReturnType<typeof createDatabase>;
+
+export type MonitoringControllerDeps = {
+  database: MonitoringDatabase;
+  signingKey: string;
+  origin: string;
+  wake: (projectId: string) => void;
+};
+
 type DrizzleTx = ReturnType<typeof drizzleTransaction>;
+
+const ZERO_DIGEST = "0".repeat(64);
+
+function matchesDigest(expectedHex: string, presented: string): boolean {
+  return timingSafeEqual(
+    Buffer.from(expectedHex, "hex"),
+    Buffer.from(monitoringDigest(presented), "hex"),
+  );
+}
+
+function expectedDeployOtelDigest(
+  signingKey: string,
+  hook: { projectId: string; version: number },
+  hookId: string,
+): string {
+  return monitoringDigest(
+    deriveDeployOtelToken({
+      signingKey,
+      projectId: hook.projectId,
+      hookId,
+      hookVersion: hook.version,
+    }),
+  );
+}
 
 export async function authenticateHook(
   database: MonitoringDatabase,
@@ -31,9 +64,7 @@ export async function authenticateHook(
     .select({ digest: monitoringHook.secretDigest, enabled: monitoringHook.enabled })
     .from(monitoringHook)
     .where(eq(monitoringHook.id, id));
-  const expected = Buffer.from(hook?.digest ?? "0".repeat(64), "hex");
-  const candidate = Buffer.from(monitoringDigest(presented), "hex");
-  return Boolean(timingSafeEqual(expected, candidate) && hook?.enabled);
+  return Boolean(matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) && hook?.enabled);
 }
 
 export async function authenticateDeployOtelHook(
@@ -51,19 +82,40 @@ export async function authenticateDeployOtelHook(
     .from(monitoringHook)
     .where(eq(monitoringHook.id, id));
   if (!hook?.enabled) return false;
-  const expected = Buffer.from(
-    monitoringDigest(
-      deriveDeployOtelToken({
-        signingKey,
-        projectId: hook.projectId,
-        hookId: id,
-        hookVersion: hook.version,
-      }),
-    ),
-    "hex",
-  );
-  const candidate = Buffer.from(monitoringDigest(presented), "hex");
-  return timingSafeEqual(expected, candidate);
+  return matchesDigest(expectedDeployOtelDigest(signingKey, hook, id), presented);
+}
+
+async function lockAuthenticatedHookIn(
+  db: DrizzleTx,
+  signingKey: string,
+  id: string,
+  presented: string,
+  authKind: "secret" | "deploy-bearer",
+) {
+  const [hook] = await db
+    .select({
+      projectId: monitoringHook.projectId,
+      policyId: monitoringHook.policyId,
+      version: monitoringHook.version,
+      digest: monitoringHook.secretDigest,
+      enabled: monitoringHook.enabled,
+      delegatedBy: monitoringHook.delegatedBy,
+      delegation: monitoringHook.delegation,
+      instructions: monitoringHook.instructions,
+      captureOtelPayloads: monitoringHook.captureOtelPayloads,
+      sourceIds: monitoringHook.sourceIds,
+      sourceAssignments: monitoringHook.sourceAssignments,
+    })
+    .from(monitoringHook)
+    .where(eq(monitoringHook.id, id))
+    .for("update");
+  const expectedDigest =
+    hook && authKind === "deploy-bearer"
+      ? expectedDeployOtelDigest(signingKey, hook, id)
+      : (hook?.digest ?? ZERO_DIGEST);
+  if (!hook?.enabled || !matchesDigest(expectedDigest, presented))
+    throw new CommandError("not-found", "Webhook not found");
+  return hook;
 }
 
 async function consumeRateLimitToken(db: DrizzleTx, id: string): Promise<boolean> {
@@ -130,7 +182,7 @@ async function ingestIncidentSignals(
       .where(
         and(
           eq(monitoringIncident.hookId, hookId),
-          inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
+          inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
         ),
       );
     if (Number(queued?.count) >= 50) {
@@ -281,34 +333,8 @@ export async function receiveMonitoringSignals(
 ) {
   const result = await deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [hook] = await db
-      .select({
-        projectId: monitoringHook.projectId,
-        policyId: monitoringHook.policyId,
-        version: monitoringHook.version,
-        digest: monitoringHook.secretDigest,
-        enabled: monitoringHook.enabled,
-        delegatedBy: monitoringHook.delegatedBy,
-        delegation: monitoringHook.delegation,
-        instructions: monitoringHook.instructions,
-        captureOtelPayloads: monitoringHook.captureOtelPayloads,
-        sourceIds: monitoringHook.sourceIds,
-        sourceAssignments: monitoringHook.sourceAssignments,
-      })
-      .from(monitoringHook)
-      .where(eq(monitoringHook.id, id))
-      .for("update");
-    if (
-      !hook?.enabled ||
-      !timingSafeEqual(
-        Buffer.from(hook.digest, "hex"),
-        Buffer.from(monitoringDigest(presented), "hex"),
-      )
-    )
-      throw new CommandError("not-found", "Webhook not found");
-
-    const allowed = await consumeRateLimitToken(db, id);
-    if (!allowed)
+    const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, "secret");
+    if (!(await consumeRateLimitToken(db, id))) {
       return {
         projectId: hook.projectId,
         limited: true,
@@ -316,7 +342,7 @@ export async function receiveMonitoringSignals(
         duplicates: 0,
         ignored: 0,
       };
-
+    }
     const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
     return { projectId: hook.projectId, limited: false, ...counts };
   });
@@ -334,46 +360,8 @@ export async function receiveOtelPayload(
 ) {
   const result = await deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [hook] = await db
-      .select({
-        projectId: monitoringHook.projectId,
-        policyId: monitoringHook.policyId,
-        version: monitoringHook.version,
-        digest: monitoringHook.secretDigest,
-        enabled: monitoringHook.enabled,
-        delegatedBy: monitoringHook.delegatedBy,
-        delegation: monitoringHook.delegation,
-        instructions: monitoringHook.instructions,
-        captureOtelPayloads: monitoringHook.captureOtelPayloads,
-        sourceIds: monitoringHook.sourceIds,
-        sourceAssignments: monitoringHook.sourceAssignments,
-      })
-      .from(monitoringHook)
-      .where(eq(monitoringHook.id, id))
-      .for("update");
-
-    const expectedDigest =
-      hook && authKind === "deploy-bearer"
-        ? monitoringDigest(
-            deriveDeployOtelToken({
-              signingKey: deps.signingKey,
-              projectId: hook.projectId,
-              hookId: id,
-              hookVersion: hook.version,
-            }),
-          )
-        : (hook?.digest ?? "0".repeat(64));
-    if (
-      !hook?.enabled ||
-      !timingSafeEqual(
-        Buffer.from(expectedDigest, "hex"),
-        Buffer.from(monitoringDigest(presented), "hex"),
-      )
-    )
-      throw new CommandError("not-found", "Webhook not found");
-
-    const allowed = await consumeRateLimitToken(db, id);
-    if (!allowed) {
+    const hook = await lockAuthenticatedHookIn(db, deps.signingKey, id, presented, authKind);
+    if (!(await consumeRateLimitToken(db, id))) {
       return {
         projectId: hook.projectId,
         limited: true,

@@ -56,13 +56,12 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
       AND turn.state='pending' AND turn.owner_token IS NOT NULL
       AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
       AND turn.input->>'kind' IN ('change-repair','change-review')
-    JOIN kabiro.change_agent_turn_intent input ON input.turn_id=turn.id
-      AND input.change_id=c.id AND input.runtime_attempt_id IS NULL
+      AND turn.coding_prompt_id IS NOT NULL AND turn.coding_runtime_attempt_id IS NULL
     JOIN kabiro.agent_turn previous ON previous.id=c.session_active_turn_id
       AND previous.change_id=c.id AND previous.state='completed' AND previous.id<>turn.id
-    JOIN kabiro.change_agent_turn_intent prior ON prior.turn_id=previous.id AND prior.change_id=c.id
-      AND prior.runtime_attempt_id=a.id AND prior.session_id=c.opencode_session_id
-      AND prior.prompt_id<>input.prompt_id
+      AND previous.coding_prompt_id IS NOT NULL
+      AND previous.coding_runtime_attempt_id=a.id AND previous.coding_session_id=c.opencode_session_id
+      AND previous.coding_prompt_id<>turn.coding_prompt_id
     JOIN kabiro.substrate_source source ON source.workspace_id=w.id AND source.actor_uid=a.actor_uid
       AND source.owner='actor' AND source.writable AND source.checkpoint_id IS NULL
     WHERE a.id=${attemptID} AND a.state IN ('paused','starting','ready')
@@ -75,16 +74,17 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
       AND a.checkpoint#>>'{durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
       AND a.ready_at IS NOT NULL AND a.failure IS NULL AND a.stop_intended_at IS NULL
       AND ((turn.input->>'kind'='change-repair' AND NOT (turn.authority ? 'review')
-        AND NOT input.bootstrap
-        AND input.session_id=COALESCE(c.session_implementation_session_id,prior.session_id)
-        AND EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent implementation
-          JOIN kabiro.agent_turn coding ON coding.id=implementation.turn_id
-            AND coding.change_id=c.id AND coding.state='completed'
+        AND NOT turn.coding_bootstrap
+        AND turn.coding_session_id=COALESCE(c.session_implementation_session_id,previous.coding_session_id)
+        AND EXISTS(SELECT 1 FROM kabiro.agent_turn coding
+          WHERE coding.change_id=c.id AND coding.state='completed'
             AND coding.authority->>'mode'='build' AND NOT (coding.authority ? 'review')
-          WHERE implementation.change_id=c.id AND implementation.runtime_attempt_id=a.id
-            AND implementation.session_id=input.session_id AND implementation.prompt_id<>input.prompt_id))
+            AND coding.coding_prompt_id IS NOT NULL
+            AND coding.coding_runtime_attempt_id=a.id
+            AND coding.coding_session_id=turn.coding_session_id
+            AND coding.coding_prompt_id<>turn.coding_prompt_id))
         OR (turn.input->>'kind'='change-review' AND turn.authority ? 'review'
-          AND input.bootstrap AND input.session_id<>prior.session_id))
+          AND turn.coding_bootstrap AND turn.coding_session_id<>previous.coding_session_id))
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
         WHERE newer.workspace_id=w.id AND newer.generation>a.generation)
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=c.id AND other.id<>turn.id
@@ -190,8 +190,8 @@ export async function initialSourceRoleIn(
       AND current.owner_expires_at>clock_timestamp()
       AND current.input->>'kind'='change-start' AND current.authority->>'mode'='build'
       AND NOT (current.authority ? 'review')
-    JOIN kabiro.change_agent_turn_intent input ON input.turn_id=current.id
-      AND input.change_id=change.id AND input.bootstrap AND input.runtime_attempt_id IS NULL
+      AND current.coding_prompt_id IS NOT NULL AND current.coding_bootstrap
+      AND current.coding_runtime_attempt_id IS NULL
     JOIN kabiro.operation resumed ON resumed.kind='runtime.actor_rpc'
       AND resumed.scope_type='runtime_attempt' AND resumed.scope_id=a.id::text
       AND resumed.idempotency_key='runtime.actor_rpc:'||a.id::text||':resume:initial'
@@ -247,11 +247,10 @@ export async function initialSourceRoleIn(
           AND submission.scope_id=workspace.id::text)
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE change_id=change.id)
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn previous
-        LEFT JOIN kabiro.change_agent_turn_intent prior ON prior.turn_id=previous.id
         WHERE previous.change_id=change.id AND previous.id<>current.id
-          AND (previous.state NOT IN ('failed','stopped') OR prior.turn_id IS NULL
-            OR prior.change_id<>change.id OR NOT prior.bootstrap
-            OR prior.runtime_attempt_id IS NOT NULL OR previous.authority ? 'review'))`;
+          AND (previous.state NOT IN ('failed','stopped') OR previous.coding_prompt_id IS NULL
+            OR NOT previous.coding_bootstrap
+            OR previous.coding_runtime_attempt_id IS NOT NULL OR previous.authority ? 'review'))`;
   if (!row) return false;
   // Provisioning retains metadata only. Reading the credential-bearing native
   // specification belongs to its existing runtime owner, never this cache.

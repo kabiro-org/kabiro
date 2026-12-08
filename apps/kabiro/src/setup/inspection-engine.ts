@@ -7,8 +7,7 @@ import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import { createMastraUsage, type MastraUsageSink } from "../usage/api";
-import { requiredConfiguration } from "./configuration";
-import { setupInspectionTimeoutMS } from "./limits";
+import { requiredConfiguration, setupInspectionTimeoutMS } from "./configuration";
 
 export async function inspectConfiguration(input: {
   modelID: string;

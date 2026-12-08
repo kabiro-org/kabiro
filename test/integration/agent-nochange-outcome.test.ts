@@ -131,9 +131,8 @@ for (const previousSubmission of [false, true]) {
             if (
               !armed ||
               boundary !== "before Session read" ||
-              !query.includes(
-                'from "kabiro"."change_agent_turn_intent" inner join "kabiro"."agent_turn"',
-              ) ||
+              !query.includes('from "kabiro"."agent_turn"') ||
+              !query.includes('"kabiro"."agent_turn"."coding_prompt_id"') ||
               !query.includes('"kabiro"."agent_turn"."input"')
             )
               return result;

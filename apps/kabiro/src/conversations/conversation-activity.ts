@@ -1,5 +1,5 @@
 import type { AgentMessage } from "../agent/contracts";
-import { formatPlural, t } from "../i18n/client";
+import { formatPlural, type TranslationKey, t } from "../i18n/client";
 import type { ConversationTimelineItem } from "./conversation-timeline";
 
 export type ConversationDisplayItem<TEntry, TMessage> =
@@ -74,6 +74,31 @@ export function activityGroupState(
 
 type ActivitySummaryCategory = "fileRead" | "fileChange" | "command" | "search" | "activity";
 
+const ACTIVITY_CATEGORY_KEYS: Readonly<
+  Record<ActivitySummaryCategory, { one: TranslationKey; other: TranslationKey }>
+> = {
+  fileRead: {
+    one: "common.chatActivityFileReadOne",
+    other: "common.chatActivityFileReadOther",
+  },
+  fileChange: {
+    one: "common.chatActivityFileChangeOne",
+    other: "common.chatActivityFileChangeOther",
+  },
+  command: {
+    one: "common.chatActivityCommandOne",
+    other: "common.chatActivityCommandOther",
+  },
+  search: {
+    one: "common.chatActivitySearchOne",
+    other: "common.chatActivitySearchOther",
+  },
+  activity: {
+    one: "common.chatActivityOtherOne",
+    other: "common.chatActivityOtherOther",
+  },
+};
+
 /** Describe observed calls, never infer that a shell command is a successful check. */
 export function activityGroupSummary(messages: Pick<AgentMessage, "activity">[]): string {
   const counts = new Map<ActivitySummaryCategory, number>();
@@ -92,34 +117,6 @@ export function activityGroupSummary(messages: Pick<AgentMessage, "activity">[])
     counts.set(category, (counts.get(category) ?? 0) + 1);
   }
   return [...counts]
-    .map(([category, count]) => {
-      switch (category) {
-        case "fileRead":
-          return formatPlural(count, {
-            one: "common.chatActivityFileReadOne",
-            other: "common.chatActivityFileReadOther",
-          });
-        case "fileChange":
-          return formatPlural(count, {
-            one: "common.chatActivityFileChangeOne",
-            other: "common.chatActivityFileChangeOther",
-          });
-        case "command":
-          return formatPlural(count, {
-            one: "common.chatActivityCommandOne",
-            other: "common.chatActivityCommandOther",
-          });
-        case "search":
-          return formatPlural(count, {
-            one: "common.chatActivitySearchOne",
-            other: "common.chatActivitySearchOther",
-          });
-        default:
-          return formatPlural(count, {
-            one: "common.chatActivityOtherOne",
-            other: "common.chatActivityOtherOther",
-          });
-      }
-    })
+    .map(([category, count]) => formatPlural(count, ACTIVITY_CATEGORY_KEYS[category]))
     .join(" · ");
 }

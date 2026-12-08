@@ -1,13 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, desc, eq, sql as expression, gt, inArray, isNull, not } from "drizzle-orm";
+import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, not } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  change,
-  changeAgentTurnIntent,
-  runtimeAttempt,
-  workspaceCodingSession,
-} from "#db/schema";
+import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
 import {
   type ModelConnectionReference,
   modelConnectionReference,
@@ -228,20 +222,19 @@ async function loadActiveBuildTurn(
     })
     .from(change)
     .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
-    .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
     .where(
       and(
         eq(change.sessionRuntimeAttemptId, attemptID),
-        eq(changeAgentTurnIntent.runtimeAttemptId, attemptID),
+        isNotNull(agentTurn.codingPromptId),
+        eq(agentTurn.codingRuntimeAttemptId, attemptID),
         eq(agentTurn.changeId, change.id),
-        eq(changeAgentTurnIntent.changeId, change.id),
         eq(change.runtimeAttemptId, attemptID),
-        eq(change.opencodeSessionId, changeAgentTurnIntent.sessionId),
+        eq(change.opencodeSessionId, agentTurn.codingSessionId),
         not(change.sessionStopPending),
         inArray(change.sessionState, ["starting", "working"]),
         inArray(agentTurn.state, ["dispatching", "running"]),
         gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
-        isNull(changeAgentTurnIntent.terminalOutcome),
+        isNull(agentTurn.codingTerminalOutcome),
       ),
     );
   return active;
@@ -288,22 +281,20 @@ async function dispatchAdmittedBuildRequest(params: {
         .select({ id: change.id })
         .from(change)
         .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
-        .innerJoin(
-          changeAgentTurnIntent,
-          eq(changeAgentTurnIntent.turnId, change.sessionActiveTurnId),
-        )
+        .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
         .where(
           and(
             eq(change.sessionActiveTurnId, params.active.id),
             eq(change.sessionRuntimeAttemptId, params.attemptID),
             eq(change.runtimeAttemptId, params.attemptID),
             eq(runtimeAttempt.state, "ready"),
-            eq(changeAgentTurnIntent.changeId, change.id),
-            eq(changeAgentTurnIntent.runtimeAttemptId, params.attemptID),
-            eq(changeAgentTurnIntent.sessionId, change.opencodeSessionId),
+            eq(agentTurn.changeId, change.id),
+            isNotNull(agentTurn.codingPromptId),
+            eq(agentTurn.codingRuntimeAttemptId, params.attemptID),
+            eq(agentTurn.codingSessionId, change.opencodeSessionId),
             inArray(change.sessionState, ["starting", "working"]),
             not(change.sessionStopPending),
-            isNull(changeAgentTurnIntent.terminalOutcome),
+            isNull(agentTurn.codingTerminalOutcome),
           ),
         );
       if (!current) return;
@@ -312,14 +303,13 @@ async function dispatchAdmittedBuildRequest(params: {
       // cannot checkpoint over a request admitted during that observation.
       const started = performance.now();
       const [dispatch] = await db
-        .update(changeAgentTurnIntent)
-        .set({ modelRequestEpoch: expression`${changeAgentTurnIntent.modelRequestEpoch}+1` })
-        .from(agentTurn)
+        .update(agentTurn)
+        .set({ codingModelRequestEpoch: expression`${agentTurn.codingModelRequestEpoch}+1` })
         .where(
           and(
-            eq(changeAgentTurnIntent.turnId, params.active.id),
-            isNull(changeAgentTurnIntent.terminalOutcome),
-            eq(agentTurn.id, changeAgentTurnIntent.turnId),
+            eq(agentTurn.id, params.active.id),
+            isNotNull(agentTurn.codingPromptId),
+            isNull(agentTurn.codingTerminalOutcome),
             eq(agentTurn.ownerToken, params.active.ownerToken),
             inArray(agentTurn.state, ["dispatching", "running"]),
             gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),

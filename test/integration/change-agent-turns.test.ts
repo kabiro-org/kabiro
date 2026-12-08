@@ -327,8 +327,8 @@ ownedTest(
           { kind: "change-start", commandId: commandID },
         );
         const [intent] =
-          await tx`SELECT turn_id,change_id,session_id,prompt_id,bootstrap,skill_manifest
-            FROM kabiro.change_agent_turn_intent WHERE turn_id=${accepted.turn.id}`;
+          await tx`SELECT id AS turn_id,change_id,coding_session_id AS session_id,coding_prompt_id AS prompt_id,coding_bootstrap AS bootstrap,coding_skill_manifest AS skill_manifest
+            FROM kabiro.agent_turn WHERE id=${accepted.turn.id} AND coding_prompt_id IS NOT NULL`;
         expect(intent).toMatchObject({
           turn_id: accepted.turn.id,
           change_id: owned.changeID,
@@ -348,7 +348,7 @@ ownedTest(
     expect(await readWriter()).toEqual(before);
     expect(await owned.turn(commandID)).toBeUndefined();
     expect(
-      await sql`SELECT turn_id FROM kabiro.change_agent_turn_intent WHERE change_id=${owned.changeID}`,
+      await sql`SELECT id FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL`,
     ).toHaveLength(0);
     expect(owned.requests()).toBe(0);
   },
@@ -1092,7 +1092,7 @@ describe("pending preparation authority", () => {
         expect(owned.requests()).toBe(0);
         expect(owned.commitCalls).toEqual([]);
         expect<unknown>(
-          await sql`SELECT runtime_attempt_id FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`,
+          await sql`SELECT coding_runtime_attempt_id AS runtime_attempt_id FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`,
         ).toEqual([{ runtime_attempt_id: null }]);
       }),
   );
@@ -1396,7 +1396,7 @@ ownedTest(
     await waitTurn(owned, cmd, "uncertain");
     const [intent] = await owned.database.client<
       Array<{ text: string }>
-    >`SELECT prompt_text AS text FROM kabiro.change_agent_turn_intent WHERE turn_id = ${admitted.turn.id}`;
+    >`SELECT coding_prompt_text AS text FROM kabiro.agent_turn WHERE id = ${admitted.turn.id} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.text).toBe(retainedIntent.text);
     expect(retainedIntent.text).toStartWith("Persist this input before process loss\n\n");
     expect(retainedIntent.text).toContain("kabiro_browser_browser_open");
@@ -1451,7 +1451,7 @@ test("bootstrap intent retains the full valid Requirement content rather than tr
   return withOwned(async (owned) => {
     const admitted = await admit(owned, { kind: "change-start", commandId: uid() }, "owned-model");
     const [record] = await owned.database.client<Array<{ text: string; bootstrap: boolean }>>`
-      SELECT prompt_text AS text, bootstrap FROM kabiro.change_agent_turn_intent WHERE turn_id = ${admitted.turn.id}`;
+      SELECT coding_prompt_text AS text, coding_bootstrap AS bootstrap FROM kabiro.agent_turn WHERE id = ${admitted.turn.id} AND coding_prompt_id IS NOT NULL`;
     expect(record?.text.length).toBeGreaterThan(2_000_000);
     expect(record?.text).toContain(canonical);
     expect(record?.bootstrap).toBe(true);
@@ -1624,7 +1624,7 @@ test.each(["unchanged", "Stop", "mode version", "generation", "invalid admission
         text: "Retain this queued input across response loss",
       });
       await store.beginDispatch(turn.id, ownerToken);
-      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${turn.id}`;
       await sql`UPDATE kabiro.change SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
       await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
       const intent = await admission.intent(turn.id);

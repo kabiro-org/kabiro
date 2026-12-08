@@ -3,7 +3,6 @@ import {
   asc,
   desc,
   eq,
-  exists,
   inArray,
   isNotNull,
   isNull,
@@ -14,13 +13,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  changeAgentTurnIntent,
-  change as changeTable,
-  runtimeAttempt,
-  ticket,
-} from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 
@@ -226,9 +219,8 @@ async function tryCancelUnboundPendingTurnIn(
   // with runtime binding/dispatch.
   const [unbound] = await sql`SELECT turn.id FROM kabiro.agent_turn turn
     WHERE turn.id=${pendingTurnID} AND turn.change_id=${changeID} AND turn.state='pending'
-      AND EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent intent
-        WHERE intent.turn_id=turn.id AND intent.change_id=turn.change_id
-          AND intent.runtime_attempt_id IS NULL)
+      AND turn.coding_prompt_id IS NOT NULL
+      AND turn.coding_runtime_attempt_id IS NULL
     FOR UPDATE OF turn SKIP LOCKED`;
   if (!unbound) return false;
   // Binding can commit after the locking statement took its snapshot without
@@ -238,17 +230,15 @@ async function tryCancelUnboundPendingTurnIn(
     .select({ changeId: changeTable.id })
     .from(changeTable)
     .innerJoin(
-      changeAgentTurnIntent,
+      agentTurn,
       and(
-        eq(changeAgentTurnIntent.turnId, pendingTurnID),
-        eq(changeAgentTurnIntent.changeId, changeTable.id),
+        eq(agentTurn.id, pendingTurnID),
+        eq(agentTurn.changeId, changeTable.id),
+        eq(agentTurn.state, "pending"),
+        isNotNull(agentTurn.codingPromptId),
       ),
     )
-    .innerJoin(
-      agentTurn,
-      and(eq(agentTurn.id, changeAgentTurnIntent.turnId), eq(agentTurn.state, "pending")),
-    )
-    .where(and(...stoppedBase(agentTurn.id), isNull(changeAgentTurnIntent.runtimeAttemptId)));
+    .where(and(...stoppedBase(agentTurn.id), isNull(agentTurn.codingRuntimeAttemptId)));
   if (!cancellable) return false;
   await settleStopTurnIn(sql, changeID, { stopID: null, turnID: pendingTurnID }, origin);
   return true;
@@ -284,18 +274,7 @@ export async function publishStopBarrierIn(
   const [pending] = await db
     .select({
       id: agentTurn.id,
-      unbound: query<boolean>`${agentTurn.state}='pending' AND ${exists(
-        db
-          .select({ turnId: changeAgentTurnIntent.turnId })
-          .from(changeAgentTurnIntent)
-          .where(
-            and(
-              eq(changeAgentTurnIntent.turnId, agentTurn.id),
-              eq(changeAgentTurnIntent.changeId, agentTurn.changeId),
-              isNull(changeAgentTurnIntent.runtimeAttemptId),
-            ),
-          ),
-      )}`,
+      unbound: query<boolean>`${agentTurn.state}='pending' AND ${agentTurn.codingPromptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} IS NULL`,
     })
     .from(agentTurn)
     .where(
@@ -324,16 +303,17 @@ export async function publishStopBarrierIn(
       sessionStopTurnId: query`CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.sessionStopTurnId} ELSE COALESCE(
             ${pending?.id ?? null}::uuid,
             ${db
-              .select({ turnId: changeAgentTurnIntent.turnId })
-              .from(changeAgentTurnIntent)
+              .select({ turnId: agentTurn.id })
+              .from(agentTurn)
               .where(
                 and(
-                  eq(changeAgentTurnIntent.turnId, changeTable.sessionActiveTurnId),
-                  eq(changeAgentTurnIntent.changeId, changeTable.id),
-                  eq(changeAgentTurnIntent.sessionId, changeTable.opencodeSessionId),
+                  eq(agentTurn.id, changeTable.sessionActiveTurnId),
+                  eq(agentTurn.changeId, changeTable.id),
+                  isNotNull(agentTurn.codingPromptId),
+                  eq(agentTurn.codingSessionId, changeTable.opencodeSessionId),
                   or(
-                    isNull(changeAgentTurnIntent.runtimeAttemptId),
-                    eq(changeAgentTurnIntent.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
+                    isNull(agentTurn.codingRuntimeAttemptId),
+                    eq(agentTurn.codingRuntimeAttemptId, changeTable.sessionRuntimeAttemptId),
                   ),
                 ),
               )}
@@ -411,7 +391,7 @@ export async function confirmUndispatchedReviewStopsIn(
     UPDATE kabiro.change change SET session_stop_pending=false,
       session_stop_dispatched=false,session_last_error=NULL,session_updated_at=now()
     FROM kabiro.runtime_attempt attempt,
-      kabiro.agent_turn turn, kabiro.change_agent_turn_intent intent,
+      kabiro.agent_turn turn,
       kabiro.candidate_review review
     WHERE change.runtime_attempt_id=attempt.id
       AND attempt.id=change.session_runtime_attempt_id AND attempt.change_id=change.id
@@ -427,8 +407,8 @@ export async function confirmUndispatchedReviewStopsIn(
       AND turn.id=change.session_stop_turn_id AND turn.change_id=change.id AND turn.state IN ('stopped','failed')
       AND turn.project_id=change.project_id AND turn.ticket_id=change.ticket_id
       AND turn.input->>'kind'='change-review'
-      AND intent.turn_id=turn.id AND intent.change_id=change.id AND intent.bootstrap
-      AND intent.runtime_attempt_id=attempt.id AND intent.session_id=change.opencode_session_id
+      AND turn.coding_prompt_id IS NOT NULL AND turn.coding_bootstrap
+      AND turn.coding_runtime_attempt_id=attempt.id AND turn.coding_session_id=change.opencode_session_id
       AND review.id=turn.command_id AND review.turn_id=turn.id AND review.change_id=change.id
       AND (
         (turn.state='stopped' AND review.state='pending')
@@ -472,7 +452,7 @@ export async function requirePendingWriterHandoffIn(
       AND approval.ticket_id=ticket.id
     JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.change_id=change.id
       AND turn.project_id=change.project_id AND turn.ticket_id=ticket.id
-    JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id AND intent.change_id=change.id
+      AND turn.coding_prompt_id IS NOT NULL
     WHERE attempt.id=${attemptID}
       AND change.state IN ('starting','active','failed') AND change.cancel_requested_at IS NULL
       AND ticket.trashed_at IS NULL
@@ -484,7 +464,7 @@ export async function requirePendingWriterHandoffIn(
       AND turn.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
       AND approval.requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
         WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1)
-      AND intent.runtime_attempt_id IS NULL
+      AND turn.coding_runtime_attempt_id IS NULL
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
         WHERE newer.workspace_id=workspace.id AND newer.generation>attempt.generation)
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active
@@ -513,7 +493,6 @@ export async function requireStoppedAgentInputsIn(
         WHERE turn.change_id=attempt.change_id AND turn.state IN ('pending','dispatching','running','uncertain')
           AND turn.id IS DISTINCT FROM ${handoff?.turnID ?? null}::uuid)
       OR EXISTS(SELECT 1 FROM kabiro.change session
-        LEFT JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=session.session_stop_turn_id
         LEFT JOIN kabiro.agent_turn stopped ON stopped.id=session.session_stop_turn_id
         WHERE session.id=attempt.change_id AND session.session_runtime_attempt_id=attempt.id
           AND session.session_state IS NOT NULL
@@ -522,8 +501,9 @@ export async function requireStoppedAgentInputsIn(
             OR (session.session_state='stopped' AND session.session_stop_pending
               AND session.session_native_session_confirmed_at IS NULL
               AND session.session_implementation_session_confirmed_at IS NULL
-              AND intent.bootstrap AND intent.runtime_attempt_id=attempt.id
-              AND intent.session_id=session.opencode_session_id AND stopped.state IN ('stopped','failed','completed'))
+              AND stopped.coding_prompt_id IS NOT NULL
+              AND stopped.coding_bootstrap AND stopped.coding_runtime_attempt_id=attempt.id
+              AND stopped.coding_session_id=session.opencode_session_id AND stopped.state IN ('stopped','failed','completed'))
           ),false))
     )`;
   if (unsettled)

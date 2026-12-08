@@ -333,9 +333,9 @@ test("relay streams the active exact model and rejects revoked/runtime/token aut
     const owner = await turns.claimPending(admitted.turn.id, 60_000);
     if (!owner?.ownerToken) throw new Error("Owned turn was not claimed");
     await turns.beginDispatch(owner.id, owner.ownerToken);
-    await database.client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${owner.id}`;
+    await database.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${owner.id}`;
     await database.client`UPDATE kabiro.change SET session_active_turn_id = ${owner.id}, session_state = 'working',
-      opencode_session_id = (SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id = ${owner.id}) WHERE id = ${owned.changeID}`;
+      opencode_session_id = (SELECT coding_session_id FROM kabiro.agent_turn WHERE id = ${owner.id}) WHERE id = ${owned.changeID}`;
     const secret = "owned-relay-secret";
     const attemptID = owned.attemptID;
     const relay = createModelRelay(database, secret, {

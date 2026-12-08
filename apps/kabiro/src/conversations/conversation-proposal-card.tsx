@@ -1,10 +1,10 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { z } from "zod";
+import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import { requirementContentInput } from "#domain/requirement/content";
 import { markdownHTML } from "../editor/client";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
-import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import {
   formatChatClock,
   InlineCodeText,
@@ -82,43 +82,40 @@ function parseProposalCardPreview(entry: ConversationEntry): ProposalCardPreview
   return undefined;
 }
 
+const DIFF_LINE_BASE_CLASS =
+  "spec-diff-line flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45]";
+const DIFF_REMOVED_CLASS =
+  "bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through";
+const DIFF_ADDED_CLASS = "bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink";
+
+function DiffChangeBlock(props: { change: { readonly before: string; readonly after: string } }) {
+  return (
+    <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
+      <p class={`${DIFF_LINE_BASE_CLASS} is-removed ${DIFF_REMOVED_CLASS}`}>
+        − {props.change.before}
+      </p>
+      <p class={`${DIFF_LINE_BASE_CLASS} is-added ${DIFF_ADDED_CLASS}`}>+ {props.change.after}</p>
+    </div>
+  );
+}
+
 function ProposalDiffSection(props: { diff: SpecProposalDiff }) {
   return (
     <section class="spec-proposal-diff grid gap-2" aria-label={t("common.chatSpecChangesAria")}>
-      <Show when={props.diff.titleChange}>
-        {(change) => (
-          <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
-            <p class="spec-diff-line is-removed flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through">
-              − {change().before}
-            </p>
-            <p class="spec-diff-line is-added flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45] bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink">
-              + {change().after}
-            </p>
-          </div>
-        )}
-      </Show>
+      <Show when={props.diff.titleChange}>{(change) => <DiffChangeBlock change={change()} />}</Show>
       <Show when={props.diff.summaryChange}>
-        {(change) => (
-          <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
-            <p class="spec-diff-line is-removed flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through">
-              − {change().before}
-            </p>
-            <p class="spec-diff-line is-added flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45] bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink">
-              + {change().after}
-            </p>
-          </div>
-        )}
+        {(change) => <DiffChangeBlock change={change()} />}
       </Show>
       <Show when={props.diff.criteria.length > 0}>
         <ul class="spec-diff-criteria grid gap-1 m-0 p-0 list-none">
           <For each={props.diff.criteria}>
             {(line) => (
               <li
-                class={`spec-diff-line is-${line.kind} flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45] ${
+                class={`${DIFF_LINE_BASE_CLASS} is-${line.kind} ${
                   line.kind === "added"
-                    ? "bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink"
+                    ? DIFF_ADDED_CLASS
                     : line.kind === "removed"
-                      ? "bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through"
+                      ? DIFF_REMOVED_CLASS
                       : "text-ink-muted"
                 }`}
               >

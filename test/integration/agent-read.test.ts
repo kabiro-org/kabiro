@@ -347,7 +347,7 @@ test.each([true, false])(
       const { turn, intent } = await admitPrompt(owned, "Retain this exact failure");
       const store = await claimAndSettle(owned, turn.id, "failed", "Prüfe 界 retained failure");
       await owned.database
-        .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
+        .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${turn.id}`;
       await owned.database.client`UPDATE kabiro.change SET session_state='working',
         session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
         session_active_inbox_id=${matches ? intent.promptID : "msg_other"},session_last_error=NULL

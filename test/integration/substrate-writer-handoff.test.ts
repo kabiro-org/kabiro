@@ -143,9 +143,9 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           },
           (sql, record) => claimAgentWriterIn(sql, f.changeID, record.id, f.userID),
         );
-        await db`INSERT INTO kabiro.change_agent_turn_intent(
-          turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id)
-          VALUES(${turn.id},${f.changeID},${sessionID},${`msg_owned_${turn.id.replaceAll("-", "")}`},'Owned bootstrap',true,'Owned handoff',${assigned ? f.attemptID : null})`;
+        await db`UPDATE kabiro.agent_turn
+          SET coding_session_id=${sessionID},coding_prompt_id=${`msg_owned_${turn.id.replaceAll("-", "")}`},coding_prompt_text='Owned bootstrap',coding_bootstrap=true,coding_session_title='Owned handoff',coding_runtime_attempt_id=${assigned ? f.attemptID : null},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+          WHERE id=${turn.id} AND change_id=${f.changeID}`;
         return turn;
       };
       const previous = await admit(true);

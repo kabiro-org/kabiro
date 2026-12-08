@@ -368,9 +368,9 @@ test.each([false, true])(
           await turns.settle(turn.id, claimed.ownerToken, "failed", "Owned prior failure"),
         ).toBe(true);
         await sql.begin(async (tx) => {
-          await tx`INSERT INTO kabiro.change_agent_turn_intent(
-            turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id)
-            VALUES(${turn.id},${f.changeID},${sessionID},${promptID},'Owned failed queued input',false,'Owned Compute Stop',${f.attemptID})`;
+          await tx`UPDATE kabiro.agent_turn
+            SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_prompt_text='Owned failed queued input',coding_bootstrap=false,coding_session_title='Owned Compute Stop',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now())
+            WHERE id=${turn.id} AND change_id=${f.changeID}`;
           await tx`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${turn.id} WHERE id=${f.changeID}`;
         });
         await queuePrompt(sessionID, promptID, "Cancel the exact input of the already failed turn");

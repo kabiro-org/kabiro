@@ -1,14 +1,408 @@
+import { createSignal, For, onCleanup, Show } from "solid-js";
+import { formatPlural, t } from "../i18n/client";
+import { Icon, type IconName } from "../icon";
+import { ticketReference } from "../projects/ticket-content";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "../workspace-chunks";
+import type { SplitPaneSlot } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
-import { DockAppNav, DockOrchestratorButton } from "./top-dock-apps";
-import { DockProfileMenu } from "./top-dock-profile-menu";
-import { DockProjectMenu } from "./top-dock-project-menu";
+import type { TopDockModel } from "./kabiro-view-models";
+import { DockProfileMenu, DockProjectMenu } from "./top-dock-menus";
 
-export {
-  DOCK_DRAG_MIME,
-  type OpenTicketPill,
-  readDockDragPayload,
-  writeDockDragPayload,
-} from "./dock-drag";
+export type DockDragPayload =
+  | { kind: "orchestrator" }
+  | { kind: "agents" }
+  | { kind: "system" }
+  | { kind: "wiki" }
+  | { kind: "ide" }
+  | { kind: "preview" }
+  | { kind: "ticket"; ticketID: string }
+  | { kind: "pane"; slot: SplitPaneSlot };
+
+export interface OpenTicketPill {
+  id: string;
+  ticketID: string;
+  ref: string;
+  title: string;
+  active: boolean;
+}
+
+export const DOCK_DRAG_MIME = "application/x-kabiro-dock-item";
+
+export function writeDockDragPayload(event: DragEvent, payload: DockDragPayload) {
+  if (!event.dataTransfer) return;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData(DOCK_DRAG_MIME, JSON.stringify(payload));
+  event.dataTransfer.setData("text/plain", payload.kind);
+}
+
+export function readDockDragPayload(event: DragEvent): DockDragPayload | undefined {
+  const raw = event.dataTransfer?.getData(DOCK_DRAG_MIME);
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as DockDragPayload;
+  } catch {
+    return undefined;
+  }
+}
+
+type DockAppId = "home" | "agents" | "system" | "wiki" | "ide" | "preview";
+
+type DockAppItem = {
+  id: DockAppId;
+  label: () => string;
+  tooltip: () => string;
+  kbd: string;
+  icon: IconName;
+  active: () => boolean;
+  disabled: () => boolean;
+  drag?: DockDragPayload;
+  onClick: (beside: boolean) => void;
+};
+
+function prefetchDockAppChunk(id: DockAppId) {
+  if (id === "ide") void loadDeveloperIDEWorkspace().catch(() => {});
+  else if (id === "preview") void loadRuntimeWorkspace().catch(() => {});
+  else if (id === "agents") void import("../project-agents/agents-workspace").catch(() => {});
+  else if (id === "system")
+    void import("../system-topology/system-canvas-workspace").catch(() => {});
+}
+
+function createDockApps(getModel: () => TopDockModel): ReadonlyArray<DockAppItem> {
+  return [
+    {
+      id: "home",
+      label: () => t("desktop.home"),
+      tooltip: () => t("desktop.homeBoard"),
+      kbd: "G,H",
+      icon: "home",
+      active: () => getModel().space() === "board",
+      disabled: () => false,
+      onClick: () => getModel().openHome(),
+    },
+    {
+      id: "agents",
+      label: () => t("desktop.agents"),
+      tooltip: () => t("desktop.dockAgentsTooltip"),
+      kbd: "G,A",
+      icon: "agents",
+      active: () => getModel().space() === "agents",
+      disabled: () => !getModel().selectedProject(),
+      drag: { kind: "agents" },
+      onClick: (beside) => getModel().openAgents(beside),
+    },
+    {
+      id: "system",
+      label: () => t("desktop.system"),
+      tooltip: () => t("desktop.dockSystemTooltip"),
+      kbd: "G,S",
+      icon: "system",
+      active: () => getModel().space() === "system",
+      disabled: () =>
+        !getModel().selectedProject() ||
+        (!getModel().canDevelopProject() && !getModel().canManageProject()),
+      drag: { kind: "system" },
+      onClick: (beside) => getModel().openSystem(beside),
+    },
+    {
+      id: "wiki",
+      label: () => t("common.wiki"),
+      tooltip: () => t("desktop.dockWikiTooltip"),
+      kbd: "G,W",
+      icon: "knowledge",
+      active: () => getModel().space() === "wiki",
+      disabled: () => !getModel().selectedProject(),
+      drag: { kind: "wiki" },
+      onClick: (beside) => getModel().openWiki(beside),
+    },
+    {
+      id: "ide",
+      label: () => t("desktop.ide"),
+      tooltip: () => t("desktop.dockIdeTooltip"),
+      kbd: "G,I",
+      icon: "ide",
+      active: () => getModel().activeSlots().includes("ide"),
+      disabled: () => !getModel().selectedProject() || !getModel().canDevelopProject(),
+      drag: { kind: "ide" },
+      onClick: (beside) => getModel().openIDE(beside),
+    },
+    {
+      id: "preview",
+      label: () => t("desktop.preview"),
+      tooltip: () => t("desktop.dockPreviewTooltip"),
+      kbd: "G,P",
+      icon: "preview",
+      active: () => getModel().activeSlots().includes("preview"),
+      disabled: () => !getModel().selectedProject() || !getModel().hasLiveApp(),
+      drag: { kind: "preview" },
+      onClick: (beside) => getModel().openPreview(beside),
+    },
+  ];
+}
+
+function createHoverLens() {
+  const [hoverLens, setHoverLens] = createSignal<{ left: number; width: number; visible: boolean }>(
+    { left: 0, width: 0, visible: false },
+  );
+  let hideLensTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearHideLensTimer = () => {
+    if (hideLensTimer !== undefined) {
+      clearTimeout(hideLensTimer);
+      hideLensTimer = undefined;
+    }
+  };
+  onCleanup(clearHideLensTimer);
+
+  const moveHoverLens = (button: HTMLButtonElement) => {
+    clearHideLensTimer();
+    if (button.disabled) {
+      setHoverLens((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    setHoverLens({ left: button.offsetLeft, width: button.offsetWidth, visible: true });
+  };
+
+  const hideHoverLens = () => {
+    clearHideLensTimer();
+    hideLensTimer = setTimeout(() => {
+      hideLensTimer = undefined;
+      setHoverLens((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    }, 75);
+  };
+
+  return { hoverLens, moveHoverLens, hideHoverLens };
+}
+
+function DockOrchestratorButton(props: { model: TopDockModel }) {
+  const needsYouCount = () => props.model.needsYouCount();
+  const orchestratorActive = () => props.model.orchestratorActive();
+  const orchestratorTip = () => {
+    if (needsYouCount() > 0) return t("desktop.orchestratorWaiting", { count: needsYouCount() });
+    return orchestratorActive() ? t("desktop.hideOrchestrator") : t("desktop.openOrchestrator");
+  };
+  const orchestratorAriaLabel = () =>
+    needsYouCount() > 0
+      ? formatPlural(needsYouCount(), {
+          one: "desktop.assistantNeedsAttentionOne",
+          other: "desktop.assistantNeedsAttentionOther",
+        })
+      : t("desktop.kabiroAssistant");
+
+  return (
+    <div class="top-dock-left relative flex min-w-0 items-center gap-1.5 max-[640px]:gap-1">
+      <button
+        type="button"
+        class={`dock-icon-pill dock-orchestrator-button group relative inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover disabled:opacity-45 data-[active=true]:border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] data-[active=true]:bg-river-deep data-[active=true]:[background-image:var(--material-primary-sheen)] data-[active=true]:font-semibold data-[active=true]:text-ink-inverse data-[active=true]:shadow-primary data-[active=true]:hover:not-disabled:border-[color-mix(in_srgb,var(--color-river-deep)_56%,white_44%)] data-[active=true]:hover:not-disabled:bg-river-deep data-[active=true]:hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] [&_svg]:size-[15px] [&_svg]:flex-none${needsYouCount() > 0 ? " has-attention" : ""}`}
+        aria-label={orchestratorAriaLabel()}
+        aria-pressed={orchestratorActive() ? "true" : "false"}
+        data-active={orchestratorActive() ? "true" : "false"}
+        data-tip={orchestratorTip()}
+        data-tip-kbd="⌘J"
+        data-tip-speed={needsYouCount() > 0 ? "quick" : "normal"}
+        disabled={!props.model.selectedProject()}
+        draggable="false"
+        onClick={() => props.model.openOrchestrator(true)}
+      >
+        <Icon name={orchestratorActive() ? "agent-panel" : "agent"} />
+        <Show
+          when={needsYouCount() > 0}
+          fallback={
+            <Show when={(props.model.runningBuildCount?.() ?? 0) > 0}>
+              <span
+                class="dock-orchestrator-live absolute top-[7px] right-[7px] size-[7px] rounded-full bg-river shadow-[0_0_0_2px_var(--material-window)] group-data-[active=true]:bg-ink-inverse group-data-[active=true]:shadow-[0_0_0_2px_var(--color-river-deep)]"
+                aria-hidden="true"
+              />
+            </Show>
+          }
+        >
+          <span
+            class="dock-orchestrator-badge pointer-events-none absolute -top-[3px] -right-1 inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-pill border-2 border-window bg-warning px-1 font-mono text-[10px] font-semibold leading-none tracking-normal text-ink-inverse shadow-control group-data-[active=true]:border-river-deep group-data-[active=true]:bg-ink-inverse group-data-[active=true]:text-river-deep"
+            aria-hidden="true"
+          >
+            {needsYouCount() > 99 ? "99+" : needsYouCount()}
+          </span>
+        </Show>
+      </button>
+    </div>
+  );
+}
+
+function DockTicketPills(props: { model: TopDockModel; onPointerEnter: () => void }) {
+  const [ticketOverflowOpen, setTicketOverflowOpen] = createSignal(false);
+  const visibleTicketPills = () => {
+    const all = props.model.openTicketPills();
+    if (all.length <= 2) return all;
+    const active = all.find((pill) => pill.active);
+    if (!active) return all.slice(0, 2);
+    const others = all.filter((pill) => pill.id !== active.id);
+    return [active, ...(others[0] ? [others[0]] : [])];
+  };
+  const overflowTicketPills = () => {
+    const shown = new Set(visibleTicketPills().map((pill) => pill.id));
+    return props.model.openTicketPills().filter((pill) => !shown.has(pill.id));
+  };
+
+  return (
+    <Show when={props.model.openTicketPills().length > 0}>
+      <span
+        class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
+        aria-hidden="true"
+        onPointerEnter={props.onPointerEnter}
+      />
+      <div
+        class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1"
+        onPointerEnter={props.onPointerEnter}
+      >
+        <For each={visibleTicketPills()} keyed={(pill) => pill.id}>
+          {(pill) => (
+            <div
+              class="dock-ticket-pill group/pill inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] pr-1 pl-2 transition-[background-color,border-color] duration-150 ease-standard data-[active=true]:border-line-accent data-[active=true]:bg-accent max-[640px]:h-7"
+              data-active={pill().active ? "true" : "false"}
+            >
+              <button
+                type="button"
+                class="dock-ticket-pill-open inline-flex h-full min-h-0 items-center gap-1 whitespace-nowrap border-0 bg-transparent pr-1 pl-0 font-mono text-xs font-medium leading-none text-ink shadow-none focus-visible:outline-offset-0 group-data-[active=true]/pill:font-semibold group-data-[active=true]/pill:text-river-deep [&_svg]:size-[13px] [&_svg]:flex-none"
+                draggable="true"
+                onDragStart={(event) =>
+                  writeDockDragPayload(event, { kind: "ticket", ticketID: pill().ticketID })
+                }
+                data-tip={`${pill().ref} · ${pill().title}`}
+                aria-current={pill().active ? "page" : undefined}
+                onClick={(event) => props.model.openTicketPill(pill().ticketID, event.altKey)}
+              >
+                <Icon name="ticket" />
+                <span class="dock-ticket-ref">
+                  {pill().ref || ticketReference(pill().ticketID)}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="dock-ticket-pill-close inline-grid size-5 min-h-0 min-w-0 flex-none place-items-center rounded-full border-0 bg-transparent p-0 text-ink-faint shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] hover:text-ink [&_svg]:size-[11px]"
+                aria-label={t("desktop.closeTicketPill", { ref: pill().ref })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.model.closeTicketPill(pill().ticketID);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          )}
+        </For>
+        <Show when={overflowTicketPills().length > 0}>
+          <Popover open={ticketOverflowOpen()} onOpenChange={setTicketOverflowOpen}>
+            <PopoverTrigger
+              class="dock-ticket-overflow inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 font-mono text-xs font-medium text-ink-muted hover:bg-accent hover:text-river-deep max-[640px]:h-7"
+              aria-label={t("desktop.moreOpenTicketsAria", {
+                count: overflowTicketPills().length,
+              })}
+            >
+              {t("desktop.moreOpenTickets", { count: overflowTicketPills().length })}
+            </PopoverTrigger>
+            <PopoverContent
+              class="floating-menu grid max-h-[calc(100dvh-72px)] w-[min(18rem,calc(100vw-24px))] gap-1"
+              align="end"
+              sideOffset={8}
+              aria-label={t("desktop.moreOpenTicketsAria", {
+                count: overflowTicketPills().length,
+              })}
+            >
+              <For each={overflowTicketPills()} keyed={(pill) => pill.id}>
+                {(pill) => (
+                  <div class="flex items-center justify-between gap-1 rounded-popover-item px-2 py-1.5 hover:bg-accent">
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
+                      onClick={(event) => {
+                        setTicketOverflowOpen(false);
+                        props.model.openTicketPill(pill().ticketID, event.altKey);
+                      }}
+                    >
+                      <span class="font-mono font-medium text-river-deep">
+                        {pill().ref || ticketReference(pill().ticketID)}
+                      </span>
+                      <span class="truncate text-ink-muted">{pill().title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-grid size-5 flex-none place-items-center rounded-full border-0 bg-transparent p-0 text-ink-faint shadow-none hover:text-ink [&_svg]:size-[11px]"
+                      aria-label={t("desktop.closeTicketPill", { ref: pill().ref })}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        props.model.closeTicketPill(pill().ticketID);
+                      }}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                )}
+              </For>
+            </PopoverContent>
+          </Popover>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+function DockAppNav(props: { model: TopDockModel }) {
+  const { hoverLens, moveHoverLens, hideHoverLens } = createHoverLens();
+  const dockApps = createDockApps(() => props.model);
+
+  return (
+    <nav
+      class="top-dock-center flex max-w-full min-w-0 justify-center"
+      aria-label={t("desktop.workspaceDockAria")}
+    >
+      <div
+        class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-9 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden"
+        onPointerLeave={hideHoverLens}
+      >
+        <span
+          class="dock-hover-lens pointer-events-none absolute top-1 left-0 z-0 h-8 rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-chrome-hover))] opacity-0 shadow-[inset_0_1px_0_var(--glass-specular-top),inset_0_0_0_0.5px_var(--glass-border)] transition-[transform,width,opacity] duration-200 ease-glass-spring will-change-[transform,width,opacity] data-[visible=true]:opacity-72 motion-reduce:hidden pointer-coarse:hidden [@media(hover:none)]:hidden"
+          aria-hidden="true"
+          data-visible={hoverLens().visible ? "true" : "false"}
+          style={{
+            width: `${hoverLens().width}px`,
+            transform: `translate3d(${hoverLens().left}px, 0, 0)`,
+          }}
+        />
+        <For each={dockApps}>
+          {(app) => (
+            <button
+              type="button"
+              class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-[30px] motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
+              aria-label={app.label()}
+              aria-current={app.active() ? "page" : undefined}
+              data-active={app.active() ? "true" : "false"}
+              disabled={app.disabled()}
+              data-tip={app.tooltip()}
+              data-tip-kbd={app.kbd}
+              draggable={app.drag && !app.disabled() ? "true" : "false"}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") moveHoverLens(event.currentTarget);
+                if (!app.disabled()) prefetchDockAppChunk(app.id);
+              }}
+              onFocus={() => {
+                if (!app.disabled()) prefetchDockAppChunk(app.id);
+              }}
+              onDragStart={(event) => {
+                if (app.drag) writeDockDragPayload(event, app.drag);
+              }}
+              onClick={(event) => app.onClick(event.altKey)}
+            >
+              <Icon name={app.icon} />
+              <span class="dock-app-label max-[820px]:hidden">{app.label()}</span>
+            </button>
+          )}
+        </For>
+
+        <DockTicketPills model={props.model} onPointerEnter={hideHoverLens} />
+      </div>
+    </nav>
+  );
+}
 
 export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
   const { topDockModel } = useDesktopWorkspace();

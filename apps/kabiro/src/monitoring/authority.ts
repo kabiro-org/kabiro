@@ -27,6 +27,22 @@ export type MonitoringAuthority = {
   instructions: string;
   delegation: z.infer<typeof inputDelegation>;
 };
+export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing", "implementing"] as const;
+
+export async function hasProjectDevelopmentAuthorityIn(
+  sql: DatabaseTransaction,
+  userId: string,
+  projectId: string,
+): Promise<boolean> {
+  try {
+    await projectDevelopmentAuthorityIn(sql, userId, projectId);
+    return true;
+  } catch (cause) {
+    if (!(cause instanceof CommandError) || cause.code !== "forbidden") throw cause;
+    return false;
+  }
+}
+
 export async function manageMonitoringIn(
   sql: DatabaseTransaction,
   userId: string,
@@ -182,7 +198,7 @@ export async function monitoringAuthorityIn(
     .where(
       and(
         eq(monitoringIncident.id, incidentId),
-        inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
+        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
     );
   if (!incident) throw new CommandError("not-found", "Monitoring incident not found");
@@ -221,7 +237,7 @@ export async function monitoringAuthorityIn(
     .where(
       and(
         eq(monitoringIncident.id, incidentId),
-        inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
+        inArray(monitoringIncident.state, [...ACTIVE_INCIDENT_STATES]),
       ),
     );
   if (!active) throw new CommandError("conflict", "Monitoring work was stopped");

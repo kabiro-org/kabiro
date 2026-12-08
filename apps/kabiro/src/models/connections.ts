@@ -1,34 +1,72 @@
+import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { modelConnectionVersion, modelSettings, operation as operationTable } from "#db/schema";
 import {
   type ModelConnectionReference,
   type ModelConnectionView,
   type ModelConnectionWrite,
+  modelProvider,
   type modelRoleConnectionInput,
   modelRoleConnectionView,
 } from "#domain/conversation/model-connection";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { modelConnectionVersion, modelSettings, operation as operationTable } from "#db/schema";
 import { CommandError } from "../command-error";
-import {
-  MODEL_ROLE_PROBE_KIND,
-  recoverAbandonedRoleProbes,
-  selectModelRole,
-} from "./connection-probes";
 import {
   CONNECTION_SCOPE_TYPE,
   type ConnectionWritePayload,
   MODEL_CONNECTION_WRITE_KIND,
+  MODEL_ROLE_PROBE_KIND,
   readCurrentConnectionVersion,
+  recoverAbandonedRoleProbes,
   recoverPendingConnectionWrites,
-  requireSystemManager,
   saveModelConnection,
-} from "./connection-writes";
-import { deploymentModelConnections } from "./deployment";
+  selectModelRole,
+} from "./connection-operations";
+import { requireSystemManagerIn } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
 import { validateModelEndpoint } from "./native";
 import { probeModel } from "./probe";
 import type { ModelSecrets } from "./secrets";
+
+// Deployment credentials remain server-only. Adoption uses the normal durable
+// encrypted connection write; reading Settings never copies or probes a key.
+export function deploymentModelConnections(signingKey: string) {
+  return (["planning", "build"] as const).map((role) => {
+    const planning = role === "planning";
+    const apiKey =
+      (planning && process.env["KABIRO_PLANNING_MODEL_API_KEY"]) ||
+      process.env["KABIRO_MODEL_API_KEY"];
+    const endpoint =
+      (planning && process.env["KABIRO_PLANNING_MODEL_BASE_URL"]) ||
+      process.env["KABIRO_MODEL_BASE_URL"] ||
+      null;
+    const provider = modelProvider.parse(
+      (planning && process.env["KABIRO_PLANNING_MODEL_PROVIDER"]) ||
+        process.env["KABIRO_MODEL_PROVIDER"] ||
+        "openai",
+    );
+    const modelId =
+      process.env[planning ? "KABIRO_PROJECT_AGENT_MODEL" : "KABIRO_AGENT_MODEL_ID"] ?? "";
+    const hash = createHmac("sha256", signingKey).update(`deployment-model:${role}`).digest("hex");
+    const connectionID = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+    let valid = true;
+    try {
+      validateModelEndpoint({ provider, endpoint }, endpoint ? [new URL(endpoint).origin] : []);
+    } catch {
+      valid = false;
+    }
+    return {
+      role,
+      provider,
+      modelId,
+      endpoint,
+      configured: Boolean(valid && apiKey && modelId),
+      connectionID,
+      apiKey,
+    };
+  });
+}
 
 export function createModelConnections(
   database: ReturnType<typeof createDatabase>,
@@ -48,7 +86,7 @@ export function createModelConnections(
 
   async function get(connectionID: string, userID: string): Promise<ModelConnectionView> {
     return database.client.begin(async (sql) => {
-      await requireSystemManager(sql, userID);
+      await requireSystemManagerIn(sql, userID);
       const row = await readCurrentConnectionVersion(sql, connectionID);
       const [pendingRow] = await drizzleTransaction(sql)
         .select({
@@ -132,7 +170,7 @@ export function createModelConnections(
     async roles(userID: string) {
       return database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await requireSystemManager(sql, userID);
+        await requireSystemManagerIn(sql, userID);
         const result = [];
         for (const role of ["planning", "build"] as const) {
           const [activeRow] = await db
@@ -198,7 +236,7 @@ export function createModelConnections(
     },
     async list(userID: string) {
       const ids = await database.client.begin(async (sql) => {
-        await requireSystemManager(sql, userID);
+        await requireSystemManagerIn(sql, userID);
         return drizzleTransaction(sql)
           .selectDistinct({ id: operationTable.scopeId })
           .from(operationTable)

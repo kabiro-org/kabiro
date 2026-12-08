@@ -12,8 +12,9 @@ import { TicketDraftWorkspace } from "../tickets/ticket-draft-workspace";
 import { TicketWorkspace } from "../tickets/ticket-workspace";
 import { TrashWorkspace } from "../tickets/trash-workspace";
 import { PaneBoundary } from "../ui/feedback";
-import { deriveWorkspaceID, openLocalConnect } from "../workspace/client";
+import { openLocalConnect } from "../workspace/client";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "../workspace-chunks";
+import { resolveLocalConnectContext } from "./desktop-modals";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import type { DocumentWindowModel } from "./kabiro-view-models";
 
@@ -221,39 +222,14 @@ export function DocumentWindowPanels() {
               onOpenLocalConnect={
                 model.canDevelopProject()
                   ? () => {
-                      const activeTicket = current().ticket;
-                      const activeChange = model.selectedChange();
-                      const projectID = model.selectedProjectID();
-                      const hasLiveChange = Boolean(
-                        activeChange &&
-                          !["cancelled", "cancelling", "delivering", "delivered"].includes(
-                            activeChange.state,
-                          ),
-                      );
-                      const resolveAndOpen = async () => {
-                        const attemptWorkspaceID = activeChange
-                          ? model.attempts().find((attempt) => attempt.changeId === activeChange.id)
-                              ?.workspaceId
-                          : undefined;
-                        const workspaceID =
-                          hasLiveChange && activeChange
-                            ? (attemptWorkspaceID ??
-                              (await deriveWorkspaceID("ticket", activeChange.id)))
-                            : projectID
-                              ? await deriveWorkspaceID(
-                                  "personal",
-                                  `${projectID}:${model.bootstrap.session.user.id}`,
-                                )
-                              : undefined;
-                        openLocalConnect({
-                          projectID,
-                          ticketID: activeTicket.id,
-                          ticketTitle: activeTicket.title,
-                          changeID: hasLiveChange ? activeChange?.id : undefined,
-                          workspaceID,
-                        });
-                      };
-                      void resolveAndOpen();
+                      void resolveLocalConnectContext({
+                        projectID: model.selectedProjectID(),
+                        userID: model.bootstrap.session.user.id,
+                        canDevelop: true,
+                        ticket: current().ticket,
+                        change: model.selectedChange(),
+                        attempts: model.attempts(),
+                      }).then(openLocalConnect);
                     }
                   : undefined
               }

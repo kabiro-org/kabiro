@@ -403,9 +403,9 @@ test("Implement freezes the exact technical revision, rejects stale source and p
       head = "a".repeat(40);
       const change = await changes.start(tid, o.userID, input);
       const [scope] = await db.client<{ technicalID: string; prompt: string }[]>`
-        SELECT a.technical_design_revision_id AS "technicalID",i.prompt_text AS prompt FROM kabiro.requirement_approval a
+        SELECT a.technical_design_revision_id AS "technicalID",t.coding_prompt_text AS prompt FROM kabiro.requirement_approval a
         JOIN kabiro.change c ON c.requirement_approval_id=a.id JOIN kabiro.agent_turn t ON t.change_id=c.id
-        JOIN kabiro.change_agent_turn_intent i ON i.turn_id=t.id WHERE c.id=${must(change).id}`;
+        WHERE c.id=${must(change).id} AND t.coding_prompt_id IS NOT NULL`;
       expect(scope?.technicalID).toBe(designID);
       expect(scope?.prompt).toContain("Approved technical design:");
       expect(scope?.prompt).toContain(JSON.stringify(planningDesign.proposedChanges));

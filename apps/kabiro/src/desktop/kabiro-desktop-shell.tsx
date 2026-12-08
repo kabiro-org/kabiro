@@ -11,24 +11,23 @@ import type { KabiroNavigation } from "../navigation/router";
 import type { createProjectPlanning } from "../projects/planning";
 import type { createProjectSetupInteraction } from "../setup/panel";
 import { SmartTooltipHost } from "../ui/tooltip";
-import {
-  closeLocalConnect,
-  deriveWorkspaceID,
-  localConnectState,
-  openLocalConnect,
-} from "../workspace/client";
+import { closeLocalConnect, localConnectState, openLocalConnect } from "../workspace/client";
 import { LocalIDEDialog } from "../workspace/local-ide-dialog";
 import type { createWorkspaceState } from "../workspace/state";
 import { CommandPalette } from "./command-palette";
-import { ProjectSetupDialog } from "./desktop-modals";
+import {
+  DesktopMenuBackdrop,
+  DesktopNotices,
+  KeyboardShortcutsDialog,
+  ProjectSetupDialog,
+  resolveLocalConnectContext,
+  SkipToBoard,
+} from "./desktop-modals";
 import { DesktopStage } from "./desktop-stage";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
-import { DesktopMenuBackdrop, DesktopNotices } from "./kabiro-modals";
 import type { createKabiroUrlSync } from "./kabiro-url-sync";
 import type { DocumentWindowModel } from "./kabiro-view-models";
 import type { createKabiroWindowState } from "./kabiro-window-state";
-import { KeyboardShortcutsDialog } from "./keyboard-shortcuts";
-import { SkipToBoard } from "./skip-to-board";
 import { TopDock } from "./top-dock";
 
 export interface KabiroDesktopShellProps {
@@ -85,36 +84,18 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [gChordActive, setGChordActive] = createSignal(false);
 
-  async function resolveCurrentLocalContext() {
-    const projectID = shell.selectedProjectID();
+  function resolveCurrentLocalContext() {
     const doc = documentWindowModel;
     const detail = doc.detail();
     const activeTicket = doc.workspaceView() === "ticket" && detail ? detail.ticket : undefined;
-    const activeChange = activeTicket ? doc.selectedChange() : undefined;
-    const canDevelop = topDockModel.canDevelopProject();
-    const hasLiveChange = Boolean(
-      activeChange &&
-        canDevelop &&
-        !["cancelled", "cancelling", "delivering", "delivered"].includes(activeChange.state),
-    );
-    const attemptWorkspaceID = activeChange
-      ? doc.attempts().find((attempt) => attempt.changeId === activeChange.id)?.workspaceId
-      : undefined;
-    const workspaceID =
-      hasLiveChange && activeChange
-        ? (attemptWorkspaceID ?? (await deriveWorkspaceID("ticket", activeChange.id)))
-        : canDevelop && projectID
-          ? await deriveWorkspaceID("personal", `${projectID}:${doc.bootstrap.session.user.id}`)
-          : undefined;
-    return {
-      projectID,
-      ticketID: activeTicket?.id,
-      ticketTitle: activeTicket?.title,
-      changeID: hasLiveChange ? activeChange?.id : undefined,
-      workspaceID,
-      canConnectIDE: Boolean(canDevelop && workspaceID),
-      hasLiveChange,
-    };
+    return resolveLocalConnectContext({
+      projectID: shell.selectedProjectID(),
+      userID: doc.bootstrap.session.user.id,
+      canDevelop: topDockModel.canDevelopProject(),
+      ticket: activeTicket,
+      change: activeTicket ? doc.selectedChange() : undefined,
+      attempts: doc.attempts(),
+    });
   }
 
   function handleOpenLocalConnect() {
@@ -202,63 +183,42 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     },
     { allowInInput: false, when: () => navigationShortcutsEnabled() && !gChordActive() },
   );
-  useShortcut(
-    "h",
-    () => {
-      clearChord();
-      topDockModel.openHome();
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
-  useShortcut(
-    "a",
-    () => {
-      clearChord();
-      if (topDockModel.selectedProject()) topDockModel.openAgents(false);
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
-  useShortcut(
-    "s",
-    () => {
-      clearChord();
-      if (
+  const gChordRoutes: ReadonlyArray<readonly [string, () => void]> = [
+    ["h", () => topDockModel.openHome()],
+    ["a", () => topDockModel.selectedProject() && topDockModel.openAgents(false)],
+    [
+      "s",
+      () =>
         topDockModel.selectedProject() &&
-        (topDockModel.canDevelopProject() || topDockModel.canManageProject())
-      ) {
-        topDockModel.openSystem(false);
-      }
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
-  useShortcut(
-    "w",
-    () => {
-      clearChord();
-      if (topDockModel.selectedProject()) topDockModel.openWiki(false);
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
-  useShortcut(
-    "i",
-    () => {
-      clearChord();
-      if (topDockModel.selectedProject() && topDockModel.canDevelopProject()) {
-        topDockModel.openIDE(false);
-      }
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
-  useShortcut(
-    "p",
-    () => {
-      clearChord();
-      if (topDockModel.selectedProject() && topDockModel.hasLiveApp()) {
-        topDockModel.openPreview(false);
-      }
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
+        (topDockModel.canDevelopProject() || topDockModel.canManageProject()) &&
+        topDockModel.openSystem(false),
+    ],
+    ["w", () => topDockModel.selectedProject() && topDockModel.openWiki(false)],
+    [
+      "i",
+      () =>
+        topDockModel.selectedProject() &&
+        topDockModel.canDevelopProject() &&
+        topDockModel.openIDE(false),
+    ],
+    [
+      "p",
+      () =>
+        topDockModel.selectedProject() &&
+        topDockModel.hasLiveApp() &&
+        topDockModel.openPreview(false),
+    ],
+  ];
+  for (const [key, run] of gChordRoutes) {
+    useShortcut(
+      key,
+      () => {
+        clearChord();
+        run();
+      },
+      { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
+    );
+  }
 
   return (
     <AttachmentProvider projectId={shell.selectedProjectID()} scopeKey={shell.attachmentScopeKey()}>

@@ -69,6 +69,31 @@ const entryFields = {
   createdAt: conversationEntry.createdAt,
 };
 
+function resolveConversationSpace(
+  ticketID: string | undefined,
+  space?: NonTicketConversationSpace,
+): NonTicketConversationSpace {
+  return ticketID ? "project" : (space ?? "project");
+}
+
+function conversationScopeWhere(
+  projectID: string,
+  ticketID: string | undefined,
+  userID: string,
+  resolvedSpace: NonTicketConversationSpace,
+) {
+  return and(
+    eq(ticketConversation.projectId, projectID),
+    ticketID
+      ? eq(ticketConversation.ticketId, ticketID)
+      : and(
+          isNull(ticketConversation.ticketId),
+          eq(ticketConversation.createdBy, userID),
+          eq(ticketConversation.space, resolvedSpace),
+        ),
+  );
+}
+
 export async function ensureConversationIn(
   transaction: DatabaseTransaction,
   projectID: string,
@@ -77,7 +102,7 @@ export async function ensureConversationIn(
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow> {
   const db = drizzleTransaction(transaction);
-  const resolvedSpace: NonTicketConversationSpace = ticketID ? "project" : (space ?? "project");
+  const resolvedSpace = resolveConversationSpace(ticketID, space);
   // All Ticket work takes the Ticket before membership and Conversation locks.
   // Research can share this read lock; Coding's short exclusive transition waits.
   if (ticketID) {
@@ -104,18 +129,7 @@ export async function ensureConversationIn(
       activeCodingContextId: ticketConversation.activeCodingContextId,
     })
     .from(ticketConversation)
-    .where(
-      and(
-        eq(ticketConversation.projectId, projectID),
-        ticketID
-          ? eq(ticketConversation.ticketId, ticketID)
-          : and(
-              isNull(ticketConversation.ticketId),
-              eq(ticketConversation.createdBy, userID),
-              eq(ticketConversation.space, resolvedSpace),
-            ),
-      ),
-    )
+    .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
     .limit(1);
   if (existing) return existing;
   if (ticketID) {
@@ -240,22 +254,11 @@ export async function findConversation(
   userID: string,
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow | undefined> {
-  const resolvedSpace: NonTicketConversationSpace = ticketID ? "project" : (space ?? "project");
+  const resolvedSpace = resolveConversationSpace(ticketID, space);
   const rows = await drizzleTransaction(database.client)
     .select(conversationFields)
     .from(ticketConversation)
-    .where(
-      and(
-        eq(ticketConversation.projectId, projectID),
-        ticketID
-          ? eq(ticketConversation.ticketId, ticketID)
-          : and(
-              isNull(ticketConversation.ticketId),
-              eq(ticketConversation.createdBy, userID),
-              eq(ticketConversation.space, resolvedSpace),
-            ),
-      ),
-    )
+    .where(conversationScopeWhere(projectID, ticketID, userID, resolvedSpace))
     .limit(1);
   return rows[0];
 }

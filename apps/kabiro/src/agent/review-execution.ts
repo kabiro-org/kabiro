@@ -453,18 +453,18 @@ export function createReviewExecutionReader(
     if (!hub || !candidate.workspaceID)
       return unavailableResult(scope.commitSHA, "Native action reader is unavailable");
     const roots = await database.client<ExecutionRootRow[]>`
-      SELECT DISTINCT intent.session_id AS "sessionID",original.workspace_id AS "workspaceID",
+      SELECT DISTINCT turn.coding_session_id AS "sessionID",original.workspace_id AS "workspaceID",
         original.environment_intent->>'secretKey' AS key,
         CASE WHEN original.environment_intent IS NOT NULL THEN original.id::text END AS "frozenID",
         write.payload->>'fingerprint' AS fingerprint,write.id AS "commandID",write.payload->'manifest' AS manifest
-      FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.agent_turn turn ON turn.id=intent.turn_id
-      LEFT JOIN kabiro.runtime_attempt original ON original.id=intent.runtime_attempt_id
+      FROM kabiro.agent_turn turn
+      LEFT JOIN kabiro.runtime_attempt original ON original.id=turn.coding_runtime_attempt_id
       LEFT JOIN kabiro.operation write ON write.kind='environments.write'
         AND write.idempotency_key='environments.write:' || (original.environment_intent->>'secretKey')
         AND write.state='committed'
-      WHERE intent.change_id=${scope.changeID} AND NOT (turn.authority ? 'review')
-        AND turn.created_at<=${candidate.completedAt}::timestamptz ORDER BY intent.session_id`;
+      WHERE turn.change_id=${scope.changeID} AND turn.coding_prompt_id IS NOT NULL
+        AND NOT (turn.authority ? 'review')
+        AND turn.created_at<=${candidate.completedAt}::timestamptz ORDER BY turn.coding_session_id`;
     if (!roots.length || roots.some((root) => root.workspaceID !== candidate.workspaceID))
       return unavailableResult(
         scope.commitSHA,

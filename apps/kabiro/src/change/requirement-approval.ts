@@ -1,15 +1,14 @@
 import { and, asc, desc, eq, inArray, isNull, ne, sql as query } from "drizzle-orm";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentTurnIntent,
   requirementApproval,
   requirementRevision,
   technicalDesignRevision,
   ticketConversation,
   ticketDocumentRevision,
 } from "#db/schema";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 
@@ -142,8 +141,7 @@ export async function admitChangeBuildIn(
       reasoning: query<string | null>`${agentTurn.authority}->>'codingReasoning'`,
     })
     .from(agentTurn)
-    .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
-    .where(and(eq(agentTurn.changeId, changeID), eq(changeAgentTurnIntent.bootstrap, true)))
+    .where(and(eq(agentTurn.changeId, changeID), eq(agentTurn.codingBootstrap, true)))
     .orderBy(asc(agentTurn.createdAt))
     .limit(1);
   // A second viewer commissioning already-admitted work does not start a

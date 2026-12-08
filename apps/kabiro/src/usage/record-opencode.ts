@@ -1,12 +1,7 @@
-import { and, asc, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
-import {
-  agentTurn,
-  changeAgentTurnIntent,
-  modelConnectionVersion,
-  usageOperation,
-} from "#db/schema";
+import { agentTurn, modelConnectionVersion, usageOperation } from "#db/schema";
 import { unknownCounters } from "#domain/conversation/usage";
 import type { createOpenCodeClient } from "../agent/api";
 import { createContractRates } from "./contract-rates";
@@ -32,7 +27,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
       .where(eq(usageOperation.id, operationID));
     if (!admitted.length) return;
     const current = alias(usageOperation, "current");
-    const currentIntent = alias(changeAgentTurnIntent, "current_intent");
+    const currentTurn = alias(agentTurn, "current_turn");
     const [next] = await database.db
       .select({
         id: usageOperation.id,
@@ -40,15 +35,14 @@ export function createRecordedOpenCodeUsage(database: Database) {
         replayCursors: usageOperation.replayCursors,
       })
       .from(usageOperation)
-      .innerJoin(
-        changeAgentTurnIntent,
-        sql`${usageOperation.id}='turn:'||${changeAgentTurnIntent.turnId}`,
-      )
+      .innerJoin(agentTurn, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
       .innerJoin(current, eq(current.id, operationID))
-      .innerJoin(currentIntent, sql`${currentIntent.turnId}::text=substring(${current.id} from 6)`)
+      .innerJoin(currentTurn, sql`${currentTurn.id}::text=substring(${current.id} from 6)`)
       .where(
         and(
-          eq(changeAgentTurnIntent.changeId, currentIntent.changeId),
+          isNotNull(agentTurn.codingPromptId),
+          isNotNull(currentTurn.codingPromptId),
+          eq(agentTurn.changeId, currentTurn.changeId),
           gt(usageOperation.createdAt, current.createdAt),
         ),
       )
@@ -111,20 +105,19 @@ export function createRecordedOpenCodeUsage(database: Database) {
       if (!turn) throw new Error("Usage needs an admitted Build turn");
       const provider = turn.provider ?? "openai";
       // Finish the previous owner before freezing the next turn's baseline, including late titles.
-      const current = alias(changeAgentTurnIntent, "current");
+      const current = alias(agentTurn, "current");
       const previous = await database.db
-        .select({ turn_id: changeAgentTurnIntent.turnId })
-        .from(changeAgentTurnIntent)
-        .innerJoin(
-          usageOperation,
-          sql`${usageOperation.id}='turn:'||${changeAgentTurnIntent.turnId}`,
-        )
-        .innerJoin(current, eq(current.turnId, turnID))
+        .select({ turn_id: agentTurn.id })
+        .from(agentTurn)
+        .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
+        .innerJoin(current, eq(current.id, turnID))
         .where(
           and(
-            eq(changeAgentTurnIntent.changeId, current.changeId),
-            eq(changeAgentTurnIntent.sessionId, root),
-            ne(changeAgentTurnIntent.turnId, turnID),
+            isNotNull(agentTurn.codingPromptId),
+            isNotNull(current.codingPromptId),
+            eq(agentTurn.changeId, current.changeId),
+            eq(agentTurn.codingSessionId, root),
+            ne(agentTurn.id, turnID),
           ),
         )
         .orderBy(desc(usageOperation.createdAt))
@@ -184,27 +177,25 @@ export function createRecordedOpenCodeUsage(database: Database) {
     async drainAttempt(attemptID: string, client: Client) {
       const pending = await database.db
         .select({
-          turn_id: changeAgentTurnIntent.turnId,
-          session_id: changeAgentTurnIntent.sessionId,
+          turn_id: agentTurn.id,
+          session_id: sql<string>`${agentTurn.codingSessionId}`,
         })
-        .from(changeAgentTurnIntent)
-        .innerJoin(
-          usageOperation,
-          sql`${usageOperation.id}='turn:'||${changeAgentTurnIntent.turnId}`,
+        .from(agentTurn)
+        .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
+        .where(
+          and(isNotNull(agentTurn.codingPromptId), eq(agentTurn.codingRuntimeAttemptId, attemptID)),
         )
-        .where(eq(changeAgentTurnIntent.runtimeAttemptId, attemptID))
         .orderBy(asc(usageOperation.createdAt));
       for (const input of pending) await drain(input.turn_id, client, input.session_id);
     },
     async markUnavailable(attemptID: string) {
       const pending = await database.db
         .select({ id: usageOperation.id, created_at: usageOperation.createdAt })
-        .from(changeAgentTurnIntent)
-        .innerJoin(
-          usageOperation,
-          sql`${usageOperation.id}='turn:'||${changeAgentTurnIntent.turnId}`,
-        )
-        .where(eq(changeAgentTurnIntent.runtimeAttemptId, attemptID));
+        .from(agentTurn)
+        .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
+        .where(
+          and(isNotNull(agentTurn.codingPromptId), eq(agentTurn.codingRuntimeAttemptId, attemptID)),
+        );
       for (const operation of pending) {
         await journal.record(operation.id, {
           eventID: "storage-unavailable",

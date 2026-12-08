@@ -17,8 +17,8 @@ test.each(["stopped", "paused"] as const)(
         owned.userID,
         { kind: "change-repair", commandId: crypto.randomUUID(), text: "Retained repair" },
       );
-      await owned.database.client`UPDATE kabiro.change_agent_turn_intent
-        SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
+      await owned.database.client`UPDATE kabiro.agent_turn
+        SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${admitted.turn.id}`;
       await owned.database.client`UPDATE kabiro.change
         SET session_state='starting',session_active_turn_id=${admitted.turn.id} WHERE id=${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);

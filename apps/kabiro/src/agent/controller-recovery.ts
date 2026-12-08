@@ -1,16 +1,5 @@
-import {
-  and,
-  asc,
-  eq,
-  exists,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  not,
-  or,
-} from "drizzle-orm";
-import { agentTurn, changeAgentTurnIntent, change as changeTable } from "#db/schema";
+import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, not, or } from "drizzle-orm";
+import { agentTurn, change as changeTable } from "#db/schema";
 import type { RuntimeHub } from "../runtime/api";
 import {
   type AgentActivity,
@@ -137,28 +126,15 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
         not(changeTable.sessionStopPending),
         eq(agentTurn.changeId, changeTable.id),
         eq(changeTable.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
-        exists(
-          database.db
-            .select({ id: changeAgentTurnIntent.turnId })
-            .from(changeAgentTurnIntent)
-            .where(
-              and(
-                eq(changeAgentTurnIntent.turnId, agentTurn.id),
-                eq(changeAgentTurnIntent.changeId, changeTable.id),
-                eq(changeAgentTurnIntent.sessionId, changeTable.opencodeSessionId),
-                eq(changeAgentTurnIntent.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
-                or(
-                  and(
-                    eq(changeTable.sessionState, "starting"),
-                    isNull(changeTable.sessionActiveInboxId),
-                  ),
-                  and(
-                    eq(changeTable.sessionState, "working"),
-                    eq(changeTable.sessionActiveInboxId, changeAgentTurnIntent.promptId),
-                  ),
-                ),
-              ),
-            ),
+        isNotNull(agentTurn.codingPromptId),
+        eq(agentTurn.codingSessionId, changeTable.opencodeSessionId),
+        eq(agentTurn.codingRuntimeAttemptId, changeTable.sessionRuntimeAttemptId),
+        or(
+          and(eq(changeTable.sessionState, "starting"), isNull(changeTable.sessionActiveInboxId)),
+          and(
+            eq(changeTable.sessionState, "working"),
+            eq(changeTable.sessionActiveInboxId, agentTurn.codingPromptId),
+          ),
         ),
       ),
     );
@@ -220,9 +196,12 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     const pending = await database.db
       .select({ id: agentTurn.id })
       .from(agentTurn)
-      .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
       .where(
-        and(eq(changeAgentTurnIntent.runtimeAttemptId, attemptID), eq(agentTurn.state, "pending")),
+        and(
+          isNotNull(agentTurn.codingPromptId),
+          eq(agentTurn.codingRuntimeAttemptId, attemptID),
+          eq(agentTurn.state, "pending"),
+        ),
       );
     for (const turn of pending) activity.run(execute(turn.id));
   }
@@ -241,18 +220,17 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     const pending = await database.client<
       Array<{ id: string }>
     >`SELECT turn.id FROM kabiro.agent_turn turn
-      JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id
-      LEFT JOIN kabiro.runtime_attempt attempt ON attempt.id=intent.runtime_attempt_id
-      WHERE turn.state='pending' AND (
+      LEFT JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
+      WHERE turn.state='pending' AND turn.coding_prompt_id IS NOT NULL AND (
         attempt.state='ready'
-        OR (intent.runtime_attempt_id IS NULL AND EXISTS(
+        OR (turn.coding_runtime_attempt_id IS NULL AND EXISTS(
           SELECT 1 FROM kabiro.change change
           JOIN kabiro.runtime_attempt prepared ON prepared.id=change.runtime_attempt_id
             AND prepared.change_id=change.id AND prepared.project_id=change.project_id
           WHERE change.id=turn.change_id AND change.writer_turn_id=turn.id
             AND change.writer_state='agent' AND NOT change.writer_fence_required AND prepared.state='ready'
         ))
-        OR (intent.runtime_attempt_id IS NULL AND EXISTS(
+        OR (turn.coding_runtime_attempt_id IS NULL AND EXISTS(
           SELECT 1 FROM kabiro.change change
           JOIN kabiro.runtime_attempt previous ON previous.id=change.writer_fence_attempt_id
           WHERE change.id=turn.change_id AND change.writer_turn_id=turn.id

@@ -476,11 +476,12 @@ test("independent review freezes the exact candidate and the original Coding con
           return (work: (tx: DatabaseTransaction) => Promise<unknown>) =>
             client.begin(async (tx) => {
               await work(tx);
-              const [recorded] = await tx`SELECT review.turn_id,intent.session_id,intent.bootstrap,
-                intent.runtime_attempt_id
+              const [recorded] =
+                await tx`SELECT review.turn_id,turn.coding_session_id AS session_id,turn.coding_bootstrap AS bootstrap,
+                turn.coding_runtime_attempt_id AS runtime_attempt_id
                 FROM kabiro.candidate_review review
-                JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
-                WHERE review.id=${f.reviewID}`;
+                JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+                WHERE review.id=${f.reviewID} AND turn.coding_prompt_id IS NOT NULL`;
               expect(recorded).toMatchObject({
                 session_id: `ses_kabiro_review_${f.reviewID.replaceAll("-", "")}`,
                 bootstrap: true,
@@ -514,7 +515,7 @@ test("independent review freezes the exact candidate and the original Coding con
       },
     });
     const [intent] = await sql<{ session: string; text: string }[]>`
-      SELECT session_id AS session,prompt_text AS text FROM kabiro.change_agent_turn_intent WHERE turn_id=${a.turn.id}`;
+      SELECT coding_session_id AS session,coding_prompt_text AS text FROM kabiro.agent_turn WHERE id=${a.turn.id} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.session).not.toBe(f.sessionID);
     expect(intent?.text).toContain("independent candidate reviewer");
     expect(intent?.text).toContain(`Successful protected Forgejo Verification ${f.verificationID}`);
@@ -1280,7 +1281,7 @@ test.each([false, true])(
         },
       );
       const [intent] = await f.database.client<{ session: string }[]>`
-        SELECT session_id AS session FROM kabiro.change_agent_turn_intent WHERE turn_id=${correction.turn.id}`;
+        SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${correction.turn.id} AND coding_prompt_id IS NOT NULL`;
       expect(intent?.session).toBe(f.sessionID);
     }),
 );

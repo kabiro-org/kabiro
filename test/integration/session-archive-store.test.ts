@@ -20,8 +20,8 @@ test("archive failure is independent of turn/commit settlement and retries retai
     const intents = await owned.database.client<
       { sessionID: string; promptID: string; text: string }[]
     >`
-      SELECT session_id AS "sessionID",prompt_id AS "promptID",prompt_text AS text
-      FROM kabiro.change_agent_turn_intent WHERE change_id=${owned.changeID} ORDER BY created_at,turn_id`;
+      SELECT coding_session_id AS "sessionID",coding_prompt_id AS "promptID",coding_prompt_text AS text
+      FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL ORDER BY coding_intent_created_at,id`;
     return Response.json({
       data: {
         info: {
@@ -173,7 +173,7 @@ test("native transcript checkpoint retains pinned recovery references without co
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},${JSON.stringify(intent)}::jsonb,${actorUID},now())`;
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-      await sql`INSERT INTO kabiro.change_agent_turn_intent(turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id) VALUES(${turn.id},${f.changeID},${sessionID},${promptID},'Owned checkpoint',true,'Owned native archive',${f.attemptID})`;
+      await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_prompt_text='Owned checkpoint',coding_bootstrap=true,coding_session_title='Owned native archive',coding_runtime_attempt_id=${f.attemptID},coding_intent_created_at=COALESCE(coding_intent_created_at,now()) WHERE id=${turn.id} AND change_id=${f.changeID}`;
       await sql`UPDATE kabiro.agent_turn SET state='dispatching' WHERE id=${turn.id}`;
       await sql`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
       await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${f.workspaceID},${actorUID})`;

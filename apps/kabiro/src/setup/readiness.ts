@@ -181,6 +181,20 @@ export function createSetupReadiness(input: {
       );
   }
 
+  function patchTaskEntry(
+    projectID: string,
+    name: SetupTask,
+    patch: ReturnType<typeof expression>,
+    ...whereExtra: ReturnType<typeof expression>[]
+  ) {
+    return db
+      .update(project)
+      .set({
+        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || ${patch})`,
+      })
+      .where(and(eq(project.id, projectID), ...whereExtra));
+  }
+
   async function task(
     projectID: string,
     userID: string,
@@ -189,65 +203,51 @@ export function createSetupReadiness(input: {
     failure = "This step needs attention. Other work stays available.",
   ) {
     await access.requireProject(userID, projectID, true);
-    const [claim] = await db
-      .update(project)
-      .set({
-        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
-          'state', 'running',
-          'error', NULL,
-          'result', NULL,
-          'completedAt', NULL,
-          'updatedAt', now()::text
-        ))`,
-      })
-      .where(
-        and(
-          eq(project.id, projectID),
-          expression`${project.setupReadiness}->${name}::text->>'state' = 'pending'`,
-        ),
-      )
-      .returning({
-        commandID: expression<string>`${project.setupReadiness}->${name}::text->'payload'->>'commandId'`,
-      });
+    const [claim] = await patchTaskEntry(
+      projectID,
+      name,
+      expression`jsonb_build_object(
+        'state', 'running',
+        'error', NULL,
+        'result', NULL,
+        'completedAt', NULL,
+        'updatedAt', now()::text
+      )`,
+      expression`${project.setupReadiness}->${name}::text->>'state' = 'pending'`,
+    ).returning({
+      commandID: expression<string>`${project.setupReadiness}->${name}::text->'payload'->>'commandId'`,
+    });
     if (!claim) return;
+    const ownedRunning = [
+      expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
+      expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
+    ];
     try {
       const operationID = await work(claim.commandID);
-      await db
-        .update(project)
-        .set({
-          setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
-            'state', ${operationID ? "running" : "ready"}::text,
-            'result', ${operationID ? JSON.stringify({ operationId: operationID }) : null}::jsonb,
-            'error', NULL,
-            'completedAt', ${operationID ? expression`NULL` : expression`now()::text`},
-            'updatedAt', now()::text
-          ))`,
-        })
-        .where(
-          and(
-            eq(project.id, projectID),
-            expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
-            expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
-          ),
-        );
+      await patchTaskEntry(
+        projectID,
+        name,
+        expression`jsonb_build_object(
+          'state', ${operationID ? "running" : "ready"}::text,
+          'result', ${operationID ? JSON.stringify({ operationId: operationID }) : null}::jsonb,
+          'error', NULL,
+          'completedAt', ${operationID ? expression`NULL` : expression`now()::text`},
+          'updatedAt', now()::text
+        )`,
+        ...ownedRunning,
+      );
     } catch {
-      await db
-        .update(project)
-        .set({
-          setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
-            'state', 'failed',
-            'error', ${failure}::text,
-            'completedAt', now()::text,
-            'updatedAt', now()::text
-          ))`,
-        })
-        .where(
-          and(
-            eq(project.id, projectID),
-            expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
-            expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
-          ),
-        );
+      await patchTaskEntry(
+        projectID,
+        name,
+        expression`jsonb_build_object(
+          'state', 'failed',
+          'error', ${failure}::text,
+          'completedAt', now()::text,
+          'updatedAt', now()::text
+        )`,
+        ...ownedRunning,
+      );
     }
   }
 
@@ -438,23 +438,18 @@ export function createSetupReadiness(input: {
     if (stopping) throw new Error("Project preparation is shutting down");
     await access.requireProject(userID, projectID, true);
     await status(projectID, userID);
-    await db
-      .update(project)
-      .set({
-        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
-          'state', 'pending',
-          'error', NULL,
-          'result', NULL,
-          'completedAt', NULL,
-          'updatedAt', now()::text
-        ))`,
-      })
-      .where(
-        and(
-          eq(project.id, projectID),
-          expression`${project.setupReadiness}->${name}::text->>'state' = 'failed'`,
-        ),
-      );
+    await patchTaskEntry(
+      projectID,
+      name,
+      expression`jsonb_build_object(
+        'state', 'pending',
+        'error', NULL,
+        'result', NULL,
+        'completedAt', NULL,
+        'updatedAt', now()::text
+      )`,
+      expression`${project.setupReadiness}->${name}::text->>'state' = 'failed'`,
+    );
     await start(projectID, userID, starter, false, name === "wiki");
   }
   async function recover() {

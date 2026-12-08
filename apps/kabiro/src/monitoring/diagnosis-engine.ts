@@ -1,13 +1,13 @@
 import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
+import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { applicationFixNonGoals, applicationFixPath } from "#domain/requirement/autofix";
 import { codeReadInput, codeReadResult } from "../knowledge/contracts";
 import { getKabiroMastraRuntime } from "../mastra/api";
 import { mcpSourceAlias } from "../mcp/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../models/native";
-import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { createMastraUsage } from "../usage/api";
 import {
   MonitoringDiagnosisError,

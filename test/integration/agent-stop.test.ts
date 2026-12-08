@@ -123,7 +123,7 @@ test("a missing Session cannot release a stopped input already assigned to OpenC
       kind: "change-start",
       commandId: uid(),
     });
-    await database.client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${original.turn.id}`;
+    await database.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${original.turn.id}`;
     await stopOf(owned).persist(owned.changeID);
     await expect(
       admission.admit(owned.changeID, owned.userID, { kind: "change-start", commandId: uid() }),
@@ -396,7 +396,7 @@ run("a late acknowledgement cannot clear a newer Stop identity", async (owned) =
     expect(await stopOf(owned).confirm(owned.changeID)).toBe(true);
     const next = await admit(owned, "This new turn has its own Stop");
     await owned.database.client.begin(async (sql) => {
-      await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${next.turn.id}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${next.turn.id}`;
       await sql`UPDATE kabiro.change SET session_state='starting',session_active_turn_id=${next.turn.id} WHERE id=${owned.changeID}`;
     });
     empty = false;
@@ -497,7 +497,7 @@ test.each(["queue-unobserved", "staged-revert", "cancel-loss"] as const)(
         return request(...args);
       };
       await owned.database
-        .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${admitted.turn.id}`;
+        .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = ${owned.attemptID} WHERE id = ${admitted.turn.id}`;
       const stop = stopOf(owned);
       await stop.persist(owned.changeID);
       if (failure === "cancel-loss" || failure === "queue-unobserved")

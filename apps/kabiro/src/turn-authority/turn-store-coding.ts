@@ -72,8 +72,9 @@ async function hasBlockingStopIn(
           AND change.writer_fence_attempt_id = change.session_runtime_attempt_id
           AND EXISTS(
             SELECT 1 FROM kabiro.runtime_attempt attempt
-            JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = change.writer_turn_id
-              AND intent.change_id = change.id AND intent.runtime_attempt_id IS NULL
+            JOIN kabiro.agent_turn turn ON turn.id = change.writer_turn_id
+              AND turn.change_id = change.id AND turn.coding_prompt_id IS NOT NULL
+              AND turn.coding_runtime_attempt_id IS NULL
             WHERE attempt.id = change.session_runtime_attempt_id
               AND attempt.change_id = change.id))`;
   return Boolean(stopping[0]);

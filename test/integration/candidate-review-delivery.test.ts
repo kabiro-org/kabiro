@@ -618,9 +618,9 @@ test("a changed candidate needs new Verification and review, not the previous pa
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(1);
     const [fresh] = await f.sql<{ id: string; focus: string; prompt: string }[]>`
-      SELECT review.id,review.focus_review_id AS focus,intent.prompt_text AS prompt
-      FROM kabiro.candidate_review review JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
-      WHERE review.change_id=${f.changeID} AND review.commit_sha=${newer}`;
+      SELECT review.id,review.focus_review_id AS focus,turn.coding_prompt_text AS prompt
+      FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+      WHERE review.change_id=${f.changeID} AND review.commit_sha=${newer} AND turn.coding_prompt_id IS NOT NULL`;
     expect(fresh?.focus).toBe(f.reviewID);
     expect(fresh?.prompt).toContain("Focused correction review");
     expect(fresh?.prompt).toContain(f.commit);
@@ -723,8 +723,8 @@ test("explicit incomplete-review retry gets a fresh identity and does not rewrit
     ).rejects.toMatchObject({ status: 409 });
     expect(f.reviews).toHaveLength(1);
     const sessions = await f.sql<{ session: string }[]>`
-      SELECT session_id AS session FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.candidate_review review ON review.turn_id=intent.turn_id WHERE review.change_id=${f.changeID}`;
+      SELECT turn.coding_session_id AS session FROM kabiro.agent_turn turn
+      JOIN kabiro.candidate_review review ON review.turn_id=turn.id WHERE review.change_id=${f.changeID} AND turn.coding_prompt_id IS NOT NULL`;
     expect(new Set(sessions.map((i) => i.session)).size).toBe(2);
     expect(await f.review()).toEqual(old);
     expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ reviewState: "pending" });
@@ -757,9 +757,9 @@ test("an unresolved finding check requests no repair and explicit retry stays fo
     await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
     await f.controller.retryReview(f.changeID, f.userID, commandID, checkID);
     const [retry] = await f.sql<{ source: string; supersedes: string; prompt: string }[]>`
-      SELECT review.finding_source_id AS source,review.supersedes_id AS supersedes,intent.prompt_text AS prompt
-      FROM kabiro.candidate_review review JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
-      WHERE review.id=${commandID}`;
+      SELECT review.finding_source_id AS source,review.supersedes_id AS supersedes,turn.coding_prompt_text AS prompt
+      FROM kabiro.candidate_review review JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+      WHERE review.id=${commandID} AND turn.coding_prompt_id IS NOT NULL`;
     expect(retry).toMatchObject({ source: f.reviewID, supersedes: checkID });
     expect(retry?.prompt).toContain("fresh independent finding checker");
     expect(retry?.prompt).not.toContain("Cover every approved criterion with a concrete case");

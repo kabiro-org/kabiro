@@ -54,7 +54,7 @@ async function startRevisionTurn(f: ReviewFixture, turnId: string | null | undef
   if (!owner?.ownerToken) throw new Error("Missing revision owner");
   await f.writers.prepareAgent(f.changeID, owner.id);
   await f.database
-    .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${owner.id}`;
+    .client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${owner.id}`;
   await f.database
     .client`UPDATE kabiro.change SET session_active_turn_id=${owner.id},session_state='starting' WHERE id=${f.changeID}`;
   await f.turns.beginDispatch(owner.id, owner.ownerToken);
@@ -117,8 +117,8 @@ test("human feedback is idempotent, scoped, versioned and admits corrections onl
     const correction = outcome.parse(await native("sendReviewRevision", [f.changeID, selected]));
     expect(await native("sendReviewRevision", [f.changeID, selected])).toMatchObject(correction);
     const [intent] = await f.database.client<{ session: string; text: string }[]>`
-      SELECT session_id AS session,prompt_text AS text FROM kabiro.change_agent_turn_intent
-      WHERE turn_id=${fixtureValue(correction.turnId, "correction.turnId")}`;
+      SELECT coding_session_id AS session,coding_prompt_text AS text FROM kabiro.agent_turn
+      WHERE id=${fixtureValue(correction.turnId, "correction.turnId")} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.session).toBe(f.sessionID);
     expect(intent?.text).toContain(input.body);
     expect(intent?.text).toContain("Do not resolve Threads");
@@ -200,7 +200,7 @@ test("one revision atomically takes all pending Threads and excludes notes, sent
       controller.dispatch(f.changeID, f.userID, { ...snapshot, commandId: uid() }, admit),
     ).rejects.toThrow("changed");
     const [intent] = await f.database.client<{ text: string }[]>`
-      SELECT prompt_text AS text FROM kabiro.change_agent_turn_intent WHERE turn_id=${fixtureValue(revision.turnId, "revision.turnId")}`;
+      SELECT coding_prompt_text AS text FROM kabiro.agent_turn WHERE id=${fixtureValue(revision.turnId, "revision.turnId")} AND coding_prompt_id IS NOT NULL`;
     expect(intent?.text).not.toContain("This is conversation");
     expect(intent?.text).not.toContain("Await my recheck");
     expect(intent?.text).toContain(firstID);

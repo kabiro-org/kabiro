@@ -8,6 +8,48 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Textarea } from "../ui/input";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 
+const PROPOSAL_LABEL_CLASS = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
+
+function ProposalListSection(props: {
+  heading: string;
+  items: readonly string[];
+  emptyText?: string;
+  placeholder: string;
+  ariaLabel: (itemIndex: number) => string;
+  onItemChange: (itemIndex: number, value: string) => void;
+}) {
+  return (
+    <>
+      <h3 class="mt-4 mb-2 font-sans text-sm font-medium leading-[var(--leading-label)]">
+        {props.heading}
+      </h3>
+      <For
+        each={props.items.map((_, i) => i)}
+        fallback={props.emptyText ? <p class="muted">{props.emptyText}</p> : undefined}
+      >
+        {(itemIndex) => (
+          <div class="specification-list-item grid min-w-0 grid-cols-[var(--space-5)_minmax(0,1fr)] items-start gap-2 [.specification-list-item+&]:border-t [.specification-list-item+&]:border-line-subtle [.specification-list-item+&]:pt-1.5">
+            <span
+              class="requirement-marker py-1 text-center text-xs leading-[calc(var(--text-md)*var(--leading-body))] text-ink-muted"
+              aria-hidden="true"
+            >
+              ·
+            </span>
+            <Textarea
+              class="specification-rich-text -mx-1.5 min-h-6 px-1.5 py-1 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+              rows={1}
+              aria-label={props.ariaLabel(itemIndex)}
+              placeholder={props.placeholder}
+              value={props.items[itemIndex] ?? ""}
+              onValueChange={(nextValue) => props.onItemChange(itemIndex, nextValue)}
+            />
+          </div>
+        )}
+      </For>
+    </>
+  );
+}
+
 export function EpicProposalWorkspace(props: {
   initial: EpicProposal;
   storageKey: string;
@@ -95,9 +137,7 @@ export function EpicProposalWorkspace(props: {
             </p>
           </Show>
         </header>
-        <p class="epic-proposal-label mt-4 mb-0 text-xs text-ink-muted">
-          {t("tickets.outcomeLabel")}
-        </p>
+        <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.outcomeLabel")}</p>
         <MarkdownEditor
           label={t("tickets.epicOutcomeAria")}
           value={proposal().epic.description}
@@ -128,17 +168,13 @@ export function EpicProposalWorkspace(props: {
                   when={!item().existingTicketId}
                   fallback={<p class="muted">{item().description}</p>}
                 >
-                  <p class="epic-proposal-label mt-4 mb-0 text-xs text-ink-muted">
-                    {t("tickets.descriptionLabel")}
-                  </p>
+                  <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.descriptionLabel")}</p>
                   <MarkdownEditor
                     label={t("tickets.epicProposalMemberDescAria", { number: index() + 1 })}
                     value={item().description}
                     onChange={(description) => member(item().key, { description })}
                   />
-                  <p class="epic-proposal-label mt-4 mb-0 text-xs text-ink-muted">
-                    {t("tickets.outcomeLabel")}
-                  </p>
+                  <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.outcomeLabel")}</p>
                   <MarkdownEditor
                     label={t("tickets.epicProposalMemberOutcomeAria", { number: index() + 1 })}
                     value={item().requirement.summary}
@@ -146,76 +182,49 @@ export function EpicProposalWorkspace(props: {
                       member(item().key, { requirement: { ...item().requirement, summary } })
                     }
                   />
-                  <h3 class="mt-4 mb-2 font-sans text-sm font-medium leading-[var(--leading-label)]">
-                    {t("tickets.acceptanceCriteria")}
-                  </h3>
-                  <For each={item().requirement.acceptanceCriteria.map((_, i) => i)}>
-                    {(criterionIndex) => (
-                      <div class="specification-list-item grid min-w-0 grid-cols-[var(--space-5)_minmax(0,1fr)] items-start gap-2 [.specification-list-item+&]:border-t [.specification-list-item+&]:border-line-subtle [.specification-list-item+&]:pt-1.5">
-                        <span class="requirement-marker py-1 text-center text-xs leading-[calc(var(--text-md)*var(--leading-body))] text-ink-muted">
-                          ·
-                        </span>
-                        <Textarea
-                          class="specification-rich-text -mx-1.5 min-h-6 px-1.5 py-1 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0"
-                          rows={1}
-                          aria-label={t("tickets.epicProposalMemberCriterionAria", {
-                            member: index() + 1,
-                            criterion: criterionIndex + 1,
-                          })}
-                          placeholder={t("tickets.epicProposalCriterionPlaceholder")}
-                          value={item().requirement.acceptanceCriteria[criterionIndex] ?? ""}
-                          onValueChange={(nextValue) =>
-                            member(item().key, {
-                              requirement: {
-                                ...item().requirement,
-                                acceptanceCriteria: item().requirement.acceptanceCriteria.map(
-                                  (value, i) => (i === criterionIndex ? nextValue : value),
-                                ),
-                              },
-                            })
-                          }
-                        />
-                      </div>
-                    )}
-                  </For>
-                  <h3 class="mt-4 mb-2 font-sans text-sm font-medium leading-[var(--leading-label)]">
-                    {t("tickets.outOfScope")}
-                  </h3>
-                  <For
-                    each={item().requirement.nonGoals.map((_, i) => i)}
-                    fallback={<p class="muted">{t("tickets.noneSpecified")}</p>}
-                  >
-                    {(nonGoalIndex) => (
-                      <div class="specification-list-item grid min-w-0 grid-cols-[var(--space-5)_minmax(0,1fr)] items-start gap-2 [.specification-list-item+&]:border-t [.specification-list-item+&]:border-line-subtle [.specification-list-item+&]:pt-1.5">
-                        <span
-                          class="requirement-marker py-1 text-center text-xs leading-[calc(var(--text-md)*var(--leading-body))] text-ink-muted"
-                          aria-hidden="true"
-                        >
-                          ·
-                        </span>
-                        <Textarea
-                          class="specification-rich-text -mx-1.5 min-h-6 px-1.5 py-1 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0"
-                          rows={1}
-                          aria-label={t("tickets.epicProposalMemberNonGoalAria", {
-                            member: index() + 1,
-                            nonGoal: nonGoalIndex + 1,
-                          })}
-                          placeholder={t("tickets.epicProposalNonGoalPlaceholder")}
-                          value={item().requirement.nonGoals[nonGoalIndex] ?? ""}
-                          onValueChange={(nextValue) =>
-                            member(item().key, {
-                              requirement: {
-                                ...item().requirement,
-                                nonGoals: item().requirement.nonGoals.map((value, i) =>
-                                  i === nonGoalIndex ? nextValue : value,
-                                ),
-                              },
-                            })
-                          }
-                        />
-                      </div>
-                    )}
-                  </For>
+                  <ProposalListSection
+                    heading={t("tickets.acceptanceCriteria")}
+                    items={item().requirement.acceptanceCriteria}
+                    placeholder={t("tickets.epicProposalCriterionPlaceholder")}
+                    ariaLabel={(criterionIndex) =>
+                      t("tickets.epicProposalMemberCriterionAria", {
+                        member: index() + 1,
+                        criterion: criterionIndex + 1,
+                      })
+                    }
+                    onItemChange={(criterionIndex, nextValue) =>
+                      member(item().key, {
+                        requirement: {
+                          ...item().requirement,
+                          acceptanceCriteria: item().requirement.acceptanceCriteria.map(
+                            (value, i) => (i === criterionIndex ? nextValue : value),
+                          ),
+                        },
+                      })
+                    }
+                  />
+                  <ProposalListSection
+                    heading={t("tickets.outOfScope")}
+                    items={item().requirement.nonGoals}
+                    emptyText={t("tickets.noneSpecified")}
+                    placeholder={t("tickets.epicProposalNonGoalPlaceholder")}
+                    ariaLabel={(nonGoalIndex) =>
+                      t("tickets.epicProposalMemberNonGoalAria", {
+                        member: index() + 1,
+                        nonGoal: nonGoalIndex + 1,
+                      })
+                    }
+                    onItemChange={(nonGoalIndex, nextValue) =>
+                      member(item().key, {
+                        requirement: {
+                          ...item().requirement,
+                          nonGoals: item().requirement.nonGoals.map((value, i) =>
+                            i === nonGoalIndex ? nextValue : value,
+                          ),
+                        },
+                      })
+                    }
+                  />
                 </Show>
                 <Show when={item().dependsOn.length}>
                   <p class="epic-dependencies text-sm text-ink-muted">

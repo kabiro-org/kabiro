@@ -42,8 +42,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
         SELECT approval.requirement_revision_id AS "revisionID", turn.state AS "turnState"
         FROM kabiro.change change JOIN kabiro.requirement_approval approval ON approval.id = change.requirement_approval_id
         JOIN kabiro.agent_turn turn ON turn.change_id = change.id
-        JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = turn.id
-        WHERE change.branch_name = ${input.new_branch_name} AND intent.bootstrap`;
+        WHERE change.branch_name = ${input.new_branch_name} AND turn.coding_prompt_id IS NOT NULL AND turn.coding_bootstrap`;
         expect(recorded).toHaveLength(1);
         expect(recorded[0]?.turnState).toBe("pending");
         branchCreates += 1;
@@ -203,8 +202,8 @@ test("Implement atomically freezes requirements and Build before branch create; 
     const [intent] = await database.client<
       Array<{ scope: string; commandID: string; state: string; prompt: string }>
     >`
-      SELECT turn.authority->>'requirementRevisionId' AS scope, turn.command_id AS "commandID", turn.state, intent.prompt_text AS prompt
-      FROM kabiro.agent_turn turn JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = turn.id WHERE turn.change_id = ${first.id}`;
+      SELECT turn.authority->>'requirementRevisionId' AS scope, turn.command_id AS "commandID", turn.state, turn.coding_prompt_text AS prompt
+      FROM kabiro.agent_turn turn WHERE turn.change_id = ${first.id} AND turn.coding_prompt_id IS NOT NULL`;
     expect(intent?.scope).toBe(revisionID);
     expect(intent?.commandID).toBe(commandID);
     expect(intent?.state).toBe("pending");

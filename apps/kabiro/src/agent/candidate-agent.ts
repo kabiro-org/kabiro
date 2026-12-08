@@ -13,8 +13,8 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  agentTurn,
   change,
-  changeAgentTurnIntent,
   changeCommitOperation,
   project,
   runtimeAttempt,
@@ -101,13 +101,14 @@ export function createAgentCandidates(
       ...(requireCurrentChange ? [eq(change.runtimeAttemptId, operation.attemptID)] : []),
       exists(
         db
-          .select({ id: changeAgentTurnIntent.turnId })
-          .from(changeAgentTurnIntent)
+          .select({ id: agentTurn.id })
+          .from(agentTurn)
           .where(
             and(
-              eq(changeAgentTurnIntent.turnId, operation.id),
-              eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
-              eq(changeAgentTurnIntent.sessionId, change.opencodeSessionId),
+              eq(agentTurn.id, operation.id),
+              isNotNull(agentTurn.codingPromptId),
+              eq(agentTurn.codingRuntimeAttemptId, operation.attemptID),
+              eq(agentTurn.codingSessionId, change.opencodeSessionId),
             ),
           ),
       ),

@@ -154,9 +154,9 @@ test.each([false, true])(
         { mode: string; kind: string; revision: string; prompt: string }[]
       >`
       SELECT turn.authority->>'mode' AS mode,turn.input->>'kind' AS kind,
-        turn.authority->>'requirementRevisionId' AS revision,intent.prompt_text AS prompt
-      FROM kabiro.agent_turn turn JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id
-      WHERE turn.ticket_id=${ticketID}`;
+        turn.authority->>'requirementRevisionId' AS revision,turn.coding_prompt_text AS prompt
+      FROM kabiro.agent_turn turn
+      WHERE turn.ticket_id=${ticketID} AND turn.coding_prompt_id IS NOT NULL`;
       expect(turns).toHaveLength(1);
       expect(turns[0]).toMatchObject({ mode: "build", kind: "change-start", revision: documentID });
       expect(turns[0]?.prompt).toContain(requirement.acceptanceCriteria[1]);

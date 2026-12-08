@@ -1,15 +1,32 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
 import { resizeComposer } from "../assistant-interaction";
+import { plainErrorMessage } from "../command-error";
+import { serverCall } from "../server-functions/result";
+import {
+  diffPersonalCodingFile,
+  discardPersonalCoding,
+  getPersonalCodingView,
+  resetPersonalCoding,
+  sendPersonalCodingPrompt,
+  shipPersonalCoding,
+  stopPersonalCoding,
+  undoPersonalCoding,
+} from "../server-functions/workspaces";
 import type { PersonalCodingSpace, PersonalCodingView } from "../workspace/contracts";
 import { observeKabiroRead } from "../zero/reads";
 import type { ComposerRequest } from "./kabiro-view-models";
-import { createPersonalCodingActions, type StudioQueuedPrompt } from "./personal-coding-actions";
-import { PersonalCodingComposer } from "./personal-coding-composer";
-import { PersonalCodingHeader } from "./personal-coding-header";
-import { PersonalCodingThread } from "./personal-coding-thread";
+import {
+  PersonalCodingComposer,
+  PersonalCodingHeader,
+  PersonalCodingThread,
+} from "./personal-coding-views";
 
-export type { StudioQueuedPrompt } from "./personal-coding-actions";
+export type StudioQueuedPrompt = {
+  text: string;
+  mode: "build" | "plan";
+  focus?: StudioFocus | undefined;
+};
 
 type PersonalCodingPanelProps = {
   projectID?: string | undefined;
@@ -27,6 +44,10 @@ type PersonalCodingPanelProps = {
   onToggleExpand?: (() => void) | undefined;
   split?: boolean | undefined;
 };
+
+function errorText(cause: unknown): string {
+  return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
+}
 
 function buildReadScope(
   projectID: string | undefined,
@@ -58,26 +79,153 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let threadRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
+  let refreshInFlight = false;
 
-  const actions = createPersonalCodingActions({
-    workspaceID: () => props.workspaceID,
-    space,
-    selectedSessionId,
-    view,
-    activeDiff,
-    actionBusy,
-    shipping,
-    setView,
-    setSelectedSessionId,
-    setSending,
-    setError,
-    setDiffOpen,
-    setActiveDiff,
-    setDiffLoading,
-    setShipping,
-    setShippedResult,
-    setActionBusy,
-  });
+  const sessionOptions = () => {
+    const sessionId = selectedSessionId();
+    return {
+      space: space(),
+      ...(sessionId ? { sessionId } : {}),
+    };
+  };
+
+  async function runGuarded(
+    task: () => Promise<void>,
+    options?: {
+      busy?: { get: () => boolean; set: (value: boolean) => void };
+      clearError?: boolean;
+    },
+  ) {
+    if (options?.busy?.get()) return;
+    options?.busy?.set(true);
+    if (options?.clearError) setError("");
+    try {
+      await task();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      options?.busy?.set(false);
+    }
+  }
+
+  async function refresh() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
+    try {
+      const next = await serverCall(
+        getPersonalCodingView({ data: [props.workspaceID, sessionOptions()] }),
+      );
+      setView(next);
+      if (next.sessionId && !selectedSessionId()) setSelectedSessionId(next.sessionId);
+      if (next.lastError) setError(next.lastError);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      refreshInFlight = false;
+    }
+  }
+
+  const sendPromptNow = (item: StudioQueuedPrompt) =>
+    runGuarded(
+      async () => {
+        setShippedResult(null);
+        const next = await serverCall(
+          sendPersonalCodingPrompt({
+            data: [
+              props.workspaceID,
+              {
+                text: item.text,
+                mode: item.mode,
+                ...sessionOptions(),
+                ...(item.focus ? { studioFocus: item.focus } : {}),
+              },
+            ],
+          }),
+        );
+        setView(next);
+        if (next.sessionId) setSelectedSessionId(next.sessionId);
+      },
+      { busy: { get: sending, set: setSending }, clearError: true },
+    );
+
+  const stop = () =>
+    runGuarded(async () => {
+      setView(
+        await serverCall(stopPersonalCoding({ data: [props.workspaceID, sessionOptions()] })),
+      );
+    });
+
+  const newSession = () =>
+    runGuarded(
+      async () => {
+        setShippedResult(null);
+        const next = await serverCall(
+          resetPersonalCoding({ data: [props.workspaceID, { space: space() }] }),
+        );
+        setView(next);
+        setSelectedSessionId(next.sessionId ?? undefined);
+      },
+      { clearError: true },
+    );
+
+  const undoLast = () =>
+    runGuarded(
+      async () => {
+        const next = await serverCall(
+          undoPersonalCoding({ data: [props.workspaceID, sessionOptions()] }),
+        );
+        setView(next);
+        setActiveDiff(null);
+      },
+      { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
+    );
+
+  const discard = (path?: string) =>
+    runGuarded(
+      async () => {
+        const next = await serverCall(
+          discardPersonalCoding({ data: [props.workspaceID, path, sessionOptions()] }),
+        );
+        setView(next);
+        if (!path || activeDiff()?.path === path) setActiveDiff(null);
+        if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
+      },
+      { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
+    );
+
+  async function openFileDiff(path: string) {
+    if (activeDiff()?.path === path) {
+      setActiveDiff(null);
+      return;
+    }
+    await runGuarded(
+      async () => {
+        setActiveDiff(
+          await serverCall(diffPersonalCodingFile({ data: [props.workspaceID, path] })),
+        );
+      },
+      { busy: { get: () => false, set: setDiffLoading } },
+    );
+  }
+
+  const shipToReview = () => {
+    if ((view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve();
+    return runGuarded(
+      async () => {
+        const title = view()?.sessionTitle;
+        const res = await serverCall(
+          shipPersonalCoding({
+            data: [props.workspaceID, { space: space(), ...(title ? { title } : {}) }],
+          }),
+        );
+        setShippedResult({ ticketId: res.ticketId, branch: res.branch });
+        setDiffOpen(false);
+        setActiveDiff(null);
+        await refresh();
+      },
+      { busy: { get: shipping, set: setShipping }, clearError: true },
+    );
+  };
 
   createEffect(
     () => `${props.workspaceID}:${space()}`,
@@ -87,15 +235,12 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       setActiveDiff(null);
       setShippedResult(null);
       setError("");
-      void actions.refresh();
+      void refresh();
     },
   );
 
   // Pure Zero event-driven reactivity (no client polling).
-  observeKabiroRead(
-    () => buildReadScope(props.projectID, props.workspaceID, "lifecycle"),
-    actions.refresh,
-  );
+  observeKabiroRead(() => buildReadScope(props.projectID, props.workspaceID, "lifecycle"), refresh);
   observeKabiroRead(
     () =>
       buildReadScope(
@@ -103,7 +248,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         props.workspaceID,
         space() === "agents" ? "agents" : "system",
       ),
-    actions.refresh,
+    refresh,
   );
 
   const isWorking = createMemo(() => view()?.state === "working" || sending());
@@ -113,7 +258,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const sessions = createMemo(() => view()?.sessions ?? []);
 
   const dispatchOrQueue = (item: StudioQueuedPrompt) =>
-    isAvailable() ? actions.sendPromptNow(item) : Promise.resolve(void setPendingWhileWaking(item));
+    isAvailable() ? sendPromptNow(item) : Promise.resolve(void setPendingWhileWaking(item));
 
   createEffect(
     () => props.queuedAutoPrompt,
@@ -129,7 +274,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     ([available, queued]) => {
       if (!available || !queued || sending()) return;
       setPendingWhileWaking(null);
-      void actions.sendPromptNow(queued);
+      void sendPromptNow(queued);
     },
   );
   createEffect(
@@ -186,9 +331,9 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         onSelectMode={setMode}
         onSelectSession={(id) => {
           setSelectedSessionId(id);
-          void actions.refresh();
+          void refresh();
         }}
-        onNewSession={() => void actions.newSession()}
+        onNewSession={() => void newSession()}
         onBackToOrchestrator={props.onBackToOrchestrator}
         onToggleExpand={props.onToggleExpand}
         onClose={props.onClose}
@@ -229,12 +374,12 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         }}
         onDraftInput={setDraft}
         onSubmit={(e) => void submit(e)}
-        onStop={() => void actions.stop()}
+        onStop={() => void stop()}
         onToggleDiff={() => setDiffOpen((v) => !v)}
-        onUndoLast={() => void actions.undoLast()}
-        onDiscard={(path) => void actions.discard(path)}
-        onOpenFileDiff={(path) => void actions.openFileDiff(path)}
-        onShipToReview={() => void actions.shipToReview()}
+        onUndoLast={() => void undoLast()}
+        onDiscard={(path) => void discard(path)}
+        onOpenFileDiff={(path) => void openFileDiff(path)}
+        onShipToReview={() => void shipToReview()}
       />
     </div>
   );

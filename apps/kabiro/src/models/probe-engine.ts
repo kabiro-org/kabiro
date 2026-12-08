@@ -5,8 +5,8 @@ import type { ModelProbeResult } from "#domain/conversation/model-connection";
 import { getKabiroMastraRuntime } from "../mastra/api";
 import { createMastraUsage } from "../usage/api";
 import { nativeAgentPolicy, nativeStepGuard } from "./execution-policy";
+import type { ModelProbeInput } from "./inference-contracts";
 import { modelProviderOptions, nativeModel } from "./native";
-import type { ModelProbeInput } from "./probe-contracts";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
 const output = z

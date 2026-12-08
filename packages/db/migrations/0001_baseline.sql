@@ -507,8 +507,20 @@ CREATE TABLE "kabiro"."agent_turn" (
 	"admitted_mcp" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"attachment_contexts" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"learning_artifacts" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"coding_session_id" text,
+	"coding_prompt_id" text,
+	"coding_prompt_text" text,
+	"coding_bootstrap" boolean,
+	"coding_session_title" text,
+	"coding_runtime_attempt_id" uuid,
+	"coding_skill_manifest" jsonb,
+	"coding_skill_attachments" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"coding_model_request_epoch" bigint DEFAULT 0 NOT NULL,
+	"coding_terminal_outcome" jsonb,
+	"coding_intent_created_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "agent_turn_coding_prompt_id_key" UNIQUE("coding_prompt_id"),
 	CONSTRAINT "agent_turn_command_id_key" UNIQUE("command_id"),
 	CONSTRAINT "agent_turn_authority_check" CHECK ((jsonb_typeof("kabiro"."agent_turn"."authority") = 'object'::text) AND ("kabiro"."agent_turn"."authority" ? 'mode'::text) AND (octet_length(("kabiro"."agent_turn"."authority")::text) <= 2000)),
 	CONSTRAINT "agent_turn_check" CHECK (("kabiro"."agent_turn"."owner_token" IS NULL) = ("kabiro"."agent_turn"."owner_expires_at" IS NULL)),
@@ -516,6 +528,13 @@ CREATE TABLE "kabiro"."agent_turn" (
 	CONSTRAINT "agent_turn_check2" CHECK ((("kabiro"."agent_turn"."input" ->> 'kind'::text) <> 'project-answer'::text) OR (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'plan'::text)),
 	CONSTRAINT "agent_turn_check3" CHECK (("kabiro"."agent_turn"."state" <> ALL (ARRAY['dispatching'::agent_turn_state, 'running'::agent_turn_state])) OR ("kabiro"."agent_turn"."owner_token" IS NOT NULL)),
 	CONSTRAINT "agent_turn_check4" CHECK (("kabiro"."agent_turn"."state" <> ALL (ARRAY['completed'::agent_turn_state, 'failed'::agent_turn_state, 'stopped'::agent_turn_state, 'uncertain'::agent_turn_state])) OR ("kabiro"."agent_turn"."owner_token" IS NULL)),
+	CONSTRAINT "agent_turn_coding_intent_presence_check" CHECK (((("kabiro"."agent_turn"."coding_prompt_id" IS NULL) AND ("kabiro"."agent_turn"."coding_session_id" IS NULL) AND ("kabiro"."agent_turn"."coding_prompt_text" IS NULL) AND ("kabiro"."agent_turn"."coding_bootstrap" IS NULL) AND ("kabiro"."agent_turn"."coding_session_title" IS NULL) AND ("kabiro"."agent_turn"."coding_intent_created_at" IS NULL)) OR (("kabiro"."agent_turn"."coding_prompt_id" IS NOT NULL) AND ("kabiro"."agent_turn"."coding_session_id" IS NOT NULL) AND ("kabiro"."agent_turn"."coding_prompt_text" IS NOT NULL) AND ("kabiro"."agent_turn"."coding_bootstrap" IS NOT NULL) AND ("kabiro"."agent_turn"."coding_session_title" IS NOT NULL) AND ("kabiro"."agent_turn"."coding_intent_created_at" IS NOT NULL))) AND (("kabiro"."agent_turn"."coding_runtime_attempt_id" IS NULL) OR ("kabiro"."agent_turn"."coding_prompt_id" IS NOT NULL)) AND (("kabiro"."agent_turn"."coding_terminal_outcome" IS NULL) OR ("kabiro"."agent_turn"."coding_prompt_id" IS NOT NULL)) AND (("kabiro"."agent_turn"."coding_prompt_id" IS NULL) OR ("kabiro"."agent_turn"."change_id" IS NOT NULL))),
+	CONSTRAINT "agent_turn_coding_model_epoch_check" CHECK ("kabiro"."agent_turn"."coding_model_request_epoch" >= 0),
+	CONSTRAINT "agent_turn_coding_prompt_id_check" CHECK (("kabiro"."agent_turn"."coding_prompt_id" IS NULL) OR (("kabiro"."agent_turn"."coding_prompt_id" ~~ 'msg_%'::text) AND (length("kabiro"."agent_turn"."coding_prompt_id") <= 200))),
+	CONSTRAINT "agent_turn_coding_prompt_text_check" CHECK (("kabiro"."agent_turn"."coding_prompt_text" IS NULL) OR ((length(btrim("kabiro"."agent_turn"."coding_prompt_text")) > 0) AND (octet_length("kabiro"."agent_turn"."coding_prompt_text") <= 4000000))),
+	CONSTRAINT "agent_turn_coding_session_id_check" CHECK (("kabiro"."agent_turn"."coding_session_id" IS NULL) OR (("kabiro"."agent_turn"."coding_session_id" ~~ 'ses%'::text) AND (length("kabiro"."agent_turn"."coding_session_id") <= 200))),
+	CONSTRAINT "agent_turn_coding_session_title_check" CHECK (("kabiro"."agent_turn"."coding_session_title" IS NULL) OR ((length("kabiro"."agent_turn"."coding_session_title") >= 1) AND (length("kabiro"."agent_turn"."coding_session_title") <= 200))),
+	CONSTRAINT "agent_turn_coding_terminal_check" CHECK (("kabiro"."agent_turn"."coding_terminal_outcome" IS NULL) OR ((jsonb_typeof("kabiro"."agent_turn"."coding_terminal_outcome") = 'object'::text) AND (octet_length(("kabiro"."agent_turn"."coding_terminal_outcome")::text) <= 8192) AND ("kabiro"."agent_turn"."coding_terminal_outcome" ?& ARRAY['version'::text, 'turnID'::text, 'attemptID'::text, 'sessionID'::text, 'promptID'::text, 'outcome'::text]) AND (("kabiro"."agent_turn"."coding_terminal_outcome" ->> 'turnID'::text) = ("kabiro"."agent_turn"."id")::text) AND ("kabiro"."agent_turn"."coding_runtime_attempt_id" IS NOT NULL) AND (("kabiro"."agent_turn"."coding_terminal_outcome" ->> 'attemptID'::text) = ("kabiro"."agent_turn"."coding_runtime_attempt_id")::text) AND (("kabiro"."agent_turn"."coding_terminal_outcome" ->> 'sessionID'::text) = "kabiro"."agent_turn"."coding_session_id") AND (("kabiro"."agent_turn"."coding_terminal_outcome" ->> 'promptID'::text) = "kabiro"."agent_turn"."coding_prompt_id") AND (jsonb_typeof(("kabiro"."agent_turn"."coding_terminal_outcome" -> 'outcome'::text)) = 'object'::text) AND (((("kabiro"."agent_turn"."coding_terminal_outcome" -> 'outcome'::text) ->> 'state'::text) = ANY (ARRAY['succeeded'::text, 'failed'::text]))))),
 	CONSTRAINT "agent_turn_input_check" CHECK ((jsonb_typeof("kabiro"."agent_turn"."input") = 'object'::text) AND ("kabiro"."agent_turn"."input" ? 'kind'::text) AND (octet_length(("kabiro"."agent_turn"."input")::text) <= 100000)),
 	CONSTRAINT "agent_turn_input_digest_check" CHECK ("kabiro"."agent_turn"."input_digest" ~ '^[a-f0-9]{64}$'::text),
 	CONSTRAINT "agent_turn_outcome_summary_check" CHECK (length("kabiro"."agent_turn"."outcome_summary") <= 2000),
@@ -760,29 +779,6 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_session_opencode_session_id_check" CHECK (length(COALESCE("kabiro"."change"."opencode_session_id", ''::text)) <= 200),
 	CONSTRAINT "change_session_stop_dispatch_state" CHECK ((NOT "kabiro"."change"."session_stop_dispatched") OR "kabiro"."change"."session_stop_pending"),
 	CONSTRAINT "change_session_stop_pending_state" CHECK ((NOT "kabiro"."change"."session_stop_pending") OR (("kabiro"."change"."session_state" IS NOT NULL) AND ("kabiro"."change"."session_state" = 'stopped'::change_agent_state)))
-);
-
-CREATE TABLE "kabiro"."change_agent_turn_intent" (
-	"turn_id" uuid PRIMARY KEY NOT NULL,
-	"change_id" uuid NOT NULL,
-	"session_id" text NOT NULL,
-	"prompt_id" text NOT NULL,
-	"prompt_text" text NOT NULL,
-	"bootstrap" boolean NOT NULL,
-	"session_title" text NOT NULL,
-	"runtime_attempt_id" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"skill_manifest" jsonb,
-	"skill_attachments" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"model_request_epoch" bigint DEFAULT 0 NOT NULL,
-	"terminal_outcome" jsonb,
-	CONSTRAINT "change_agent_turn_intent_prompt_id_key" UNIQUE("prompt_id"),
-	CONSTRAINT "change_agent_turn_intent_model_epoch_check" CHECK ("kabiro"."change_agent_turn_intent"."model_request_epoch" >= 0),
-	CONSTRAINT "change_agent_turn_intent_terminal_check" CHECK (("kabiro"."change_agent_turn_intent"."terminal_outcome" IS NULL) OR ((jsonb_typeof("kabiro"."change_agent_turn_intent"."terminal_outcome") = 'object'::text) AND (octet_length(("kabiro"."change_agent_turn_intent"."terminal_outcome")::text) <= 8192) AND ("kabiro"."change_agent_turn_intent"."terminal_outcome" ?& ARRAY['version'::text, 'turnID'::text, 'attemptID'::text, 'sessionID'::text, 'promptID'::text, 'outcome'::text]) AND (("kabiro"."change_agent_turn_intent"."terminal_outcome" ->> 'turnID'::text) = ("kabiro"."change_agent_turn_intent"."turn_id")::text) AND ("kabiro"."change_agent_turn_intent"."runtime_attempt_id" IS NOT NULL) AND (("kabiro"."change_agent_turn_intent"."terminal_outcome" ->> 'attemptID'::text) = ("kabiro"."change_agent_turn_intent"."runtime_attempt_id")::text) AND (("kabiro"."change_agent_turn_intent"."terminal_outcome" ->> 'sessionID'::text) = "kabiro"."change_agent_turn_intent"."session_id") AND (("kabiro"."change_agent_turn_intent"."terminal_outcome" ->> 'promptID'::text) = "kabiro"."change_agent_turn_intent"."prompt_id") AND (jsonb_typeof(("kabiro"."change_agent_turn_intent"."terminal_outcome" -> 'outcome'::text)) = 'object'::text) AND (((("kabiro"."change_agent_turn_intent"."terminal_outcome" -> 'outcome'::text) ->> 'state'::text) = ANY (ARRAY['succeeded'::text, 'failed'::text]))))),
-	CONSTRAINT "change_agent_turn_intent_prompt_id_check" CHECK (("kabiro"."change_agent_turn_intent"."prompt_id" ~~ 'msg_%'::text) AND (length("kabiro"."change_agent_turn_intent"."prompt_id") <= 200)),
-	CONSTRAINT "change_agent_turn_intent_prompt_text_check" CHECK ((length(btrim("kabiro"."change_agent_turn_intent"."prompt_text")) > 0) AND (octet_length("kabiro"."change_agent_turn_intent"."prompt_text") <= 4000000)),
-	CONSTRAINT "change_agent_turn_intent_session_id_check" CHECK (("kabiro"."change_agent_turn_intent"."session_id" ~~ 'ses%'::text) AND (length("kabiro"."change_agent_turn_intent"."session_id") <= 200)),
-	CONSTRAINT "change_agent_turn_intent_session_title_check" CHECK ((length("kabiro"."change_agent_turn_intent"."session_title") >= 1) AND (length("kabiro"."change_agent_turn_intent"."session_title") <= 200))
 );
 
 CREATE TABLE "kabiro"."change_commit_operation" (
@@ -2273,6 +2269,7 @@ CREATE TABLE "kabiro"."workspace_shared_document" (
 ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_coding_runtime_attempt_id_change_id_fkey" FOREIGN KEY ("coding_runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
@@ -2304,9 +2301,6 @@ ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_editor_user_id_fkey" FOREIG
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_active_turn_id_fkey" FOREIGN KEY ("session_active_turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_created_by_fkey" FOREIGN KEY ("session_created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_runtime_change_fk" FOREIGN KEY ("session_runtime_attempt_id","id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_turn_intent_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_turn_intent_runtime_attempt_id_change_id_fkey" FOREIGN KEY ("runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_turn_intent_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_runtime_change_fk" FOREIGN KEY ("runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
@@ -2757,5 +2751,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'664f1ba94891450f17b4243e9a2c69c40e297440e25d43ec5ae4bbee0bfdd6da');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'fd8eb7055c649d66873b0a23b0c93baae8fefaf0bbdccac59bbabc65356211d0');
 COMMIT;
