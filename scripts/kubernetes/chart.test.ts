@@ -470,13 +470,30 @@ test.concurrent("RBAC grants for application, preflight test hook, and backup ar
     { apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list", "create"] },
     { apiGroups: ["ate.dev"], resources: ["sandboxconfigs"], verbs: ["get"] },
   ]);
-  expect(granted("", "secrets")).toEqual(["create", "delete", "get", "list", "patch"]);
+  expect(granted("", "secrets")).toEqual(["create", "delete", "get", "patch"]);
   expect(granted("", "pods/exec")).toEqual(["create", "get"]);
   expect(granted("", "pods/portforward")).toEqual(["create", "get"]);
   expect(granted("", "nodes")).toEqual(["get", "list"]);
   expect(granted("metrics.k8s.io", "pods")).toEqual([]);
   expect(granted("", "events")).toEqual([]);
   expect(granted("storage.k8s.io", "storageclasses")).toEqual([]);
+  for (const [group, resource] of [
+    ["", "persistentvolumeclaims"],
+    ["", "persistentvolumes"],
+    ["", "services"],
+    ["", "serviceaccounts"],
+    ["", "configmaps"],
+    ["", "replicationcontrollers"],
+    ["apps", "deployments"],
+    ["apps", "replicasets"],
+    ["apps", "daemonsets"],
+    ["apps", "statefulsets"],
+    ["batch", "jobs"],
+    ["batch", "cronjobs"],
+    ["networking.k8s.io", "networkpolicies"],
+  ] as const) {
+    expect(granted(group, resource)).toEqual([]);
+  }
   for (const r of rules) {
     for (const v of split("* watch deletecollection escalate impersonate"))
       expect(r.verbs).not.toContain(v);

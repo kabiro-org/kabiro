@@ -15,9 +15,12 @@ import (
 
 // The native image volume exposes the entire tools image, not just /opt/kabiro.
 // Its packaged libc variants stay read-only; there is no injected runtime/ tree.
-const NativeToolsRoot = "/opt/kabiro-tools" + ToolsRoot
+const (
+	NativeToolsRoot = "/opt/kabiro-tools" + ToolsRoot
+	NativeBunRoot   = "/opt/kabiro-tools/opt/kabiro/opencode"
+)
 
-func nativeLanguageCommand(ctx context.Context, assignment protocol.Assignment, root, language string) (*exec.Cmd, error) {
+func nativeLanguageCommand(ctx context.Context, assignment protocol.Assignment, toolsRoot, bunRoot, language string) (*exec.Cmd, error) {
 	script := ""
 	switch language {
 	case "typescript":
@@ -27,22 +30,21 @@ func nativeLanguageCommand(ctx context.Context, assignment protocol.Assignment, 
 	default:
 		return nil, errors.New("unsupported native language")
 	}
-	script = filepath.Join(root, "node_modules", script)
+	script = filepath.Join(toolsRoot, "node_modules", script)
 	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("native language server is not packaged")
 	}
-	environment := procutil.AssignedEnvironment(os.Environ(), assignment.RuntimeEnvironment)
+	environment := languageEnvironment(procutil.AssignedEnvironment(os.Environ(), assignment.RuntimeEnvironment))
 	probeContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for _, libc := range []string{"glibc", "musl"} {
-		runtime := filepath.Join(root, libc)
-		node := filepath.Join(runtime, "node")
+		bun := filepath.Join(bunRoot, libc, "bun")
 		// Execute the shipped binary against the Project's own loader/libc.
 		// Merely finding a loader or running Project-selected ldd does not prove
-		// the packaged Node ABI works. Never install a loader or select PATH's node.
-		probe := exec.CommandContext(probeContext, node, "--version")
+		// the packaged Bun ABI works. Never install a loader or select PATH's bun.
+		probe := exec.CommandContext(probeContext, bun, "--version")
 		probe.Dir = assignment.WorkspaceFolder
-		probe.Env = languageEnvironment(environment, runtime)
+		probe.Env = environment
 		probe.Stdout, probe.Stderr = io.Discard, io.Discard
 		procutil.PrepareAssignedProcess(probe)
 		probe.Cancel = func() error { procutil.StopAssignedProcess(probe); return nil }
@@ -56,12 +58,12 @@ func nativeLanguageCommand(ctx context.Context, assignment protocol.Assignment, 
 		if err != nil {
 			continue
 		}
-		command := exec.CommandContext(ctx, node, script, "--stdio")
+		command := exec.CommandContext(ctx, bun, script, "--stdio")
 		command.Dir = assignment.WorkspaceFolder
-		command.Env = languageEnvironment(environment, runtime)
+		command.Env = environment
 		command.Stderr = io.Discard
 		procutil.PrepareAssignedProcess(command)
 		return command, nil
 	}
-	return nil, errors.New("native language tools require a runnable packaged glibc or musl Node")
+	return nil, errors.New("native language tools require a runnable packaged glibc or musl Bun")
 }

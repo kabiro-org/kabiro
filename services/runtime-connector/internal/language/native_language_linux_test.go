@@ -83,8 +83,8 @@ func TestNativeLanguageMountedTools(t *testing.T) {
 			manager.mutex.Lock()
 			session := manager.sessions[language]
 			manager.mutex.Unlock()
-			expectedNode := filepath.Join(NativeToolsRoot, libc, "node")
-			if session == nil || session.command.Path != expectedNode {
+			expectedBun := filepath.Join(NativeBunRoot, libc, "bun")
+			if session == nil || session.command.Path != expectedBun {
 				t.Fatalf("did not select the mounted %s runtime", libc)
 			}
 			t.Logf("running %s with %s", language, session.command.Path)

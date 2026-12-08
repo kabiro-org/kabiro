@@ -5,10 +5,6 @@ import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { runtimeArtifactEnvironment } from "../../scripts/kabiro/artifacts";
-import {
-  readResetResources,
-  requireResetResourcesAbsent,
-} from "../../scripts/kabiro/reset-resources";
 import { ownedContainerCallback } from "./container-callback";
 import {
   nativeLiveArtifacts,
@@ -17,6 +13,7 @@ import {
 } from "./native-live-configuration";
 import { ownedPlanningCache } from "./planning-cache";
 import { ownedTestDatabase } from "./postgres-server";
+import { readResetResources, requireResetResourcesAbsent } from "./reset-resources";
 import { fixtureRuntime } from "./substrate";
 
 export const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";

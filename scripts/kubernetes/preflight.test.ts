@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pinnedNativeSandboxSpec } from "#runtime-kubernetes/substrate-profile";
@@ -12,6 +12,7 @@ import {
   preflightOptionsFromArguments,
   runPreflight,
 } from "./preflight";
+import { verifyStateStorageWritable } from "./start";
 
 const meta = (name: string, namespace?: string, labels: Record<string, string> = {}) => ({
   name,
@@ -341,5 +342,28 @@ console.log(JSON.stringify(resources[args[4]]));
       ]).toEqual([6, true, 1]);
       if (serviceAccount) for (const c of commands) await expect(access(c.file)).rejects.toThrow();
       expect(await readFile(operatorFile, "utf8")).toBe(operatorConfig);
+    }),
+);
+
+test.each([
+  ["writable directory", "writable", false],
+  ["missing directory", "missing", true],
+  ["read-only directory", "readonly", true],
+] as const)(
+  "verifyStateStorageWritable checks POSIX write/fsync/read/unlink for %s",
+  async (_label, mode, shouldFail) =>
+    withTempDir("kabiro-state-probe-", async (dir) => {
+      const target = mode === "missing" ? join(dir, "absent") : dir;
+      if (mode === "readonly") await chmod(dir, 0o500);
+      try {
+        if (shouldFail) {
+          await expect(verifyStateStorageWritable(target)).rejects.toThrow();
+        } else {
+          await verifyStateStorageWritable(target);
+          expect(await readdir(target)).toEqual([]);
+        }
+      } finally {
+        if (mode === "readonly") await chmod(dir, 0o700);
+      }
     }),
 );

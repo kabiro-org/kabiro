@@ -2,7 +2,7 @@ import { chmod, lstat, mkdir, readFile, realpath, rename, writeFile } from "node
 import { resolve } from "node:path";
 import { z } from "zod";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import { bootstrapOpenBao } from "./openbao-bootstrap";
+import { bootstrapOpenBao } from "../../scripts/kabiro/openbao-bootstrap";
 
 const identitySchema = z
   .object({
@@ -14,8 +14,8 @@ const identitySchema = z
   .strict()
   .refine((value) => (value.uid === undefined) === (value.gid === undefined));
 
-// Only the source-development launcher supervises a host Docker service.
-// Installed Kabiro uses the same bootstrap protocol against its Kubernetes Service.
+// Test-only Docker OpenBao fixture. Installed Kabiro uses the same bootstrap
+// protocol against its Kubernetes Service.
 export async function localOpenBao(stateDirectory: string) {
   const directory = resolve(await realpath(stateDirectory), "openbao");
   await mkdir(directory, { recursive: true, mode: 0o700 });

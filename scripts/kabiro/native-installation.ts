@@ -43,7 +43,7 @@ export function requireNativeRuntimeArtifact(
   configuration: ReturnType<typeof requireNativeInstallation>,
   artifacts: RuntimeArtifacts,
 ) {
-  if (configuration.workloadImage !== artifacts["substrate-runtime"])
+  if (configuration.workloadImage !== artifacts["runtime-host"])
     throw new Error(
       "Substrate workloadImage differs from the exact Actor image in this Kabiro artifact generation",
     );

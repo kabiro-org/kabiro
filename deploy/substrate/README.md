@@ -59,4 +59,4 @@ docker build --platform "linux/$ARCH" -f deploy/substrate/Worker.Dockerfile -t "
 docker push "$REGISTRY/worker:rootfs-ns"
 ```
 
-Build the Actor runtime image with [Runtime.Dockerfile](Runtime.Dockerfile) using the digest-pinned `KABIRO_RUNTIME_HOST_IMAGE`.
+Build the unified Actor runtime image (`runtime-host`) with [deploy/runtime-host/Dockerfile](../runtime-host/Dockerfile) (`--target runtime-host`).

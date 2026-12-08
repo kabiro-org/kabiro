@@ -46,8 +46,8 @@ func main() {
 	must(protojson.Unmarshal(read(directory, "actorTemplate"), &template))
 	if sandbox.Spec.DefaultVersion != pool.Spec.SandboxClasses[0].ConfigRef.Name ||
 		template.SnapshotConfig.PreferredFidelity != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY ||
-		pool.Spec.Replicas != 1 {
-		panic("incorrect runtime binding, MEMORY preference or fixed pool capacity")
+		pool.Spec.Replicas < 1 {
+		panic("incorrect runtime binding, MEMORY preference or pool capacity")
 	}
 	fmt.Println("PASS: rendered SandboxConfig/WorkerPool strict upstream Go decode; ActorTemplate strict upstream protobuf decode; runtime/MEMORY preference binding; no restore qualification")
 }

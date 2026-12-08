@@ -89,7 +89,7 @@ export function kabiroDevelopmentProxy(): Plugin {
         zero = loopbackURL(readiness.planningCacheURL);
       } catch {
         throw new Error(
-          "Kabiro development backend is unavailable. Start kabiro:up before kabiro:dev, or set KABIRO_DEV_BACKEND_URL to its loopback URL.",
+          "Kabiro development backend is unavailable. Run bun run connect before bun run dev, or set KABIRO_DEV_BACKEND_URL to its loopback URL.",
         );
       }
       const api: ProxyOptions = {

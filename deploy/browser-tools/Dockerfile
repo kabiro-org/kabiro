@@ -1,11 +1,11 @@
+# syntax=docker/dockerfile:1
 FROM docker.io/library/golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS worker
 WORKDIR /src/services/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY services/runtime-connector ./
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-browser-worker ./cmd/kabiro-browser-worker
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-native-browser ./cmd/kabiro-native-browser
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-recording-encoder ./cmd/kabiro-recording-encoder
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build \
+  CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-browser-tools ./cmd/kabiro-browser-tools
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS mcp
 WORKDIR /opt/kabiro/browser-mcp
@@ -53,10 +53,11 @@ COPY --from=agent-desktop /agent-desktop /usr/local/bin/agent-desktop
 COPY --from=agent-desktop /agent-desktop-linux-clipboard-owner /usr/local/bin/agent-desktop-linux-clipboard-owner
 COPY --from=browsers /chromium /opt/kabiro/chromium-bin
 COPY --from=mcp /opt/kabiro/browser-mcp /opt/kabiro/browser-mcp
-COPY --from=worker /kabiro-browser-worker /usr/local/bin/kabiro-browser-worker
-COPY --from=worker /kabiro-native-browser /usr/local/bin/kabiro-native-browser
-COPY --from=worker /kabiro-recording-encoder /usr/local/bin/kabiro-recording-encoder
-RUN ln -s /opt/kabiro/chromium-bin/chrome /opt/kabiro/chromium \
+COPY --from=worker /kabiro-browser-tools /usr/local/bin/kabiro-browser-tools
+RUN ln -s kabiro-browser-tools /usr/local/bin/kabiro-native-browser \
+  && ln -s kabiro-browser-tools /usr/local/bin/kabiro-browser-worker \
+  && ln -s kabiro-browser-tools /usr/local/bin/kabiro-recording-encoder \
+  && ln -s /opt/kabiro/chromium-bin/chrome /opt/kabiro/chromium \
   && ln -s /usr/bin/ffmpeg /usr/local/bin/ffmpeg \
   && node --version \
   && /usr/local/bin/agent-desktop --version \

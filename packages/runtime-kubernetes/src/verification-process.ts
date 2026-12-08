@@ -80,7 +80,7 @@ export function runtimeVerificationProcess(input: RuntimeVerification) {
       "sh",
       "-c",
       `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit
-${nativeToolShell("node")}
+${nativeToolShell("bun")}
 exec "$kabiro_runtime" -e '${verificationSupervisor}'`,
     ],
     env: {

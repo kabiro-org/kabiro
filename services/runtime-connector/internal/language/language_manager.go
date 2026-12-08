@@ -100,7 +100,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 		manager.mutex.Unlock()
 		manager.readers.Done()
 	}
-	command, err := nativeLanguageCommand(manager.ctx, manager.assignment, NativeToolsRoot, parts[0])
+	command, err := nativeLanguageCommand(manager.ctx, manager.assignment, NativeToolsRoot, NativeBunRoot, parts[0])
 	if err != nil {
 		releaseStart()
 		manager.fail(message.StreamID, "Language tools are unavailable. This Project needs the read-only Kabiro tools image and a supported glibc or musl runtime.")
@@ -153,23 +153,16 @@ func (manager *Manager) Attach(message protocol.Message) {
 	}()
 }
 
-func languageEnvironment(environment []string, runtime string) []string {
+func languageEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment))
-	libraryPath := filepath.Join(runtime, "lib")
 	for _, entry := range environment {
-		name, value, _ := strings.Cut(entry, "=")
-		if name == "LD_LIBRARY_PATH" {
-			if value != "" {
-				libraryPath += ":" + value
-			}
-			continue
-		}
+		name, _, _ := strings.Cut(entry, "=")
 		if name == "NODE_OPTIONS" || name == "NODE_PATH" || name == "BUN_OPTIONS" || strings.HasPrefix(name, "BUN_INSPECT") || strings.HasPrefix(name, "LD_") {
 			continue
 		}
 		result = append(result, entry)
 	}
-	return append(result, "LD_LIBRARY_PATH="+libraryPath)
+	return result
 }
 
 func (session *languageSession) write(value any) error {

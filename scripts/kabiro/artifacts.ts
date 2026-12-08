@@ -6,7 +6,6 @@ export const runtimeArtifactNames = [
   "runtime-host",
   "browser-tools",
   "developer-ide",
-  "substrate-runtime",
   "starter-work",
   "starter-postgres",
 ] as const;

@@ -101,7 +101,7 @@ jobs:
             exit 1
           fi
           docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
-          for role in runtime-host developer-ide browser-tools substrate-runtime starter-work starter-postgres; do
+          for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
             image="$IMAGE_ROOT/$role:$RELEASE-$ARCH"
             reuse=false
             if release_exists "$image"; then
@@ -124,13 +124,6 @@ jobs:
               elif [[ "$role" == starter-postgres ]]; then
                 dockerfile=templates/starter-app/.kabiro/images/postgres/Dockerfile
                 target=()
-              elif [[ "$role" == substrate-runtime ]]; then
-                dockerfile=deploy/substrate/Runtime.Dockerfile
-                target=()
-                tools="$IMAGE_ROOT/runtime-host:$RELEASE-$ARCH"
-                release_require_revision "$tools" "$REVISION"
-                build_args=(
-                  --build-arg "KABIRO_RUNTIME_HOST_IMAGE=$IMAGE_ROOT/runtime-host@$(release_digest "$tools")")
               fi
               build=(docker buildx build --platform "linux/$ARCH"
                 --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
@@ -149,7 +142,7 @@ jobs:
               proven_config="sha256:$(tar -xOf "$proof_archive" -- "$config_file" | sha256sum | awk '{print $1}')"
               rm -- "$proof_archive"
               [[ "$proven_config" =~ ^sha256:[a-f0-9]{64}$ ]]
-              if [[ "$role" == runtime-host || "$role" == substrate-runtime ]]; then
+              if [[ "$role" == runtime-host ]]; then
                 bash scripts/runtime/substrate-image-proof.sh "$image_id"
               elif [[ "$role" == developer-ide ]]; then
                 docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
@@ -246,21 +239,6 @@ jobs:
           exit-code: 1
           format: json
           output: ${{ runner.temp }}/browser-tools-security-scan.json
-      - name: Scan substrate-runtime image for fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_PLATFORM: linux/${{ matrix.arch }}
-          TRIVY_SHOW_SUPPRESSED: "true"
-        with:
-          image-ref: ${{ steps.build.outputs.substrate_runtime }}
-          scanners: vuln
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: 1
-          format: json
-          output: ${{ runner.temp }}/substrate-runtime-security-scan.json
       - name: Scan starter-work image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         env:
@@ -299,7 +277,6 @@ jobs:
             ${{ runner.temp }}/runtime-host-security-scan.json
             ${{ runner.temp }}/developer-ide-security-scan.json
             ${{ runner.temp }}/browser-tools-security-scan.json
-            ${{ runner.temp }}/substrate-runtime-security-scan.json
             ${{ runner.temp }}/starter-work-security-scan.json
             ${{ runner.temp }}/starter-postgres-security-scan.json
           if-no-files-found: error
@@ -309,7 +286,6 @@ jobs:
             ${{ steps.build.outputs.runtime_host }}
             ${{ steps.build.outputs.developer_ide }}
             ${{ steps.build.outputs.browser_tools }}
-            ${{ steps.build.outputs.substrate_runtime }}
             ${{ steps.build.outputs.starter_work }}
             ${{ steps.build.outputs.starter_postgres }}
         run: |
@@ -348,7 +324,7 @@ jobs:
           IMAGE_ROOT="${IMAGE_ROOT,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           artifacts='{}'
-          for role in runtime-host developer-ide browser-tools substrate-runtime starter-work starter-postgres; do
+          for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
             image="$IMAGE_ROOT/$role:$RELEASE"
             for arch in arm64 amd64; do
               release_require_revision "$image-$arch" "$(git rev-parse HEAD)"

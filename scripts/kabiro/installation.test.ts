@@ -5,6 +5,10 @@ import { join, resolve } from "node:path";
 import { createServer } from "vite";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { nativeInstallationFixture } from "../../test/fixtures/native-installation";
+import {
+  type ResetResources,
+  requireResetResourcesAbsent,
+} from "../../test/fixtures/reset-resources";
 import { fixtureValue } from "../../test/fixtures/value";
 import upstream from "../../upstream.json";
 import { run } from "../owned-client-process";
@@ -17,7 +21,6 @@ import {
   requireNativeStarterImages,
 } from "./native-installation";
 import { waitForKabiro } from "./readiness";
-import { type ResetResources, requireResetResourcesAbsent } from "./reset-resources";
 
 describe("native installation validation", () => {
   test("browser worker/image MCP pin, ARM/amd64 config, starter images, artifacts, browser image, and Forge origins", async () => {
@@ -72,9 +75,9 @@ describe("native installation validation", () => {
         ),
       );
       expect(() => reqArt(cfg, arts)).toThrow("Actor image");
-      arts["substrate-runtime"] = cfg.workloadImage;
+      arts["runtime-host"] = cfg.workloadImage;
       expect(() => reqArt(cfg, arts)).not.toThrow();
-      expect(() => reqArt({ ...cfg, workloadImage: arts["runtime-host"] }, arts)).toThrow(
+      expect(() => reqArt({ ...cfg, workloadImage: arts["developer-ide"] }, arts)).toThrow(
         "Actor image",
       );
 

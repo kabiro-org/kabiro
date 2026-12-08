@@ -16,17 +16,12 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
     test -s /usr/lib/libgcc_s.so.1
     test -s /usr/lib/libstdc++.so.6
     test -n "$(git --version)"
-    test -n "$(node --version)"
-    test -n "$(npm --version)"
     test -n "$(forgejo-runner --version)"
     for libc in glibc musl; do
       test -x "/opt/kabiro/opencode/$libc/bun"
-      test -x "/opt/kabiro/language-tools/$libc/node"
-      test -s "/opt/kabiro/language-tools/$libc/lib/libgcc_s.so.1"
-      test -s "/opt/kabiro/language-tools/$libc/lib/libstdc++.so.6"
+      test ! -e "/opt/kabiro/language-tools/$libc"
     done
     test -n "$(/opt/kabiro/opencode/musl/bun --version)"
-    test -n "$(LD_LIBRARY_PATH=/opt/kabiro/language-tools/musl/lib /opt/kabiro/language-tools/musl/node --version)"
     test -s /opt/kabiro/language-tools/node_modules/typescript/lib/tsserver.js
     test -s /opt/kabiro/language-tools/node_modules/typescript-language-server/lib/cli.mjs
     test -s /opt/kabiro/language-tools/node_modules/pyright/langserver.index.js
@@ -36,7 +31,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
     test -s /opt/kabiro/opencode/manifest.json
     test -r /opt/kabiro/opencode/server/config/AGENTS.md
     test -r /opt/kabiro/opencode/server/config/opencode.json
-    for executable in docker dockerd docker-compose docker-buildx devcontainer \
+    for executable in node npm docker dockerd docker-compose docker-buildx devcontainer \
       containerd containerd-shim-runc-v2 ctr runc buildkitd buildctl rootlesskit \
       dockerd-entrypoint.sh kabiro-project-prebuild; do
       if command -v "$executable" >/dev/null 2>&1; then

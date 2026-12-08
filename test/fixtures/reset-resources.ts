@@ -10,7 +10,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 
 const kubernetesName = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,252}$/);
-export const resetResources = z.strictObject({
+const resetResources = z.strictObject({
   nativeScopes: z.array(
     z.strictObject({
       name: z.string().regex(/^fa-[a-f0-9]{32}$/),

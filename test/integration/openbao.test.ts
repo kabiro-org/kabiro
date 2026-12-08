@@ -8,7 +8,7 @@ import { createOpenBaoEnvironmentSecrets } from "../../apps/kabiro/src/environme
 import { canonicalMCPJSON } from "../../apps/kabiro/src/mcp/controller";
 import { createMCPSecrets } from "../../apps/kabiro/src/mcp/secrets";
 import { createOpenBaoKV } from "../../apps/kabiro/src/secrets/openbao";
-import { localOpenBao } from "../../scripts/kabiro/openbao";
+import { localOpenBao } from "../fixtures/openbao";
 
 test("pinned OpenBao encrypts persistent values, limits Kabiro credentials and survives a sealed restart", async () => {
   const directory = await mkdtemp(join(tmpdir(), "kabiro-owned-openbao-"));

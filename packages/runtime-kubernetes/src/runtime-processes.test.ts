@@ -42,8 +42,8 @@ async function withVerification(
   const root = await realpath(await mkdtemp(join(tmpdir(), "kabiro-native-verification-")));
   let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
-    const node = Bun.which("node");
-    if (!node) throw new Error("Pinned host Node missing");
+    const bun = Bun.which("bun");
+    if (!bun) throw new Error("Pinned host Bun missing");
     const workspace = join(root, 'Work\'s "selected" checkout', "project");
     const tools = join(root, "tools");
     const home = join(root, "home");
@@ -51,23 +51,22 @@ async function withVerification(
     for (const d of [workspace, home, projectBin, join(tools, "usr/local/bin")])
       await mkdir(d, { recursive: true });
     await writeFile(
-      join(projectBin, "node"),
-      '#!/bin/sh\nprintf project-node > "$OWNED_PROJECT_NODE"\nexit 91\n',
+      join(projectBin, "bun"),
+      '#!/bin/sh\nprintf project-bun > "$OWNED_PROJECT_BUN"\nexit 91\n',
       { mode: 0o555 },
     );
     const libc = opts.libc ?? "glibc";
     for (const c of ["glibc", "musl"]) {
-      const dir = join(tools, "opt/kabiro/language-tools", c);
-      await mkdir(join(dir, "lib"), { recursive: true });
+      const dir = join(tools, "opt/kabiro/opencode", c);
+      await mkdir(dir, { recursive: true });
       await writeFile(
-        join(dir, "node"),
+        join(dir, "bun"),
         `#!/bin/sh
 printf '%s %s\\n' '${c}' "$1" >> "$OWNED_RUNTIME_CALLS"
-test -z "\${BUN_OPTIONS+x}\${BUN_INSPECT+x}\${NODE_OPTIONS+x}\${NODE_PATH+x}\${LD_PRELOAD+x}\${LD_AUDIT+x}" || exit 92
-test "$LD_LIBRARY_PATH" = "${dir}/lib" || exit 93
+test -z "\${BUN_OPTIONS+x}\${BUN_INSPECT+x}\${NODE_OPTIONS+x}\${NODE_PATH+x}\${LD_PRELOAD+x}\${LD_AUDIT+x}\${LD_LIBRARY_PATH+x}" || exit 92
 if [ "$1" = --version ]; then exit ${c === libc ? 0 : 1}; fi
 export OWNED_NATIVE_RUNTIME=${c}
-exec "$OWNED_HOST_NODE" "$@"
+exec "$OWNED_HOST_BUN" "$@"
 `,
         { mode: 0o555 },
       );
@@ -75,7 +74,7 @@ exec "$OWNED_HOST_NODE" "$@"
     if (opts.runner !== "missing")
       await writeFile(
         join(tools, "usr/local/bin/forgejo-runner"),
-        `#!${node}
+        `#!${bun}
 const fs = require("node:fs"), argv = process.argv.slice(2);
 fs.writeFileSync(process.env.OWNED_RUNNER_OBSERVATION, JSON.stringify({ argv, cwd: process.cwd(), env: process.env, config: fs.readFileSync(argv[argv.length - 1], "utf8") }));
 console.log("owned runner stdout"); console.error("owned runner stderr");
@@ -130,9 +129,9 @@ else process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
           HTTP_PROXY: "http://owned-proxy.invalid:3128",
           HTTPS_PROXY: "http://owned-proxy.invalid:3128",
           NO_PROXY: "127.0.0.1",
-          OWNED_HOST_NODE: node,
+          OWNED_HOST_BUN: bun,
           OWNED_RUNTIME_CALLS: join(root, "runtime-calls"),
-          OWNED_PROJECT_NODE: join(root, "project-node-used"),
+          OWNED_PROJECT_BUN: join(root, "project-bun-used"),
           OWNED_RUNNER_OBSERVATION: join(root, "runner.json"),
           OWNED_RUNNER_MODE: opts.runner ?? "success",
         },
@@ -150,7 +149,7 @@ else process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
       port,
       obs: () => eventually(() => Bun.file(join(root, "runner.json")).json() as Promise<RunnerObs>),
     });
-    expect(await Bun.file(join(root, "project-node-used")).exists()).toBe(false);
+    expect(await Bun.file(join(root, "project-bun-used")).exists()).toBe(false);
   } finally {
     child?.kill();
     await child?.exited;
@@ -160,7 +159,7 @@ else process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
 
 describe("native Verification and Publication processes", () => {
   test.each(["glibc", "musl"] as const)(
-    "executes mounted %s Node and one exact job, retaining completed channel",
+    "executes mounted %s Bun and one exact job, retaining completed channel",
     async (libc) => {
       const handle = 'owned exact job "attempt"; not-a-shell-command';
       await withVerification({ libc, handle, publication: true }, async (f) => {
@@ -176,14 +175,15 @@ describe("native Verification and Publication processes", () => {
         expect(r.cwd).toBe(f.workspace);
         expect(r.env).toMatchObject({
           OWNED_NATIVE_RUNTIME: libc,
-          LD_LIBRARY_PATH: join(f.root, `tools/opt/kabiro/language-tools/${libc}/lib`),
           HTTP_PROXY: "http://owned-proxy.invalid:3128",
           HTTPS_PROXY: "http://owned-proxy.invalid:3128",
           NODE_USE_ENV_PROXY: "1",
           KABIRO_CHECKOUT_ROOT: f.workspace,
           KABIRO_RELEASE_SOURCE: f.workspace,
         });
-        for (const k of "NODE_OPTIONS NODE_PATH BUN_OPTIONS LD_PRELOAD LD_AUDIT".split(" "))
+        for (const k of "NODE_OPTIONS NODE_PATH BUN_OPTIONS BUN_INSPECT LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH".split(
+          " ",
+        ))
           expect(r.env).not.toHaveProperty(k);
         const cfg = parse(r.config);
         expect(cfg.runner).toMatchObject({
@@ -253,7 +253,7 @@ describe("native Verification and Publication processes", () => {
     await withVerification({ libc: "unsupported" }, async (f) => {
       expect(await f.child.exited).toBe(1);
       expect(await f.stderr).toContain(
-        "Kabiro node requires the read-only tools image and a supported glibc or musl Project runtime.",
+        "Kabiro bun requires the read-only tools image and a supported glibc or musl Project runtime.",
       );
       expect(await readFile(join(f.root, "runtime-calls"), "utf8")).toBe(
         "glibc --version\nmusl --version\n",

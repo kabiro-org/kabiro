@@ -8,27 +8,14 @@ RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build
 
 FROM docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc AS node
 
-FROM node AS language-node-musl
-RUN mkdir -p /opt/node-runtime/lib \
-  && cp -L /usr/local/bin/node /opt/node-runtime/node \
-  && cp -L /usr/lib/libstdc++.so.6 /opt/node-runtime/lib/libstdc++.so.6 \
-  && cp -L /usr/lib/libgcc_s.so.1 /opt/node-runtime/lib/libgcc_s.so.1
-
-FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS language-node-glibc
-RUN mkdir -p /opt/node-runtime/lib \
-  && cp -L /usr/local/bin/node /opt/node-runtime/node \
-  && cp -L "$(find /usr/lib -name libstdc++.so.6 -print -quit)" /opt/node-runtime/lib/libstdc++.so.6 \
-  && cp -L "$(find /usr/lib -name libgcc_s.so.1 -print -quit)" /opt/node-runtime/lib/libgcc_s.so.1 \
-  && atomic="$(find /lib /usr/lib -name libatomic.so.1 -print -quit 2>/dev/null || true)" \
-  && if [ -n "$atomic" ]; then cp -L "$atomic" /opt/node-runtime/lib/libatomic.so.1; fi
-
 FROM docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS opencode-server
 ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
 COPY deploy/opencode-server/package.json deploy/opencode-server/bun.lock ./
 COPY patches/gitlab-ai-provider-zod4-types.patch /opt/kabiro/patches/gitlab-ai-provider-zod4-types.patch
-# Keep upstream dynamic native assets intact for both glibc and musl containers.
-RUN cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --frozen-lockfile --ignore-scripts --production --os='*' --cpu="$cpu"
+# Keep upstream dynamic native assets intact for both glibc and musl Linux containers.
+RUN cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --frozen-lockfile --ignore-scripts --production --os=linux --libc='*' --cpu="$cpu" \
+  && find node_modules -type f -name '*.map' -delete
 COPY deploy/opencode-server/server.mjs deploy/opencode-server/retained-events.mjs deploy/opencode-server/install-skills.mjs ./
 COPY deploy/opencode-server/config ./config
 RUN chmod 0555 config && chmod 0444 config/opencode.json config/AGENTS.md
@@ -71,6 +58,9 @@ RUN npm ci --no-audit --no-fund
 COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
 RUN npm run build
 
+# Stay on glibc bookworm-slim: Theia's browser-app/lib bundles glibc native addons
+# (watcher.node, drivelist.node, keytar.node, pty.node), and @theia/bundle-plugin@1.77.0
+# fails to resolve musl @parcel/watcher packages on Alpine (detect-libc@2 family vs familySync).
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS developer-ide
 COPY --from=theia /src/deploy/theia-ide/browser-app/lib /opt/kabiro/theia/lib
 COPY --from=theia /src/deploy/theia-ide/browser-app/package.json /opt/kabiro/theia/package.json
@@ -82,7 +72,7 @@ ENV XDG_CONFIG_HOME=/home/node/.kabiro-theia
 ENV THEIA_CONFIG_DIR=/home/node/.kabiro-theia
 ENTRYPOINT ["node", "/opt/kabiro/theia/lib/backend/main.js", "--hostname", "0.0.0.0", "--port", "4400", "--session-preference", "security.workspace.trust.enabled=false"]
 
-FROM node AS runtime-host-base
+FROM docker.io/library/alpine:3.23 AS runtime-host-base
 
 COPY --from=connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
@@ -96,14 +86,14 @@ CMD []
 
 FROM runtime-host-base AS runtime-host
 COPY --from=language-tools /opt/kabiro/language-tools/node_modules /opt/kabiro/language-tools/node_modules
-COPY --from=language-node-glibc /opt/node-runtime /opt/kabiro/language-tools/glibc
-COPY --from=language-node-musl /opt/node-runtime /opt/kabiro/language-tools/musl
 COPY --from=opencode-server /opt/kabiro/opencode/server /opt/kabiro/opencode/server
 COPY --from=bun-tool /opt/kabiro/opencode/glibc/bun /opt/kabiro/opencode/glibc/bun
 COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /opt/kabiro/opencode/musl/bun
 COPY --from=verification-tool /usr/local/bin/forgejo-runner /usr/local/bin/forgejo-runner
+USER 0:0
 RUN chmod -R a+rX,go-w,ug-s,o-t /opt/kabiro/opencode/server \
   && kabiro-runtime-connector opencode-manifest > /opt/kabiro/opencode/manifest.json \
-  && chmod 0444 /opt/kabiro/opencode/manifest.json
-
-FROM runtime-host AS runtime
+  && chmod 0444 /opt/kabiro/opencode/manifest.json \
+  && test -x /usr/local/bin/kabiro-runtime-connector \
+  && test -x /usr/bin/git
+ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector", "native-parent"]
