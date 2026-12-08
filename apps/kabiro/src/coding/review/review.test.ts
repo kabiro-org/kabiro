@@ -745,7 +745,7 @@ describe("media routes, HTTP upload bounds, playback, and change guide", () => {
       ["apps/kabiro/src/app/desktop/top-dock.tsx", "core"],
       ["apps/kabiro/src/app/desktop/desktop.test.ts", "test"],
       ["test/browser/orchestrator-ux.spec.ts", "test"],
-      ["packages/zero-schema/src/schema.generated.ts", "generated"],
+      ["packages/db/src/schema.generated.ts", "generated"],
       ["packages/db/migrations/0001_baseline.sql", "generated"],
       ["bun.lock", "generated"],
     ] as const)

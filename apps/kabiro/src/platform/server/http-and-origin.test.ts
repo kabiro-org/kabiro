@@ -6,8 +6,8 @@ import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "
 import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
 import { fixtureValue } from "../../../../../test/fixtures/value";
+import { developerIDEOrigin } from "../../coding/workspace/developer-ide-origin";
 import { apiUpload, protocolRequest } from "../../shared/api-client";
-import { kabiroBuildDirectory } from "./build-directory";
 import {
   CommandError,
   type CommandErrorReason,
@@ -20,6 +20,12 @@ import {
   untilReachable,
 } from "../../shared/command-error";
 import {
+  appRuntimeOrigin,
+  isolatedRuntimeOrigin,
+  runtimeAppOriginRoute,
+} from "../../shared/runtime-origins";
+import { kabiroBuildDirectory } from "./build-directory";
+import {
   describeFailure,
   type LogContext,
   logEvent,
@@ -30,13 +36,7 @@ import {
 import { readBoundedJSON, sameKabiroOrigin } from "./http";
 import { serveKabiro } from "./http-listener";
 import { kabiroRequestURL } from "./request-origin";
-import {
-  appRuntimeOrigin,
-  isolatedRuntimeOrigin,
-  runtimeAppOriginRoute,
-} from "../../shared/runtime-origins";
 import { createStaticAssets } from "./static-assets";
-import { developerIDEOrigin } from "../../coding/workspace/developer-ide-origin";
 
 const ID = "01994a7d-0000-7000-8000-000000000001";
 const KABIRO_ORIGIN = "https://kabiro.example.com";
@@ -109,9 +109,6 @@ describe("command-error", () => {
       "Enter a commit message",
     ])
       expect(plainErrorMessage(keep)).toBe(keep);
-    expect(
-      plainErrorMessage("Zero was unable to connect for 60 seconds and was disconnected"),
-    ).toBe("Live updates paused. Your drafts are saved and we'll reconnect automatically.");
     expect(plainErrorMessage("This Runtime Attempt is not connected.")).toBe(
       "This workspace is not connected.",
     );

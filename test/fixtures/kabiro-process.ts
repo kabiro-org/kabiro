@@ -5,13 +5,11 @@ import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { runtimeArtifactEnvironment } from "../../scripts/kabiro/artifacts";
-import { ownedContainerCallback } from "./container-callback";
 import {
   nativeLiveArtifacts,
   nativeLiveConfiguration,
   saveNativeLiveConfiguration,
 } from "./native-live-configuration";
-import { ownedPlanningCache } from "./planning-cache";
 import { ownedTestDatabase } from "./postgres-server";
 import { readResetResources, requireResetResourcesAbsent } from "./reset-resources";
 import { fixtureRuntime } from "./substrate";
@@ -130,8 +128,6 @@ export async function kabiroProcess(
   const processes: ReturnType<typeof Bun.spawn>[] = [];
   let created = false;
   let shared: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
-  let planningCache: Awaited<ReturnType<typeof ownedPlanningCache>> | undefined;
-  let callback: Awaited<ReturnType<typeof ownedContainerCallback>> | undefined;
   let ownedDatabaseURL: string | undefined;
   let migrated = false;
   async function shutdown() {
@@ -142,10 +138,6 @@ export async function kabiroProcess(
   }
   async function dispose() {
     await shutdown();
-    await planningCache?.dispose();
-    planningCache = undefined;
-    await callback?.dispose();
-    callback = undefined;
     if (commissionedNative && ownedDatabaseURL && migrated) {
       const previousURL = process.env["DATABASE_URL"];
       process.env["DATABASE_URL"] = ownedDatabaseURL;
@@ -228,9 +220,6 @@ export async function kabiroProcess(
         "--publish",
         "127.0.0.1::5432",
         "docker.io/library/postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8",
-        "postgres",
-        "-c",
-        "wal_level=logical",
       );
     }
     created = !shared;
@@ -344,7 +333,6 @@ export async function kabiroProcess(
       KABIRO_PLANNING_MODEL_API_KEY: liveRuntime
         ? process.env["KABIRO_PLANNING_MODEL_API_KEY"]
         : "",
-      KABIRO_ZERO_CACHE_URL: "",
       ...publishedRuntimeImages,
       ...modelOverrides,
       // An operator template must not overwrite this fixture's fresh database attribution.
@@ -365,10 +353,6 @@ export async function kabiroProcess(
       shutdown,
       async pause() {
         await shutdown();
-        await planningCache?.dispose();
-        planningCache = undefined;
-        await callback?.dispose();
-        callback = undefined;
       },
       connect(max = 10) {
         const previousURL = process.env["DATABASE_URL"];
@@ -379,19 +363,6 @@ export async function kabiroProcess(
           if (previousURL === undefined) delete process.env["DATABASE_URL"];
           else process.env["DATABASE_URL"] = previousURL;
         }
-      },
-      async startPlanningCache(observeWhileRunning = false, syncWorkers = 1, network?: string) {
-        callback ??= await ownedContainerCallback(base, network ?? shared?.network);
-        planningCache ??= await ownedPlanningCache(
-          databaseURL,
-          base,
-          observeWhileRunning,
-          syncWorkers,
-          network ?? shared?.network,
-          callback.base,
-        );
-        environment.KABIRO_ZERO_CACHE_URL = planningCache.url;
-        return planningCache;
       },
       async start(entrypoint = "apps/kabiro/src/server.ts", args: string[] = []) {
         const child = Bun.spawn(kabiroProcessCommand(entrypoint, args), {
@@ -443,7 +414,6 @@ export async function kabiroProcess(
   } catch (cause) {
     if (retained) {
       await shutdown();
-      await planningCache?.dispose();
     } else await dispose();
     throw cause;
   }

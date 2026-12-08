@@ -25,11 +25,6 @@ try {
     phase("kabiro-prepared");
   }
   if (fixture && !stopping) {
-    phase("cache-starting");
-    await fixture.startPlanningCache();
-    phase("cache-ready");
-  }
-  if (fixture && !stopping) {
     phase("application-starting");
     await fixture.start();
     phase("application-ready");

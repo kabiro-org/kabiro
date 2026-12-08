@@ -1,15 +1,14 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createSignal } from "solid-js";
-import type { KabiroZeroContext, KabiroZeroSchema } from "#zero-schema";
-import type { useZero } from "#zero-solid";
+import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
-import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
-import type { createConversationSelection } from "../../agents/orchestrator/selection";
-import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import type { createWorkspaceState } from "../../coding/workspace/state";
+import type { createKnowledgeState } from "../../planning/knowledge/state";
+import type { createProjectPlanning } from "../../planning/projects/planning";
+import type { PlanningClient } from "../realtime/planning-state";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createBoardProjection } from "./board-projection";
 import { createCodingCommands } from "./coding-commands";
@@ -20,7 +19,7 @@ import { createDesktopSpaceActions } from "./desktop-space-actions";
 import type { SplitPaneSlot } from "./desktop-space-state";
 import type { createKabiroAgentState, ImplementationPreparation } from "./kabiro-agent-state";
 import type { createKabiroStudioState } from "./kabiro-desktop-persistence";
-import { commitZeroMutation, type createKabiroWindowState } from "./kabiro-window-state";
+import type { createKabiroWindowState } from "./kabiro-window-state";
 import type { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
 import { createProjectCommands } from "./project-commands";
 import type { createDesktopReads } from "./reads";
@@ -109,7 +108,7 @@ interface KabiroWorkspaceCommandSignals {
 
 export interface KabiroWorkspaceCommandsDependencies {
   userID: string;
-  zero: ReturnType<typeof useZero<KabiroZeroSchema, undefined, KabiroZeroContext>>;
+  planningStore: PlanningClient;
   planning: ReturnType<typeof createProjectPlanning>;
   workspaces: ReturnType<typeof createWorkspaceState>;
   board: ReturnType<typeof createBoardProjection>;
@@ -139,7 +138,7 @@ export interface KabiroWorkspaceCommandsDependencies {
 export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
   const {
     userID,
-    zero,
+    planningStore,
     planning,
     workspaces,
     board,
@@ -261,9 +260,8 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
 
   const projectCommands = createProjectCommands({
     mutate,
-    zero,
+    planningStore,
     selectedProjectID: signals.selectedProjectID,
-    commitZeroMutation,
     setSelectedEpicID: planning.setSelectedEpicID,
     error,
     detail: signals.detail,

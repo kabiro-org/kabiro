@@ -1,7 +1,6 @@
 {{- $services := list
   (dict "name" "kabiro" "port" 3000)
   (dict "name" "forgejo" "port" 3000)
-  (dict "name" "zero" "port" 4848)
   (dict "name" "openbao" "port" 8200) -}}
 {{- if include "kabiro.postgresEnabled" . -}}
 {{- $services = append $services (dict "name" "postgres" "port" 5432) -}}
@@ -36,7 +35,7 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
     app.kubernetes.io/component: kabiro-internal
 spec:
-  # OIDC bootstrap and Zero may connect before public installation readiness.
+  # OIDC bootstrap may connect before public installation readiness.
   # This Service is never exposed by the chart's public Ingress.
   publishNotReadyAddresses: true
   selector:

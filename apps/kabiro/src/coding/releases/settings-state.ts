@@ -1,7 +1,7 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
 import {
   createReleaseAccess,
   endProjectPublication,

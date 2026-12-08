@@ -9,7 +9,7 @@ const help = `Connect to a local Helm-installed Kabiro:
 
   mise exec -- bun run kabiro:connect [--namespace kabiro] [--release kabiro] [--context NAME]
 
-Reads the installed browser addresses and keeps Kabiro and planning loopback connections open.
+Reads the installed browser addresses and keeps the Kabiro loopback connection open.
 Forgejo keeps its configured HTTPS route and is not port-forwarded.
 Reconnecting never restarts Kabiro, changes its addresses or repeats model work.
 Keep this command running. Ctrl+C disconnects without stopping the installation.`;
@@ -142,21 +142,15 @@ export function localAccessConfiguration(value: unknown, options: Options) {
     );
   const kabiro = loopbackURL(config.data["KABIRO_BASE_URL"], "/");
   const forgejoURL = forgeOrigin(config.data["KABIRO_FORGEJO_PUBLIC_URL"]);
-  const zero = loopbackURL(config.data["KABIRO_ZERO_CACHE_PUBLIC_URL"], "/zero");
-  if (zero.hostname !== kabiro.hostname)
-    throw new Error("Kabiro and the planning cache must use the same cookie hostname.");
-  const targets = [
-    { role: "Kabiro", component: "kabiro", remotePort: 3000, url: kabiro },
-    { role: "Planning", component: "zero", remotePort: 4848, url: zero },
-  ].map((target) => ({
-    ...target,
-    url: target.url.href,
-    port: Number(target.url.port || "80"),
-    address: target.url.hostname === "[::1]" ? "::1" : "127.0.0.1",
-    service: `${name}-${target.component}`,
-  }));
-  if (new Set(targets.map((target) => target.port)).size !== targets.length)
-    throw new Error("Local Kabiro and planning access require distinct ports.");
+  const targets = [{ role: "Kabiro", component: "kabiro", remotePort: 3000, url: kabiro }].map(
+    (target) => ({
+      ...target,
+      url: target.url.href,
+      port: Number(target.url.port || "80"),
+      address: target.url.hostname === "[::1]" ? "::1" : "127.0.0.1",
+      service: `${name}-${target.component}`,
+    }),
+  );
   return { uid: config.metadata.uid, targets, forgejoURL };
 }
 type Target = ReturnType<typeof localAccessConfiguration>["targets"][number];
@@ -242,12 +236,7 @@ async function forward(
     await handshake.promise;
     let failures = 0;
     let confirmed = false;
-    const path =
-      target.component === "kabiro"
-        ? "/health/ready"
-        : target.component === "forgejo"
-          ? "/api/healthz"
-          : "/keepalive";
+    const path = target.component === "kabiro" ? "/health/ready" : "/api/healthz";
     const probeTimeoutMS = testTimingMS(5_000);
     const probeIntervalMS = testTimingMS(5_000);
     while (!lifetime.signal.aborted) {

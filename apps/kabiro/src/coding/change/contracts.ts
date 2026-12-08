@@ -1,9 +1,8 @@
-import type { PullRow } from "@rocicorp/zero";
 import { z } from "zod";
 import { sourceCitationInput } from "#domain/conversation/conversation";
 import { type RequirementContent, requirementContentInput } from "#domain/requirement/content";
 import { technicalDesignContentInput } from "#domain/requirement/technical-design";
-import type { KabiroZeroSchema } from "#zero-schema";
+import type { PlanningTicket } from "../../planning/board/contracts";
 import { optionalString } from "../../shared/optional-values";
 
 const requirementProposalSchema = z.object({
@@ -40,7 +39,7 @@ export const personalTicketDraftSchema = z.object({
 export type PersonalTicketDraft = z.infer<typeof personalTicketDraftSchema>;
 
 export type Ticket = Pick<
-  PullRow<"ticket", KabiroZeroSchema>,
+  PlanningTicket,
   "id" | "projectId" | "epicId" | "title" | "description" | "state" | "version"
 > & {
   trashedAt?: string | number | null | undefined;

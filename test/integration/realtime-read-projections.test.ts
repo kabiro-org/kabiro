@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { zeroQueries, zeroSchema } from "#zero-schema";
 import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
-} from "../../apps/kabiro/src/app/zero/invalidation-hub";
+} from "../../apps/kabiro/src/app/realtime/invalidation-hub";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 async function waitForEvent(
@@ -156,14 +155,16 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     await Bun.sleep(100);
     expect(userEvents).toEqual([]);
 
-    // knowledge_page writes stay live in Zero and must NOT emit SSE scope "knowledge";
-    // only knowledge.generation operations emit scope "knowledge".
+    // knowledge_page writes emit SSE scope "knowledge" only (never "inbox");
+    // knowledge.generation operations also emit scope "knowledge".
     const pageId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.knowledge_page
       (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
       VALUES(${pageId},${project},'read-proof','Read Proof','Body','Body',${"a".repeat(40)},${user})`;
+    expect(await waitForEvent(userEvents, (event) => event.scope === "knowledge")).toBeDefined();
     await Bun.sleep(100);
-    expect(userEvents.filter((event) => event.scope === "knowledge")).toEqual([]);
+    expect(userEvents.filter((event) => event.scope === "inbox")).toEqual([]);
+    clear();
     await database.client`INSERT INTO kabiro.operation
       (id,kind,scope_type,scope_id,state,payload,created_by)
       VALUES(${crypto.randomUUID()},'knowledge.generation','project',${project},'running','{}'::jsonb,${user})`;
@@ -229,32 +230,24 @@ test("bounded planning reads retain history search and subscribe to only the sel
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
       VALUES(${active},${project},'Current invoice',${user}),(${removed},${project},'Removed invoice',${user})`;
     await database.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${user} WHERE id=${removed}`;
-    const zero = zeroDrizzle(zeroSchema, database.db),
-      ctx = { userId: user };
-    const args = { projectId: project, limit: 3 };
+    const planning = createPlanningService(database);
+    const board = await planning.getProjectBoard(user, project, {
+      activeLimit: 3,
+      historyLimit: 3,
+    });
+    expect(board.activeTickets.map((row) => row.id)).toEqual([active]);
+    expect(board.historyTickets).toHaveLength(3);
     expect(
-      (await zero.run(zeroQueries.tickets.active.fn({ args, ctx }))).map((row) => row.id),
-    ).toEqual([active]);
-    expect(await zero.run(zeroQueries.tickets.history.fn({ args, ctx }))).toHaveLength(3);
-    expect(
-      (await zero.run(zeroQueries.tickets.trash.fn({ args, ctx }))).map((row) => row.id),
+      (await planning.listTrashTickets(user, project, 3)).tickets.map((row) => row.id),
     ).toEqual([removed]);
     for (const text of ["TCK-FFFFFF", "TCK-FFFF", "old invoice"])
       expect(
-        (
-          await zero.run(zeroQueries.tickets.find.fn({ args: { projectId: project, text }, ctx }))
-        ).map((row) => row.id),
+        (await planning.findTickets(user, project, text)).tickets.map((row) => row.id),
       ).toContain(reference);
     expect(
-      (
-        await zero.run(
-          zeroQueries.tickets.find.fn({ args: { projectId: project, text: "TCK-000001" }, ctx }),
-        )
-      ).map((row) => row.id),
+      (await planning.findTickets(user, project, "TCK-000001")).tickets.map((row) => row.id),
     ).toEqual([leadingZero]);
-    expect(
-      await zero.run(zeroQueries.tickets.find.fn({ args: { projectId: project, text: "" }, ctx })),
-    ).toHaveLength(51);
+    expect((await planning.findTickets(user, project, "")).tickets).toHaveLength(51);
     await database.client`INSERT INTO kabiro.knowledge_page
       (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
       VALUES(${page},${project},'invoice','Invoice','Selected page body','Selected page body',${"a".repeat(40)},${user})`;
@@ -262,31 +255,20 @@ test("bounded planning reads retain history search and subscribe to only the sel
       (id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
       VALUES(${revision},${page},1,'generated','Invoice','Selected page body',${"a".repeat(40)},${user})`;
     await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${revision} WHERE id=${page}`;
-    const outline = await zero.run(
-      zeroQueries.knowledge.outline.fn({ args: { projectId: project }, ctx }),
-    );
+    const { pages: outline } = await planning.listKnowledgeOutline(user, project);
     expect(outline).toHaveLength(1);
     expect(outline[0]).not.toHaveProperty("currentBody");
     expect(outline[0]).not.toHaveProperty("currentRevision");
     expect(JSON.stringify(outline)).not.toContain("Selected page body");
-    const selected = await zero.run(
-      zeroQueries.knowledge.page.fn({ args: { projectId: project, pageId: page }, ctx }),
-    );
+    const selected = await planning.getKnowledgePage(user, project, page);
     expect(selected?.currentRevision?.body).toBe("Selected page body");
     await database.client`UPDATE kabiro.knowledge_page SET title='Revised invoice',version=version+1 WHERE id=${page}`;
-    expect(
-      (await zero.run(zeroQueries.knowledge.outline.fn({ args: { projectId: project }, ctx })))[0]
-        ?.title,
-    ).toBe("Revised invoice");
+    expect((await planning.listKnowledgeOutline(user, project)).pages[0]?.title).toBe(
+      "Revised invoice",
+    );
     await database.client`UPDATE kabiro.knowledge_page SET state='archived' WHERE id=${page}`;
-    expect(
-      await zero.run(zeroQueries.knowledge.outline.fn({ args: { projectId: project }, ctx })),
-    ).toEqual([]);
-    expect(
-      await zero.run(
-        zeroQueries.knowledge.page.fn({ args: { projectId: project, pageId: page }, ctx }),
-      ),
-    ).toBeUndefined();
+    expect((await planning.listKnowledgeOutline(user, project)).pages).toEqual([]);
+    expect(await planning.getKnowledgePage(user, project, page)).toBeNull();
   } finally {
     await database.client.end();
     await host.dispose();

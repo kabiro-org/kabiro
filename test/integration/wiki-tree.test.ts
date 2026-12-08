@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { moveKnowledgePage, setKnowledgePageIcon } from "#zero-schema/knowledge-server";
+import { moveKnowledgePage, setKnowledgePageIcon } from "../../apps/kabiro/src/planning/board/api";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Wiki organization is authorized, race-safe and separate from text revisions", async () => {

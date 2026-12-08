@@ -113,7 +113,7 @@ test.afterEach(async ({ page }) => {
   }
 });
 
-test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and Zero push refresh without polling", async ({
+test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and SSE push refresh without polling", async ({
   page,
 }) => {
   if (!database) throw new Error("Database not initialized");
@@ -345,7 +345,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   // while unrelated project lifecycle events do NOT trigger redundant refreshes.
   const callsBeforePush = viewCalls;
   await database.client`
-    SELECT kabiro.touch_read_version(${projectID}::uuid, 'lifecycle', ${projectID}::uuid)
+    SELECT kabiro.notify_read_invalidation(${projectID}::uuid, 'lifecycle', ${projectID}::uuid)
   `;
   codingView = {
     ...codingView,
@@ -360,7 +360,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
     ],
   };
   await database.client`
-    SELECT kabiro.touch_read_version(${projectID}::uuid, 'personal-coding', ${workspaceID}::uuid, ${userID}::text)
+    SELECT kabiro.notify_read_invalidation(${projectID}::uuid, 'personal-coding', ${workspaceID}::uuid, ${userID}::text)
   `;
   await expect(
     panel.getByText("Scoped personal-coding SSE refreshed workspace state."),

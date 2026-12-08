@@ -29,15 +29,6 @@ spec:
     - host: {{ regexReplaceAll ":[0-9]+$" (urlParse $endpoint.url).host "" | quote }}
       http:
         paths:
-          {{- if eq $endpoint.service "kabiro" }}
-          - path: /zero
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "kabiro.name" $ }}-zero
-                port:
-                  number: 4848
-          {{- end }}
           - path: /
             pathType: Prefix
             backend:

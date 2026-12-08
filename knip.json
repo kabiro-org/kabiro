@@ -12,12 +12,11 @@
         "apps/kabiro/src/integrations/voice/voice-audio-worklet.ts",
         "packages/db/src/{migrate,new-migration,generate}.ts",
         "packages/runtime-kubernetes/src/developer-ide-forward.ts",
-        "packages/zero-schema/src/projection.ts",
         "scripts/**/*.ts",
         "test/browser/**/*.ts",
         "test/integration/**/*.ts",
         "test/support/**/*.ts",
-        "test/fixtures/{desktop-navigation,editor-source-cleanup,first-conversation,inbox-browser-host,promotion-retry,skill-browser-host,zero-query-data}.ts",
+        "test/fixtures/{desktop-navigation,editor-source-cleanup,first-conversation,inbox-browser-host,promotion-retry,skill-browser-host}.ts",
         "test/fixtures/ui-controls-surface.tsx",
         "apps/**/*.test.{ts,tsx}",
         "packages/**/*.test.{ts,tsx}"
@@ -30,7 +29,7 @@
       ]
     }
   },
-  "ignore": ["apps/kabiro/src/routeTree.gen.ts", "packages/zero-schema/src/schema.generated.ts"],
+  "ignore": ["apps/kabiro/src/routeTree.gen.ts"],
   "ignoreDependencies": ["tailwindcss", "@theia/*", "vscode-oniguruma", "vscode-textmate"],
   "ignoreBinaries": ["mise", "kubectl"]
 }

@@ -54,27 +54,6 @@ resources:
     storage: {{ .size | quote }}
 {{- end -}}
 
-{{- define "kabiro.zeroBrowserURL" -}}
-{{- $kabiro := include "kabiro.publicURL" . -}}
-{{- if .Values.development -}}
-{{- $value := required "Set developmentZeroURL to the separate loopback planning-cache listener" .Values.developmentZeroURL -}}
-{{- $url := urlParse $value -}}
-{{- $public := urlParse $kabiro -}}
-{{- if or (ne $url.scheme $public.scheme) $url.userinfo $url.query $url.fragment (and $url.path (ne $url.path "/")) (ne (regexReplaceAll ":[0-9]+$" $url.host "") (regexReplaceAll ":[0-9]+$" $public.host "")) -}}
-{{- fail "developmentZeroURL must use the same loopback hostname and scheme as publicURL, without a path or credentials, so session cookies are forwarded" -}}
-{{- end -}}
-{{- if or (eq $url.host $public.host) (eq (trimSuffix "/" $value) (trimSuffix "/" .Values.forgejoPublicURL)) -}}
-{{- fail "developmentZeroURL requires its own forwarded port" -}}
-{{- end -}}
-{{- printf "%s/zero" (trimSuffix "/" $value) -}}
-{{- else -}}
-{{- if .Values.developmentZeroURL -}}
-{{- fail "developmentZeroURL is only for local port-forwarding; public planning traffic uses publicURL/zero" -}}
-{{- end -}}
-{{- printf "%s/zero" $kabiro -}}
-{{- end -}}
-{{- end -}}
-
 {{- define "kabiro.image" -}}
 {{- $value := required "image is required: set it to Kabiro application image reference (an @sha256 digest outside local acceptance)" .Values.image -}}
 {{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value)) -}}

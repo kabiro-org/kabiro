@@ -11,7 +11,7 @@ import {
 import { pendingReviewThreads, type ReviewFeedback } from "#domain/conversation/visual-review";
 import { formatPlural, t } from "../../app/i18n/client";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import { serverCall } from "../../platform/server-functions/result";
 import { getVisualReview } from "../../platform/server-functions/review";
 import { ReviewComposer } from "./feedback-item";

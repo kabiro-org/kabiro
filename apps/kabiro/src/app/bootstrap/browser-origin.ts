@@ -1,10 +1,5 @@
 import type { Bootstrap } from "./contracts";
 
-export function browserBootstrap(value: Bootstrap, development: boolean, origin: string) {
-  if (!development) return value;
-  const planning = new URL(value.zeroCacheURL);
-  return {
-    ...value,
-    zeroCacheURL: `${origin}/__kabiro_zero${planning.pathname.replace(/\/$/, "")}`,
-  };
+export function browserBootstrap(value: Bootstrap, _development: boolean, _origin: string) {
+  return value;
 }

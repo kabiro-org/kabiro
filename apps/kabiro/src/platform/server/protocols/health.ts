@@ -1,17 +1,17 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { KabiroApplication } from "../application";
 import { json } from "../http";
 import { kabiroRequestURL } from "../request-origin";
-import type { KabiroApplication } from "../application";
 
 import { protocolFailure } from "./failure";
 
-type HealthServices = Pick<KabiroApplication, "planningCacheURL" | "startupID" | "kabiroOrigin">;
+type HealthServices = Pick<KabiroApplication, "startupID" | "kabiroOrigin">;
 export function createHealthProtocol(
   services: HealthServices,
   installationStateDirectory = process.env["KABIRO_STATE_DIRECTORY"] ?? "/var/lib/kabiro",
 ) {
-  const { planningCacheURL, startupID, kabiroOrigin } = services;
+  const { startupID, kabiroOrigin } = services;
   const readyFile =
     process.env["KABIRO_READY_FILE"] ||
     resolve(installationStateDirectory, "kubernetes-ready.json");
@@ -44,7 +44,7 @@ export function createHealthProtocol(
           if (!(await installationCompleted()))
             return json({ ready: false }, 503, { "cache-control": "no-store" });
         }
-        return json({ ready: true, planningCacheURL }, 200, {
+        return json({ ready: true }, 200, {
           "x-open-kabiro": "ready",
           "x-open-kabiro-startup": startupID,
           "cache-control": "no-store",

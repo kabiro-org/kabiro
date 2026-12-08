@@ -21,7 +21,6 @@ import {
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
-  findZeroProjectionEnumDriftViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -441,15 +440,6 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(findDeprecatedZodV3Violations("packages/forge/src/x.ts", source)).toHaveLength(expected);
-  });
-
-  test("flags Zero projection missing Drizzle enum derivations", () => {
-    expect(
-      findZeroProjectionEnumDriftViolations(
-        "packages/zero-schema/src/projection.ts",
-        `state: enumeration<"pending" | "passed">()`,
-      ).length,
-    ).toBeGreaterThan(0);
   });
 
   test.each([

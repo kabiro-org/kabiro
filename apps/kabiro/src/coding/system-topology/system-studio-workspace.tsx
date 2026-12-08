@@ -13,7 +13,7 @@ import type { DeployPromotionView, DeployTargetView } from "#domain/project/depl
 import type { SystemTopologySnapshot } from "#domain/project/system-topology";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
 import { DeployTargetSettings } from "../deploy-targets/settings";
 import { listProjectDeployTargets } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";

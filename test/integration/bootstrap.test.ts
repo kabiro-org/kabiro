@@ -59,7 +59,7 @@ test("compiled public Bootstrap is narrowly anonymous, strips native tokens, and
     const readiness = await fetch(`${owned.base}/health/ready`);
     expect(readiness.headers.get("x-open-kabiro")).toBe("ready");
     expect(readiness.headers.get("cache-control")).toBe("no-store");
-    expect(Object.keys(await readiness.json()).sort()).toEqual(["planningCacheURL", "ready"]);
+    expect(Object.keys(await readiness.json()).sort()).toEqual(["ready"]);
     expect((await fetch(`${owned.base}/health/ready`, { method: "POST" })).status).toBe(405);
     expect((await fetch(`${owned.base}/api/session`, { headers: { cookie } })).status).toBe(404);
   } finally {

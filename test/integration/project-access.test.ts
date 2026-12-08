@@ -1,17 +1,15 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { accountAccess, authUser, project, projectMembership } from "#db/schema";
-import { zeroQueries, zeroSchema } from "#zero-schema";
-import { zeroServerMutators } from "#zero-schema/server";
-import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/platform/access/authority";
-import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import {
   searchProjectKnowledge,
   searchProjectTickets,
 } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
+import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/platform/access/authority";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
@@ -244,7 +242,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
   }
 }, 60_000);
 
-test("membership scopes Zero, entity commands and runtime grants including revocation and personal ownership", async () => {
+test("membership scopes planning, entity commands and runtime grants including revocation and personal ownership", async () => {
   const process = await kabiroProcess();
   const database = process.connect();
   const fixtureDatabases: Array<ReturnType<typeof process.connect>> = [];
@@ -336,18 +334,16 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
     expect((await http(`/runtime/${first.attemptID}/app/`, "")).status).toBe(401);
     expect((await http(`/runtime/${uid()}/app/`, "")).status).toBe(401);
 
-    const context = { userId: user.id, systemManager: false };
-    const zero = zeroDrizzle(zeroSchema, database.db);
-    const projectsQuery = zeroQueries.projects.list.fn({ args: undefined, ctx: context });
-    expect((await zero.run(projectsQuery)).map((p) => p.id)).toEqual([first.projectID]);
+    const planning = createPlanningService(database);
+    expect((await planning.listProjects(user.id)).projects.map((p) => p.id)).toEqual([
+      first.projectID,
+    ]);
     expect(
-      await zero.run(
-        zeroQueries.tickets.active.fn({
-          args: { projectId: second.projectID, limit: 201 },
-          ctx: context,
-        }),
-      ),
-    ).toEqual([]);
+      (await planning.getProjectBoard(user.id, first.projectID)).activeTickets.map((t) => t.id),
+    ).toContain(first.ticketID);
+    await expect(planning.getProjectBoard(user.id, second.projectID)).rejects.toThrow(
+      "Project not found",
+    );
     expect(
       await searchProjectTickets(database, first.projectID, "regression", user.id),
     ).not.toEqual([]);
@@ -358,78 +354,48 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       searchProjectKnowledge(database, second.projectID, "regression", user.id),
     ).rejects.toThrow("Project not found");
 
-    const transformed = await http("/api/zero/query", cookie, "POST", [
-      "transform",
-      [
-        { id: "project-list", name: "projects.list", args: [] },
-        {
-          id: "other-tickets",
-          name: "tickets.active",
-          args: [{ projectId: second.projectID, limit: 201, systemManager: true }],
-        },
-      ],
-    ]);
-    expect(transformed.status).toBe(200);
-    const transformation = z
-      .object({
-        kind: z.literal("QueryResponse"),
-        queries: z.array(z.object({ ast: z.unknown() })),
-      })
-      .parse(await transformed.json());
-    for (const q of transformation.queries) {
-      expect(JSON.stringify(q.ast)).toContain("kabiro.project_membership");
-      expect(JSON.stringify(q.ast)).toContain(user.id);
-    }
-
     const ticketID = uid();
-    await zero.transaction((tx) =>
-      zeroServerMutators.tickets.create.fn({
-        tx,
-        ctx: context,
-        args: {
-          id: ticketID,
-          projectId: first.projectID,
-          title: "Member planning",
-          description: "",
-        },
+    await planning.createTicket(user.id, {
+      id: ticketID,
+      projectId: first.projectID,
+      title: "Member planning",
+      description: "",
+    });
+    await planning.updateTicket(user.id, {
+      projectId: first.projectID,
+      ticketId: ticketID,
+      expectedVersion: 1,
+      title: "Member planning updated",
+    });
+    await planning.moveTicket(user.id, {
+      projectId: first.projectID,
+      ticketId: ticketID,
+      expectedVersion: 2,
+      state: "backlog",
+    });
+    await expect(
+      planning.createTicket(user.id, {
+        id: uid(),
+        projectId: second.projectID,
+        title: "Denied",
+        description: "",
       }),
-    );
-    await expect(
-      zero.transaction((tx) =>
-        zeroServerMutators.tickets.create.fn({
-          tx,
-          ctx: context,
-          args: { id: uid(), projectId: second.projectID, title: "Denied", description: "" },
-        }),
-      ),
     ).rejects.toThrow("Project not found");
     await expect(
-      zero.transaction((tx) =>
-        zeroServerMutators.tickets.update.fn({
-          tx,
-          ctx: context,
-          args: {
-            projectId: second.projectID,
-            ticketId: second.ticketID,
-            expectedVersion: 1,
-            title: "Denied",
-          },
-        }),
-      ),
+      planning.updateTicket(user.id, {
+        projectId: second.projectID,
+        ticketId: second.ticketID,
+        expectedVersion: 1,
+        title: "Denied",
+      }),
     ).rejects.toThrow("Project not found");
     await expect(
-      zero.transaction((tx) =>
-        zeroServerMutators.tickets.move.fn({
-          tx,
-          ctx: context,
-          args: {
-            projectId: second.projectID,
-            ticketId: second.ticketID,
-            expectedVersion: 1,
-            state: "backlog",
-          },
-        }),
-      ),
+      planning.moveTicket(user.id, {
+        projectId: second.projectID,
+        ticketId: second.ticketID,
+        expectedVersion: 1,
+        state: "backlog",
+      }),
     ).rejects.toThrow("Project not found");
 
     const personalWorkspaceID = uid();
@@ -477,24 +443,60 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       });
       expect(deniedSocket.status).toBe(401);
     }
-    expect(await zero.run(projectsQuery)).toEqual([]);
+    expect((await planning.listProjects(user.id)).projects).toEqual([]);
+    await expect(planning.getProjectBoard(user.id, first.projectID)).rejects.toThrow(
+      "Project not found",
+    );
     await expect(
       searchProjectTickets(database, first.projectID, "regression", user.id),
     ).rejects.toThrow("Project not found");
     await expect(
-      zero.transaction((tx) =>
-        zeroServerMutators.tickets.update.fn({
-          tx,
-          ctx: context,
-          args: {
-            projectId: first.projectID,
-            ticketId: ticketID,
-            expectedVersion: 1,
-            title: "Revoked",
-          },
-        }),
-      ),
+      planning.updateTicket(user.id, {
+        projectId: first.projectID,
+        ticketId: ticketID,
+        expectedVersion: 3,
+        title: "Revoked",
+      }),
     ).rejects.toThrow("Project not found");
+    await expect(
+      planning.moveTicket(user.id, {
+        projectId: first.projectID,
+        ticketId: ticketID,
+        expectedVersion: 3,
+        state: "ready",
+      }),
+    ).rejects.toThrow("Project not found");
+
+    // Unknown and disabled accounts cannot list Projects or read/write planning boards.
+    const unknownUserID = uid();
+    await expect(planning.listProjects(unknownUserID)).rejects.toThrow(
+      "Account access is disabled",
+    );
+    await expect(planning.getProjectBoard(unknownUserID, first.projectID)).rejects.toThrow(
+      "Project not found",
+    );
+    for (const column of ["disabled_at", "directory_disabled_at"] as const) {
+      await database.client.unsafe(
+        `UPDATE kabiro.account_access SET ${column}=now() WHERE user_id=$1`,
+        [user.id],
+      );
+      await expect(planning.listProjects(user.id)).rejects.toThrow("Account access is disabled");
+      await expect(planning.getProjectBoard(user.id, first.projectID)).rejects.toThrow(
+        "Project not found",
+      );
+      await expect(
+        planning.createTicket(user.id, {
+          id: uid(),
+          projectId: first.projectID,
+          title: "Disabled member",
+          description: "",
+        }),
+      ).rejects.toThrow("Project not found");
+      await database.client.unsafe(
+        `UPDATE kabiro.account_access SET ${column}=NULL WHERE user_id=$1`,
+        [user.id],
+      );
+    }
   } finally {
     try {
       for (const db of fixtureDatabases) await db.client.end();

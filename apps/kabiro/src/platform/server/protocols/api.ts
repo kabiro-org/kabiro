@@ -1,9 +1,8 @@
-import { json, sameKabiroOrigin } from "../http";
-import { installationInMaintenance } from "../../installation/maintenance";
-import { kabiroRequestURL } from "../request-origin";
 import { appRuntimeOrigin } from "../../../shared/runtime-origins";
-import { handleZeroMutate, handleZeroQuery } from "../../../app/zero/http";
+import { installationInMaintenance } from "../../installation/maintenance";
 import type { KabiroApplication } from "../application";
+import { json, sameKabiroOrigin } from "../http";
+import { kabiroRequestURL } from "../request-origin";
 
 import { protocolFailure } from "./failure";
 
@@ -50,7 +49,7 @@ async function isBlockedByMaintenance(
   if (!(services.helmRelease ?? process.env["KABIRO_HELM_RELEASE"])) return false;
   if (READ_ONLY_METHODS.has(request.method)) return false;
   if (!url.pathname.startsWith("/api/")) return false;
-  if (url.pathname.startsWith("/api/auth/") || url.pathname === "/api/zero/query") return false;
+  if (url.pathname.startsWith("/api/auth/")) return false;
   return installationInMaintenance(services.database);
 }
 
@@ -90,20 +89,6 @@ async function handlePublicApiRoute(
   if (url.pathname === "/api/mcp") return services.externalMCP(request);
   if (url.pathname.startsWith("/api/workspace-transfers/")) {
     return services.workspaceTransferRoutes(request);
-  }
-  if (url.pathname === "/api/zero/query" && request.method === "POST") {
-    return handleZeroQuery(
-      request,
-      services.database,
-      await services.requireSession(request),
-      services.accessController,
-    );
-  }
-  if (url.pathname === "/api/zero/mutate" && request.method === "POST") {
-    if (!sameKabiroOrigin(request, services.kabiroOrigin)) {
-      return json({ error: "Kabiro command origin is invalid" }, 403);
-    }
-    return handleZeroMutate(request, services.database, await services.requireSession(request));
   }
   return undefined;
 }

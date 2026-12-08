@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { zeroQueries, zeroSchema } from "#zero-schema";
 import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
   SYSTEM_SCOPE_PROJECT_ID,
-} from "../../apps/kabiro/src/app/zero/invalidation-hub";
+} from "../../apps/kabiro/src/app/realtime/invalidation-hub";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { monitoringFixture } from "../fixtures/monitoring";
 
 async function waitForScope(
@@ -211,10 +210,10 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
   }
 }, 60_000);
 
-test("Project authority changes emit auth and settings invalidations and sync membership via Zero without leaking member identity", async () => {
+test("Project authority changes emit auth and settings invalidations and reflect updated membership without leaking member identity", async () => {
   const fixture = await monitoringFixture();
   const { database, projectId } = fixture;
-  const zero = zeroDrizzle(zeroSchema, database.db);
+  const planning = createPlanningService(database);
   const hub = createReadInvalidationHub(database);
   const userId = crypto.randomUUID();
   const events: ReadInvalidationEvent[] = [];
@@ -245,12 +244,7 @@ test("Project authority changes emit auth and settings invalidations and sync me
         return parsed.kind === "auth" && parsed.userId === userId;
       }),
     ).toBe(true);
-    const memberships = await zero.run(
-      zeroQueries.memberships.list.fn({
-        args: undefined,
-        ctx: { userId, systemManager: false },
-      }),
-    );
+    const { memberships } = await planning.listProjects(userId);
     expect(memberships.find((row) => row.projectId === projectId)?.manageProject).toBe(false);
     expect((await fixture.controller.view(projectId, userId)).canManage).toBe(false);
     events.length = 0;
@@ -270,10 +264,12 @@ test("Project authority changes emit auth and settings invalidations and sync me
     await Bun.sleep(100);
     expect(events).toEqual([]);
 
-    // Scope notifications themselves remain shared and do not leak member identity.
-    const scopePayloads = rawPayloads.filter(
-      (line) => (JSON.parse(line) as { kind?: string }).kind !== "auth",
-    );
+    // Shared scope notifications themselves remain shared and do not leak member identity.
+    const scopePayloads = rawPayloads.filter((line) => {
+      const parsed = JSON.parse(line) as { kind?: string; scope?: string };
+      return parsed.kind !== "auth" && parsed.scope !== "projects";
+    });
+    expect(scopePayloads.length).toBeGreaterThan(0);
     expect(scopePayloads.join("\n")).not.toContain(userId);
     unsub();
   } finally {

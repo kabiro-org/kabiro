@@ -10,57 +10,58 @@ import {
   createOrchestratorTriggerRouter,
   ORCHESTRATOR_FORGE_EVENTS,
 } from "../../agents/agent/triggers";
-import { convertAttachment } from "../../planning/attachments/conversion";
+import { createBroadcastPhraser } from "../../agents/conversations/api";
+import { installationPlanningConnection } from "../../agents/models/resolver";
+import { createProjectAgentController } from "../../agents/orchestrator/controller";
+import { createConversationService } from "../../agents/orchestrator/service";
+import { createProjectAgentsController } from "../../agents/studio/controller";
+import { createProjectAgentRoutes } from "../../agents/studio/routes";
 import { createBootstrapService } from "../../app/bootstrap/service";
-import { kabiroBuildDirectory } from "./build-directory";
 import { createChangeController } from "../../coding/change/controller";
 import { createTicketDocumentController } from "../../coding/change/document";
 import { createTicketService } from "../../coding/change/service";
 import { createTicketTrashController } from "../../coding/change/trash";
-import { CommandError } from "../../shared/command-error";
-import { createBroadcastPhraser } from "../../agents/conversations/api";
 import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createDeliveryService } from "../../coding/delivery/service";
 import { createDeployTargetsController } from "../../coding/deploy-targets/controller";
 import { createKabiroDeployOidcIssuer } from "../../coding/deploy-targets/oidc";
 import { createOpenBaoDeployOidcKeyStore } from "../../coding/deploy-targets/openbao";
-import { reportFailure } from "./failure-log";
-import { createInboxService } from "../../planning/inbox/service";
-import { installationInMaintenance } from "../installation/maintenance";
-import { createKnowledgeController } from "../../planning/knowledge/controller";
-import { createKnowledgeService } from "../../planning/knowledge/service";
-import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
+import { createReviewService } from "../../coding/review/service";
+import { createRuntimeService } from "../../coding/runtime/service";
+import { createSystemTopologyController } from "../../coding/system-topology/controller";
+import { createWorkspaceService } from "../../coding/workspace/service";
+import { createChangeWriterController } from "../../coding/writer/writer-controller";
+import { createWriterService } from "../../coding/writer/writer-service";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
 import { createMCPService } from "../../integrations/mcp/service";
-import { installationPlanningConnection } from "../../agents/models/resolver";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
 import { createInputService } from "../../integrations/monitoring/service";
 import { createMonitoringWorker } from "../../integrations/monitoring/worker";
-import { createProjectAgentController } from "../../agents/orchestrator/controller";
-import { createConversationService } from "../../agents/orchestrator/service";
-import { createProjectAgentsController } from "../../agents/studio/controller";
-import { createProjectAgentRoutes } from "../../agents/studio/routes";
-import { createProjectService } from "../../planning/projects/service";
 import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
-import { createReviewService } from "../../coding/review/service";
-import { createRuntimeService } from "../../coding/runtime/service";
+import { createVoiceRoutes } from "../../integrations/voice/routes";
+import { createVoiceStreamHandler } from "../../integrations/voice/stream";
+import { convertAttachment } from "../../planning/attachments/conversion";
+import { createPlanningService } from "../../planning/board/service";
+import { createInboxService } from "../../planning/inbox/service";
+import { createKnowledgeController } from "../../planning/knowledge/controller";
+import { createKnowledgeService } from "../../planning/knowledge/service";
+import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
+import { createProjectService } from "../../planning/projects/service";
+import { CommandError } from "../../shared/command-error";
+import { installationInMaintenance } from "../installation/maintenance";
 import { createServerFunctionEndpoint } from "../server-functions/endpoint";
 import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { createImportSecrets } from "../setup/secrets";
 import { createSetupService } from "../setup/service";
-import { createStaticAssets } from "./static-assets";
-import { createSystemTopologyController } from "../../coding/system-topology/controller";
-import { createVoiceRoutes } from "../../integrations/voice/routes";
-import { createVoiceStreamHandler } from "../../integrations/voice/stream";
-import { createWorkspaceService } from "../../coding/workspace/service";
-import { createChangeWriterController } from "../../coding/writer/writer-controller";
-import { createWriterService } from "../../coding/writer/writer-service";
+import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
+import { reportFailure } from "./failure-log";
 import { createPageHint } from "./page-hints";
+import { createStaticAssets } from "./static-assets";
 import type { WiringHooks } from "./wiring-hooks";
 import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
 
@@ -498,7 +499,7 @@ export async function wireServices({
   runtime,
   product,
 }: ServicesWiringInput) {
-  const { kabiroOrigin, planningCacheURL } = config;
+  const { kabiroOrigin } = config;
   const {
     apiURL: forgeAPIURL,
     owner: forgeOwner,
@@ -566,7 +567,6 @@ export async function wireServices({
   const bootstrapService = createBootstrapService({
     policy: () => platform.kabiroAuth.policy,
     preference: platform.uiPreferenceController.get,
-    planningCacheURL,
     signingKey: runtimeSecret,
     ...(planningCacheEpoch ? { planningCacheEpoch } : {}),
     forgeOrigins: { browser: forgePublicOrigin, transport: forgeTransportOrigin },
@@ -596,6 +596,7 @@ export async function wireServices({
       }),
       learning: platform.learningService,
       inbox: createInboxService(database),
+      planning: createPlanningService(database, platform.accessController),
       releases: runtime.releaseController,
       projects: product.projectService,
       delivery: createDeliveryService({

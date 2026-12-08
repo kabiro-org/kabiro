@@ -12,7 +12,7 @@ const set = (s: string) => s.split(" ").flatMap((p) => ["--set", p]);
 
 async function renderBackup(extra: string[] = []) {
   const defaults = set(
-    "image=registry.example/kabiro:fixture development=true publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com developmentZeroURL=http://127.0.0.1:58002 substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
+    "image=registry.example/kabiro:fixture development=true publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
   );
   const child = Bun.spawn(["helm", "template", "portable", source, ...defaults, ...extra], {
     stdout: "pipe",

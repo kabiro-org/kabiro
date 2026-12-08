@@ -655,9 +655,8 @@ export const settingsOpsEn = {
   mirrorLoadingProjects: "Loading Projects…",
   mirrorNoProjects: "Create a Project before configuring a mirror.",
 
-  // Zero sync & shared reads
+  // Realtime sync & shared reads
   syncReadsUnavailable: "Shared reads are unavailable",
-  syncReconnecting: "Reconnecting to shared updates…",
   syncConnecting: "Connecting to shared updates…",
   syncLoadingWork: "Loading shared work…",
   syncSessionExpired:

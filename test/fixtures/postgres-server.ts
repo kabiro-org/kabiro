@@ -106,8 +106,6 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
     image,
     "postgres",
     "-c",
-    "wal_level=logical",
-    "-c",
     "max_connections=300",
   ];
   try {

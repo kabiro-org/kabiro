@@ -7,7 +7,7 @@ import {
   observeKabiroRead,
   SYSTEM_SCOPE_PROJECT_ID,
   useKabiroReadStatus,
-} from "../../app/zero/reads";
+} from "../../app/realtime/reads";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";

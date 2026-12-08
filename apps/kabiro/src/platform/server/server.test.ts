@@ -44,7 +44,6 @@ describe("readServerConfig", () => {
       },
       identityAllowedOrigins: ["https://login.microsoftonline.com"],
       modelAllowedOrigins: [],
-      planningCacheURL: "http://127.0.0.1:4948",
       wiki: { receiverURL: "http://127.0.0.1:3000" },
       fallbackModelConfigured: false,
     });
@@ -74,7 +73,6 @@ describe("readServerConfig", () => {
         KABIRO_FORGEJO_ADMIN_TOKEN: "admin-tok",
         KABIRO_IDENTITY_ALLOWED_ORIGINS: " https://idp.a.test , , https://idp.b.test ",
         KABIRO_MODEL_ALLOWED_ORIGINS: "https://models.local",
-        KABIRO_ZERO_CACHE_PUBLIC_URL: "https://zero.example.com",
         KABIRO_PLANNING_CACHE_EPOCH: "epoch-7",
         KABIRO_WIKI_WEBHOOK_URL: "https://hooks.example.com",
         KABIRO_WIKI_WEBHOOK_SECRET: "hook-secret",
@@ -92,7 +90,6 @@ describe("readServerConfig", () => {
         "https://idp.b.test",
       ],
       modelAllowedOrigins: ["https://models.local"],
-      planningCacheURL: "https://zero.example.com",
       planningCacheEpoch: "epoch-7",
       wiki: { receiverURL: "https://hooks.example.com", webhookSecret: "hook-secret" },
       fallbackModelConfigured: true,

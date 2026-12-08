@@ -262,10 +262,11 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await expect(shortcutsDialog).toHaveCount(0);
 
   // 2b. Board keyboard triage: J focuses the first Ticket card cleanly, Escape blurs
-  await page.keyboard.press("j");
   const triageCard = page
     .getByRole("region", { name: "Ticket board" })
     .getByRole("button", { name: /Instant optimistic ticket paint/ });
+  await expect(triageCard).toBeVisible();
+  await page.keyboard.press("j");
   await expect(triageCard).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(triageCard).not.toBeFocused();
@@ -326,12 +327,12 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
     .getByRole("region", { name: "Ticket board" })
     .getByRole("button", { name: /Instant optimistic ticket paint/ })
     .click();
-  // Title & description appear immediately from local Zero cache while server detail is still held!
+  // Title & description appear immediately from local planning cache while server detail is still held!
   await expect(page.locator(".ticket-optimistic-shell")).toContainText(
     "Instant optimistic ticket paint",
   );
   await expect(page.locator(".ticket-optimistic-shell")).toContainText(
-    "Rendered straight from local Zero cache.",
+    "Rendered straight from local planning cache.",
   );
   releaseTicketRead?.();
   await expect(page.locator(".ticket-optimistic-shell")).toHaveCount(0);

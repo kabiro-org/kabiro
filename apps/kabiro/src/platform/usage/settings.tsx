@@ -8,7 +8,7 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import { ContractPrices } from "./contract-prices";
 import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
 import {

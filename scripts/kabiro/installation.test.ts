@@ -342,11 +342,7 @@ console.log(JSON.stringify({ mode: copied.mode, destination: copied.destination,
     });
   });
 
-  const ClientWS = WebSocket as typeof WebSocket & {
-    new (url: string, options: Bun.WebSocketOptions): WebSocket;
-  };
-
-  test("dev config strips TS, proxies authenticated commands and enforces origin fences for API and Zero", async () => {
+  test("dev config strips TS, proxies authenticated commands and enforces origin fences for API", async () => {
     const cache = await mkdtemp(resolve(tmpdir(), "kabiro-dev-proxy-"));
     const prevBackend = process.env["KABIRO_DEV_BACKEND_URL"];
     const prevBuild = process.env["KABIRO_BUILD_DIRECTORY"];
@@ -358,30 +354,14 @@ export const kabiroFunctions = { getBootstrap };
 export const compiledFunctionID = (fn) => fn.serverFnMeta.id;`,
     );
     process.env["KABIRO_BUILD_DIRECTORY"] = cache;
-    let planOrigin = "",
-      backOrigin = "",
+    let backOrigin = "",
       fnPath = "";
-    const zero = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(req, srv) {
-        planOrigin = req.headers.get("origin") ?? "";
-        if (planOrigin !== backOrigin) return new Response(null, { status: 403 });
-        return srv.upgrade(req) ? undefined : new Response(null, { status: 400 });
-      },
-      websocket: {
-        message(s, m) {
-          s.send(m);
-        },
-      },
-    });
     const backend = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const p = new URL(req.url).pathname;
-        if (p === "/health/ready")
-          return Response.json({ ready: true, planningCacheURL: zero.url.origin });
+        if (p === "/health/ready") return Response.json({ ready: true });
         if (req.headers.get("origin") !== backOrigin) return new Response(null, { status: 403 });
         fnPath = p;
         return Response.json({ cookie: req.headers.get("cookie") });
@@ -390,7 +370,6 @@ export const compiledFunctionID = (fn) => fn.serverFnMeta.id;`,
     backOrigin = backend.url.origin;
     process.env["KABIRO_DEV_BACKEND_URL"] = backOrigin;
     let server: Awaited<ReturnType<typeof createServer>> | undefined;
-    let socket: WebSocket | undefined;
     try {
       server = await createServer({
         configFile: resolve("apps/kabiro/vite.config.ts"),
@@ -404,7 +383,7 @@ export const compiledFunctionID = (fn) => fn.serverFnMeta.id;`,
       const base = `http://127.0.0.1:${addr.port}`;
       const rdy = await fetch(`${base}/health/ready`);
       expect(rdy.headers.get("content-type")).toContain("application/json");
-      expect(await rdy.json()).toEqual({ ready: true, planningCacheURL: zero.url.origin });
+      expect(await rdy.json()).toEqual({ ready: true });
       expect(await (await fetch(`${base}/src/kabiro-entry.tsx`)).text()).not.toContain(
         "createSignal<Bootstrap>",
       );
@@ -436,27 +415,7 @@ export const compiledFunctionID = (fn) => fn.serverFnMeta.id;`,
             })
           ).status,
         ).toBe(403);
-
-      const echoed = Promise.withResolvers<string>();
-      socket = new ClientWS(`${base.replace("http:", "ws:")}/__kabiro_zero/zero`, {
-        headers: { origin: base },
-      });
-      socket.onopen = () => fixtureValue(socket, "socket").send("owned-planning-mutation");
-      socket.onmessage = (e) => echoed.resolve(String(e.data));
-      socket.onerror = () => echoed.reject(new Error("Planning proxy failed"));
-      expect([await echoed.promise, planOrigin]).toEqual(["owned-planning-mutation", backOrigin]);
-      socket.close();
-
-      const denied = Promise.withResolvers<void>();
-      socket = new ClientWS(`${base.replace("http:", "ws:")}/__kabiro_zero/zero`, {
-        headers: { origin: "https://foreign.invalid" },
-      });
-      socket.onopen = () => denied.reject(new Error("Foreign WS admitted"));
-      socket.onerror = () => denied.resolve();
-      socket.onclose = () => denied.resolve();
-      await denied.promise;
     } finally {
-      socket?.close();
       await Promise.all(
         Object.values(server?.environments ?? {}).map(async (env) => {
           await env.waitForRequestsIdle();
@@ -471,7 +430,6 @@ export const compiledFunctionID = (fn) => fn.serverFnMeta.id;`,
       );
       await server?.close();
       await backend.stop(true);
-      await zero.stop(true);
       await rm(cache, { recursive: true, force: true });
       if (prevBackend === undefined) delete process.env["KABIRO_DEV_BACKEND_URL"];
       else process.env["KABIRO_DEV_BACKEND_URL"] = prevBackend;

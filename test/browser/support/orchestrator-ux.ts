@@ -125,7 +125,7 @@ export async function seedLinearCraftProject(database: Database, userID: string)
     `;
     await sql`
       INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
-      VALUES (${ticketID}, ${projectID}, 'Instant optimistic ticket paint', 'Rendered straight from local Zero cache.', 'ready', ${userID})
+      VALUES (${ticketID}, ${projectID}, 'Instant optimistic ticket paint', 'Rendered straight from local planning cache.', 'ready', ${userID})
     `;
     const wikiRevisionID = crypto.randomUUID();
     await sql`

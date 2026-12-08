@@ -4,7 +4,7 @@ import { type SetupInspectionView, setupFeedbackKey } from "#domain/project/setu
 import { t } from "../../app/i18n/client";
 import { Textarea } from "../../app/ui/input";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";

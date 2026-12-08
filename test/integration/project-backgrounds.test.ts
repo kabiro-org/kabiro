@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { desktopBackgroundKeys } from "#domain/interface/background";
-import { zeroQueries, zeroSchema } from "#zero-schema";
-import { zeroServerMutators } from "#zero-schema/server";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
@@ -116,15 +114,9 @@ test("only active Project managers can change a shared background and unrelated 
       administrator = uid(),
       projectId = uid(),
       otherProjectId = uid();
-    const zero = zeroDrizzle(zeroSchema, database.db);
+    const planning = createPlanningService(database);
     const setBg = (userId: string, id: string, key: (typeof desktopBackgroundKeys)[number]) =>
-      zero.transaction((tx) =>
-        zeroServerMutators.projects.setBackground.fn({
-          tx,
-          ctx: { userId, systemManager: userId === outsider },
-          args: { projectId: id, desktopBackgroundKey: key },
-        }),
-      );
+      planning.setProjectBackground(userId, { projectId: id, desktopBackgroundKey: key });
     for (const u of [manager, developer, outsider, administrator])
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${u},'Background member',${`${u}@background.test`})`;
     await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${administrator}`;
@@ -135,16 +127,9 @@ test("only active Project managers can change a shared background and unrelated 
       VALUES(${projectId},${manager},'product-contributor',true,${manager}),(${projectId},${developer},'developer',false,${manager})`;
 
     await setBg(manager, projectId, "gulf-of-marseille");
-    expect(
-      (
-        await zero.run(
-          zeroQueries.projects.list.fn({
-            args: undefined,
-            ctx: { userId: developer, systemManager: false },
-          }),
-        )
-      )[0]?.desktopBackgroundKey,
-    ).toBe("gulf-of-marseille");
+    expect((await planning.listProjects(developer)).projects[0]?.desktopBackgroundKey).toBe(
+      "gulf-of-marseille",
+    );
     await expect(setBg(developer, projectId, "grand-canal-venice")).rejects.toThrow(
       "Project Manager access required",
     );

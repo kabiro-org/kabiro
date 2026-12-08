@@ -52,8 +52,6 @@ COPY patches ./patches
 # Prune CLI/build-only packages that transitive dependencies or optional peers pull into production node_modules.
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile \
   && rm -rf \
-    node_modules/@rocicorp/zero-sqlite3 \
-    node_modules/.bun/@rocicorp+zero-sqlite3* \
     node_modules/drizzle-kit \
     node_modules/.bun/drizzle-kit* \
     node_modules/tsx \
@@ -102,7 +100,7 @@ COPY templates ./templates
 # Runtime keeps the sealed baseline and models, not Kabiro's tests or build-time generators.
 # Starter tests remain part of the admitted project template.
 RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
-  && rm packages/db/src/generate.ts packages/zero-schema/src/generate.ts packages/zero-schema/src/projection.ts \
+  && rm packages/db/src/generate.ts \
   && rm -r packages/db/native
 # COPY retains checkout modes. Keep public code readable to the non-root
 # runtime even with umask 077, without making code writable or touching state.

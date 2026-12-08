@@ -1,8 +1,8 @@
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
+import { createReadInvalidationHub } from "../../app/realtime/invalidation-hub";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-workspaces";
 import { usageCatalogue } from "../usage/rates";
-import { createReadInvalidationHub } from "../../app/zero/invalidation-hub";
 import { readServerConfig } from "./config";
 import { createWiringHooks } from "./wiring-hooks";
 import { wireProduct, wireServices } from "./wiring-product";
@@ -87,7 +87,6 @@ export async function createKabiroApplication() {
     monitoringRoutes: product.monitoringRoutes,
     monitoringWorker: product.monitoringWorker,
     observeRecoveredRuntimes: runtime.observeRecoveredRuntimes,
-    planningCacheURL: config.planningCacheURL,
     projectAgentController: product.projectAgentController,
     projectAgentRoutes: services.projectAgentRoutes,
     projectSetup: product.projectSetup,

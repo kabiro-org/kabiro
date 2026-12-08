@@ -8,7 +8,7 @@ import {
   releaseChangeEditing,
   takeOverIdleEditing,
 } from "../../platform/server-functions/writer";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import { writerStatusText } from "./workspace-sharing-state";
 
 type WriterAction = "release" | "idle-takeover";
@@ -91,7 +91,7 @@ export function ChangeWriterStatus(props: {
     },
   );
 
-  // Zero reactivity: instant updates whenever change editing state or decisions change!
+  // SSE reactivity: instant updates whenever change editing state or decisions change!
   observeKabiroRead(
     () =>
       props.active && props.projectID && props.changeID

@@ -114,8 +114,6 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
     }
     disposeChildren = ownClientProcesses(owned.processes, signal);
     signal?.throwIfAborted();
-    await owned.startPlanningCache();
-    signal?.throwIfAborted();
     await owned.start();
     signal?.throwIfAborted();
     const database = owned.connect();

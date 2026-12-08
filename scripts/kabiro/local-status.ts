@@ -43,7 +43,7 @@ const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
     "-d",
     "kabiro",
     "-tAc",
-    "SELECT 'migrations=' || count(*) FROM kabiro.schema_migration; SELECT 'zero_tables=' || count(*) FROM pg_publication_tables WHERE pubname='kabiro_zero_publication'; SELECT 'max_connections=' || current_setting('max_connections');",
+    "SELECT 'migrations=' || count(*) FROM kabiro.schema_migration; SELECT 'max_connections=' || current_setting('max_connections');",
   ]),
   run([
     "kubectl",

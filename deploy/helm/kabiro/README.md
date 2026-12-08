@@ -1,6 +1,6 @@
 # Kabiro Helm Chart
 
-This chart installs Kabiro on an existing Kubernetes cluster using **pinned official Substrate** as its sole execution runtime. By default it runs as one self-contained appliance (PostgreSQL, Zero, Forgejo, OpenBao, Garage S3, Voice) with optional overrides for managed PostgreSQL and S3.
+This chart installs Kabiro on an existing Kubernetes cluster using **pinned official Substrate** as its sole execution runtime. By default it runs as one self-contained appliance (PostgreSQL, Forgejo, OpenBao, Garage S3, Voice) with optional overrides for managed PostgreSQL and S3.
 
 See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) for runtime architecture, worker pools, and qualification scope.
 
@@ -45,7 +45,7 @@ mise exec -- helm test kabiro --namespace kabiro
 | `substrate.provisionerTokenSecret` | Secret holding the separately rotated global Owner token. |
 | `starterImages.{platform,development,postgres}` | Optional digest-pinned starter image overrides (`linux/arm64` or `linux/amd64`). |
 | `ingress.tlsSecret` / `ingress.certManagerIssuer` | Use an operator TLS Secret or `cert-manager` instead of built-in managed TLS. |
-| `postgres.enabled=false` + `externalDatabase.existingSecret` | Point at managed PostgreSQL (logical replication required for Zero). |
+| `postgres.enabled=false` + `externalDatabase.existingSecret` | Point at managed PostgreSQL. |
 | `objectStorage.enabled=false` + `externalObjectStorage.*` | Point at managed S3 instead of bundled Garage. |
 | `nodeSelector` / `tolerations` / `podDisruptionBudget.enabled` | Pin control-plane pods off runtime worker nodes and enable multi-node PDBs. |
 | `metrics.serviceMonitor.enabled` | Render a Prometheus Operator `ServiceMonitor` scraping `<release>-internal:3000/metrics`. |
@@ -57,7 +57,7 @@ mise exec -- helm test kabiro --namespace kabiro
 For daily local Kubernetes iteration, use the root `package.json` commands:
 
 ```sh
-mise exec -- bun run status   # Live Helm revision, pods, /health/ready, DB/Zero & metrics
+mise exec -- bun run status   # Live Helm revision, pods, /health/ready, DB & metrics
 mise exec -- bun run deploy   # BuildKit cached build + fast Recreate deploy (~10–15s)
 mise exec -- bun run upgrade  # Build + helm upgrade --reset-then-reuse-values + helm test
 mise exec -- bun run reset    # Fresh Greenfield PVC reset (keeps voice cache & TLS/Substrate Secrets)

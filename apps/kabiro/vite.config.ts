@@ -39,7 +39,6 @@ export default defineConfig(() => ({
                   name: "document-engine",
                   test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/,
                 },
-                { name: "zero-client", test: /node_modules\/@rocicorp\/zero\// },
                 {
                   name: "framework-vendor",
                   test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,

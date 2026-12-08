@@ -43,7 +43,6 @@ export type ServerConfig = {
     readonly receiverURL: string;
     readonly webhookSecret?: string;
   };
-  readonly planningCacheURL: string;
   readonly planningCacheEpoch?: string;
   readonly fallbackModelConfigured: boolean;
   readonly voiceTranscription?: {
@@ -117,8 +116,6 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   }
 
   const startupID = env["KABIRO_STARTUP_ID"] ?? crypto.randomUUID();
-  const planningCacheURL =
-    env["KABIRO_ZERO_CACHE_PUBLIC_URL"] ?? env["KABIRO_ZERO_CACHE_URL"] ?? "http://127.0.0.1:4948";
   const planningCacheEpoch = env["KABIRO_PLANNING_CACHE_EPOCH"];
   const webhookSecret = env["KABIRO_WIKI_WEBHOOK_SECRET"];
   const helmRelease = env["KABIRO_HELM_RELEASE"];
@@ -143,7 +140,6 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
         `http://127.0.0.1:${kabiroPort}`,
       ...(webhookSecret ? { webhookSecret } : {}),
     },
-    planningCacheURL,
     ...(planningCacheEpoch ? { planningCacheEpoch } : {}),
     fallbackModelConfigured: Boolean(env["KABIRO_MODEL_BASE_URL"] && env["KABIRO_MODEL_API_KEY"]),
     ...(voiceTranscription ? { voiceTranscription } : {}),

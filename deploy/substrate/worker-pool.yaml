@@ -1,7 +1,7 @@
 # Reference multi-node Substrate v1.0.1 WorkerPool for production clusters.
 #
 # Recommended 2-pool cluster topology:
-#   1. Control/System node pool: runs Kabiro, Postgres, Zero, Forgejo, OpenBao,
+#   1. Control/System node pool: runs Kabiro, Postgres, Forgejo, OpenBao,
 #      Garage, Voice, and ate-system (no untrusted project code).
 #   2. Runtime worker node pool: dedicated autoscaled nodes (e.g. 8-16 vCPU,
 #      32-64 GiB RAM) tainted with `kabiro.dev/role=runtime:NoSchedule` and

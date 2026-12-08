@@ -1,7 +1,5 @@
 import { type Accessor, createEffect, createSignal } from "solid-js";
-import { zeroQueries } from "#zero-schema";
-import { useZeroPreload, useZeroQuery } from "#zero-solid";
-import { plainErrorMessage } from "../../shared/command-error";
+import { usePlanning } from "../../app/realtime/planning-state";
 import {
   archiveKnowledgePage,
   generateKnowledge,
@@ -13,6 +11,7 @@ import {
   searchKnowledge,
 } from "../../platform/server-functions/knowledge";
 import { serverCall } from "../../platform/server-functions/result";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type {
   KnowledgeGeneration,
@@ -31,6 +30,7 @@ export function createKnowledgeState(options: {
   mutate(operation: () => Promise<unknown>): Promise<unknown>;
   onError(message: string): void;
 }) {
+  const planning = usePlanning();
   const drafts = new Map<string, KnowledgeDraft>();
   const [selectedPageID, setSelectedPageID] = createSignal<string>();
   const [documents, setDocuments] = createSignal<RepositoryDocument[]>([]);
@@ -39,29 +39,20 @@ export function createKnowledgeState(options: {
   const [history, setHistory] = createSignal<KnowledgeRevision[]>([]);
   const [results, setResults] = createSignal<KnowledgeSearchResult[]>([]);
   const [query, setQuery] = createSignal("");
-  const pages = useZeroQuery(() => {
+  const pages = planning.useKnowledgeOutline(() => {
     const projectId = options.projectID();
-    return projectId && options.tabs().some((tab) => tab.view === "knowledge")
-      ? zeroQueries.knowledge.outline({ projectId })
+    return projectId && options.tabs().some((tab) => tab.view === "knowledge") ? projectId : null;
+  });
+  const page = planning.useKnowledgePage(() => {
+    const projectId = options.projectID();
+    const pageId = selectedPageID();
+    return projectId && pageId && options.tabs().some((tab) => tab.view === "knowledge")
+      ? { projectId, pageId }
       : null;
   });
-  const page = useZeroQuery(
-    () => {
-      const projectId = options.projectID(),
-        pageId = selectedPageID();
-      return projectId && pageId && options.tabs().some((tab) => tab.view === "knowledge")
-        ? zeroQueries.knowledge.page({ projectId, pageId })
-        : null;
-    },
-    { ttl: "5m" },
-  );
-  useZeroPreload(
-    () => {
-      const projectId = options.projectID();
-      return projectId ? zeroQueries.knowledge.outline({ projectId }) : null;
-    },
-    { ttl: "30s" },
-  );
+  createEffect(options.projectID, (projectId) => {
+    if (projectId) planning.preloadKnowledgeOutline(projectId);
+  });
   let searchRequest = 0,
     documentRequest = 0,
     accessEpoch = 0;

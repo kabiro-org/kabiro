@@ -165,7 +165,7 @@ export async function insertInitialTicketIn(
   return created;
 }
 
-/** The authoritative create command shared by Zero planning and Kabiro MCP. */
+/** The authoritative create command shared by planning sync and Kabiro MCP. */
 export async function createPlanningTicketIn(
   db: Pick<Database, "insert" | "select" | "execute">,
   userID: string,

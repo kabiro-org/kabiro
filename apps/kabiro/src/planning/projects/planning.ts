@@ -1,10 +1,9 @@
 import { type Accessor, createEffect, createSignal } from "solid-js";
-import { zeroQueries } from "#zero-schema";
-import { useZeroPreload, useZeroQuery } from "#zero-solid";
+import { usePlanning } from "../../app/realtime/planning-state";
 
 export function createProjectPlanning(projectID: Accessor<string | undefined>) {
-  const projects = useZeroQuery(() => zeroQueries.projects.list());
-  const memberships = useZeroQuery(() => zeroQueries.memberships.list());
+  const planning = usePlanning();
+  const { projects, memberships } = planning.useProjects();
   const [ticketLimit, setTicketLimit] = createSignal(200);
   const [historyLimit, setHistoryLimit] = createSignal(50);
   const [trashLimit, setTrashLimit] = createSignal(50);
@@ -12,59 +11,26 @@ export function createProjectPlanning(projectID: Accessor<string | undefined>) {
   const [preloadProjectID, setPreloadProjectID] = createSignal<string>();
   const [projectMenuOpen, setProjectMenuOpen] = createSignal(false);
   const [selectedEpicID, setSelectedEpicID] = createSignal("");
-  const tickets = useZeroQuery(() => {
+  const { tickets, history, prerequisiteTickets, epics, dependencies } = planning.useBoard(() => {
     const projectId = projectID();
-    return projectId ? zeroQueries.tickets.active({ projectId, limit: ticketLimit() + 1 }) : null;
+    return projectId
+      ? {
+          projectId,
+          activeLimit: ticketLimit() + 1,
+          historyLimit: historyLimit() + 1,
+        }
+      : null;
   });
-  const history = useZeroQuery(() => {
+  const foundTickets = planning.useFindTickets(() => {
     const projectId = projectID();
-    return projectId ? zeroQueries.tickets.history({ projectId, limit: historyLimit() + 1 }) : null;
+    return projectId && find().open ? { projectId, text: find().query } : null;
   });
-  const prerequisiteTickets = useZeroQuery(() => {
-    const projectId = projectID();
-    return projectId ? zeroQueries.tickets.prerequisites({ projectId }) : null;
-  });
-  const foundTickets = useZeroQuery(
-    () => {
-      const projectId = projectID();
-      return projectId && find().open
-        ? zeroQueries.tickets.find({ projectId, text: find().query })
-        : null;
-    },
-    { ttl: "1m" },
-  );
   const hoveredProjectID = () => {
     const projectId = projectMenuOpen() ? preloadProjectID() : undefined;
     return projectId && projectId !== projectID() ? projectId : undefined;
   };
-  useZeroPreload(
-    () => {
-      const projectId = hoveredProjectID();
-      return projectId ? zeroQueries.tickets.active({ projectId, limit: 201 }) : null;
-    },
-    { ttl: "30s" },
-  );
-  useZeroPreload(
-    () => {
-      const projectId = hoveredProjectID();
-      return projectId ? zeroQueries.epics.list({ projectId }) : null;
-    },
-    { ttl: "30s" },
-  );
-  useZeroPreload(
-    () => {
-      const projectId = hoveredProjectID();
-      return projectId ? zeroQueries.dependencies.list({ projectId }) : null;
-    },
-    { ttl: "30s" },
-  );
-  const epics = useZeroQuery(() => {
-    const projectId = projectID();
-    return projectId ? zeroQueries.epics.list({ projectId }) : null;
-  });
-  const dependencies = useZeroQuery(() => {
-    const projectId = projectID();
-    return projectId ? zeroQueries.dependencies.list({ projectId }) : null;
+  createEffect(hoveredProjectID, (projectId) => {
+    if (projectId) planning.preloadProject(projectId);
   });
   createEffect(projectID, () => {
     setSelectedEpicID("");

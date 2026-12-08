@@ -18,7 +18,7 @@ Kabiro uses [mise](https://mise.jdx.dev) for pinned toolchains (`bun`, `node`, `
 mise install
 mise exec -- bun install --frozen-lockfile
 mise exec -- bun run check:docs
-mise exec -- bun run db:check && mise exec -- bun run zero:check
+mise exec -- bun run db:check
 mise exec -- bun run format:check && mise exec -- bun run lint && mise exec -- bun run typecheck
 mise exec -- bun run test:unit
 mise exec -- bun run connector:check:host

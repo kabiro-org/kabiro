@@ -54,10 +54,8 @@ jobs:
         run: mise exec -- bun install --frozen-lockfile
       - name: Check documentation
         run: mise exec -- bun run check:docs
-      - name: Check database and planning schema drift
-        run: |
-          mise exec -- bun run db:check
-          mise exec -- bun run zero:check
+      - name: Check database schema drift
+        run: mise exec -- bun run db:check
       - name: Check formatting
         run: mise exec -- bun run format:check
       - name: Check lint and architecture

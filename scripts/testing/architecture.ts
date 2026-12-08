@@ -13,12 +13,12 @@ const browserEntry =
 const domainLibraries = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibraries = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const browserServerLibraries =
-  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|stream-json(?:\/|$)|@rocicorp\/zero\/server(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
+  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|stream-json(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
 // Feature directories also contain public contracts, validators and browser helpers.
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
 const serverImplementation =
-  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|app\/zero\/server(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$)))/;
+  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|apps\/kabiro\/src\/(?:platform\/(?:secrets|storage|installation|server)\/|(?:server|start-server)(?:\.|$)|platform\/server-functions\/(?:context|entry|endpoint)(?:\.|$)|[^/]+\/[^/]+\/(?:(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)|(?:controller|hub)-[^/]+)(?:\.|\/|$)))/;
 const serverRoute = /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//;
 const generatedRouteTree = "apps/kabiro/src/routeTree.gen.ts";
 
@@ -194,7 +194,7 @@ function serverLibrary(name: string) {
     /^(?:better-auth|@better-auth\/[^/]+)(?:$|\/(?!client(?:\.|\/|$)|dist\/client(?:\.|\/|$)))/.test(
       name,
     ) ||
-    /^@(?:rocicorp\/zero|tanstack\/solid-start)\/.*\/server(?:\.|\/|$)/.test(name)
+    /^@tanstack\/solid-start\/.*\/server(?:\.|\/|$)/.test(name)
   );
 }
 
@@ -404,13 +404,9 @@ function featureViolations(graph: ReadonlyMap<string, Module>) {
 // Only these declarative graphs are exempt from cycles. Drizzle tables mutually
 // reference keys in deferred FK callbacks; this is a relational model, not feature
 // execution. Exempt only schema-to-schema edges so a schema importing feature code
-// still participates. TanStack's generated registration points back at router types,
-// and Zero's exact generated schema describes tables/relationships. Neither is an
-// authored dependency direction. They are still inspected for boundary violations.
-const generatedCycleModules = new Set([
-  generatedRouteTree,
-  "packages/zero-schema/src/schema.generated.ts",
-]);
+// still participates. TanStack's generated registration points back at router types;
+// it is not an authored dependency direction and is still inspected for boundary violations.
+const generatedCycleModules = new Set([generatedRouteTree]);
 function cycleEdge(from: string, to: string) {
   return (
     product.test(from) &&

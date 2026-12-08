@@ -5,7 +5,6 @@ import { uiPreferenceSchema } from "../preferences/contracts";
 export const bootstrapSchema = z.object({
   session: sessionSchema.nullable(),
   uiPreference: uiPreferenceSchema,
-  zeroCacheURL: z.string(),
   planningCacheScope: z.string().regex(/^[a-f0-9]{64}$/),
   forgeOrigins: z.object({ browser: z.url(), transport: z.url() }).optional(),
   modelRelayConfigured: z.boolean(),

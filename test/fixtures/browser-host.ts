@@ -10,8 +10,6 @@ const hostPhase = z.enum([
   "postgres-ready",
   "kabiro-preparing",
   "kabiro-prepared",
-  "cache-starting",
-  "cache-ready",
   "application-starting",
   "application-ready",
   "cleanup-starting",
@@ -43,7 +41,7 @@ async function bounded<T>(promise: Promise<T>, milliseconds: number, message: st
   }
 }
 
-/** Each call owns one host. The host owns its fresh database, cache and application. */
+/** Each call owns one host. The host owns its fresh database and application. */
 export async function ownedBrowserHost(
   options: {
     environment?: NodeJS.ProcessEnv;

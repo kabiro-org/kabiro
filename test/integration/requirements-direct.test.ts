@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { zeroSchema } from "#zero-schema";
-import { zeroServerMutators } from "#zero-schema/server";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { fixture } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
@@ -56,7 +54,7 @@ test.each([false, true])(
       WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
       await database.client`UPDATE kabiro.project SET repository_url=${`http://127.0.0.1:${forge.port}/owned/manual.git`} WHERE id=${owned.projectID}`;
       const planning = createProjectAgentController(database);
-      const zero = zeroDrizzle(zeroSchema, database.db);
+      const board = createPlanningService(database);
       const ticketID = crypto.randomUUID();
       const args = {
         id: ticketID,
@@ -65,21 +63,14 @@ test.each([false, true])(
         description: "The requirements are already settled.",
         state: idea ? ("inbox" as const) : ("ready" as const),
       };
-      const ctx = { userId: owned.userID, systemManager: false };
-      await zero.transaction((tx) => zeroServerMutators.tickets.create.fn({ tx, ctx, args }));
+      await board.createTicket(owned.userID, args);
       if (idea)
-        await zero.transaction((tx) =>
-          zeroServerMutators.tickets.move.fn({
-            tx,
-            ctx,
-            args: {
-              projectId: owned.projectID,
-              ticketId: ticketID,
-              state: "ready",
-              expectedVersion: 1,
-            },
-          }),
-        );
+        await board.moveTicket(owned.userID, {
+          projectId: owned.projectID,
+          ticketId: ticketID,
+          state: "ready",
+          expectedVersion: 1,
+        });
       await planning.recover();
       expect(await planning.get(owned.projectID, ticketID, owned.userID)).toBeNull();
       expect(

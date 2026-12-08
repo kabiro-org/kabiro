@@ -9,7 +9,7 @@ import {
   slugifyAgentName,
 } from "#domain/project/agents";
 import { t } from "../../app/i18n/client";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
 import {
   createProjectAgent,
   getProjectAgentsStudio,

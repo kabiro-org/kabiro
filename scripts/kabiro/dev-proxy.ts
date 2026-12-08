@@ -65,28 +65,18 @@ function ownOrigin(request: IncomingMessage) {
 
 export function kabiroDevelopmentProxy(): Plugin {
   let backend: URL;
-  const zeroPrefix = "/__kabiro_zero";
   return {
     name: "kabiro-local-development",
     apply: "serve",
     async config() {
       backend = loopbackURL(process.env["KABIRO_DEV_BACKEND_URL"] ?? "http://127.0.0.1:3000");
-      let zero: URL;
       try {
         const response = await fetch(new URL("/health/ready", backend), {
           signal: AbortSignal.timeout(3000),
           redirect: "error",
         });
-        const readiness: unknown = await response.json();
-        if (
-          !response.ok ||
-          !readiness ||
-          typeof readiness !== "object" ||
-          !("planningCacheURL" in readiness) ||
-          typeof readiness.planningCacheURL !== "string"
-        )
-          throw new Error("Missing planning service");
-        zero = loopbackURL(readiness.planningCacheURL);
+        await response.body?.cancel();
+        if (!response.ok) throw new Error("Backend not ready");
       } catch {
         throw new Error(
           "Kabiro development backend is unavailable. Run bun run connect before bun run dev, or set KABIRO_DEV_BACKEND_URL to its loopback URL.",
@@ -108,22 +98,6 @@ export function kabiroDevelopmentProxy(): Plugin {
         ...api,
         rewrite: (path) => developmentFunctionPath(path, functions),
       };
-      const planning: ProxyOptions = {
-        target: zero.origin,
-        ws: true,
-        rewrite: (path) => path.slice(zeroPrefix.length) || "/",
-        configure(proxy) {
-          proxy.on("proxyReqWs", (outgoing, incoming, socket) => {
-            if (!ownOrigin(incoming)) {
-              outgoing.destroy();
-              socket.destroy();
-              return;
-            }
-            // Zero forwards the WebSocket origin to Kabiro's mutation hook.
-            outgoing.setHeader("origin", backend.origin);
-          });
-        },
-      };
       return {
         server: {
           host: "127.0.0.1",
@@ -131,7 +105,6 @@ export function kabiroDevelopmentProxy(): Plugin {
             "/api": api,
             "/_server": nativeFunctions,
             "/health": api,
-            [zeroPrefix]: planning,
           },
         },
       };

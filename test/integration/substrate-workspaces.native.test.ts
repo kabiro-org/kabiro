@@ -187,7 +187,6 @@ process.exit(exit);
     KABIRO_FORGEJO_API_URL: "http://127.0.0.1:9/api/v1",
     KABIRO_FORGEJO_OWNER: "owned-native",
     KABIRO_FORGEJO_TOKEN: "owned-unused-forge-token",
-    KABIRO_ZERO_CACHE_URL: "",
     KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: configFile,
     KABIRO_MODEL_BASE_URL: "http://127.0.0.1:9/v1",
     KABIRO_MODEL_API_KEY: "owned-unused-model-key",

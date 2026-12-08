@@ -5,10 +5,10 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type postgres from "postgres";
 import { drizzleTransaction } from "#db/client";
-import { CommandError } from "../../shared/command-error";
 import type { DesktopVncSocketData } from "../../coding/runtime/desktop-vnc";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
+import { CommandError } from "../../shared/command-error";
 import { createApiProtocol } from "./protocols/api";
 import { createHealthProtocol } from "./protocols/health";
 import { createInternalProtocol } from "./protocols/internal";
@@ -720,7 +720,6 @@ describe("internal and health protocols", () => {
       {
         kabiroOrigin: "http://127.0.0.1:3000",
         startupID: "current-startup",
-        planningCacheURL: "http://127.0.0.1:4848",
       },
       dir,
     );

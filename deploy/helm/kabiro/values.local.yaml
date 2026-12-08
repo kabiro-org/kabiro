@@ -4,4 +4,3 @@ development: true
 publicURL: http://127.0.0.1:58000
 # Supply real DNS/TLS for native Git; a forwarded HTTP Forge cannot serve Actors.
 forgejoPublicURL: https://git.kabiro.example
-developmentZeroURL: http://127.0.0.1:58002

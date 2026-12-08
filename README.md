@@ -59,7 +59,7 @@ Paste this into your coding agent (OpenCode, Claude Code, Codex, Cursor, etc.) f
 mise install
 mise exec -- bun install --frozen-lockfile
 
-# 2. Check live cluster health, pods, DB migrations, Zero tables & metrics
+# 2. Check live cluster health, pods, DB migrations & metrics
 mise exec -- bun run status
 
 # 3. Build & zero-downtime RollingUpdate deploy to your local Kubernetes cluster
@@ -144,8 +144,8 @@ Factory owns product authority, approvals, and execution intent; pinned official
 
 | Path | Responsibility |
 | --- | --- |
-| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, Zero planning sync, Mastra orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
-| `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Zero schema & Solid bindings (`zero-schema`, `zero-solid`), Better Auth (`auth`), Forgejo adapter (`forge`), and Kubernetes/Substrate profile (`runtime-kubernetes`). |
+| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE planning sync, Mastra orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
+| `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth (`auth`), Forgejo adapter (`forge`), and Kubernetes/Substrate profile (`runtime-kubernetes`). |
 | `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
 | `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md), [Substrate operator profile](deploy/substrate/README.md), and container images (`factory`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
 | `test/` | Playwright browser journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures (`test/fixtures/`, `test/support/`). |
@@ -162,13 +162,12 @@ Always invoke commands via `mise exec --` to use the pinned toolchain.
 | `mise exec -- bun run deploy` | Build with BuildKit caches and zero-downtime `RollingUpdate` deploy to the local Kubernetes cluster. |
 | `mise exec -- bun run upgrade` | Build, run `helm upgrade --reset-then-reuse-values --wait` (with forward DB migrations), and execute `helm test`. |
 | `mise exec -- bun run reset` | Reset stateful application PVCs for a fresh Greenfield install while preserving voice model cache and TLS/Substrate Secrets. |
-| `mise exec -- bun run status` | Print live Helm revision, Pods, `/health/ready`, DB migration/Zero publication status, and internal `/metrics`. |
+| `mise exec -- bun run status` | Print live Helm revision, Pods, `/health/ready`, DB migration status, and internal `/metrics`. |
 | `mise exec -- bun run connect` | Keep local port-forwards open to a Helm-installed Factory without restarting it. |
 | `mise exec -- bun run dev` / `build` | Run Vite dev server or build production client + SSR bundles. |
-| `mise exec -- bun run check` | Fast full source gate: `check:docs`, `db:check`, `zero:check`, `format:check`, `lint` (incl. architecture rules), `typecheck`, `test:unit`, `connector:check`, and `substrate:check`. |
+| `mise exec -- bun run check` | Fast full source gate: `check:docs`, `db:check`, `format:check`, `lint` (incl. architecture rules), `typecheck`, `test:unit`, `connector:check`, and `substrate:check`. |
 | `mise exec -- bun run check:docs` | Validate Markdown fences, local images, links, and heading anchors across all docs. |
 | `mise exec -- bun run db:check` / `db:generate` / `db:migration:new <name>` | Check/regenerate the sealed Drizzle + PostgreSQL baseline (`packages/db/`) or scaffold a transactional forward migration (`0002_*.sql` ff.). |
-| `mise exec -- bun run zero:check` / `zero:generate` | Check or regenerate the allowlisted Zero planning schema (`packages/zero-schema/`). |
 | `mise exec -- bun run connector:check` / `substrate:check` | Run Go race tests and `go vet` for `runtime-connector` (host + Linux) and `substrate-control`. |
 
 ### Test lanes & release qualification
@@ -210,9 +209,9 @@ mise exec -- helm install factory ./deploy/helm/kabiro \
 mise exec -- helm test factory --namespace factory
 ```
 
-The chart ships as one self-contained appliance by default (PostgreSQL, Zero, Forgejo, OpenBao, Garage S3, Voice), supports zero-downtime `RollingUpdate` upgrades with transactional forward DB migrations, exposes internal Prometheus `/metrics`, and offers thin overrides for managed PostgreSQL (`postgres.enabled=false`) and S3 (`objectStorage.enabled=false`). With Ingress enabled, it automatically issues and renews HTTPS certificates (or integrates with `cert-manager` / an operator TLS Secret). See [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) for prerequisites, Router identity commissioning, backups, and recovery.
+The chart ships as one self-contained appliance by default (PostgreSQL, Forgejo, OpenBao, Garage S3, Voice), supports zero-downtime `RollingUpdate` upgrades with transactional forward DB migrations, exposes internal Prometheus `/metrics`, and offers thin overrides for managed PostgreSQL (`postgres.enabled=false`) and S3 (`objectStorage.enabled=false`). With Ingress enabled, it automatically issues and renews HTTPS certificates (or integrates with `cert-manager` / an operator TLS Secret). See [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) for prerequisites, Router identity commissioning, backups, and recovery.
 
 ---
 
-Built with Solid 2, TanStack Start, Bun, PostgreSQL, Zero, Mastra, OpenCode V2, Forgejo, and OpenBao.
+Built with Solid 2, TanStack Start, Bun, PostgreSQL, Mastra, OpenCode V2, Forgejo, and OpenBao.
 Contributor policy: [AGENTS.md](AGENTS.md) · Bugs: GitHub Issues · Security: [SECURITY.md](SECURITY.md) · License: [Apache-2.0](LICENSE)

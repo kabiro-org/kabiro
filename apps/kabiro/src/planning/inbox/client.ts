@@ -3,7 +3,7 @@ import { APIRequestError } from "../../shared/api-client";
 import { genericFailure } from "../../shared/command-error";
 import { getInbox, markInboxItem } from "../../platform/server-functions/inbox";
 import { serverCall } from "../../platform/server-functions/result";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import type { InboxItem, InboxView } from "./contracts";
 
 export type InboxMarkAction = "read" | "unread" | "archive";

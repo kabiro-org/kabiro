@@ -186,7 +186,7 @@ test("choosing a page from the compact settings menu leaves focus on the title b
 });
 
 test("routine loading progress overlays the Board without moving it", async ({ page }) => {
-  await page.routeWebSocket(/.*/, () => {});
+  await page.route("**/api/events/invalidation", () => {});
   await page.goto(`/projects/${projectID}`);
   const board = page.locator(".kanban-desktop");
   await expect(board).toBeVisible();

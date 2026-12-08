@@ -1,5 +1,4 @@
 import { lazy, Match, Show, Switch } from "solid-js";
-import { zeroMutators } from "#zero-schema";
 import type { Ticket } from "../../coding/change/contracts";
 import { readPersonalTicketDraft } from "../../coding/change/drafts";
 import { openLocalConnect } from "../../coding/workspace/client";
@@ -62,19 +61,14 @@ async function moveKnowledgePage(
 ) {
   const page = model.knowledgePageList().find((entry) => entry.id === input.pageId);
   const projectId = model.selectedProjectID();
-  const client = model.zero();
-  if (!page || !projectId || !client) throw new Error(t("desktop.wikiPageNotFound"));
-  await model.commitZeroMutation(
-    client.mutate(
-      zeroMutators.knowledge.move({
-        projectId,
-        pageId: input.pageId,
-        parentId: input.parentId,
-        beforeId: input.beforeId,
-        expectedMetadataVersion: page.metadataVersion,
-      }),
-    ).server,
-  );
+  if (!page || !projectId) throw new Error(t("desktop.wikiPageNotFound"));
+  await model.planningStore.mutate.knowledge.move({
+    projectId,
+    pageId: input.pageId,
+    parentId: input.parentId,
+    beforeId: input.beforeId,
+    expectedMetadataVersion: page.metadataVersion,
+  }).server;
 }
 
 async function updateKnowledgePageIcon(
@@ -82,18 +76,13 @@ async function updateKnowledgePageIcon(
   icon: "ticket" | "knowledge" | "home" | "ide" | "preview" | "settings",
 ) {
   const page = model.selectedKnowledgePage();
-  const client = model.zero();
-  if (!page || !client) throw new Error(t("desktop.wikiPageNotFound"));
-  await model.commitZeroMutation(
-    client.mutate(
-      zeroMutators.knowledge.setIcon({
-        projectId: page.projectId,
-        pageId: page.id,
-        expectedMetadataVersion: page.metadataVersion,
-        icon,
-      }),
-    ).server,
-  );
+  if (!page) throw new Error(t("desktop.wikiPageNotFound"));
+  await model.planningStore.mutate.knowledge.setIcon({
+    projectId: page.projectId,
+    pageId: page.id,
+    expectedMetadataVersion: page.metadataVersion,
+    icon,
+  }).server;
 }
 
 export function DocumentWindowPanels() {

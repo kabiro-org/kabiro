@@ -13,7 +13,7 @@ import {
   undoPersonalCoding,
 } from "../../platform/server-functions/workspaces";
 import { plainErrorMessage } from "../../shared/command-error";
-import { observeKabiroRead, useKabiroReadStatus } from "../zero/reads";
+import { observeKabiroRead, useKabiroReadStatus } from "../realtime/reads";
 import { resizeComposer } from "./assistant-interaction";
 import type { ComposerRequest } from "./kabiro-view-models";
 import {

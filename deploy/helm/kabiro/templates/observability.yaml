@@ -1,5 +1,5 @@
 {{- if (default (dict) .Values.podDisruptionBudget).enabled }}
-{{- range $component := list "kabiro" "zero" "forgejo" "openbao" }}
+{{- range $component := list "kabiro" "forgejo" "openbao" }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

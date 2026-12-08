@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { zeroSchema } from "#zero-schema";
-import { zeroServerMutators } from "#zero-schema/server";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
@@ -82,8 +80,7 @@ test("Requirements entry is planning only; explicit Interview and round advancem
   try {
     const owned = await fixture(undefined, undefined, db);
     const ticketID = uid();
-    const zero = zeroDrizzle(zeroSchema, db.db);
-    const ctx = { userId: owned.userID, systemManager: false };
+    const planning = createPlanningService(db);
     const args = {
       id: ticketID,
       projectId: owned.projectID,
@@ -91,8 +88,7 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       description: "",
       state: "ready" as const,
     };
-    const createTicket = (a = args) =>
-      zero.transaction((tx) => zeroServerMutators.tickets.create.fn({ tx, ctx, args: a }));
+    const createTicket = (a = args) => planning.createTicket(owned.userID, a);
     await Promise.all([createTicket(), createTicket()]);
     expect(await db.client`SELECT id FROM kabiro.ticket WHERE id=${ticketID}`).toHaveLength(1);
     await expect(createTicket({ ...args, title: "Different text" })).rejects.toThrow(
@@ -158,13 +154,12 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       ["inbox", 1],
       ["ready", 2],
     ] as const)
-      await zero.transaction((tx) =>
-        zeroServerMutators.tickets.move.fn({
-          tx,
-          ctx,
-          args: { projectId: owned.projectID, ticketId: ticketID, state, expectedVersion },
-        }),
-      );
+      await planning.moveTicket(owned.userID, {
+        projectId: owned.projectID,
+        ticketId: ticketID,
+        state,
+        expectedVersion,
+      });
     await controller.recover();
     expect(requests).toBe(1);
     const currentQuestion = second?.entries.filter((e) => e.kind === "question").at(-1);

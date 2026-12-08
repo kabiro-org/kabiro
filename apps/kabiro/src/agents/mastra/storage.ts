@@ -18,7 +18,7 @@ export interface MastraPostgresStoreOptions {
 
 /**
  * Initializes Mastra's PostgreSQL store in its own isolated schema (`mastra`)
- * so Drizzle (`kabiro`/`auth`) and Zero publications remain untouched.
+ * so Drizzle (`kabiro`/`auth`) tables remain untouched.
  */
 export async function createMastraPostgresStore(options: MastraPostgresStoreOptions) {
   const schemaName = options.schemaName ?? MASTRA_PG_SCHEMA;

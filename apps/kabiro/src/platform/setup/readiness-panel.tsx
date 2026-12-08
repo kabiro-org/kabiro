@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { SetupTask, SetupTaskView } from "#domain/project/setup";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import { getSetupReadiness, retrySetupTask } from "../server-functions/setup";

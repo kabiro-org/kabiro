@@ -678,9 +678,8 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mirrorLoadingProjects: "Projekte werden geladen…",
   mirrorNoProjects: "Erstelle zuerst ein Projekt, bevor du einen Mirror konfigurierst.",
 
-  // Zero sync & shared reads
+  // Realtime sync & shared reads
   syncReadsUnavailable: "Gemeinsame Lesezugriffe sind nicht verfügbar",
-  syncReconnecting: "Verbindung zu gemeinsamen Updates wird wiederhergestellt…",
   syncConnecting: "Verbindet mit gemeinsamen Updates…",
   syncLoadingWork: "Gemeinsame Arbeit wird geladen…",
   syncSessionExpired:

@@ -1,21 +1,16 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { zeroQueries, zeroSchema } from "#zero-schema";
-import { zeroServerMutators } from "#zero-schema/server";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";
 const uid = () => crypto.randomUUID();
 
-const makeZero = (db: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>["db"]) =>
-  zeroDrizzle(zeroSchema, db);
-
 async function withEpicFixture<T>(
   run: (f: {
     database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
-    zero: ReturnType<typeof makeZero>;
-    ctx: { userId: string; systemManager: boolean };
+    planning: ReturnType<typeof createPlanningService>;
+    userId: string;
     projectId: string;
     otherProjectId: string;
     create: (title: string, parentId?: string | null, targetProjectId?: string) => Promise<string>;
@@ -35,41 +30,28 @@ async function withEpicFixture<T>(
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES (${id},${`epic-${id}`},'Owned Epic Project','https://example.invalid/epics.git','main','.kabiro/actor-template.json',${administrator})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES (${projectId},${userId},'developer',${administrator})`;
-    const zero = zeroDrizzle(zeroSchema, database.db);
-    const ctx = { userId, systemManager: false };
+    const planning = createPlanningService(database);
     return await run({
       database,
-      zero,
-      ctx,
+      planning,
+      userId,
       projectId,
       otherProjectId,
       async create(title, parentId = null, targetProjectId = projectId) {
         const id = uid();
-        await zero.transaction((tx) =>
-          zeroServerMutators.epics.create.fn({
-            tx,
-            ctx,
-            args: { id, projectId: targetProjectId, title, description: "", parentId },
-          }),
-        );
+        await planning.createEpic(userId, {
+          id,
+          projectId: targetProjectId,
+          title,
+          description: "",
+          parentId,
+        });
         return id;
       },
       move: (epicId, parentId, expectedVersion = 1) =>
-        zero.transaction((tx) =>
-          zeroServerMutators.epics.update.fn({
-            tx,
-            ctx,
-            args: { projectId, epicId, expectedVersion, parentId },
-          }),
-        ),
+        planning.updateEpic(userId, { projectId, epicId, expectedVersion, parentId }),
       assign: (ticketId, epicId, expectedVersion) =>
-        zero.transaction((tx) =>
-          zeroServerMutators.tickets.assignEpic.fn({
-            tx,
-            ctx,
-            args: { projectId, ticketId, epicId, expectedVersion },
-          }),
-        ),
+        planning.assignTicketEpic(userId, { projectId, ticketId, epicId, expectedVersion }),
     });
   } finally {
     await database.client.end();
@@ -79,25 +61,24 @@ async function withEpicFixture<T>(
 
 test("Epic planning enforces Project scope, immutable approvals, membership and version conflicts", async () => {
   await withEpicFixture(
-    async ({ zero, ctx, database, projectId, otherProjectId, create, move, assign }) => {
+    async ({ planning, userId, database, projectId, otherProjectId, create, move, assign }) => {
       const root = await create("Release");
       const child = await create("Onboarding", root);
       const otherRoot = await create("Other group");
       const ticketId = uid();
-      await zero.transaction((tx) =>
-        zeroServerMutators.tickets.create.fn({
-          tx,
-          ctx,
-          args: { id: ticketId, projectId, title: "Deliver onboarding", description: "" },
-        }),
-      );
+      await planning.createTicket(userId, {
+        id: ticketId,
+        projectId,
+        title: "Deliver onboarding",
+        description: "",
+      });
       const content = JSON.stringify({ summary: "Keep the approved onboarding intent" });
       const revisionId = uid(),
         approvalId = uid();
       await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      VALUES (${revisionId},${ticketId},1,${content},${createHash("sha256").update(content).digest("hex")},${ctx.userId})`;
+      VALUES (${revisionId},${ticketId},1,${content},${createHash("sha256").update(content).digest("hex")},${userId})`;
       await database.client`UPDATE kabiro.ticket
-      SET requirement_approval_id=${approvalId},approved_requirement_revision_id=${revisionId},requirement_approved_by=${ctx.userId},requirement_approved_at=now()
+      SET requirement_approval_id=${approvalId},approved_requirement_revision_id=${revisionId},requirement_approved_by=${userId},requirement_approved_at=now()
       WHERE id=${ticketId}`;
       await assign(ticketId, child, 1);
       await move(child, otherRoot);
@@ -111,10 +92,9 @@ test("Epic planning enforces Project scope, immutable approvals, membership and 
       FROM kabiro.requirement_revision revision JOIN kabiro.ticket ticket ON ticket.approved_requirement_revision_id=revision.id
       WHERE revision.id=${revisionId}`;
       expect(revision).toEqual({ content, approvalId });
-      const query = zeroQueries.epics.list.fn({ args: { projectId }, ctx });
-      expect((await zero.run(query)).map((e) => e.id).sort()).toEqual(
-        [root, child, otherRoot].sort(),
-      );
+      expect(
+        (await planning.getProjectBoard(userId, projectId)).epics.map((e) => e.id).sort(),
+      ).toEqual([root, child, otherRoot].sort());
 
       await expect(move(child, null)).rejects.toThrow("Epic version conflict");
       await move(child, null, 2);
@@ -127,16 +107,18 @@ test("Epic planning enforces Project scope, immutable approvals, membership and 
 
       const foreign = uid();
       await database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by) VALUES (${foreign},${otherProjectId},'Private Epic',${administrator})`;
-      expect(
-        await zero.run(zeroQueries.epics.list.fn({ args: { projectId: otherProjectId }, ctx })),
-      ).toEqual([]);
+      await expect(planning.getProjectBoard(userId, otherProjectId)).rejects.toThrow(
+        "Project not found",
+      );
       await expect(create("Cross-Project", foreign)).rejects.toThrow("Parent Epic not found");
       await expect(move(root, foreign)).rejects.toThrow("Parent Epic not found");
       await expect(assign(ticketId, foreign, 3)).rejects.toThrow("Epic not found");
       await expect(create("Denied", null, otherProjectId)).rejects.toThrow("Project not found");
 
-      await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectId} AND user_id=${ctx.userId}`;
-      expect(await zero.run(query)).toEqual([]);
+      await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectId} AND user_id=${userId}`;
+      await expect(planning.getProjectBoard(userId, projectId)).rejects.toThrow(
+        "Project not found",
+      );
       await expect(create("Revoked")).rejects.toThrow("Project not found");
       await expect(move(root, null)).rejects.toThrow("Project not found");
       await expect(assign(ticketId, root, 3)).rejects.toThrow("Project not found");

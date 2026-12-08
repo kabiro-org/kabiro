@@ -39,8 +39,6 @@ spec:
           args:
             - postgres
             - -c
-            - wal_level=logical
-            - -c
             - max_connections=200
             - -c
             - tcp_keepalives_idle=30

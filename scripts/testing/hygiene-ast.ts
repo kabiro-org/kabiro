@@ -404,23 +404,6 @@ export function findOversizedClassAttributeViolations(file: string, source: stri
   return found;
 }
 
-export function findZeroProjectionEnumDriftViolations(file: string, source: string): string[] {
-  if (file !== "packages/zero-schema/src/projection.ts") return [];
-  const clean = stripComments(source);
-  const found: string[] = [];
-  // PostgreSQL-backed enum columns in Zero projection must derive from Drizzle's
-  // enumValues or $inferSelect instead of hand-writing string literal unions.
-  const requiredDerivations = ["ticketState.enumValues", "knowledgePageState.enumValues"];
-  for (const required of requiredDerivations) {
-    if (!clean.includes(required)) {
-      found.push(
-        `Zero projection must derive DB enum from Drizzle schema (${required}) instead of hand-written literals: ${file}`,
-      );
-    }
-  }
-  return found;
-}
-
 export function findEmptyCatchViolations(file: string, source: string): string[] {
   const syntax = ts.createSourceFile(
     file,

@@ -23,6 +23,8 @@ const readInvalidationScope = z.enum([
   "inputs",
   "sources",
   "personal-coding",
+  "planning",
+  "projects",
 ]);
 
 type ReadInvalidationScope = z.infer<typeof readInvalidationScope>;
@@ -116,6 +118,11 @@ function isAuthorized(
   if (event.projectId === SYSTEM_SCOPE_PROJECT_ID) {
     if (event.audience === "shared") return true;
     return event.audience === userID;
+  }
+  // Project membership INSERT/DELETE notifies the affected user with scope="projects"
+  // even after removal, so removed projects disappear from their sidebar immediately.
+  if (event.scope === "projects" && event.audience === userID) {
+    return true;
   }
   const role = authority.projects.get(event.projectId);
   const member = authority.systemManager || role !== undefined;
@@ -223,6 +230,12 @@ export function createReadInvalidationHub(
     return loadUserAuthority(database.db, userID);
   }
 
+  function closeUserSubscribers(userID: string) {
+    const currentSet = subscribers.get(userID);
+    if (!currentSet) return;
+    for (const subscriber of [...currentSet]) subscriber.close();
+  }
+
   function getUserAuthority(userID: string): Promise<UserAuthority> {
     const cached = authorityCache.get(userID);
     if (cached) return cached;
@@ -232,6 +245,7 @@ export function createReadInvalidationHub(
         if (authorityCache.get(userID) === loaded) {
           if (subscribers.has(userID)) {
             indexUser(userID, authority);
+            if (!authority.active) closeUserSubscribers(userID);
           } else {
             pendingUsers.delete(userID);
           }
@@ -353,10 +367,7 @@ export function createReadInvalidationHub(
     try {
       const authority = await loaded;
       if (authorityCache.get(userID) === loaded && !authority.active) {
-        const currentSet = subscribers.get(userID);
-        if (currentSet) {
-          for (const subscriber of [...currentSet]) subscriber.close();
-        }
+        closeUserSubscribers(userID);
       }
     } catch {
       // Next notification or reconnect will retry authority load while user remains in pendingUsers.
@@ -378,6 +389,10 @@ export function createReadInvalidationHub(
     if (closed) return;
     const activeSet = subscribers.get(userID);
     if (!activeSet?.size) return;
+    if (!authority.active) {
+      closeUserSubscribers(userID);
+      return;
+    }
     if (!isAuthorized(userID, authority, event)) return;
     const payload: ReadInvalidationEvent = {
       projectId: event.projectId,

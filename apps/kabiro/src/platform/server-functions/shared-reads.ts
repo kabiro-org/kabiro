@@ -3,7 +3,7 @@ import type { ServerFunctionsSend } from "@solidjs/web/server-functions/client";
 // Reads are named where they are declared (`registerSharedReads`). Identical
 // reads that overlap in flight share one request; nothing is kept after the
 // response arrives. Any other call, a write or an unregistered function,
-// invalidates in-flight reads, and so does a Zero version change.
+// invalidates in-flight reads, and so does an SSE invalidation event.
 const readIDs = new Set<string>();
 
 export function registerSharedReads(...reads: unknown[]) {
@@ -116,7 +116,7 @@ const shared = createSharedReadTransport({ isRead: (id) => readIDs.has(id) });
 
 export const sharedReadFetch = shared.fetch;
 
-// A Zero version change means an older in-flight answer may predate the change.
+// An SSE invalidation means an older in-flight answer may predate the change.
 // Observers reacting to one cause (the same event or version) invalidate once, so the
 // reads they start afterwards still share.
 let lastCause: unknown;

@@ -5,9 +5,6 @@ imagePullPolicy: IfNotPresent
 publicURL: ""
 forgejoPublicURL: ""
 development: false
-# Only for development port-forwarding. Use the same loopback hostname as publicURL.
-# Ingress installations use publicURL/zero automatically.
-developmentZeroURL: ""
 adminEmail: admin@kabiro.local
 # Optional override of the prepared Starter images in the release's complete artifact bundle.
 # Set platform (linux/arm64 or linux/amd64), development and postgres (@sha256 references).
@@ -20,9 +17,6 @@ stateSize: 8Gi
 databaseSize: 8Gi
 forgejoSize: 8Gi
 openbaoSize: 1Gi
-zeroSize: 2Gi
-# Explicit rather than scaling Node processes to every CPU on the Kubernetes node.
-zeroSyncWorkers: 1
 
 # One chart-managed private store for attachments, QA recordings and annotation stills.
 # Set objectStorage.enabled=false and configure externalObjectStorage to point at an external S3 store.
@@ -46,8 +40,7 @@ postgres:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "1", memory: 1Gi}
 
-# Used only when postgres.enabled is false. Secret must hold a PostgreSQL connection URI
-# (with logical replication enabled for Zero).
+# Used only when postgres.enabled is false. Secret must hold a PostgreSQL connection URI.
 externalDatabase:
   existingSecret: ""
   urlKey: "url"
@@ -61,11 +54,6 @@ openbao:
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
-
-zero:
-  resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {cpu: "2", memory: 2Gi}
 
 attachments:
   fileBytes: 10485760
@@ -84,13 +72,13 @@ gitAllowedOrigins: []
 # generate new values on every render. Point these at Secrets you manage (External Secrets,
 # SealedSecrets, SOPS) to avoid that. Each value is a Secret name in the release namespace.
 existingSecrets:
-  # Keys: auth-secret, admin-password, database-password, zero-password, webhook-secret
+  # Keys: auth-secret, admin-password, database-password, webhook-secret
   credentials: ""
   # Keys: access-key-id (GK + 32 hex), secret-access-key, rpc-secret
   objects: ""
   # Keys: ca.crt, tls.crt, tls.key. The certificate needs the OpenBao Service DNS names and 127.0.0.1.
   openbaoTLS: ""
-  # Bump to roll Kabiro, Zero, Garage and OpenBao after changing an existing Secret when the
+  # Bump to roll Kabiro, Garage and OpenBao after changing an existing Secret when the
   # renderer cannot `lookup` it (Argo CD). Helm and Flux roll them from the Secret contents.
   revision: ""
 
@@ -127,7 +115,7 @@ backup:
 # that enforces NetworkPolicy; without one the objects are accepted and ignored.
 networkPolicy:
   enabled: true
-  # Namespaces whose Pods may reach Kabiro, Forgejo and Zero on their HTTP ports when
+  # Namespaces whose Pods may reach Kabiro and Forgejo on their HTTP ports when
   # ingress.enabled is true. Empty allows every namespace; set the controller's namespace
   # labels, for example {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}.
   ingressControllerNamespaceSelector: {}

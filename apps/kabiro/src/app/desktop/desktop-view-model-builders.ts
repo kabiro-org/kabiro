@@ -3,7 +3,6 @@ import type { Ticket } from "../../coding/change/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import type { SplitPaneSlot } from "./desktop-space-state";
 import type { KabiroViewModelsDependencies, SharedDesktopViewContext } from "./kabiro-view-models";
-import { commitZeroMutation } from "./kabiro-window-state";
 
 export function buildDocumentWindowModel(
   dependencies: KabiroViewModelsDependencies,
@@ -11,7 +10,7 @@ export function buildDocumentWindowModel(
 ) {
   const {
     bootstrap,
-    zero,
+    planningStore,
     planning,
     workspaces,
     board,
@@ -167,8 +166,7 @@ export function buildDocumentWindowModel(
     editKnowledgePage: knowledge.save,
     loadKnowledgeHistory: knowledge.loadHistory,
     archiveKnowledgePage: urlSync.archiveKnowledgePage,
-    zero,
-    commitZeroMutation,
+    planningStore,
     inboxPosition: inboxState.inboxPosition,
     inboxRestoreKey: inboxState.inboxRestoreKey,
     setInboxPosition: inboxState.setInboxPosition,

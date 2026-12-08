@@ -1,8 +1,7 @@
-import type { PullRow } from "@rocicorp/zero";
 import { z } from "zod";
 import { wikiGenerationProgress } from "#domain/knowledge/generation";
-import type { KabiroZeroSchema } from "#zero-schema";
 import { optionalNumber, optionalString } from "../../shared/optional-values";
+import type { PlanningKnowledgePage, PlanningKnowledgePageOutline } from "../board/contracts";
 
 const codeReference = z
   .object({
@@ -22,11 +21,9 @@ export const codeReadResult = codeReadInput.extend({
   url: z.url(),
 });
 
-export type KnowledgePageOutline = PullRow<"knowledgePage", KabiroZeroSchema>;
+export type KnowledgePageOutline = PlanningKnowledgePageOutline;
 
-export type KnowledgePage = KnowledgePageOutline & {
-  readonly currentRevision?: PullRow<"knowledgeRevision", KabiroZeroSchema> | undefined;
-};
+export type KnowledgePage = PlanningKnowledgePage;
 
 export const knowledgeSaveSchema = z.object({
   id: z.uuid(),

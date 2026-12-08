@@ -7,19 +7,17 @@ import { createBootstrapService } from "./service";
 const baseOptions = {
   preference: async () => ({ desktopBackgroundKey: "seaport-at-sunrise" as const }),
   policy: () => ({ companySignIn: false, sessionDays: 7 }),
-  planningCacheURL: "https://kabiro.test/planning",
   forgeOrigins: { browser: "https://forge.test", transport: "http://forge.internal" },
   modelAvailability: async () => false,
   signingKey: "retained-installation-signing-key",
 };
 
-test("Bootstrap projects public session fields, isolates planning cache scopes by key & epoch, and rewrites dev origin", async () => {
+test("Bootstrap projects public session fields and isolates planning cache scopes by key & epoch", async () => {
   const preference = mock(async () => ({ desktopBackgroundKey: "seaport-at-sunrise" as const }));
   const availability = mock(async () => true);
   const service = createBootstrapService({
     ...baseOptions,
     preference,
-    planningCacheURL: "http://127.0.0.1:4948",
     signingKey: "owned-installation-signing-key",
     modelAvailability: availability,
   });
@@ -103,13 +101,9 @@ test("Bootstrap projects public session fields, isolates planning cache scopes b
     session: null,
     identity: { companySignIn: false, sessionDays: 7 },
     uiPreference: { desktopBackgroundKey: "seaport-at-sunrise" },
-    zeroCacheURL: "http://127.0.0.1:4948/planning/",
     planningCacheScope: "a".repeat(64),
     modelRelayConfigured: false,
   };
   expect(browserBootstrap(input, false, "https://kabiro.test")).toBe(input);
-  expect(browserBootstrap(input, true, "http://127.0.0.1:5173").zeroCacheURL).toBe(
-    "http://127.0.0.1:5173/__kabiro_zero/planning",
-  );
-  expect(input.zeroCacheURL).toBe("http://127.0.0.1:4948/planning/");
+  expect(browserBootstrap(input, true, "http://127.0.0.1:5173")).toBe(input);
 });

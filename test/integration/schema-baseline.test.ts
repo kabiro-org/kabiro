@@ -532,12 +532,26 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     expect([...(await sql`SELECT version,source_digest FROM kabiro.schema_migration`)]).toEqual([
       { version: 1, source_digest: await fingerprint() },
     ]);
-    const publications = await sql<
-      { schemaname: string; tablename: string; attnames: string[] | null }[]
-    >`
-      SELECT schemaname,tablename,attnames FROM pg_publication_tables
-      WHERE pubname='kabiro_zero_publication' ORDER BY schemaname,tablename`;
-    expect(publications.map((table) => `${table.schemaname}.${table.tablename}`)).toEqual([
+    expect(await sql`SELECT pubname FROM pg_publication`).toHaveLength(0);
+    const planningTriggers = await sql<{ table: string }[]>`
+      SELECT n.nspname || '.' || c.relname AS "table"
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE NOT t.tgisinternal
+        AND t.tgname = 'read_version'
+        AND n.nspname = 'kabiro'
+        AND c.relname IN (
+          'epic',
+          'knowledge_page',
+          'knowledge_revision',
+          'project',
+          'project_membership',
+          'ticket',
+          'ticket_dependency'
+        )
+      ORDER BY n.nspname, c.relname`;
+    expect(planningTriggers.map((row) => row.table)).toEqual([
       "kabiro.epic",
       "kabiro.knowledge_page",
       "kabiro.knowledge_revision",
@@ -546,9 +560,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "kabiro.ticket",
       "kabiro.ticket_dependency",
     ]);
-    for (const table of publications) {
-      expect(Array.isArray(table.attnames) && table.attnames.length > 0).toBe(true);
-    }
     const modeledColumns: string[] = [];
     const modeledForeignKeys: string[] = [];
     for (const table of Object.values(schema)) {

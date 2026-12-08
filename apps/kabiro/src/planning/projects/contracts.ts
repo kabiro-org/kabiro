@@ -1,10 +1,9 @@
-import type { PullRow } from "@rocicorp/zero";
 import { z } from "zod";
 import { desktopBackgroundKeys } from "#domain/interface/background";
-import type { KabiroZeroSchema } from "#zero-schema";
+import type { PlanningEpic } from "../board/contracts";
 
 export type Epic = Pick<
-  PullRow<"epic", KabiroZeroSchema>,
+  PlanningEpic,
   "id" | "projectId" | "parentId" | "title" | "description" | "version"
 >;
 

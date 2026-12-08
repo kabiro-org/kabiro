@@ -1,12 +1,11 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface/background";
-import { type KabiroZeroContext, type KabiroZeroSchema, zeroMutators } from "#zero-schema";
-import type { useZero } from "#zero-solid";
-import { orderedDesktopBackgrounds } from "./artworks";
 import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../i18n/client";
 import { type ProjectWorkspaceState, selectedWorkspaceTab } from "../../shared/workspace-tabs";
+import { t } from "../i18n/client";
+import type { PlanningClient } from "../realtime/planning-state";
+import { orderedDesktopBackgrounds } from "./artworks";
 import {
   projectIDFromPathname,
   readCachedDesktopBackground,
@@ -98,22 +97,6 @@ function createDesktopFocusController(options: {
   };
 }
 
-export async function commitZeroMutation(operation: Promise<unknown>) {
-  const result = await operation;
-  if (
-    result &&
-    typeof result === "object" &&
-    "type" in result &&
-    result.type === "error" &&
-    "error" in result &&
-    result.error &&
-    typeof result.error === "object" &&
-    "message" in result.error
-  ) {
-    throw new Error(String(result.error.message));
-  }
-}
-
 export interface KabiroWindowStateDependencies {
   currentWorkspaceState: Accessor<ProjectWorkspaceState | undefined>;
   selectedProjectID: SourceAccessor<string | undefined>;
@@ -121,7 +104,7 @@ export interface KabiroWindowStateDependencies {
   setProjectMenuOpen: Setter<boolean>;
   canManageProject: () => boolean;
   defaultBackgroundKey: () => DesktopBackgroundKey;
-  zero: ReturnType<typeof useZero<KabiroZeroSchema, undefined, KabiroZeroContext>>;
+  planningStore: PlanningClient;
   setError: Setter<string>;
 }
 
@@ -340,21 +323,15 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
 
   async function chooseDesktopBackground(key: DesktopBackgroundKey) {
     const project = dependencies.selectedProject();
-    const client = dependencies.zero();
-    if (!project || !client || !dependencies.canManageProject() || backgroundSaves()[project.id])
-      return;
+    if (!project || !dependencies.canManageProject() || backgroundSaves()[project.id]) return;
     if (key === project.desktopBackgroundKey) return;
     writeCachedDesktopBackground(key, project.id);
     setBackgroundSaves((current) => ({ ...current, [project.id]: true }));
     try {
-      await commitZeroMutation(
-        client.mutate(
-          zeroMutators.projects.setBackground({
-            projectId: project.id,
-            desktopBackgroundKey: key,
-          }),
-        ).server,
-      );
+      await dependencies.planningStore.mutate.projects.setBackground({
+        projectId: project.id,
+        desktopBackgroundKey: key,
+      }).server;
     } catch (cause) {
       dependencies.setError(
         t("desktop.backgroundSaveFailed", {

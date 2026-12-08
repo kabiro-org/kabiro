@@ -10,6 +10,7 @@ import type { createDeliveryService } from "../../coding/delivery/service";
 import type { createDeployTargetsController } from "../../coding/deploy-targets/controller";
 import type { createEnvironmentController } from "../../coding/environments/controller";
 import type { createInboxService } from "../../planning/inbox/service";
+import type { createPlanningService } from "../../planning/board/service";
 import type { createKnowledgeService } from "../../planning/knowledge/service";
 import type { createLearningService } from "../../agents/learning/service";
 import type { createMCPService } from "../../integrations/mcp/service";
@@ -36,6 +37,7 @@ export type KabiroServices = {
   repositoryMirrors: ReturnType<typeof createRepositoryMirrorController>;
   learning: ReturnType<typeof createLearningService>;
   inbox: ReturnType<typeof createInboxService>;
+  planning: ReturnType<typeof createPlanningService>;
   releases: ReturnType<typeof createReleaseController>;
   usage: ReturnType<typeof createUsageService>;
   models: ReturnType<typeof createModelService>;

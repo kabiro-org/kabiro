@@ -9,7 +9,7 @@ import { connectArguments, localAccessConfiguration } from "./connect";
 const options = connectArguments(["--namespace", "owned-proof", "--release", "proof"]);
 const split = (s: string) => s.split(" ");
 
-function configuration(ports = [58000, 58002]) {
+function configuration(port = 58000) {
   return {
     metadata: {
       name: "proof-config",
@@ -24,9 +24,8 @@ function configuration(ports = [58000, 58002]) {
     data: {
       NODE_ENV: "development",
       KABIRO_HELM_RELEASE: "proof",
-      KABIRO_BASE_URL: `http://127.0.0.1:${ports[0]}`,
+      KABIRO_BASE_URL: `http://127.0.0.1:${port}`,
       KABIRO_FORGEJO_PUBLIC_URL: "https://git.owned-test.invalid",
-      KABIRO_ZERO_CACHE_PUBLIC_URL: `http://127.0.0.1:${ports[1]}/zero`,
     },
   };
 }
@@ -64,7 +63,7 @@ test("local access accepts the shipped native local chart without proxying its F
   config.metadata.namespace = options.namespace;
   config.metadata.uid = "owned-rendered-native-chart";
   const selected = localAccessConfiguration(config, options);
-  expect(selected.targets.map((t) => t.role)).toEqual(["Kabiro", "Planning"]);
+  expect(selected.targets.map((t) => t.role)).toEqual(["Kabiro"]);
   expect(selected.forgejoURL).toBe("https://git.kabiro.example");
   expect(selected.targets.every((t) => t.component !== "forgejo")).toBe(true);
 });
@@ -99,11 +98,7 @@ test("argument parsing, target mapping, loopback hosts, and long Helm release na
       remotePort,
       address,
     })),
-  ).toEqual([
-    { service: "proof-kabiro", port: 58000, remotePort: 3000, address: "127.0.0.1" },
-    { service: "proof-zero", port: 58002, remotePort: 4848, address: "127.0.0.1" },
-  ]);
-  expect(res.targets[1]?.url).toBe(base.data.KABIRO_ZERO_CACHE_PUBLIC_URL);
+  ).toEqual([{ service: "proof-kabiro", port: 58000, remotePort: 3000, address: "127.0.0.1" }]);
   expect(res.forgejoURL).toBe(base.data.KABIRO_FORGEJO_PUBLIC_URL);
 
   const explicitPort = configuration();
@@ -115,10 +110,6 @@ test("argument parsing, target mapping, loopback hosts, and long Helm release na
   for (const host of ["localhost", "[::1]"]) {
     const v = configuration();
     v.data.KABIRO_BASE_URL = v.data.KABIRO_BASE_URL.replace("127.0.0.1", host);
-    v.data.KABIRO_ZERO_CACHE_PUBLIC_URL = v.data.KABIRO_ZERO_CACHE_PUBLIC_URL.replace(
-      "127.0.0.1",
-      host,
-    );
     expect(localAccessConfiguration(v, options).targets[0]?.address).toBe(
       host === "[::1]" ? "::1" : "127.0.0.1",
     );
@@ -158,14 +149,6 @@ test("config validation refuses wrong Helm identity, production mode, unsafe URL
     "http://example.com:58000 http://127.0.0.2:58000 https://127.0.0.1:58000 http://user:password@127.0.0.1:58000 http://127.0.0.1:58000/other http://127.0.0.1:58000/?other http://127.0.0.1:58000/#other",
   );
   for (const u of badBaseUrls) reject((v) => (v.data.KABIRO_BASE_URL = u));
-  reject(
-    (v) => (v.data.KABIRO_ZERO_CACHE_PUBLIC_URL = "http://localhost:58002/zero"),
-    "same cookie hostname",
-  );
-  expect(() => localAccessConfiguration(configuration([58000, 58000]), options)).toThrow(
-    "distinct ports",
-  );
-  reject((v) => (v.data.KABIRO_ZERO_CACHE_PUBLIC_URL += "/other"));
   const badForgeUrls = split(
     "http://git.owned-test.invalid http://127.0.0.1:58001 https://127.0.0.1 https://[::1] https://localhost https://git.localhost https://git.owned-test.invalid:8443 https://user:password@git.owned-test.invalid https://git.owned-test.invalid/api https://git.owned-test.invalid/?secret=value https://git.owned-test.invalid/#fragment",
   );
@@ -205,16 +188,14 @@ async function fixture(extraEnv: Record<string, string> = {}) {
     string,
     string,
   ];
-  const reservations = Array.from({ length: 2 }, () =>
-    Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("reserved") }),
-  );
-  const value = configuration(
-    reservations.map((s) => {
-      if (s.port === undefined) throw new Error("Owned TCP listener has no port");
-      return s.port;
-    }),
-  );
-  for (const s of reservations) await s.stop(true);
+  const reservation = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response("reserved"),
+  });
+  if (reservation.port === undefined) throw new Error("Owned TCP listener has no port");
+  const value = configuration(reservation.port);
+  await reservation.stop(true);
   await writeFile(configPath, JSON.stringify(value));
   await writeFile(tracePath, "");
   await writeFile(httpTracePath, "");
@@ -358,7 +339,7 @@ async function withProof(fn: (p: Proof) => Promise<void>, env: Record<string, st
   }
 }
 
-test("CLI connects both forwards, pins context, uses HEAD/close probes, ignores shadowed PATH, and disconnects only its children", async () => {
+test("CLI connects forward, pins context, uses HEAD/close probes, ignores shadowed PATH, and disconnects only its children", async () => {
   const unrelated = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -369,7 +350,7 @@ test("CLI connects both forwards, pins context, uses HEAD/close probes, ignores 
       const cmd = p.start();
       await p.waitConnected();
       const fwds = await p.forwards();
-      expect(fwds).toHaveLength(2);
+      expect(fwds).toHaveLength(1);
       expect(fwds.some((c) => c.args.includes("service/proof-forgejo"))).toBe(false);
       expect(p.output()).toContain(`Forgejo: ${p.value.data.KABIRO_FORGEJO_PUBLIC_URL}`);
       for (const c of fwds) {
@@ -379,7 +360,7 @@ test("CLI connects both forwards, pins context, uses HEAD/close probes, ignores 
         expect(c.args).not.toContain("secrets");
       }
       const reqs = await p.requests();
-      expect(reqs.length).toBeGreaterThanOrEqual(2);
+      expect(reqs.length).toBeGreaterThanOrEqual(1);
       expect(reqs.every((r) => r.method === "HEAD" && r.connection === "close")).toBe(true);
       cmd.process.kill("SIGINT");
       expect(await cmd.exited).toBe(0);
@@ -394,14 +375,14 @@ test("CLI connects both forwards, pins context, uses HEAD/close probes, ignores 
       p.start();
       await p.waitConnected(3_000);
       expect((await p.trace()).filter((c) => c.args.includes("version"))).toHaveLength(1);
-      expect(await p.forwards()).toHaveLength(2);
+      expect(await p.forwards()).toHaveLength(1);
       expect(p.error()).not.toContain("unrelated PATH");
     },
     { FAKE_SHADOW_KUBECTL: "1" },
   );
 }, 10_000);
 
-test("interrupted forward reconnects automatically without replacing the other connection", () =>
+test("interrupted forward reconnects automatically", () =>
   withProof(async (p) => {
     p.start(["-n", options.namespace, "-r", options.release, "--context", "explicit-context"]);
     await p.waitConnected();
@@ -409,9 +390,8 @@ test("interrupted forward reconnects automatically without replacing the other c
     await p.waitRestored();
     const calls = await p.trace();
     const fwds = await p.forwards();
-    expect(fwds).toHaveLength(3);
+    expect(fwds).toHaveLength(2);
     expect(fwds.filter((c) => c.args.includes("service/proof-kabiro"))).toHaveLength(2);
-    expect(fwds.filter((c) => c.args.includes("service/proof-zero"))).toHaveLength(1);
     expect(fwds.filter((c) => c.args.includes("service/proof-forgejo"))).toHaveLength(0);
     expect(
       calls
@@ -431,7 +411,7 @@ test.concurrent(
         await p.waitConnected();
         await p.hang((await p.forward("proof-kabiro")).pid);
         await p.waitRestored();
-        expect(await p.forwards()).toHaveLength(3);
+        expect(await p.forwards()).toHaveLength(2);
         expect(await (await fetch(p.value.data.KABIRO_BASE_URL)).text()).toBe("owned forward");
       },
       { KABIRO_CONNECT_TEST_PROBE_MS: "250" },
@@ -451,15 +431,15 @@ test.concurrent(
         await waitFor(
           async () =>
             (await p.trace()).some((c) => c.args.includes("--raw")) ||
-            (await p.forwards()).length > 2,
+            (await p.forwards()).length > 1,
           "upstream observation instead of local restart",
           10_000,
         );
-        expect(await p.forwards()).toHaveLength(2);
+        expect(await p.forwards()).toHaveLength(1);
         expect(p.output()).not.toContain("connection lost");
         await p.upstreamAvailable(true);
         await p.waitRestored();
-        expect(await p.forwards()).toHaveLength(3);
+        expect(await p.forwards()).toHaveLength(2);
       },
       { KABIRO_CONNECT_TEST_PROBE_MS: "250" },
     ),
@@ -471,7 +451,7 @@ test.concurrent("HTTP 503 bootstrap status and slow healthy HTTP responses do no
     async (p) => {
       p.start();
       await p.waitConnected();
-      expect(await p.forwards()).toHaveLength(2);
+      expect(await p.forwards()).toHaveLength(1);
       expect(p.output()).not.toContain("Kabiro ready");
     },
     { FAKE_HTTP_STATUS: "503" },
@@ -481,7 +461,7 @@ test.concurrent("HTTP 503 bootstrap status and slow healthy HTTP responses do no
       p.start();
       await p.waitConnected(10_000);
       await Bun.sleep(1_200);
-      expect(await p.forwards()).toHaveLength(2);
+      expect(await p.forwards()).toHaveLength(1);
       expect(p.output()).not.toContain("connection lost");
     },
     { KABIRO_CONNECT_TEST_PROBE_MS: "400", FAKE_HTTP_DELAY_MS: "150" },
@@ -502,14 +482,12 @@ test.each(["uid", "local", "Forge TLS"] as const)(
           "127.0.0.1",
           "localhost",
         );
-        p.value.data.KABIRO_ZERO_CACHE_PUBLIC_URL =
-          p.value.data.KABIRO_ZERO_CACHE_PUBLIC_URL.replace("127.0.0.1", "localhost");
       }
       await p.update();
       process.kill((await p.forward()).pid, "SIGTERM");
       expect(await cmd.exited).toBe(1);
       expect(p.error()).toContain("installation identity or addresses changed");
-      expect(await p.forwards()).toHaveLength(2);
+      expect(await p.forwards()).toHaveLength(1);
     }),
 );
 
@@ -531,10 +509,10 @@ test("startup failures, client pin mismatch, occupied port, silent forward, help
   await withProof(
     async (p) => {
       expect(await p.start().exited).toBe(1);
-      expect(p.error()).toContain("Planning connection failed");
+      expect(p.error()).toContain("Kabiro connection failed");
       expect(p.output()).not.toContain("Local access connected.");
     },
-    { FAKE_FAIL_SERVICE: "proof-zero" },
+    { FAKE_FAIL_SERVICE: "proof-kabiro" },
   );
   await withProof(async (p) => {
     const occupied = Bun.serve({
@@ -554,12 +532,12 @@ test("startup failures, client pin mismatch, occupied port, silent forward, help
   await withProof(
     async (p) => {
       const cmd = p.start();
-      await waitFor(async () => (await p.forwards()).length === 2, "forward subprocesses");
+      await waitFor(async () => (await p.forwards()).length === 1, "forward subprocesses");
       expect(p.output()).not.toContain("Local access connected.");
       cmd.process.kill("SIGTERM");
       expect(await cmd.exited).toBe(0);
     },
-    { FAKE_SILENT_SERVICE: "proof-zero" },
+    { FAKE_SILENT_SERVICE: "proof-kabiro" },
   );
   await withProof(async (p) => {
     expect(await p.start(["--help"]).exited).toBe(0);

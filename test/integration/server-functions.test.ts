@@ -37,7 +37,6 @@ test("production Server Functions use real sessions, durable exact saves and no 
     if (path.startsWith("/assets/") && path.endsWith(".js")) assets.push(path);
   });
   try {
-    await owned.startPlanningCache();
     const process = await owned.start();
     const cookie = await owned.signIn();
     await context.addCookies(

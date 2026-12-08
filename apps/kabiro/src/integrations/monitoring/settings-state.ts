@@ -9,7 +9,7 @@ import {
 import type { z } from "zod";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/conversation/mcp-library";
 import { monitoringSave, type monitoringView } from "#domain/conversation/monitoring";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/zero/reads";
+import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
 import {
   disableProjectInput,
   getProjectInputs,

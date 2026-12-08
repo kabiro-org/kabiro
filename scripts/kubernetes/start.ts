@@ -251,8 +251,8 @@ async function startKubernetesInstallation() {
   }
   const forge = (args: string[]) => shell(`exec forgejo ${args.map(quote).join(" ")}`);
 
-  // Run independent bootstrap tasks in parallel so Zero replication starts immediately
-  // after DB migration instead of waiting behind the storage probe or Forgejo setup.
+  // Run independent bootstrap tasks in parallel so DB migration does not wait
+  // behind the storage probe or Forgejo setup.
   const atespaceTask = (async () => {
     if (!nativeConfiguration.atespace) return;
     const atespace = nativeConfiguration.atespace;
@@ -504,10 +504,7 @@ printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
           );
         })();
 
-    await Promise.all([
-      forgeIdentityTask,
-      waitHTTP(new URL("/keepalive", required("KABIRO_ZERO_CACHE_URL")).href),
-    ]);
+    await forgeIdentityTask;
     await writeFile(readyFile, JSON.stringify({ startupID }), { mode: 0o600 });
     console.log(
       `Kabiro Kubernetes installation is ready in ${((Date.now() - bootStart) / 1000).toFixed(1)}s`,

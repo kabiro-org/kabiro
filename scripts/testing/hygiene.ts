@@ -23,7 +23,6 @@ import {
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
-  findZeroProjectionEnumDriftViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -57,7 +56,6 @@ export {
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
   findUnsafeTokenCompareViolations,
-  findZeroProjectionEnumDriftViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -358,7 +356,6 @@ async function checkTSProductHygiene(violations: string[]) {
       violations.push(...findEmptyCatchViolations(file, source));
       violations.push(...findSuppressionViolations(file, source));
       violations.push(...findDeprecatedZodV3Violations(file, source));
-      violations.push(...findZeroProjectionEnumDriftViolations(file, source));
       violations.push(...findAdvisoryLock32BitViolations(file, source));
 
       if (!file.includes("i18n/locales/")) {
@@ -422,8 +419,7 @@ async function checkTSProductHygiene(violations: string[]) {
           }
         }
         const isServerZeroOrWorkerState =
-          file === "apps/kabiro/src/app/zero/invalidation-hub.ts" ||
-          file === "apps/kabiro/src/app/zero/http.ts" ||
+          file === "apps/kabiro/src/app/realtime/invalidation-hub.ts" ||
           file.endsWith("/worker-state.ts");
         const isBrowserFile =
           !isServerZeroOrWorkerState &&
@@ -431,7 +427,7 @@ async function checkTSProductHygiene(violations: string[]) {
             file.startsWith("apps/kabiro/src/app/ui/") ||
             file.startsWith("apps/kabiro/src/app/desktop/") ||
             file.startsWith("apps/kabiro/src/app/navigation/") ||
-            file.startsWith("apps/kabiro/src/app/zero/") ||
+            file.startsWith("apps/kabiro/src/app/realtime/") ||
             file.startsWith("apps/kabiro/src/shared/") ||
             file.endsWith("-state.ts") ||
             file.endsWith("/client.ts") ||
@@ -459,9 +455,7 @@ async function checkTSProductHygiene(violations: string[]) {
 
   for (const file of browserIntervals) {
     if (!allowedBrowserIntervalFiles.has(file)) {
-      violations.push(
-        `browser setInterval polling forbidden (use Zero push, SSE, or DOM observers): ${file}`,
-      );
+      violations.push(`browser setInterval polling forbidden (use SSE or DOM observers): ${file}`);
     }
   }
   for (const allowed of allowedBrowserIntervalFiles) {

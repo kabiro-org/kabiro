@@ -1,10 +1,9 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- /*
 Ingress is denied for every Pod of this release, then each flow Kabiro uses is allowed:
-  Kabiro   <- Kabiro (MCP public keys), Zero, Forgejo (callbacks, OIDC discovery), editor namespaces, ingress controller
+  Kabiro   <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), editor namespaces, ingress controller
   Forgejo   <- Kabiro, ingress controller
-  Zero      <- Kabiro, ingress controller (/zero)
-  PostgreSQL<- Kabiro, Zero, the pre-upgrade maintenance Job, the backup Job
+  PostgreSQL<- Kabiro, the pre-upgrade maintenance Job, the backup Job
   OpenBao   <- Kabiro, the backup Job
   Garage    <- Kabiro, the backup Job
 `kubectl port-forward` (kabiro:connect, Source/editor forwards) enters through the Pod's own
@@ -18,7 +17,7 @@ not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao o
 {{- $runtime := dict "namespaceSelector" (dict "matchLabels" (dict "app.kubernetes.io/managed-by" "kabiro")) }}
 {{- $controller := dict "namespaceSelector" (default (dict) .Values.networkPolicy.ingressControllerNamespaceSelector) }}
 {{- $peers := dict }}
-{{- range $component := list "kabiro" "forgejo" "zero" "postgres" "openbao" "objects" "voice" "maintenance" "backup" }}
+{{- range $component := list "kabiro" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "backup" }}
 {{- $_ := set $peers $component (dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/instance" $instance "app.kubernetes.io/component" $component))) }}
 {{- end }}
 {{- /*
@@ -27,10 +26,9 @@ their labels. The backup steps retry their connections for that reason.
 */}}
 {{- $backup := ternary (list (get $peers "backup")) (list) .Values.backup.enabled }}
 {{- $rules := list
-  (dict "component" "kabiro" "port" 3000 "from" (list (get $peers "kabiro") (get $peers "zero") (get $peers "forgejo") $runtime) "controller" true)
+  (dict "component" "kabiro" "port" 3000 "from" (list (get $peers "kabiro") (get $peers "forgejo") $runtime) "controller" true)
   (dict "component" "forgejo" "port" 3000 "from" (list (get $peers "kabiro")) "controller" true)
-  (dict "component" "zero" "port" 4848 "from" (list (get $peers "kabiro")) "controller" true)
-  (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "zero") (get $peers "maintenance")) $backup))
+  (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "maintenance")) $backup))
   (dict "component" "openbao" "port" 8200 "from" (concat (list (get $peers "kabiro") (get $peers "openbao")) $backup))
   (dict "component" "objects" "port" 3900 "from" (concat (list (get $peers "kabiro")) $backup)) }}
 {{- if .Values.voice.enabled }}

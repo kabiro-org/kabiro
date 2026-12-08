@@ -13,6 +13,7 @@ import * as knowledge from "./knowledge";
 import * as learning from "./learning";
 import * as mcp from "./mcp";
 import * as models from "./models";
+import * as planning from "./planning";
 import * as projectAgents from "./project-agents";
 import * as projects from "./projects";
 import * as releases from "./releases";
@@ -45,6 +46,7 @@ const authoredFunctions = {
   ...learning,
   ...mcp,
   ...models,
+  ...planning,
   ...projectAgents,
   ...projects,
   ...releases,

@@ -1,14 +1,12 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { change as changeModel } from "#db/schema";
 import { changeIdentity } from "#domain/change/change";
 import type { createForgejoClient } from "#forge/forge";
-import { zeroQueries, zeroSchema } from "#zero-schema";
-import { zeroServerMutators } from "#zero-schema/server";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { requireDeliveredPrerequisites } from "../../apps/kabiro/src/coding/change/api";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
@@ -17,10 +15,9 @@ const uid = () => crypto.randomUUID();
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const admin = "01994a7d-0000-7000-8000-000000000001";
 
-test("Zero's admitted Change lookup is Ticket-keyed and uses the same planning transaction", async () => {
+test("Planning admitted Change lookup is Ticket-keyed and uses the same planning transaction", async () => {
   const f = await substrateFixture("a".repeat(40), "ticket");
-  const zero = zeroDrizzle(zeroSchema, f.database.db);
-  const ctx = { userId: f.userID, systemManager: false };
+  const planning = createPlanningService(f.database);
   const prereqID = uid(),
     pendingID = uid(),
     pendingAppID = uid();
@@ -31,10 +28,8 @@ test("Zero's admitted Change lookup is Ticket-keyed and uses the same planning t
     prerequisiteId,
     expectedVersion: 1,
   });
-  const add = (tid: string, prereq = prereqID, actorCtx = ctx) =>
-    zero.transaction((tx) =>
-      zeroServerMutators.dependencies.add.fn({ tx, ctx: actorCtx, args: args(tid, prereq) }),
-    );
+  const add = (tid: string, prereq = prereqID, actorId = f.userID) =>
+    planning.addTicketDependency(actorId, args(tid, prereq));
   try {
     for (const id of [prereqID, pendingID])
       await f.database
@@ -55,9 +50,8 @@ test("Zero's admitted Change lookup is Ticket-keyed and uses the same planning t
     await f.database
       .client`UPDATE kabiro.ticket SET requirement_approval_id=${pendingAppID},approved_requirement_revision_id=${revID},requirement_approved_by=${f.userID},requirement_approved_at=now() WHERE id=${pendingID}`;
     await expect(
-      zero.transaction(async (tx) => {
-        if (tx.location !== "server") throw new Error("Missing server planning transaction");
-        await tx.dbTransaction.wrappedTransaction.insert(changeModel).values({
+      f.database.db.transaction(async (tx) => {
+        await tx.insert(changeModel).values({
           id: pendingChange.changeID,
           projectId: f.projectID,
           ticketId: pendingID,
@@ -67,7 +61,11 @@ test("Zero's admitted Change lookup is Ticket-keyed and uses the same planning t
           state: "active",
           createdBy: f.userID,
         });
-        await zeroServerMutators.dependencies.add.fn({ tx, ctx, args: args(pendingID) });
+        const txPlanning = createPlanningService({
+          ...f.database,
+          db: tx as typeof f.database.db,
+        });
+        await txPlanning.addTicketDependency(f.userID, args(pendingID));
       }),
     ).rejects.toThrow("already been admitted");
     expect(
@@ -84,9 +82,7 @@ test("Zero's admitted Change lookup is Ticket-keyed and uses the same planning t
         >`SELECT version::int AS version FROM kabiro.ticket WHERE id IN (${f.ticketID},${pendingID})`
       ).map((r) => r.version),
     ).toEqual([1, 1]);
-    await expect(add(pendingID, prereqID, { ...ctx, userId: uid() })).rejects.toThrow(
-      "Project not found",
-    );
+    await expect(add(pendingID, prereqID, uid())).rejects.toThrow("Project not found");
   } finally {
     await f.dispose();
   }
@@ -147,11 +143,11 @@ async function createFixture() {
       await db.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${id},${`dependency-${id}`},'Owned Dependency Project','http://127.0.0.1:9/owned-process-fixture/dependencies.git','main','.kabiro/actor-template.json',${admin})`;
     await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${pid},${u},'developer',${admin})`;
-    const zero = zeroDrizzle(zeroSchema, db.db);
-    const ctx = { userId: u, systemManager: false };
+    const planning = createPlanningService(db);
+    const ctx = { userId: u };
     return {
       db,
-      zero,
+      planning,
       ctx,
       pid,
       otherPid,
@@ -166,14 +162,20 @@ async function createFixture() {
         prerequisiteId: string,
         expectedVersion = 1,
       ) =>
-        zero.transaction((tx) =>
-          zeroServerMutators.dependencies[kind].fn({
-            tx,
-            ctx,
-            args: { projectId: pid, ticketId, prerequisiteId, expectedVersion },
-          }),
-        ),
-      edges: () => zero.run(zeroQueries.dependencies.list.fn({ args: { projectId: pid }, ctx })),
+        kind === "add"
+          ? planning.addTicketDependency(u, {
+              projectId: pid,
+              ticketId,
+              prerequisiteId,
+              expectedVersion,
+            })
+          : planning.removeTicketDependency(u, {
+              projectId: pid,
+              ticketId,
+              prerequisiteId,
+              expectedVersion,
+            }),
+      edges: async () => (await planning.getProjectBoard(u, pid)).dependencies,
       async approved(ticketId: string) {
         const revisionId = uid(),
           approvalId = uid();
@@ -235,7 +237,7 @@ async function createFixture() {
 
 test("dependency planning enforces directed edges, Project scope, membership and Ticket versions", async () => {
   await withDeps(async (o) => {
-    const { db, ctx, pid, otherPid, zero } = o;
+    const { db, ctx, pid, otherPid, planning } = o;
     const first = await o.ticket("First delivery"),
       second = await o.ticket("Dependent implementation"),
       third = await o.ticket("Shared prerequisite"),
@@ -263,19 +265,12 @@ test("dependency planning enforces directed edges, Project scope, membership and
 
     await db.client`UPDATE kabiro.ticket SET state='cancelled' WHERE id=${third}`;
     expect(await o.edges()).toHaveLength(1);
-    expect(
-      await zero.run(zeroQueries.dependencies.list.fn({ args: { projectId: otherPid }, ctx })),
-    ).toEqual([]);
-    expect(
-      await zero.run(
-        zeroQueries.dependencies.list.fn({
-          args: { projectId: pid },
-          ctx: { userId: admin, systemManager: true },
-        }),
-      ),
-    ).toHaveLength(1);
+    await expect(planning.getProjectBoard(ctx.userId, otherPid)).rejects.toThrow(
+      "Project not found",
+    );
+    expect((await planning.getProjectBoard(admin, pid)).dependencies).toHaveLength(1);
     await db.client`DELETE FROM kabiro.project_membership WHERE project_id=${pid} AND user_id=${ctx.userId}`;
-    expect(await o.edges()).toEqual([]);
+    await expect(o.edges()).rejects.toThrow("Project not found");
     await expect(o.edge("add", first, third)).rejects.toThrow("Project not found");
     await expect(o.edge("remove", second, third, 4)).rejects.toThrow("Project not found");
   });

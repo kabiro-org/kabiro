@@ -8,7 +8,7 @@ import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { type createProjectSetupInteraction, ProjectSetupPanel } from "../../platform/setup/panel";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
-import { PlanningSyncStatus } from "../zero/sync-status";
+import { PlanningSyncStatus } from "../realtime/sync-status";
 
 type SyncQueries = Parameters<typeof PlanningSyncStatus>[0]["queries"];
 

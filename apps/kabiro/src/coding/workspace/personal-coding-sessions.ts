@@ -693,7 +693,7 @@ export async function shipWorkspaceToReview(
       createdBy: params.userID,
       createdAt: now,
     });
-    await tx`SELECT kabiro.touch_read_version(${params.projectID}::uuid, 'review', ${ticketId}::uuid)`;
+    await tx`SELECT kabiro.notify_read_invalidation(${params.projectID}::uuid, 'review', ${ticketId}::uuid)`;
   });
 
   return { ticketId, changeId, branch, commitSha };

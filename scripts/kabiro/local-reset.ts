@@ -225,7 +225,6 @@ try {
       "delete",
       "pvc",
       `data-${release}-postgres-0`,
-      `data-${release}-zero-0`,
       `data-${release}-forgejo-0`,
       `config-${release}-forgejo-0`,
       `data-${release}-openbao-0`,

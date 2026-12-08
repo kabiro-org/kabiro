@@ -1,17 +1,19 @@
 import { createSignal, onCleanup, untrack } from "solid-js";
 import { epicProposalInput } from "#domain/conversation/epic-proposal";
-import {
-  type KabiroZeroContext,
-  type KabiroZeroSchema,
-  zeroMutators,
-  zeroQueries,
-  zeroSchema,
-  zeroSchemaVersion,
-} from "#zero-schema";
-import { useZero, useZeroQuery, ZeroProvider } from "#zero-solid";
+import { createConversationSelection } from "../../agents/orchestrator/selection";
+import { createWorkspaceState } from "../../coding/workspace/state";
+import { repositoryBrowserURL } from "../../planning/knowledge/source-link";
+import { createProjectPlanning } from "../../planning/projects/planning";
+import { isActiveTurnState } from "../../planning/tickets/client";
 import type { Session } from "../../platform/access/contracts";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
+import { getModelAvailability } from "../../platform/server-functions/bootstrap";
+import { serverCall } from "../../platform/server-functions/result";
+import { createProjectSetupInteraction } from "../../platform/setup/panel";
 import type { Bootstrap } from "../bootstrap/contracts";
+import { useKabiroNavigation } from "../navigation/router";
+import { PlanningProvider, usePlanning } from "../realtime/planning-state";
+import { KabiroReadProvider } from "../realtime/reads";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
 import { createDesktopCommandState } from "./command-state";
@@ -34,39 +36,23 @@ import {
   createKabiroWorkspaceSignals,
 } from "./kabiro-workspace-state";
 import { createDesktopLifecycleGuard } from "./window-state-machine";
-import { repositoryBrowserURL } from "../../planning/knowledge/source-link";
-import { useKabiroNavigation } from "../navigation/router";
-import { createConversationSelection } from "../../agents/orchestrator/selection";
-import { createProjectPlanning } from "../../planning/projects/planning";
-import { getModelAvailability } from "../../platform/server-functions/bootstrap";
-import { serverCall } from "../../platform/server-functions/result";
-import { createProjectSetupInteraction } from "../../platform/setup/panel";
-import { isActiveTurnState } from "../../planning/tickets/client";
-import { createWorkspaceState } from "../../coding/workspace/state";
-import { KabiroReadProvider } from "../zero/reads";
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
   return (
-    <ZeroProvider
-      identity={{ userId: props.session.user.id, schemaVersion: zeroSchemaVersion }}
-      storageKey={props.planningCacheScope}
-      cacheURL={props.zeroCacheURL}
-      schema={zeroSchema}
-      mutators={zeroMutators}
-      context={{
-        userId: props.session.user.id,
-        systemManager: props.session.systemManager,
-      }}
-    >
-      <KabiroReadProvider>
+    <KabiroReadProvider>
+      <PlanningProvider
+        userId={props.session.user.id}
+        cacheScope={props.planningCacheScope}
+        systemManager={props.session.systemManager}
+      >
         <KabiroWorkspace
           session={props.session}
           uiPreference={props.uiPreference}
           modelRelayConfigured={props.modelRelayConfigured}
           forgeOrigins={props.forgeOrigins}
         />
-      </KabiroReadProvider>
-    </ZeroProvider>
+      </PlanningProvider>
+    </KabiroReadProvider>
   );
 }
 
@@ -78,7 +64,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   const [modelRelayConfigured, setModelRelayConfigured] = createSignal(
     untrack(() => props.modelRelayConfigured),
   );
-  const zero = useZero<KabiroZeroSchema, undefined, KabiroZeroContext>();
+  const planningStore = usePlanning();
   const state = createKabiroWorkspaceSignals();
   const planning = createProjectPlanning(state.selectedProjectID);
   const workspaces = createWorkspaceState(state.selectedProjectID);
@@ -112,15 +98,12 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
       setModelRelayConfigured(value.modelRelayConfigured);
   }
 
-  const trashTickets = useZeroQuery(
-    () => {
-      const projectId = state.selectedProjectID();
-      return projectId && workspaces.tabs().some((tab) => tab.view === "trash")
-        ? zeroQueries.tickets.trash({ projectId, limit: planning.trashLimit() + 1 })
-        : null;
-    },
-    { ttl: "none" },
-  );
+  const trashTickets = planningStore.useTrash(() => {
+    const projectId = state.selectedProjectID();
+    return projectId && workspaces.tabs().some((tab) => tab.view === "trash")
+      ? { projectId, limit: planning.trashLimit() + 1 }
+      : null;
+  });
 
   const board = createBoardProjection({
     changes: state.changes,
@@ -151,7 +134,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     setProjectMenuOpen: planning.setProjectMenuOpen,
     canManageProject,
     defaultBackgroundKey: () => props.uiPreference.desktopBackgroundKey,
-    zero,
+    planningStore,
     setError,
   });
 
@@ -271,7 +254,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
 
   const commands = createKabiroWorkspaceCommands({
     userID,
-    zero,
+    planningStore,
     planning,
     workspaces,
     board,
@@ -304,7 +287,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     recordCompletedReceipt: (receipt) =>
       state.setCompletedReceipts((existing) => appendCompletedReceipt(existing, receipt)),
     navigation,
-    zero,
+    planningStore,
     planning,
     workspaces,
     board,

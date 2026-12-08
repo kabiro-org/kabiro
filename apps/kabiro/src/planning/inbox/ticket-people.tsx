@@ -10,7 +10,7 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { Input } from "../../app/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import type { TicketAttention } from "./contracts";
 
 const PICKER_OPTION_BUTTON_CLASS =

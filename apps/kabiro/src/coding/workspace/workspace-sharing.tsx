@@ -26,7 +26,7 @@ import { SaveFeedback } from "../../app/ui/feedback";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import { observeKabiroRead } from "../../app/zero/reads";
+import { observeKabiroRead } from "../../app/realtime/reads";
 import { openLocalConnect } from "./client";
 import {
   type AvailableWorkspace,

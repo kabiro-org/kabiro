@@ -47,7 +47,6 @@ export const test = base.extend<
         else process.env["KABIRO_TEST_POSTGRES"] = previous;
       }
       try {
-        await kabiro.startPlanningCache();
         await kabiro.start();
         await use(kabiro);
       } finally {
@@ -56,7 +55,7 @@ export const test = base.extend<
     },
     // The setup commands are mocked; each test owns a fresh browser context.
     // Share only this suite's authenticated host, never a retained installation.
-    // Its cache and application readiness already allow 120s and 30s respectively.
+    // Its application readiness already allows 30s.
     { scope: "worker", timeout: 180_000 },
   ],
   signIn: async ({ kabiro }, use) => {
