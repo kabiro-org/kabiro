@@ -4,7 +4,7 @@ import type { KabiroZeroContext, KabiroZeroSchema } from "#zero-schema";
 import type { useZero } from "#zero-solid";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../change/contracts";
 import type { DeliveryView } from "../delivery/contracts";
-import type { ActivityNavigationRequest } from "../ide-messages";
+import type { ActivityNavigationRequest } from "../workspace/ide-messages";
 import type { createKnowledgeState } from "../knowledge/state";
 import type { createConversationSelection } from "../project-agent/selection";
 import type { createProjectPlanning } from "../projects/planning";

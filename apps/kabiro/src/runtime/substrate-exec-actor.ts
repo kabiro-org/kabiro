@@ -38,7 +38,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { workspaceAuthorityIn } from "../access/workspace";
 import type { CodingRuntimeShutdown } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { assertUntrashedChangeTicketIn } from "../installation/maintenance";
 import { admitComputeIn } from "../usage/compute";
 import type { RuntimeHub } from "./hub";

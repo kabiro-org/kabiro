@@ -5,7 +5,7 @@ import { conversationEntry, ticket } from "#db/schema";
 import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import type { TechnicalPlanningBase } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   appendConversationEntry,
   type BroadcastPhraser,

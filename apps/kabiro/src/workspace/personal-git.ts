@@ -15,7 +15,7 @@ import { personalGitStatus } from "#domain/workspace/git-status";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   type RuntimeHub,
   RuntimeParentOperationError,

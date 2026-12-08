@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { Sql, TransactionSql } from "postgres";
 import { drizzleTransaction } from "#db/client";
 import { operation, project } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export async function requireSetupReady(sql: Sql | TransactionSql, projectID: string) {
   const repoIntent = alias(operation, "repo_intent");

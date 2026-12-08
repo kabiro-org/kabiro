@@ -2,13 +2,13 @@
 @layer ui-sdk, theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
-@import "./ui/controls.css";
+@import "../ui/controls.css";
 @import "./prose.css";
 @import "./materials.css";
 @import "./surfaces.css";
 
-@source ".";
-@source "../../../test/fixtures";
+@source "..";
+@source "../../../../test/fixtures";
 
 @theme inline {
   --font-display: var(--font-display);

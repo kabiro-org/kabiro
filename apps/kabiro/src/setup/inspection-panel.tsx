@@ -1,8 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { z } from "zod";
 import { type SetupInspectionView, setupFeedbackKey } from "#domain/project/setup";
-import { APIRequestError } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { APIRequestError } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import {

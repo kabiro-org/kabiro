@@ -13,7 +13,7 @@ import type { ProjectAgentProgress } from "#domain/conversation/turn-observation
 import { createAccessController } from "../access/api";
 import { createAgentTurnStore, createUsageObservations, readTurnObservation } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   type BroadcastPhraser,
   type ConversationRow,
@@ -27,7 +27,7 @@ import {
   readConversation,
   readConversationEntries,
 } from "../conversations/api";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import type { createMCPConnections } from "../mcp/api";
 import {
   createModelConnections,

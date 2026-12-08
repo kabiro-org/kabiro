@@ -4,9 +4,9 @@ import type {
   DeployTargetConnectionTestResult,
   DeployTargetView,
 } from "#domain/project/deploy-targets";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { formatTime, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import {
   deleteProjectDeployTarget,
   listProjectDeployTargets,

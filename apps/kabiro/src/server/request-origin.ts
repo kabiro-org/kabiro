@@ -1,4 +1,4 @@
-import { isolatedRuntimeOrigin } from "./runtime-origins";
+import { isolatedRuntimeOrigin } from "../shared/runtime-origins";
 
 // TLS ends at the operator's Ingress. Restore only the configured public
 // identities from its preserved Host, never a caller's forwarded headers.

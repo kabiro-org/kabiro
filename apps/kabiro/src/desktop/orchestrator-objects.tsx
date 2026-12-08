@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { ticketBoardStatus } from "#domain/interface/ticket-board";
 import type { Ticket } from "../change/contracts";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import type { InboxItem } from "../inbox/contracts";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";

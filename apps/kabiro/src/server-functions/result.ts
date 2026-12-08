@@ -1,5 +1,5 @@
-import { APIRequestError } from "../api-client";
-import { plainErrorMessage, sessionExpiredMessage } from "../command-error";
+import { APIRequestError } from "../shared/api-client";
+import { plainErrorMessage, sessionExpiredMessage } from "../shared/command-error";
 
 export type ServerResult<T> =
   | { ok: true; value: T }

@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export async function substrateVerificationAuthorityIn(
   sql: DatabaseTransaction,

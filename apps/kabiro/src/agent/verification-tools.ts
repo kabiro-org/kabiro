@@ -8,7 +8,7 @@ import {
   verificationToolCatalogue,
 } from "#domain/conversation/verification";
 import { createForgejoClient } from "#forge/forge";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createAgentTurnStore } from "./turn-store";
 
 export function createVerificationTools(

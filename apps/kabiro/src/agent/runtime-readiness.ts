@@ -1,4 +1,4 @@
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 type BuildSandboxObservation = {
   active: boolean;

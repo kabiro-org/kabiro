@@ -4,7 +4,7 @@ import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import type { SkillRevision } from "#domain/conversation/skills";
 import { monitoringDiagnosis, monitoringDigest } from "#domain/monitoring/diagnosis";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createKnowledgeController } from "../knowledge/api";
 import { type createMCPConnections, createMCPLibrary, mcpSourceAlias } from "../mcp/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";

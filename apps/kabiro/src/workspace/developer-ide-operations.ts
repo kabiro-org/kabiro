@@ -1,5 +1,5 @@
 import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import {
   applyEditorObservedReady,

@@ -6,7 +6,7 @@ import {
   type PersonalModelSettings,
   type ProjectModelSettings as ProjectSettings,
 } from "#domain/conversation/model-inheritance";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   getProjectModels,

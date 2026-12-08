@@ -5,7 +5,7 @@ import type {
   verificationResumeInput,
 } from "#domain/conversation/candidate-review";
 import type { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { deliveryViewSchema } from "./contracts";
 import type { createDeliveryController } from "./controller";
 

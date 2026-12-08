@@ -3,7 +3,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export type SubstrateIsolatedOwner = {
   isolatedKind: "staging" | "publication";

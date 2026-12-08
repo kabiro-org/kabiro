@@ -4,7 +4,7 @@ import {
 } from "@ui-sdk/solid/checkbox";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
-import { Icon } from "../icon";
+import { Icon } from "./icon";
 import { joinClass } from "./class-name";
 
 export function Checkbox(props: ComponentProps<typeof PrimitiveCheckbox>) {

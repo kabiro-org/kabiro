@@ -9,7 +9,7 @@ import {
 import { auditEvent, developmentWorkspace, workspaceSharedDocument } from "#db/schema";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { readBinaryBlob, storeBinaryBlob } from "../storage/objects";
 import {
   applyClientDocumentUpdate,

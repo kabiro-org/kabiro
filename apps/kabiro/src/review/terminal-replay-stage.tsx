@@ -8,7 +8,7 @@ import {
 } from "#domain/conversation/terminal-replay";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { createClipboardFeedback } from "../ui/client";
 import type { PanelReviewCapture } from "./panel-state";
 import { reviewTime, scenarioAt } from "./playback";

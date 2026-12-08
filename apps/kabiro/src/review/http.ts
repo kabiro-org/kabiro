@@ -1,4 +1,4 @@
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export async function reviewRequestBody(request: Request, limit: number) {
   if (Number(request.headers.get("content-length")) > limit)

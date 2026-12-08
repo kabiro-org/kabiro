@@ -7,7 +7,7 @@ import {
 } from "#domain/conversation/skill-library";
 import { type SkillRole, skillInvocationViewInput } from "#domain/conversation/skills";
 import type { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { repositorySkillImportInput, skillImportInput } from "./commands";
 import type { createSkillController } from "./controller";
 

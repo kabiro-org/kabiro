@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { workspaceTransferInput } from "#domain/workspace/files";
 import { UTF8TextPageError, utf8TextPage } from "#domain/workspace/text-page";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type ExternalToolContext, fileInput, workspaceInput } from "./external-schemas";
 
 function sourceErrorCode(status: number) {

@@ -4,8 +4,8 @@ import { type MCPLibraryView, resolveMCPChoice } from "#domain/conversation/mcp-
 import { monitoringSave, type monitoringView } from "#domain/conversation/monitoring";
 import { zeroQueries } from "#zero-schema";
 import { useZeroQuery } from "#zero-solid";
-import { APIRequestError } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { APIRequestError } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import {
   disableProjectInput,
   getProjectInputs,

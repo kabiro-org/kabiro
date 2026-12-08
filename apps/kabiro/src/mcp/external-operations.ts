@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { workspaceCommandInput, workspaceCommandRead } from "#domain/workspace/commands";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { workspaceSubmissionInput } from "../workspace/api";
 import { type ExternalToolContext, lifecycleInput, workspaceInput } from "./external-schemas";
 

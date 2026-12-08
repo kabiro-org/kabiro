@@ -9,7 +9,7 @@ import {
   providerSupportsOidc,
 } from "#domain/project/deploy-targets";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ProviderIcon } from "./provider-icon";

@@ -26,7 +26,7 @@ import { requirementContentInput } from "#domain/requirement/content";
 import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
 import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 const proposedDocument = z.object({
   ticket: z.object({ title: z.string(), description: z.string() }),

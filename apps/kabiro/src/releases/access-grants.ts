@@ -19,8 +19,8 @@ import type { createForgejoReleases } from "#forge/releases";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import type { ReleaseSecrets } from "./secrets";
 
 type ReleaseDatabase = ReturnType<typeof createDatabase>;

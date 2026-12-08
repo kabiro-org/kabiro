@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { RepoWorkflowNode, RepoWorkflowSummary } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";

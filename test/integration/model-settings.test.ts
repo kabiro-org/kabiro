@@ -3,7 +3,7 @@ import { modelSettingsView } from "#domain/conversation/model-settings";
 import { runtimeModelToken } from "#domain/runtime/identity";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/http";
+import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/server/http";
 import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/models/relay";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";

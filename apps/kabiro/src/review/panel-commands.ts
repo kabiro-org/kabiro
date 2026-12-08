@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
-import { APIRequestError, protocolRequest } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { APIRequestError, protocolRequest } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import {

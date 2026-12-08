@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { appRuntimeOrigin } from "../../apps/kabiro/src/runtime-origins";
+import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { eventually } from "./kabiro-process";
 
 const ClientSocket = WebSocket as typeof WebSocket & {

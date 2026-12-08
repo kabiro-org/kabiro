@@ -320,7 +320,9 @@ export function findUnboundedFormDataViolations(file: string, source: string): s
     );
   }
   if (/\brequest\.json\s*\(/.test(clean)) {
-    found.push(`unbounded request.json() forbidden (use readBoundedJSON from ../http): ${file}`);
+    found.push(
+      `unbounded request.json() forbidden (use readBoundedJSON from ../server/http): ${file}`,
+    );
   }
   return found;
 }

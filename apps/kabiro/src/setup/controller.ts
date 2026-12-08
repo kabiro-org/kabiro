@@ -17,8 +17,8 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import { createProjectIn } from "../projects/creation";
 import {
   assertRepositoryIntentMutable,

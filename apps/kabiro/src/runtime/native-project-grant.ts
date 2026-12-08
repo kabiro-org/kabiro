@@ -2,7 +2,7 @@ import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql as query } from
 import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { runtimeAttempt, substrateProvision } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { substrateIsolatedGrantIn, substrateIsolatedPrincipalIn } from "./substrate-isolated-grant";
 import {
   substrateVerificationGrantIn,

@@ -11,7 +11,7 @@ import type {
 } from "#domain/project/setup";
 import { setupReadiness } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createProjectSetupController } from "./controller";
 import type { createSetupInspection } from "./inspection";
 import type { createSetupReadiness } from "./readiness";

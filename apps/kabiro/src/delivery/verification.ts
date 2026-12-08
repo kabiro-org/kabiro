@@ -13,7 +13,7 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { type BroadcastPhraser, broadcastWorkerGateForChangeIn } from "../conversations/api";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
 
 export const verificationWorkflowPath = ".forgejo/workflows/kabiro-verification.yml";

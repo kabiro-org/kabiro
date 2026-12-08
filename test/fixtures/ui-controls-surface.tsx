@@ -1,8 +1,8 @@
 import { render } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { isDesktopBackgroundKey } from "#domain/interface/background";
-import "../../apps/kabiro/src/tokens.css";
-import "../../apps/kabiro/src/style.css";
+import "../../apps/kabiro/src/styles/tokens.css";
+import "../../apps/kabiro/src/styles/style.css";
 import "./ui-controls.css";
 import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";

@@ -12,7 +12,7 @@ import {
 } from "#db/schema";
 import { projectReadInput, projectSearchInput } from "#domain/conversation/research";
 import { versionSuggestions } from "#domain/project/release";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { appendConversationEntry, ensureConversationIn } from "../conversations/api";
 import { createAgentTurnAuthority } from "../turn-authority/api";
 import {

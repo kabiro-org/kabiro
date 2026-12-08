@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { developmentWorkspace, workspaceShare } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { projectDevelopmentAuthorityIn } from "./authority";
 
 export type WorkspaceAuthority = {

@@ -7,7 +7,7 @@ import {
   modelConnectionReference,
 } from "#domain/conversation/model-connection";
 import { runtimeModelToken } from "#domain/runtime/identity";
-import { json } from "../http";
+import { json } from "../server/http";
 import { createAgentTurnAuthority } from "../turn-authority/api";
 import { createModelConnections } from "./connections";
 import { ModelRequestError, readModelRequest } from "./request";

@@ -4,7 +4,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { change, ticketConversation } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   activateCodingContextIn,
   archiveContextIn,

@@ -1,4 +1,4 @@
-import { type WorkspaceTab, workspaceTabRuntimeURL } from "../workspace-tabs";
+import { type WorkspaceTab, workspaceTabRuntimeURL } from "../shared/workspace-tabs";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 
 export function retryableMainPreview(attempt: RuntimeAttempt | undefined, projectID: string) {

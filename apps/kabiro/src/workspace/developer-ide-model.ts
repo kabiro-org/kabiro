@@ -1,5 +1,5 @@
 import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
-import { isUnreachable } from "../command-error";
+import { isUnreachable } from "../shared/command-error";
 import { t } from "../i18n/client";
 
 type EditorAttachment = { epoch: number; url: string };

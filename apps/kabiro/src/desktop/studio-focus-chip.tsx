@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 
 function focusIcon(focus: StudioFocus): IconName {
   if (focus.studio === "agents") {

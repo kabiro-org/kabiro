@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { type Accessor, createSignal, For, Show } from "solid-js";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { SettingsCard } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";

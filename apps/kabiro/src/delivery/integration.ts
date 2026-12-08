@@ -25,7 +25,7 @@ import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
-import { CommandError, plainErrorMessage } from "../command-error";
+import { CommandError, plainErrorMessage } from "../shared/command-error";
 import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
 
 type Operation = {

@@ -18,7 +18,7 @@ import type { ModelConnectionReference } from "#domain/conversation/model-connec
 import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   appendConversationEntry,
   type ConversationRow,

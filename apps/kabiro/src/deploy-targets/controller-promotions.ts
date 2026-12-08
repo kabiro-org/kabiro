@@ -13,7 +13,7 @@ import {
   summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
 import { releasePackageOwner } from "#domain/project/release";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   computeDeployPlanHash,
   type DeployTargetsContext,

@@ -2,8 +2,8 @@ import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
 import { zeroQueries } from "#zero-schema";
 import { useZeroQuery } from "#zero-solid";
-import { resizeComposer } from "../assistant-interaction";
-import { plainErrorMessage } from "../command-error";
+import { resizeComposer } from "./assistant-interaction";
+import { plainErrorMessage } from "../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import {
   diffPersonalCodingFile,

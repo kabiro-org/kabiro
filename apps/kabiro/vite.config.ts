@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
 import { defineConfig } from "vite";
 import { kabiroDevelopmentProxy } from "../../scripts/kabiro/dev-proxy.js";
-import { kabiroBuildDirectory } from "./src/build-directory.js";
+import { kabiroBuildDirectory } from "./src/server/build-directory.js";
 
 export default defineConfig(() => ({
   root: import.meta.dirname,

@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { authSession, authUser, oauthClient } from "#db/schema";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createWorkspaceSourceController } from "./source-controller";
 
 export type CollaborationActor = {

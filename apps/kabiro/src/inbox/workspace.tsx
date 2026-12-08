@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { formatDateTime, formatNumber, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { ChoiceSelect } from "../ui/select";
 import type { InboxItem, InboxView } from "./contracts";

@@ -7,7 +7,7 @@ import type {
   RepoToolSummary,
 } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { runProjectAgentEvals } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";

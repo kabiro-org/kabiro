@@ -14,7 +14,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 
 export type Database = ReturnType<typeof createDatabase>;

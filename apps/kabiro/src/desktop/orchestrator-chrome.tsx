@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Change, Ticket } from "../change/contracts";
 import { formatPlural, t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import type { InboxItem } from "../inbox/contracts";
 import { ticketReference } from "../projects/ticket-content";
 import { Input } from "../ui/input";

@@ -1,5 +1,5 @@
 import { modelProvider } from "#domain/conversation/model-connection";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 
 export function installationPlanningConnection(): ResolvedModelConnection {

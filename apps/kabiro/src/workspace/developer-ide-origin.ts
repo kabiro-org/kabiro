@@ -1,4 +1,4 @@
-import { isolatedRuntimeOrigin } from "../runtime-origins";
+import { isolatedRuntimeOrigin } from "../shared/runtime-origins";
 
 export function developerIDEOrigin(kabiroOrigin: string, userID: string, epoch: number) {
   const origin = new URL(kabiroOrigin);

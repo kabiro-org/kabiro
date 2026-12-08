@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { change as changeTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { createBranchReconciler } from "./branch-reconcile";
 import { createChangeCancellation } from "./cancellation";

@@ -1,10 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
-import { plainFailureMessage } from "../command-error";
+import { plainFailureMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import type { Epic } from "../projects/contracts";
-import { forgejoSsoURL } from "../source-review";
+import { forgejoSsoURL } from "../shared/source-review";
 import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { localizeTicketActionLabel, type TicketHeaderAction } from "../ui/ticket-action-bar";

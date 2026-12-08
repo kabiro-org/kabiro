@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ProjectAgentEvalView } from "#domain/project/agents";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Input, Textarea } from "../ui/input";
 import type { useAgentWorkbenchState } from "./agent-detail-workbench-state";

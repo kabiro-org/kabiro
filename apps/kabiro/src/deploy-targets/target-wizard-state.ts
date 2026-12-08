@@ -10,7 +10,7 @@ import {
   deployTargetSlug,
   providerSupportsOidc,
 } from "#domain/project/deploy-targets";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import {
   saveProjectDeployTarget,
   verifyDeployTargetDraft,

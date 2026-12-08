@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { appRuntimeOrigin } from "../../apps/kabiro/src/runtime-origins";
+import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 
 for (const recovered of [false, true])

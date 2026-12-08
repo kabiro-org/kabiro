@@ -7,7 +7,7 @@ import { t } from "../i18n/client";
 import type { Epic } from "../projects/contracts";
 import type { EpicEdit } from "../tickets/epic-controls";
 import type { createWorkspaceState } from "../workspace/state";
-import type { WorkspaceTab } from "../workspace-tabs";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
 
 interface ProjectCommandsDependencies {

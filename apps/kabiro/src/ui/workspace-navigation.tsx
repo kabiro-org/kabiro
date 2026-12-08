@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { resolvedLocale, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "./icon";
 import { bindSurfaceLayer } from "./popover";
 
 function isVisibleElement(element: HTMLElement | undefined | null): element is HTMLElement {

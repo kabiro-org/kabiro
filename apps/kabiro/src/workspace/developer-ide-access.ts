@@ -3,9 +3,9 @@ import { and, desc, eq, sql as expression, gt, inArray, like, lte, ne, or } from
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, authUser, authVerification } from "#db/schema";
-import { CommandError } from "../command-error";
-import { logFailure } from "../failure-log";
-import { kabiroRequestURL } from "../request-origin";
+import { CommandError } from "../shared/command-error";
+import { logFailure } from "../server/failure-log";
+import { kabiroRequestURL } from "../server/request-origin";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
 

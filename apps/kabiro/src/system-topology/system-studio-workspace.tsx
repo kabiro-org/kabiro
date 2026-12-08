@@ -6,7 +6,7 @@ import { zeroQueries } from "#zero-schema";
 import { useZeroQuery } from "#zero-solid";
 import { DeployTargetSettings } from "../deploy-targets/settings";
 import { t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import { listProjectDeployTargets } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
 import { getProjectSystemTopology } from "../server-functions/system-topology";

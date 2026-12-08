@@ -4,7 +4,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, inboxReceipt, project, projectMembership } from "#db/schema";
 import { receivesAttention } from "#domain/ticket/attention";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { collectActivitySources } from "./activity-sources";
 import type { AttentionSource, InboxDatabase, ProjectScope } from "./attention-types";
 import { collectChangeSources } from "./change-sources";

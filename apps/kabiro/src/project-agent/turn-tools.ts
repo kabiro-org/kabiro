@@ -6,7 +6,7 @@ import { type attachmentToolCallInput, attachmentURL } from "#domain/conversatio
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { attachmentContextIn, createAttachmentTools } from "../attachments/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput } from "../knowledge/contracts";
 import type { LearningSourceArtifact } from "../learning/api";

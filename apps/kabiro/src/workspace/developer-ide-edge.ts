@@ -1,9 +1,9 @@
 import type { ServerWebSocket } from "bun";
 import type { createDatabase } from "#db/client";
 import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-ide";
-import { CommandError } from "../command-error";
-import { json } from "../http";
-import { kabiroRequestURL } from "../request-origin";
+import { CommandError } from "../shared/command-error";
+import { json } from "../server/http";
+import { kabiroRequestURL } from "../server/request-origin";
 import {
   scopeRuntimeEmbedding,
   scopeTheiaConnectionCookie,

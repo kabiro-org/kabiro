@@ -23,7 +23,7 @@ import {
   slugifyAgentName,
 } from "#domain/project/agents";
 import { projectAccessIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { createWorkspaceAgentExecutor, findAwakeWorkspaceID } from "./agent-workspace-exec";
 import { createEvalOperations } from "./controller-evals";

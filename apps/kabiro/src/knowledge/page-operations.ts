@@ -4,7 +4,7 @@ import { authUser, knowledgePage, knowledgeRevision, project as projectTable } f
 import type { knowledgeEditInput } from "#domain/knowledge/knowledge";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createDocumentSearchCache } from "./document-search-cache";
 import { editKnowledgeIn } from "./edit";
 import {

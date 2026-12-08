@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import type { createDatabase } from "#db/client";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace/ssh";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
-import { json, readBoundedJSON } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json, readBoundedJSON } from "../server/http";
 import type { RuntimeSocketData } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 

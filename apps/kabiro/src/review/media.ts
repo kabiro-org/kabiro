@@ -26,7 +26,7 @@ import {
   runtimeAttempt,
 } from "#db/schema";
 import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
 import { reviewChangeIn } from "./controller";
 

@@ -12,7 +12,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError, plainErrorMessage } from "../command-error";
+import { CommandError, plainErrorMessage } from "../shared/command-error";
 import { assertInstallationAdmittingIn } from "../installation/maintenance";
 import { readableCodePath } from "../knowledge/code-read";
 import { kabiroForgeSource } from "../knowledge/forge-source";

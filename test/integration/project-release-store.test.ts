@@ -5,7 +5,7 @@ import { operation, projectRelease, releaseAccessGrant } from "#db/schema";
 import { releaseContract } from "#domain/project/release";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { createReleaseController } from "../../apps/kabiro/src/releases/controller";
 import type { ReleaseCredential } from "../../apps/kabiro/src/releases/secrets";
 import { publicationWorkflow } from "../../apps/kabiro/src/releases/workflow";

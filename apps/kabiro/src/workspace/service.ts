@@ -5,7 +5,7 @@ import { authUser, developmentWorkspace, ticket, workspaceShare } from "#db/sche
 import type { WorkspaceShareInput } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import type {

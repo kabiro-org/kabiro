@@ -19,8 +19,8 @@ import {
 } from "#db/schema";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import { assertInstallationAdmittingIn } from "../installation/maintenance";
 import { createModelSettingsController } from "../models/api";
 import { createUsageJournal } from "../usage/api";

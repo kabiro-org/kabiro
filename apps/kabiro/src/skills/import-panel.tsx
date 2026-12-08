@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import type { SkillContent } from "#domain/conversation/skills";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { previewRepositorySkill, previewSkillImport } from "../server-functions/skills";

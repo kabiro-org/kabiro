@@ -4,7 +4,7 @@ import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import { requirementContentInput } from "#domain/requirement/content";
 import { markdownHTML } from "../editor/client";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import {
   formatChatClock,
   InlineCodeText,

@@ -17,7 +17,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { objectStorageConfigured, readTextBlob, storeTextBlob } from "../storage/objects";
 import { type AttachmentObjects, attachmentDigest, createAttachmentObjects } from "./objects";
 import { processAttachment } from "./process";

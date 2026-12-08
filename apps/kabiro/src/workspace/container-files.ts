@@ -12,7 +12,7 @@ import {
 import { decodeUTF8Text, UTF8TextPageError } from "#domain/workspace/text-page";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 import {

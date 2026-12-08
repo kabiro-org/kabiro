@@ -36,7 +36,7 @@ import {
 } from "#domain/conversation/learning-comparison";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { skillContentInput } from "#domain/conversation/skills";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { createUsageJournal } from "../usage/api";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";

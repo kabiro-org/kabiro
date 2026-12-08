@@ -8,10 +8,10 @@ import type {
 } from "#domain/conversation/conversation";
 import { normalizeInterviewAnswer } from "#domain/conversation/conversation";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
-import type { createAgentCommandIds } from "../agent-command-ids";
+import type { createAgentCommandIds } from "./agent-command-ids";
 import { readAttachmentContent } from "../attachments/composer";
 import type { Change, Ticket } from "../change/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { streamConversation } from "../conversations/client";
 import { t } from "../i18n/client";
 import type { ConversationView } from "../project-agent/contracts";

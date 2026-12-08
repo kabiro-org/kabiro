@@ -21,7 +21,7 @@ import {
   modelRulesInput,
 } from "#domain/conversation/model-settings";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { providerCatalogue } from "./native";
 
 const DEFAULT_SCOPE_KEY = "default";

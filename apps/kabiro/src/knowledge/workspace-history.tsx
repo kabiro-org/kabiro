@@ -3,7 +3,7 @@ import { Show } from "solid-js";
 import { withoutRepeatedTitle } from "#domain/knowledge/document-merge";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { formatDateTime, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { VersionHistory } from "../tickets/version-history";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 import type { KnowledgePage, KnowledgePageOutline, KnowledgeRevision } from "./contracts";

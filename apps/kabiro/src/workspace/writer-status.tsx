@@ -1,6 +1,6 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { WriterView } from "../agent/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import {

@@ -11,14 +11,14 @@ import {
   Switch,
 } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface/background";
-import { SignIn } from "./access/sign-in";
-import { loadBootstrap } from "./bootstrap/client";
-import { plainErrorFor } from "./command-error";
-import { projectIDFromPathname, readCachedDesktopBackground } from "./desktop/background-cache";
-import { t } from "./i18n/client";
-import { MCPAuthorization, mcpAuthorizationQuery } from "./mcp/authorization";
-import { resolvedTheme } from "./theme";
-import { installGlassMotion } from "./ui/glass-motion";
+import { SignIn } from "../access/sign-in";
+import { loadBootstrap } from "../bootstrap/client";
+import { plainErrorFor } from "../shared/command-error";
+import { projectIDFromPathname, readCachedDesktopBackground } from "./background-cache";
+import { t } from "../i18n/client";
+import { MCPAuthorization, mcpAuthorizationQuery } from "../mcp/authorization";
+import { resolvedTheme } from "../ui/theme";
+import { installGlassMotion } from "../ui/glass-motion";
 
 const AuthenticatedKabiro = lazy(async () => ({
   default: (await import("./kabiro")).AuthenticatedKabiro,

@@ -5,7 +5,7 @@ import { change, changeCommitOperation, operation } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { lockChangeWriterIn } from "../access/change-writer";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
 type CandidateCommit = {

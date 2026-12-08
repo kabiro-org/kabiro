@@ -81,7 +81,7 @@ describe("Kabiro hygiene checks", () => {
     },
     {
       name: "rejects static CSS source-file grep test",
-      source: `const css = ${"readFileSync"}("apps/kabiro/src/style.${"css"}", "utf8");`,
+      source: `const css = ${"readFileSync"}("apps/kabiro/src/styles/style.${"css"}", "utf8");`,
       expected: "static CSS/TSX source-file grep",
     },
     {

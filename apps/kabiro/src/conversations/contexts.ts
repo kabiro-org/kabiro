@@ -2,7 +2,7 @@ import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, conversationContext, conversationEntry, ticketConversation } from "#db/schema";
 import type { ConversationMode } from "#domain/conversation/conversation";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { readJsonBlob, storeJsonBlob } from "../storage/objects";
 
 function contextByIdWhere(conversationID: string, contextID: string) {

@@ -20,7 +20,7 @@ import {
 import type { LibraryChoice } from "#domain/conversation/skill-library";
 import { skillContentInput } from "#domain/conversation/skills";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { editKnowledgeIn } from "../knowledge/edit";
 import { manageMonitoringIn } from "../monitoring/authority";
 import { editInputInstructionsIn } from "../monitoring/instructions";

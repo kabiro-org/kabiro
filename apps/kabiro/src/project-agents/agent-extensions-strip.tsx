@@ -9,7 +9,7 @@ import {
   type RepoScorerSummary,
 } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import {
   ChannelsSchedulesA2aRows,

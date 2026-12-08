@@ -1,7 +1,7 @@
 import type { TransactionSql } from "postgres";
 import type { createDatabase } from "#db/client";
 import { effectiveComputeReservation } from "#domain/conversation/execution-policy";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type ComputeResources, computeAllocationIn } from "./allocation";
 import { lockUsageIn, policyIn } from "./policy";
 

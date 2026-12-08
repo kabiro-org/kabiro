@@ -1,12 +1,12 @@
 import { createSignal, Show } from "solid-js";
 import { epicFamilyIds } from "#domain/ticket/epic";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import type { Epic } from "../projects/contracts";
 import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
 import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
-import { WindowHeading } from "../workspace-chrome";
+import { WindowHeading } from "../ui/workspace-chrome";
 
 export type EpicEdit = { title: string; description: string; parentId: string | null };
 

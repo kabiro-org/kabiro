@@ -13,7 +13,7 @@ import { TicketWorkspace } from "../tickets/ticket-workspace";
 import { TrashWorkspace } from "../tickets/trash-workspace";
 import { PaneBoundary } from "../ui/feedback";
 import { openLocalConnect } from "../workspace/client";
-import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "../workspace-chunks";
+import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./workspace-chunks";
 import { resolveLocalConnectContext } from "./desktop-modals";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import type { DocumentWindowModel } from "./kabiro-view-models";

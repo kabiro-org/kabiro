@@ -4,7 +4,7 @@ import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
 import { lockChangeWriterIn } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { lockConversation } from "../conversations/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {

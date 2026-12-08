@@ -5,7 +5,7 @@ import { operation } from "#db/schema";
 import { type WorkspaceTransferInput, workspaceTransferInput } from "#domain/workspace/files";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 
 export const CHUNK_BYTES = 256 << 10;

@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "./icon";
 import {
   Dialog,
   DialogBackdrop,

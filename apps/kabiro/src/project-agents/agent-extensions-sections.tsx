@@ -13,7 +13,7 @@ import {
   requiredPackagesForVoice,
 } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";

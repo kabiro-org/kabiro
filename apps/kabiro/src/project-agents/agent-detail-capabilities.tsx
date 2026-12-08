@@ -8,7 +8,7 @@ import {
   slugifyAgentName,
 } from "#domain/project/agents";
 import { formatTime, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input, Textarea } from "../ui/input";

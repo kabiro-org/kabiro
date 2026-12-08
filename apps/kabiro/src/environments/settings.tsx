@@ -5,7 +5,7 @@ import type {
   EnvironmentWrite,
   ProjectEnvironment,
 } from "#domain/project/environment";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   discardEnvironmentSave,

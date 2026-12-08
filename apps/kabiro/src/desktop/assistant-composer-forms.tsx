@@ -1,11 +1,11 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
-import { buildAgentHint } from "../agent-view-state";
-import { composerKeyDown, resizeComposer } from "../assistant-interaction";
+import { buildAgentHint } from "./agent-view-state";
+import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { readAttachmentContent } from "../attachments/composer";
 import { TextareaAttachments } from "../attachments/ui";
 import { type TranslationKey, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { ChatSkillPicker } from "../skills/chat-picker";
 import { Textarea } from "../ui/input";
 import { insertDictatedText, VoiceInputButton } from "../voice/client";

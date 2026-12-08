@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ConversationView } from "./contracts";
 import { projectResponseStream } from "./response-stream";
 

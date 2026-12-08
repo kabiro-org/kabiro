@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import { type MCPDefinition, recommendedMCPs } from "#domain/conversation/mcp-library";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import {

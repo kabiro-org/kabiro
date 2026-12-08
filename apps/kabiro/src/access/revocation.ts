@@ -1,7 +1,7 @@
 import { and, asc, eq, sql as expression, notInArray } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { accountAccess, operation } from "#db/schema";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 
 const ACCESS_REVOCATION_KIND = "access.revocation";
 const accessRevocationKey = (userID: string) => `${ACCESS_REVOCATION_KIND}:${userID}`;

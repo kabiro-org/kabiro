@@ -1,7 +1,7 @@
 import { bindLayer } from "@ui-sdk/core";
 import { For, onCleanup } from "solid-js";
 import { formatDateTime, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 
 export type DocumentVersion = {
   id: string;

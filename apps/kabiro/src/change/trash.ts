@@ -10,7 +10,7 @@ import {
   verification as verificationRecord,
 } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 type TrashRuntime = { stop(id: string): Promise<unknown> };
 type TrashAgent = { stop(id: string): Promise<unknown> };

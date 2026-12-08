@@ -10,7 +10,7 @@ import {
   ticket,
   workspaceSharedDocument,
 } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { projectDevelopmentAuthorityIn } from "./authority";
 import { workspaceAuthorityIn } from "./workspace";
 import { writerActivity } from "./writer-activity";

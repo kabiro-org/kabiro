@@ -12,7 +12,7 @@ import type { ConversationView } from "../project-agent/contracts";
 import type { createProjectPlanning } from "../projects/planning";
 import type { AppPreview, RuntimeAttempt } from "../runtime/contracts";
 import type { createProjectSetupInteraction } from "../setup/panel";
-import type { ProjectWorkspaceState, WorkspaceTab, WorkspaceView } from "../workspace-tabs";
+import type { ProjectWorkspaceState, WorkspaceTab, WorkspaceView } from "../shared/workspace-tabs";
 import type { ReadTicketDetail, TicketDetail } from "./contracts";
 
 export interface KabiroUrlSyncDependencies {

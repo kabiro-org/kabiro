@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation as operationTable } from "#db/schema";
 import type { NativeActor } from "#runtime-kubernetes/substrate-control";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 export type ActorRPC = {

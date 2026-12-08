@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { logFailure } from "../failure-log";
+import { logFailure } from "../server/failure-log";
 import { createPrivateObjects, objectStorageConfigured, type PrivateObjects } from "./objects";
 
 const BLOB_PREFIX = "kabiro-blobs/v1/";

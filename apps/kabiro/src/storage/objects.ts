@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export type PrivateObjects = {
   put(key: string, data: Uint8Array, mediaType: string): Promise<void>;

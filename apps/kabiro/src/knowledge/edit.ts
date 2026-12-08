@@ -4,7 +4,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge/knowledge";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 // One versioned write boundary for the editor, restoration and an explicitly
 // accepted learning edit. The surrounding command owns its atomic receipt.

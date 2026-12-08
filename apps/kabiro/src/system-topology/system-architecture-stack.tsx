@@ -8,7 +8,7 @@ import type {
 } from "#domain/project/system-topology";
 import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import { AgentOrb } from "../project-agents/agent-orb";
 import { Button } from "../ui/button";
 import { nodeToStudioFocus } from "./system-canvas-state";

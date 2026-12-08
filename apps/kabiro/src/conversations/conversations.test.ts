@@ -6,7 +6,7 @@ import type {
 import { epicProposalInput } from "#domain/conversation/epic-proposal";
 import { technicalDesignContentInput } from "#domain/requirement/technical-design";
 import type { AgentMessage } from "../agent/contracts";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { loadLocaleDictionary, setLocalePreference } from "../i18n/client";
 import {
   activeActivity,

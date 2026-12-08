@@ -1,7 +1,7 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { For, Show } from "solid-js";
 import type { Change, Ticket } from "../change/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
 import type { RuntimeAttempt } from "../runtime/contracts";

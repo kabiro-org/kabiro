@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { SkillRole } from "#domain/conversation/skills";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { type ServerValue, serverCall } from "../server-functions/result";
 import { getSkillInvocations } from "../server-functions/skills";

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { mcpLibraryView } from "#domain/conversation/mcp-library";
 import { monitoringView } from "#domain/conversation/monitoring";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import { createMCPService } from "../../apps/kabiro/src/mcp/service";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";

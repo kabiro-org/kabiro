@@ -31,7 +31,7 @@ import {
 } from "#runtime-kubernetes/substrate-project-template";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { modelEnvironment } from "../models/api";
 import { policyIn } from "../usage/api";
 import { runtimeAppOrigins } from "./app-origins";

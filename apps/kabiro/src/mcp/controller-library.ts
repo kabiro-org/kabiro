@@ -19,7 +19,7 @@ import {
   mcpSaveInput,
 } from "#domain/conversation/mcp-library";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   initializeLibraryCoverIn,
   libraryCoversIn,

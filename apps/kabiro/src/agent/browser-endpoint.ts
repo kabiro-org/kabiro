@@ -14,8 +14,8 @@ import {
 import { verificationToolCallInput } from "#domain/conversation/verification";
 import { feedbackToolCallInput } from "#domain/conversation/visual-review";
 import type { createAttachmentTools } from "../attachments/api";
-import { CommandError } from "../command-error";
-import { json } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json } from "../server/http";
 import type { createVisualReviewController } from "../review/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";

@@ -9,41 +9,41 @@ import {
   zeroSchemaVersion,
 } from "#zero-schema";
 import { useZero, useZeroQuery, ZeroProvider } from "#zero-solid";
-import type { Session } from "./access/contracts";
-import type { UserProfileSnapshot } from "./access/profile-settings";
-import type { Bootstrap } from "./bootstrap/contracts";
-import { createAssistantPresentation } from "./desktop/assistant-presentation";
-import { createBoardProjection } from "./desktop/board-projection";
-import { createDesktopCommandState } from "./desktop/command-state";
-import type { KabiroDesktopProps } from "./desktop/contracts";
-import { createConversationState } from "./desktop/conversation-state";
-import { DesktopWorkspaceProvider } from "./desktop/desktop-workspace-context";
-import { createKabiroAgentState } from "./desktop/kabiro-agent-state";
+import type { Session } from "../access/contracts";
+import type { UserProfileSnapshot } from "../access/profile-settings";
+import type { Bootstrap } from "../bootstrap/contracts";
+import { createAssistantPresentation } from "./assistant-presentation";
+import { createBoardProjection } from "./board-projection";
+import { createDesktopCommandState } from "./command-state";
+import type { KabiroDesktopProps } from "./contracts";
+import { createConversationState } from "./conversation-state";
+import { DesktopWorkspaceProvider } from "./desktop-workspace-context";
+import { createKabiroAgentState } from "./kabiro-agent-state";
 import {
   appendCompletedReceipt,
   bindKabiroDesktopPersistence,
   createKabiroStudioState,
-} from "./desktop/kabiro-desktop-persistence";
-import { KabiroDesktopShell } from "./desktop/kabiro-desktop-shell";
-import { createKabiroViewModels } from "./desktop/kabiro-view-models";
-import { createKabiroWindowState } from "./desktop/kabiro-window-state";
-import { createKabiroWorkspaceCommands } from "./desktop/kabiro-workspace-commands";
+} from "./kabiro-desktop-persistence";
+import { KabiroDesktopShell } from "./kabiro-desktop-shell";
+import { createKabiroViewModels } from "./kabiro-view-models";
+import { createKabiroWindowState } from "./kabiro-window-state";
+import { createKabiroWorkspaceCommands } from "./kabiro-workspace-commands";
 import {
   createKabiroProjectPermissions,
   createKabiroWorkspaceControllers,
   createKabiroWorkspaceSignals,
-} from "./desktop/kabiro-workspace-state";
-import { createDesktopLifecycleGuard } from "./desktop/window-state-machine";
-import { repositoryBrowserURL } from "./knowledge/source-link";
-import { useKabiroNavigation } from "./navigation/router";
-import { createConversationSelection } from "./project-agent/selection";
-import { createProjectPlanning } from "./projects/planning";
-import { getModelAvailability } from "./server-functions/bootstrap";
-import { serverCall } from "./server-functions/result";
-import { createProjectSetupInteraction } from "./setup/panel";
-import { isActiveTurnState } from "./tickets/client";
-import { createWorkspaceState } from "./workspace/state";
-import { KabiroReadProvider } from "./zero/reads";
+} from "./kabiro-workspace-state";
+import { createDesktopLifecycleGuard } from "./window-state-machine";
+import { repositoryBrowserURL } from "../knowledge/source-link";
+import { useKabiroNavigation } from "../navigation/router";
+import { createConversationSelection } from "../project-agent/selection";
+import { createProjectPlanning } from "../projects/planning";
+import { getModelAvailability } from "../server-functions/bootstrap";
+import { serverCall } from "../server-functions/result";
+import { createProjectSetupInteraction } from "../setup/panel";
+import { isActiveTurnState } from "../tickets/client";
+import { createWorkspaceState } from "../workspace/state";
+import { KabiroReadProvider } from "../zero/reads";
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
   return (

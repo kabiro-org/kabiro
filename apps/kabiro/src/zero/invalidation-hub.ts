@@ -3,7 +3,7 @@ import type postgres from "postgres";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { accountAccess, projectMembership } from "#db/schema";
-import { json } from "../http";
+import { json } from "../server/http";
 
 const CHANNEL = "kabiro_read_invalidation";
 const KEEPALIVE_MS = 25_000;

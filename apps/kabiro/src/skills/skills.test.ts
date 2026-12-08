@@ -24,7 +24,7 @@ import { type SkillRevision, skillContentInput } from "#domain/conversation/skil
 import { installSkills } from "../../../../deploy/opencode-server/install-skills.mjs";
 import { memoryPrivateObjects } from "../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../test/fixtures/value";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { isBlobRef } from "../storage/objects";
 import { insertSkillInvocation, skillInvocationQuery } from "./chat-invocation";
 import type { createSkillController } from "./controller";

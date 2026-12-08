@@ -7,7 +7,7 @@ import {
   type ProjectAgentSkill,
   slugifyAgentName,
 } from "#domain/project/agents";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import type { AgentStudioChatTurn } from "./agent-studio-chat-pane";
 

@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import type { z } from "zod";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export type OpenBaoOptions = {
   address?: string | undefined;

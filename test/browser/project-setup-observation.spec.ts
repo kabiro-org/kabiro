@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { projectSetupView } from "#domain/project/setup";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
 import { mockKabiroFunctions } from "../fixtures/server-functions";

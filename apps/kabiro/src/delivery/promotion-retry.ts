@@ -10,7 +10,7 @@ import {
   ticket,
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { recordPolicyCommand, replayPolicyCommand } from "./controller-projection";
 import { currentPromotionSubquery } from "./current-promotion";
 

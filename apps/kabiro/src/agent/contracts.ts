@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { type AgentMessage, agentMessageSchema } from "#domain/conversation/agent-message";
 import { turnObservationInput } from "#domain/conversation/turn-observation";
-import { optionalString } from "../optional-values";
+import { optionalString } from "../shared/optional-values";
 
 export { type WriterView, writerViewSchema } from "#domain/workspace/writer";
 export { type AgentMessage, agentMessageSchema };

@@ -3,9 +3,9 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/conversation/model-settings";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { BroadcastPhraser } from "../conversations/api";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import {
   createModelConnections,
   createModelSettingsController,

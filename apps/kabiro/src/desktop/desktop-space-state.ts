@@ -1,5 +1,5 @@
 import { t } from "../i18n/client";
-import type { WorkspaceTab } from "../workspace-tabs";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 
 export type DesktopSpaceKind =
   | "board"

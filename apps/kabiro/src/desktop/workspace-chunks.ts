@@ -1,8 +1,8 @@
 import { lazy } from "solid-js";
 
 // One loader per developer-only chunk, shared by the lazy components and the idle prefetch.
-export const loadRuntimeWorkspace = () => import("./runtime/runtime-workspace");
-export const loadDeveloperIDEWorkspace = () => import("./workspace/developer-ide-workspace");
+export const loadRuntimeWorkspace = () => import("../runtime/runtime-workspace");
+export const loadDeveloperIDEWorkspace = () => import("../workspace/developer-ide-workspace");
 
 export const LazyRuntimeWorkspaceTabs = lazy(async () => ({
   default: (await loadRuntimeWorkspace()).RuntimeWorkspaceTabs,

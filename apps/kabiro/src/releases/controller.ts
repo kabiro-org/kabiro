@@ -30,9 +30,9 @@ import {
 } from "#domain/project/release";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { currentPromotionSubquery } from "../delivery/api";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import { createReleaseAccessGrants, type ReleaseControllerOptions } from "./access-grants";
 import { createReleaseCredentialsEndpoint, createReleaseReconciler } from "./reconciler";
 import { publicationWorkflow, validatePublicationWorkflow } from "./workflow";

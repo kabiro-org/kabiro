@@ -1,7 +1,7 @@
 import { createEffect, For, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { adjacentScenario, reviewTime, timedScenarios } from "./playback";
 
 export type RecordingStageHandle = {

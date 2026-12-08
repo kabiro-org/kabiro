@@ -12,7 +12,7 @@ import {
   generatePulumiStarterFiles,
   type StoredTargetPayload,
 } from "#domain/project/deploy-targets";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { pollPromotionRow } from "./controller-promotions";
 import {
   type DeployTargetsContext,

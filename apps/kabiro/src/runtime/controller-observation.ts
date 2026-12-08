@@ -10,7 +10,7 @@ import {
 import { parseSystemContract, SystemContractError } from "#domain/system-contract/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import { readRepositoryFileAtRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 

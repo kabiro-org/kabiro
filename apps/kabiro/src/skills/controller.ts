@@ -5,7 +5,7 @@ import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { librarySkillAssignments, skillChoiceInput } from "#domain/conversation/skill-library";
 import type { SkillRevision, SkillRole } from "#domain/conversation/skills";
 import { projectAuthorityIn, requireSystemManagerIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   createSkillLibraryController,
   hashSkillContent,

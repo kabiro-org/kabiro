@@ -2,7 +2,7 @@ import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, onSettled } from "solid-js";
 import type { EpicProposal } from "#domain/conversation/epic-proposal";
 import type { Ticket } from "../change/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import type { DeliveryView } from "../delivery/contracts";
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
@@ -10,7 +10,7 @@ import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";
 import type { createProjectSetupInteraction } from "../setup/panel";
 import type { createWorkspaceState } from "../workspace/state";
-import { selectedWorkspaceTab, type WorkspaceTab } from "../workspace-tabs";
+import { selectedWorkspaceTab, type WorkspaceTab } from "../shared/workspace-tabs";
 import type { DesktopProject, ReadTicketDetail, TicketDetail } from "./contracts";
 import type { RuntimeSplitMode, TicketArtifactMode } from "./desktop-space-state";
 

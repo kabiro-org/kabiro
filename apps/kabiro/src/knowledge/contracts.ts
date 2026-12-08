@@ -2,7 +2,7 @@ import type { PullRow } from "@rocicorp/zero";
 import { z } from "zod";
 import { wikiGenerationProgress } from "#domain/knowledge/generation";
 import type { KabiroZeroSchema } from "#zero-schema";
-import { optionalNumber, optionalString } from "../optional-values";
+import { optionalNumber, optionalString } from "../shared/optional-values";
 
 const codeReference = z
   .object({

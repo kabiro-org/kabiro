@@ -24,7 +24,7 @@ import {
 import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
 import { readLearningReviewInput } from "./blobs";
 import {

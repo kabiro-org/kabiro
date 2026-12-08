@@ -26,7 +26,7 @@ import {
 import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createAccessController } from "./controller";
 
 export type PreviewProcess = { state: string; exitCode?: number };

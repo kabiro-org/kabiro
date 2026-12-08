@@ -23,7 +23,7 @@ import {
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import type { RuntimeAttemptView } from "./types";
 

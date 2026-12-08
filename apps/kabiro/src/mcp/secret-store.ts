@@ -8,7 +8,7 @@ import { and, eq, sql as expression, gt, inArray, isNotNull, ne, type SQL } from
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { libraryItem, operation } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { storeJsonBlob } from "../storage/objects";
 import type { createMCPLibrary } from "./controller";
 import type { MCPSecrets } from "./secrets";

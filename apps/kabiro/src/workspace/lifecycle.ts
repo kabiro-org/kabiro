@@ -6,7 +6,7 @@ import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { type WorkspaceAuthority, workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createRuntimeController } from "../runtime/api";
 
 type LifecycleInput = { workspaceID: string; requestID: string };

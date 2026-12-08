@@ -15,7 +15,7 @@ import {
   ticketRevision,
   verification,
 } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   type ExternalToolContext,
   iso,

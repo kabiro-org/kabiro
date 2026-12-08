@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type BlobGcDatabase, sweepOrphanedBlobs } from "./blob-gc";
 import {
   type BlobRef,

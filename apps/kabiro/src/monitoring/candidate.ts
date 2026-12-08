@@ -1,7 +1,7 @@
 import { applicationFixPath } from "#domain/requirement/autofix";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { monitoringDigest } from "./payload";
 
 export async function monitoringCandidate(

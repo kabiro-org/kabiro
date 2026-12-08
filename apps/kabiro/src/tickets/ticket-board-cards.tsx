@@ -4,7 +4,7 @@ import type { PrerequisiteView } from "#domain/ticket/dependency";
 import { epicFamilyIds } from "#domain/ticket/epic";
 import type { Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import type { InboxItem } from "../inbox/contracts";
 import type { Epic } from "../projects/contracts";
 import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";

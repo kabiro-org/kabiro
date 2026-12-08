@@ -4,7 +4,7 @@ import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import type { AgentMessage } from "../agent/contracts";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   activeActivity,

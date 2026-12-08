@@ -1,5 +1,5 @@
 import type { WorkspaceSourceState } from "#domain/workspace/source";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import type { WorkspaceSourceView } from "./contracts";
 import { TERMINAL_STATES } from "./developer-ide-model";

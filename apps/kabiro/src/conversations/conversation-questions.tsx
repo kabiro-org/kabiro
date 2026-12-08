@@ -6,7 +6,7 @@ import {
   interviewQuestionInput,
 } from "#domain/conversation/conversation";
 import type { ConversationEntry } from "#domain/conversation/conversation-view";
-import { composerKeyDown, resizeComposer } from "../assistant-interaction";
+import { composerKeyDown, resizeComposer } from "../desktop/assistant-interaction";
 import { attachmentText, readAttachmentContent } from "../attachments/composer";
 import { TextareaAttachments } from "../attachments/ui";
 import { markdownHTML } from "../editor/client";

@@ -1,9 +1,9 @@
 import { createMemo, Show } from "solid-js";
 import { AgentBlockers } from "../agent/configuration";
-import { buildAgentStatus } from "../agent-view-state";
+import { buildAgentStatus } from "./agent-view-state";
 import { conversationQuestion } from "../conversations/conversation-components";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { ticketReference } from "../projects/ticket-content";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";

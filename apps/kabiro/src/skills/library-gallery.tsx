@@ -6,7 +6,7 @@ import type {
   SkillScope,
 } from "#domain/conversation/skill-library";
 import { formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import {

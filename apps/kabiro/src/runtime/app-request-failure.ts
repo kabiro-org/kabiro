@@ -1,4 +1,4 @@
-import { json } from "../http";
+import { json } from "../server/http";
 
 export function appRequestFailureResponse(request: Request, cause: unknown) {
   if (

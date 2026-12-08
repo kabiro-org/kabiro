@@ -11,7 +11,7 @@ import type {
   SystemTopologyNode,
   SystemTopologySnapshot,
 } from "#domain/project/system-topology";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   approveAndApplyDeployPromotion,

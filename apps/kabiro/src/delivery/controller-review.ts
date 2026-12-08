@@ -33,7 +33,7 @@ import { createAccessController } from "../access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import { submittedCandidate } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { monitoringCandidate } from "../monitoring/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {

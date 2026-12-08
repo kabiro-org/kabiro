@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { json } from "../../http";
-import { kabiroRequestURL } from "../../request-origin";
+import { json } from "../http";
+import { kabiroRequestURL } from "../request-origin";
 import type { KabiroApplication } from "../application";
 
 import { protocolFailure } from "./failure";

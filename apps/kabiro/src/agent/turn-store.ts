@@ -22,7 +22,7 @@ import {
 } from "#domain/conversation/agent-turn";
 import { assertInstallationAdmittingIn, assertUntrashedTicketIn } from "../access/authority";
 import { freezeAttachmentContextIn } from "../attachments/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 import { inputTicketAssignmentsIn, monitoringChangeAuthorityIn } from "../monitoring/authority";
 import { storeJsonBlob } from "../storage/objects";

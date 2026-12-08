@@ -13,7 +13,7 @@ import {
 } from "#domain/project/agents";
 import type { createForgejoClient } from "#forge/forge";
 import type { projectAccessIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createMCPConnections } from "../mcp/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";

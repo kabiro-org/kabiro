@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { createIdentityConfiguration } from "../access/api";
-import { CommandError } from "../command-error";
-import { json, readBoundedRequestBody } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json, readBoundedRequestBody } from "../server/http";
 import type { createWorkspaceContainerFiles } from "./container-files";
 
 const TRANSFER_HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };

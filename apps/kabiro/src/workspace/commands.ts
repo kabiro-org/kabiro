@@ -10,8 +10,8 @@ import {
   workspaceCommandRead,
 } from "#domain/workspace/commands";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../access/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 

@@ -12,7 +12,7 @@ import {
   validateTechnicalDesignCoverage,
 } from "#domain/requirement/technical-design";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { isBlobRef, storeJsonBlob } from "../storage/objects";
 import { diagramRendererVersion } from "./diagrams";
 

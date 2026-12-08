@@ -9,7 +9,7 @@ import {
 } from "#domain/project/system-topology";
 import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { PromotionDock } from "./promotion-dock";

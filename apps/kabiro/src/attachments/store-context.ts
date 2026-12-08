@@ -19,7 +19,7 @@ import {
 } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type BlobRef, readJsonBlob, readTextBlob, storeJsonBlob } from "../storage/objects";
 import type { ConvertedAttachment } from "./conversion";
 import { type AttachmentObjects, attachmentDigest } from "./objects";

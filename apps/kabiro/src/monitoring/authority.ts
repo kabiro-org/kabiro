@@ -13,7 +13,7 @@ import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { resolveMCPChoice } from "#domain/conversation/mcp-library";
 import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 import { monitoringDigest } from "./payload";
 

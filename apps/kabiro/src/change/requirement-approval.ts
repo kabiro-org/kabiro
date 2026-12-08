@@ -9,7 +9,7 @@ import {
 } from "#db/schema";
 import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export type ImplementationAdmission = {
   commandID: string;

@@ -7,7 +7,7 @@ import { type SetupTask, setupTask } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import type { createEnvironmentController } from "../environments/api";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 
 export function createSetupReadiness(input: {
   database: ReturnType<typeof createDatabase>;

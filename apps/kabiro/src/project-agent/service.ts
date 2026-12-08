@@ -6,7 +6,7 @@ import type {
 } from "#domain/conversation/conversation";
 import type { confirmEpicProposalInput } from "#domain/conversation/epic-proposal";
 import type { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type {
   conversationObserveInput,
   conversationReadInput,

@@ -6,7 +6,7 @@ import {
   parseOpenSSHPublicKey,
   type UserSSHKeyView,
 } from "#domain/workspace/ssh";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 const MAX_SSH_KEYS_PER_USER = 25;
 

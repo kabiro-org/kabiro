@@ -11,7 +11,7 @@ import {
   type modelRoleConnectionInput,
   modelRoleConnectionView,
 } from "#domain/conversation/model-connection";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   CONNECTION_SCOPE_TYPE,
   type ConnectionWritePayload,

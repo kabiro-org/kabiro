@@ -1,7 +1,7 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import type { ConversationMode } from "#domain/conversation/conversation";
 import type { AgentView } from "../agent/contracts";
-import type { createAgentCommandIds } from "../agent-command-ids";
+import type { createAgentCommandIds } from "./agent-command-ids";
 import { readAttachmentContent } from "../attachments/composer";
 import type { Change } from "../change/contracts";
 import { t } from "../i18n/client";

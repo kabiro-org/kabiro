@@ -11,7 +11,7 @@ import {
 import { type learningTarget, legacyWikiCallPattern } from "#domain/conversation/learning";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createLearningTargets } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;

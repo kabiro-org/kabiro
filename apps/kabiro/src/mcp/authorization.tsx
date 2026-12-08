@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Loading, Show } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface/background";
-import { kabiroIdentityClient } from "../auth-client";
-import { plainErrorFor } from "../command-error";
+import { kabiroIdentityClient } from "../shared/auth-client";
+import { plainErrorFor } from "../shared/command-error";
 import { t, tRich } from "../i18n/client";
 import { getMCPAuthorization } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";

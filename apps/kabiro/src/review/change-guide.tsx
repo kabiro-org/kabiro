@@ -2,8 +2,8 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
 import type { RequirementContent } from "#domain/requirement/content";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
-import { forgejoSsoURL } from "../source-review";
+import { Icon } from "../ui/icon";
+import { forgejoSsoURL } from "../shared/source-review";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   buildCriteriaMatrix,

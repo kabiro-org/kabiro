@@ -4,7 +4,7 @@ import { and, eq, sql as expression, gt } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { libraryItem, operation } from "#db/schema";
 import { mcpConnectInput } from "#domain/conversation/mcp-library";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { mcpDigest } from "./controller";
 import { createRemoteConnection } from "./oauth-provider";
 import {

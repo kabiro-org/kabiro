@@ -2,8 +2,8 @@ import { and, eq, sql as expression, or } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { installationSetting } from "#db/schema";
-import { reportFailure } from "../failure-log";
-import { json, readBoundedJSON } from "../http";
+import { reportFailure } from "../server/failure-log";
+import { json, readBoundedJSON } from "../server/http";
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
 

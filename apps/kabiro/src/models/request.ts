@@ -2,7 +2,7 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import parser, { type Token } from "stream-json/parser.js";
-import { maximumHTTPRequestBytes } from "../http";
+import { maximumHTTPRequestBytes } from "../server/http";
 
 export class ModelRequestError extends Error {
   constructor(

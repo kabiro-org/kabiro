@@ -10,7 +10,7 @@ import {
   ticket,
 } from "#db/schema";
 import { projectCapabilities } from "#domain/project/access";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: string) {
   const db = drizzleTransaction(sql);

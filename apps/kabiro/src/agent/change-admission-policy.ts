@@ -21,7 +21,7 @@ import type { ModelConnectionReference } from "#domain/conversation/model-connec
 import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { requireDeliveredPrerequisites } from "../change/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";

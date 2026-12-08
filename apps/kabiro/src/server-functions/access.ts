@@ -8,7 +8,7 @@ import {
   ownProfileInput,
   passwordChangeInput,
 } from "../access/commands";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

@@ -6,7 +6,7 @@ import type { createIdentityConfiguration } from "../access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { createRuntimeAccess } from "../access/runtime";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createProjectService } from "../projects/service";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import type {

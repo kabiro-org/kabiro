@@ -3,9 +3,9 @@ import { z } from "zod";
 import type { EpicProposal } from "#domain/conversation/epic-proposal";
 import { type CodingReasoning, codingReasoningInput } from "#domain/conversation/model-settings";
 import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
-import type { createAgentCommandIds } from "../agent-command-ids";
+import type { createAgentCommandIds } from "./agent-command-ids";
 import type { Change, Ticket, TicketDraft } from "../change/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import type { DeliveryView } from "../delivery/contracts";
 import { t } from "../i18n/client";
 import type { createProjectPlanning } from "../projects/planning";
@@ -27,7 +27,7 @@ import {
   saveTicketTechnicalDesign,
   trashTicket,
 } from "../server-functions/tickets";
-import type { WorkspaceTab } from "../workspace-tabs";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
 import type { ImplementationPreparation } from "./kabiro-agent-state";
 

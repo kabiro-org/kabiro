@@ -10,7 +10,7 @@ import {
   ticketConversation,
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import {

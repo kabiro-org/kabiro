@@ -6,10 +6,10 @@ import type {
   SystemTopologyReleaseSummary,
   SystemTopologySnapshot,
 } from "#domain/project/system-topology";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { MonitoringSettings } from "../monitoring/settings";
 import { ReleaseSettings } from "../releases/settings";
 import {

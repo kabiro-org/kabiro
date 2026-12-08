@@ -3,7 +3,7 @@ import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { workspaceCodingSession } from "#db/schema";
 import { createOpenCodeClient, readOpenCodeWorkspace } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createModelSettingsController } from "../models/api";
 import type { RuntimeHub } from "../runtime/api";
 import type {

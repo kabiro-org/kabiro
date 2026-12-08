@@ -4,8 +4,8 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import { kabiroForgeSource } from "./forge-source";
 
 const SOURCE_UPDATE_KIND = "knowledge.source_update";

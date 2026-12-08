@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { turnObservationInput } from "#domain/conversation/turn-observation";
-import { fixtureValue } from "../../../test/fixtures/value";
-import type { ActivityEvent, AgentView } from "./agent/contracts";
-import { observeAgentStream } from "./agent/observe-stream";
+import { fixtureValue } from "../../../../test/fixtures/value";
+import type { ActivityEvent, AgentView } from "../agent/contracts";
+import { observeAgentStream } from "../agent/observe-stream";
 import { createAgentCommandIds } from "./agent-command-ids";
 import {
   buildAgentActivityStopped,
@@ -14,10 +14,10 @@ import {
   retainAgentActivity,
 } from "./agent-view-state";
 import { composerKeyDown, followConversation } from "./assistant-interaction";
-import { generateWiki } from "./knowledge/generation-agent";
-import { diagnoseMonitoringIncident } from "./monitoring/diagnosis";
-import { generateProjectResponse } from "./project-agent/adapter";
-import { inspectConfiguration } from "./setup/inspection-agent";
+import { generateWiki } from "../knowledge/generation-agent";
+import { diagnoseMonitoringIncident } from "../monitoring/diagnosis";
+import { generateProjectResponse } from "../project-agent/adapter";
+import { inspectConfiguration } from "../setup/inspection-agent";
 
 const loaded: AgentView = {
   state: "working",

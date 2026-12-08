@@ -5,7 +5,7 @@ import {
   modelProvider,
 } from "#domain/conversation/model-connection";
 import { modelIdInput } from "#domain/conversation/model-settings";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 
 export const nativeEndpoints = {

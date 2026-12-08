@@ -18,7 +18,7 @@ import {
 } from "#domain/conversation/model-connection";
 import type { CodingReasoning, PlanningReasoning } from "#domain/conversation/model-settings";
 import { unknownCounters } from "#domain/conversation/usage";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { assertInstallationAdmittingIn } from "../installation/maintenance";
 import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";

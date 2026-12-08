@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, isNotNull, ne, not } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { observedNativeSkillIds } from "../skills/api";

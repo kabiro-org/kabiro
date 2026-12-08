@@ -4,7 +4,7 @@ import { operation, project as projectTable } from "#db/schema";
 import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   findReadableCodePaths,
   maximumReadableCodeBytes,

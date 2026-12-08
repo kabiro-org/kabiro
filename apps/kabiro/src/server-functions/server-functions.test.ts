@@ -6,7 +6,7 @@ import {
 } from "@solidjs/web/server-functions/client";
 import { z } from "zod";
 import { fixtureValue } from "../../../../test/fixtures/value";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { configureKabiroFunctionClient } from "./client-transport";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
 import { createServerFunctionEndpoint } from "./endpoint";

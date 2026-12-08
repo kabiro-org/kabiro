@@ -17,7 +17,7 @@ import { ForgeMirrorWriteError } from "#forge/mirrors";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../access/api";
 import { requireActiveAccountIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 const REPOSITORY_MIRROR_COMMAND_KIND = "releases.mirror_command";
 const REPOSITORY_MIRROR_SCOPE_TYPE = "project";

@@ -1,5 +1,5 @@
 import { kabiroRequestURL } from "./request-origin";
-import { runtimeAppOriginRoute } from "./runtime-origins";
+import { runtimeAppOriginRoute } from "../shared/runtime-origins";
 
 // An isolated App hostname owns its entire origin. Root-relative pages,
 // framework commands, assets and sockets must never reach Kabiro's document

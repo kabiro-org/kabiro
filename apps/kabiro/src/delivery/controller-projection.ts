@@ -29,7 +29,7 @@ import {
 } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 import type { createDeliveryCoordination } from "./coordination";
 import { currentPromotionSubquery } from "./current-promotion";

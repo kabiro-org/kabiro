@@ -9,7 +9,7 @@ import {
   ticketDependency,
   verification,
 } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 // Call after acquiring the dependent Ticket lock and checking Project access.
 export async function requireDeliveredPrerequisites(

@@ -1,8 +1,8 @@
 import { createMemo, For, Show } from "solid-js";
 import { z } from "zod";
 import { requirementContentInput } from "#domain/requirement/content";
-import { buildAgentActivityStopped, buildAgentEmptyMessage } from "../agent-view-state";
-import { followConversation } from "../assistant-interaction";
+import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./agent-view-state";
+import { followConversation } from "./assistant-interaction";
 import type { SpecProposalSnapshot } from "../conversations/client";
 import {
   ChangeAgentActivityGroup,
@@ -12,7 +12,7 @@ import {
 } from "../conversations/conversation-components";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { repositoryLink } from "../knowledge/source-link";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";

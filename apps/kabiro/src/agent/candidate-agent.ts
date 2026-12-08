@@ -22,7 +22,7 @@ import {
 } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { RuntimeParentOperationError } from "#domain/runtime/errors";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { advanceCandidateCommit, earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import { createAgentCommitTransport } from "./commit-transport";

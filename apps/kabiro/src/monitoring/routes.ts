@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CommandError } from "../command-error";
-import { json, readBoundedRequestBody } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json, readBoundedRequestBody } from "../server/http";
 import type { createMonitoringController } from "./controller";
 import { monitoringSignals } from "./payload";
 

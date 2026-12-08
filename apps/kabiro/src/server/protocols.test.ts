@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type postgres from "postgres";
 import { drizzleTransaction } from "#db/client";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { DesktopVncSocketData } from "../runtime/desktop-vnc";
 import { runtimeSourceCapability } from "../runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../runtime/hub";

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect as browserExpect, chromium } from "@playwright/test";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   decodeKabiroResponse as decodeResponse,

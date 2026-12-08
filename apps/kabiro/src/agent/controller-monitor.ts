@@ -3,7 +3,7 @@ import { drizzleTransaction } from "#db/client";
 import { agentTurn, candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { createChangeAgentTransport } from "./change-transport";
 import {

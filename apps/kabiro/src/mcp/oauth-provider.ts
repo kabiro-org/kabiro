@@ -7,7 +7,7 @@ import {
 import { and, eq, sql as expression, inArray, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createRemoteMCP } from "./remote";
 import {
   assertConnectionActive,

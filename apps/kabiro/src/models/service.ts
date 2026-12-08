@@ -1,5 +1,5 @@
 import type { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type createModelConnections, deploymentModelConnections } from "./connections";
 import type { createModelSettingsController } from "./controller";
 import { providerCatalogue } from "./native";

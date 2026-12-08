@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { json } from "../http";
+import { json } from "../server/http";
 import type { createMCPConnections } from "./connections";
 
 // The authorization server redirects a browser here. This is an external

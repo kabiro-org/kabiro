@@ -22,7 +22,7 @@ import {
   ticket,
   verification,
 } from "#db/schema";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import type { RuntimeHub } from "./hub";
 
 type Database = ReturnType<typeof createDatabase>;

@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
 import { zeroQueries } from "#zero-schema";
 import { useZeroQuery } from "#zero-solid";
-import { APIRequestError } from "../api-client";
+import { APIRequestError } from "../shared/api-client";
 import { formatDate, type TranslationKey, t } from "../i18n/client";
 import {
   createReleaseAccess,

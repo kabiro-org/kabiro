@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { accountAccess, authAccount, authSession, authUser, projectMembership } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 import type {
   managedUserInput,

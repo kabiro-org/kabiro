@@ -5,7 +5,7 @@ import { type TranslationKey, t } from "../i18n/client";
 import { type ReviewActions, ReviewThreadStatus } from "../review/panel";
 import { getProjectAgentEvalSummary } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
-import { sourceReviewURL } from "../source-review";
+import { sourceReviewURL } from "../shared/source-review";
 import { Feedback, SaveFeedback } from "../ui/feedback";
 import { localizeTicketActionLabel, TicketActionBar } from "../ui/ticket-action-bar";
 import { formatLocalizedBoardStatus } from "./ticket-board-helpers";

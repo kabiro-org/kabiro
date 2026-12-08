@@ -1,5 +1,5 @@
-import { t } from "./i18n/client";
-import type { AppPreview, RuntimeAttempt } from "./runtime/contracts";
+import { t } from "../i18n/client";
+import type { AppPreview, RuntimeAttempt } from "./contracts";
 
 export type PreviewStatusInput = {
   attempt?: Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> | undefined;

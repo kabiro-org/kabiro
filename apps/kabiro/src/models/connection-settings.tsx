@@ -7,8 +7,8 @@ import {
   modelProvider,
 } from "#domain/conversation/model-connection";
 import type { ModelSettingsView } from "#domain/conversation/model-settings";
-import { APIRequestError } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { APIRequestError } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   adoptDeploymentModelConnection,

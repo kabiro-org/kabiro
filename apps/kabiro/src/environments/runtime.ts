@@ -11,8 +11,8 @@ import {
 } from "#domain/project/environment";
 import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime/identity";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { CommandError } from "../command-error";
-import { json } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json } from "../server/http";
 import {
   nativeProjectEntryIn,
   substrateRuntimePrincipalIn,

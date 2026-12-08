@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseTransaction } from "#db/client";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createBackgroundJobs } from "./background-jobs";
 import { readServerConfig } from "./config";
 import { startKabiroLifecycle } from "./lifecycle";

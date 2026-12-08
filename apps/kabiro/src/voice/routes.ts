@@ -1,4 +1,4 @@
-import { json, readBoundedRequestBody } from "../http";
+import { json, readBoundedRequestBody } from "../server/http";
 import { normalizeVoiceLanguage, normalizeVoicePrompt } from "./stream";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;

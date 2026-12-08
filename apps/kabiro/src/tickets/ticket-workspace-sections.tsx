@@ -3,7 +3,7 @@ import type { RequirementContent } from "#domain/requirement/content";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { ChangeGuide } from "../review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../review/panel";
 import { TechnicalDesignSections } from "./ticket-planning";

@@ -6,7 +6,7 @@ import {
   type ProjectWorkspaceState,
   updateWorkspaceTabState,
   type WorkspaceTab,
-} from "../workspace-tabs";
+} from "../shared/workspace-tabs";
 
 // The URL selects a resource. It never owns the other open tabs or their drafts.
 export function createWorkspaceState(projectID: Accessor<string | undefined>) {

@@ -25,7 +25,7 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {
   bounded,

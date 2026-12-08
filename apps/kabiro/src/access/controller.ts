@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   administratorIn,
   projectAccessIn,

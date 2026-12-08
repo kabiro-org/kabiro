@@ -5,9 +5,9 @@ import type {
   RepoWorkflowNode,
   RepoWorkflowSummary,
 } from "#domain/project/agents";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import { runProjectAgentWorkflow } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";

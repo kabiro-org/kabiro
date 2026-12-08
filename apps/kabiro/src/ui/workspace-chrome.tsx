@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import { t } from "./i18n/client";
+import { t } from "../i18n/client";
 import { Icon } from "./icon";
 
 export function DesktopEmpty(props: { onChoose(): void }) {

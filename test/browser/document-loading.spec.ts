@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";

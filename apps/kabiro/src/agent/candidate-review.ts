@@ -5,7 +5,7 @@ import { candidateReview } from "#db/schema";
 import type { BuildBrowserCall, BuildBrowserResult } from "#domain/conversation/browser-tools";
 import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
 import { createForgejoClient } from "#forge/forge";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   completeReviewScenarioIn,
   computeReviewUiRequired,

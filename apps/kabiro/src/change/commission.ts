@@ -12,7 +12,7 @@ import { changeIdentity } from "#domain/change/change";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { codingBudgetIn } from "../usage/api";
 import { requireDeliveredPrerequisites } from "./dependencies";
 import {

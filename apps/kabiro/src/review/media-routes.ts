@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { CommandError } from "../command-error";
-import { json } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json } from "../server/http";
 import { reviewRequestBody } from "./http";
 import type { createReviewMedia } from "./media";
 

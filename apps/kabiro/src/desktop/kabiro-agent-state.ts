@@ -6,19 +6,19 @@ import { type CodingReasoning, codingReasoningInput } from "#domain/conversation
 import { deliveryBlocker } from "#domain/interface/ticket-progress";
 import type { AgentView } from "../agent/contracts";
 import { createAgentFollower } from "../agent/follow-agent";
-import { createAgentCommandIds } from "../agent-command-ids";
-import { type AgentSnapshot, createAgentReadFence, retainAgentActivity } from "../agent-view-state";
-import { type followConversation, resizeComposer } from "../assistant-interaction";
+import { createAgentCommandIds } from "./agent-command-ids";
+import { type AgentSnapshot, createAgentReadFence, retainAgentActivity } from "./agent-view-state";
+import { type followConversation, resizeComposer } from "./assistant-interaction";
 import { readAttachmentContent, restoreAttachmentContent } from "../attachments/composer";
 import type { Change, Ticket } from "../change/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import type { ActivityNavigationRequest } from "../ide-messages";
+import type { ActivityNavigationRequest } from "../workspace/ide-messages";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";
 import { runtimeStateLabel } from "../runtime/client";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../runtime/contracts";
-import type { WorkspaceTab, WorkspaceView } from "../workspace-tabs";
+import type { WorkspaceTab, WorkspaceView } from "../shared/workspace-tabs";
 import type { DesktopProject, TicketDetail } from "./contracts";
 
 function createComposerState(input: {

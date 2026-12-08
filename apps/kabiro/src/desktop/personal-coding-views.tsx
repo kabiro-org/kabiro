@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
-import { composerKeyDown, resizeComposer } from "../assistant-interaction";
+import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import type {

@@ -30,8 +30,8 @@ import {
   workspaceSSHHostAlias,
   workspaceSSHUsername,
 } from "#domain/workspace/ssh";
-import { CommandError } from "../command-error";
-import { appRuntimeOrigin } from "../runtime-origins";
+import { CommandError } from "../shared/command-error";
+import { appRuntimeOrigin } from "../shared/runtime-origins";
 import { type createWorkspaceLifecycle, resolvePublicSSHConfig } from "../workspace/api";
 import {
   type ExternalToolContext,

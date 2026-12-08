@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import {
   compiledKabiroEndpoint,

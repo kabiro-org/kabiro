@@ -5,7 +5,7 @@ import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } fro
 import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { personalGitStatus } from "#domain/workspace/git-status";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { createChangeAgentTransport } from "./change-transport";
 import {

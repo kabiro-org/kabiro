@@ -1,11 +1,11 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createSignal, onCleanup, onSettled } from "solid-js";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { createInboxClient, revealInboxSource } from "../inbox/client";
 import type { InboxItem } from "../inbox/contracts";
 import { type InboxQueue, initialInboxPosition, nextInboxQueueItem } from "../inbox/navigation";
-import type { WorkspaceTab } from "../workspace-tabs";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 import type { SplitPaneSlot } from "./desktop-space-state";
 
 export interface KabiroInboxStateDependencies {

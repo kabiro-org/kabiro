@@ -1,7 +1,7 @@
 import { type ComponentProps, createEffect, createSignal, For, Show, untrack } from "solid-js";
-import { plainErrorFor, plainErrorMessage } from "../command-error";
+import { plainErrorFor, plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { serverCall } from "../server-functions/result";
 import { getRuntimeAttempts } from "../server-functions/runtime";
 import {

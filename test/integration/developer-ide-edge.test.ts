@@ -3,7 +3,7 @@ import { chromium, expect as visible } from "@playwright/test";
 import { createAccountRevocation } from "../../apps/kabiro/src/access/account-revocation";
 import { createAccessRevocation } from "../../apps/kabiro/src/access/revocation";
 import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { createDeveloperIDEController } from "../../apps/kabiro/src/workspace/developer-ide-controller";
 import {
   createDeveloperIDEEdge,

@@ -3,7 +3,7 @@ import { drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
 import { validateWikiGeneration } from "#domain/knowledge/generation";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import type { generateWiki } from "./generation-agent";
 import {

@@ -5,7 +5,7 @@ import {
   executionPolicy,
 } from "#domain/conversation/execution-policy";
 import type { currentComputeView, UsageSettingsView } from "#domain/conversation/usage-view";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { formatCurrency, formatNumber, type TranslationKey, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getCurrentCompute, getUsage, saveUsage } from "../server-functions/usage";

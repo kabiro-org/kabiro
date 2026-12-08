@@ -3,10 +3,10 @@ import { createEffect, createMemo, createSignal, onSettled, untrack } from "soli
 import type { DesktopBackgroundKey } from "#domain/interface/background";
 import { type KabiroZeroContext, type KabiroZeroSchema, zeroMutators } from "#zero-schema";
 import type { useZero } from "#zero-solid";
-import { orderedDesktopBackgrounds } from "../artworks";
-import { plainErrorMessage } from "../command-error";
+import { orderedDesktopBackgrounds } from "./artworks";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { type ProjectWorkspaceState, selectedWorkspaceTab } from "../workspace-tabs";
+import { type ProjectWorkspaceState, selectedWorkspaceTab } from "../shared/workspace-tabs";
 import {
   projectIDFromPathname,
   readCachedDesktopBackground,

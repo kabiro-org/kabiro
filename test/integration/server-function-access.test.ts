@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
 import {

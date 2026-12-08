@@ -7,7 +7,7 @@ import {
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/input";
 import { insertDictatedText, VoiceInputButton } from "../voice/client";

@@ -3,7 +3,7 @@ import { and, desc, eq, sql as expression, inArray, isNull, ne, or } from "drizz
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { operation, projectSetupDraft } from "#db/schema";
 import { type ProjectSetupView, projectSetupView } from "#domain/project/setup";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;

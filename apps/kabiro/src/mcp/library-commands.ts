@@ -6,7 +6,7 @@ import {
   type MCPRole,
   mcpSaveContent,
 } from "#domain/conversation/mcp-library";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import {
   connectMCP,
   disconnectMCP,

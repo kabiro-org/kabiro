@@ -1,27 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import { openKabiroPreview } from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
+import { openKabiroPreview } from "../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import {
   kabiroDarkTheme,
   kabiroTheme,
   kabiroThemeIDForMode,
   parseKabiroThemeMessage,
-} from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-theme";
+} from "../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-theme";
 import {
   isTreeTouchClick,
   treeTouchGesture,
-} from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
-import { luminance } from "../../../test/support/visual-contrast";
+} from "../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
+import { luminance } from "../../../../test/support/visual-contrast";
 import { developmentPreviewMessage } from "./ide-messages";
-import { appResponseNotice, boundedCause, previewStatus } from "./preview-status";
+import { appResponseNotice, boundedCause, previewStatus } from "../runtime/preview-status";
 import { selectedSourcePreparation } from "./selected-source-preparation";
-import { forgejoSsoURL, sourceReviewURL } from "./source-review";
+import { forgejoSsoURL, sourceReviewURL } from "../shared/source-review";
 import {
   isThemePreference,
   readStoredThemePreference,
   resolveThemePreference,
   THEME_STORAGE_KEY,
   writeStoredThemePreference,
-} from "./theme";
+} from "../ui/theme";
 import {
   closeWorkspaceTabState,
   followStagingPromotion,
@@ -29,8 +29,8 @@ import {
   selectedWorkspaceTab,
   type WorkspaceTab,
   workspaceTabRuntimeURL,
-} from "./workspace-tabs";
-import { scheduleWarmup, type WarmupEnvironment } from "./workspace-warmup";
+} from "../shared/workspace-tabs";
+import { scheduleWarmup, type WarmupEnvironment } from "../desktop/workspace-warmup";
 
 const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000001";
 const WORKSPACE_ID = "01994a7d-0000-7000-8000-000000000002";

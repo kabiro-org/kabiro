@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { ticketReference } from "../projects/ticket-content";
 import { PaneBoundary } from "../ui/feedback";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs";
@@ -11,9 +11,9 @@ import {
   LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
   prefetchDeveloperWorkspaceChunks,
   LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
-} from "../workspace-chunks";
-import { workspaceTabRuntimeURL } from "../workspace-tabs";
-import { browserWarmupEnvironment, scheduleWarmup } from "../workspace-warmup";
+} from "./workspace-chunks";
+import { workspaceTabRuntimeURL } from "../shared/workspace-tabs";
+import { browserWarmupEnvironment, scheduleWarmup } from "./workspace-warmup";
 import type { SplitPaneSlot } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";

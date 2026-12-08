@@ -5,8 +5,8 @@ import {
   passwordPolicy,
 } from "#domain/identity/password-policy";
 import type { UserSSHKeyView } from "#domain/workspace/ssh";
-import { emptyResponseSchema, protocolRequest } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { emptyResponseSchema, protocolRequest } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   addSSHKey,

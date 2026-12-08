@@ -2,9 +2,9 @@ import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Ticket } from "../change/contracts";
 import { type LocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import { ticketReference } from "../projects/ticket-content";
-import { setThemePreference, type ThemePreference, themePreference } from "../theme";
+import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import { localizeBoardStatus } from "../tickets/ticket-board";
 import {
   Command,

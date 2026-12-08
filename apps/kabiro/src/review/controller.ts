@@ -26,7 +26,7 @@ import {
 } from "#domain/conversation/visual-review";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { assertMessageAttachmentsIn, freezeFeedbackAttachmentsIn } from "../attachments/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createAgentTurnAuthority } from "../turn-authority/api";
 
 type Database = ReturnType<typeof createDatabase>;

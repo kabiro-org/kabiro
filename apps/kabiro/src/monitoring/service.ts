@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { monitoringChange, monitoringSave, monitoringView } from "#domain/conversation/monitoring";
 import type { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createMonitoringController } from "./controller";
 
 function command<T>(input: unknown, schema: z.ZodType<T>): T {

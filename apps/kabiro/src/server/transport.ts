@@ -1,16 +1,16 @@
 import type { Server, ServerWebSocket } from "bun";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import { runtimeWriteAuthorityIn } from "../access/change-writer";
-import { CommandError } from "../command-error";
-import { json, maximumHTTPRequestBytes, sameKabiroOrigin } from "../http";
-import { serveKabiro } from "../http-listener";
+import { CommandError } from "../shared/command-error";
+import { json, maximumHTTPRequestBytes, sameKabiroOrigin } from "./http";
+import { serveKabiro } from "./http-listener";
 import { installationInMaintenance } from "../installation/maintenance";
-import { kabiroRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "./request-origin";
 import type { DesktopVncSocketData } from "../runtime/api";
 import { createRuntimeWriterBoundary } from "../runtime/browser-writer";
 import { appRuntimeSocketContext, RuntimeHub, type RuntimeSocketData } from "../runtime/hub";
-import { runtimeAppRequest } from "../runtime-app-request";
-import { runtimeAppOriginRoute } from "../runtime-origins";
+import { runtimeAppRequest } from "./runtime-app-request";
+import { runtimeAppOriginRoute } from "../shared/runtime-origins";
 import {
   normalizeVoiceLanguage,
   normalizeVoicePrompt,

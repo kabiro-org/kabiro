@@ -73,9 +73,9 @@ const backendPlaywrightIntegrationFiles = new Set([
 const allowedBrowserIntervalFiles = new Set([
   "apps/kabiro/src/access/fresh-authentication.tsx",
   "apps/kabiro/src/knowledge/workspace-generation.tsx",
+  "apps/kabiro/src/ui/wait-elapsed.ts",
   "apps/kabiro/src/voice/voice-recorder.ts",
   "apps/kabiro/src/voice/voice-stream-session.ts",
-  "apps/kabiro/src/wait-elapsed.ts",
 ]);
 
 // Go files inside services/runtime-connector/internal/browser/ that run inside the UID 0
@@ -236,7 +236,7 @@ async function checkI18nLocales(violations: string[]) {
 
 async function checkCSSTokenLiveness(violations: string[]) {
   const tokensCSS = stripComments(
-    await readFile(resolve(root, "apps/kabiro/src/tokens.css"), "utf8"),
+    await readFile(resolve(root, "apps/kabiro/src/styles/tokens.css"), "utf8"),
   );
   const declared = new Set<string>();
   const tokenDeps = new Map<string, Set<string>>();
@@ -252,7 +252,8 @@ async function checkCSSTokenLiveness(violations: string[]) {
   }
   const usedExternal = new Set<string>();
   for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{css,ts,tsx}").scan({ cwd: root })) {
-    if (file === "apps/kabiro/src/tokens.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file)) continue;
+    if (file === "apps/kabiro/src/styles/tokens.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file))
+      continue;
     const content = stripComments(await readFile(resolve(root, file), "utf8"));
     for (const match of content.matchAll(/--[a-z0-9-]+/g)) {
       if (match[0]) usedExternal.add(match[0]);
@@ -276,17 +277,18 @@ async function checkCSSTokenLiveness(violations: string[]) {
 
 async function checkControlsCSSSingleImport(violations: string[]) {
   const styleContent = stripComments(
-    await readFile(resolve(root, "apps/kabiro/src/style.css"), "utf8"),
+    await readFile(resolve(root, "apps/kabiro/src/styles/style.css"), "utf8"),
   );
-  if (!/@import\s+["']\.\/ui\/controls\.css["']/.test(styleContent)) {
-    violations.push("apps/kabiro/src/style.css must import ./ui/controls.css");
+  if (!/@import\s+["']\.\.\/ui\/controls\.css["']/.test(styleContent)) {
+    violations.push("apps/kabiro/src/styles/style.css must import ../ui/controls.css");
   }
   for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{css,ts,tsx}").scan({ cwd: root })) {
-    if (file === "apps/kabiro/src/style.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file)) continue;
+    if (file === "apps/kabiro/src/styles/style.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file))
+      continue;
     const clean = stripComments(await readFile(resolve(root, file), "utf8"));
     if (/(?:@import|from|import)\s+["'][^"']*ui\/controls\.css["']/.test(clean)) {
       violations.push(
-        `ui/controls.css must only be imported once by apps/kabiro/src/style.css (found in ${file})`,
+        `ui/controls.css must only be imported once by apps/kabiro/src/styles/style.css (found in ${file})`,
       );
     }
   }
@@ -413,8 +415,7 @@ async function checkTSProductHygiene(violations: string[]) {
         const isBrowserFile =
           file.endsWith(".tsx") ||
           file.startsWith("apps/kabiro/src/ui/") ||
-          file.startsWith("apps/kabiro/src/desktop/") ||
-          file === "apps/kabiro/src/wait-elapsed.ts";
+          file.startsWith("apps/kabiro/src/desktop/");
         if (isBrowserFile && /\bsetInterval\s*\(/.test(clean)) {
           browserIntervals.add(file);
         }
@@ -533,45 +534,14 @@ async function checkAgentsStudioBoundaries(violations: string[]) {
   }
 }
 
-// Intentional app-shell and shared root modules under apps/kabiro/src/.
-// New feature modules belong in a feature subdirectory so architecture.ts governs them.
+// Required framework and process entrypoints under apps/kabiro/src/.
+// All other modules belong in an owned feature/layer subdirectory.
 const allowedAppRootFiles = new Set([
-  "access-stop.ts",
-  "agent-activity-stream.ts",
-  "agent-command-ids.ts",
-  "agent-view-state.ts",
-  "api-client.ts",
-  "artworks.ts",
-  "assistant-interaction.ts",
-  "auth-client.ts",
-  "build-directory.ts",
   "client.tsx",
-  "command-error.ts",
-  "failure-log.ts",
-  "http-listener.ts",
-  "http.ts",
-  "icon.tsx",
-  "ide-messages.ts",
-  "kabiro-entry.tsx",
-  "kabiro.tsx",
-  "optional-values.ts",
-  "preview-status.ts",
-  "request-origin.ts",
   "router.tsx",
-  "runtime-app-request.ts",
-  "runtime-origins.ts",
-  "selected-source-preparation.ts",
   "server.ts",
-  "source-review.ts",
   "start-server.ts",
   "start.ts",
-  "static-assets.ts",
-  "theme.ts",
-  "wait-elapsed.ts",
-  "workspace-chrome.tsx",
-  "workspace-chunks.ts",
-  "workspace-tabs.ts",
-  "workspace-warmup.ts",
 ]);
 
 async function checkAppRootBoundary(violations: string[]) {

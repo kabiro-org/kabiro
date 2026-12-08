@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Locator } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/knowledge/contracts";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";

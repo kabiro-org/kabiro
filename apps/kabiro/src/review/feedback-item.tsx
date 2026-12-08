@@ -13,7 +13,7 @@ import { attachmentText, readAttachmentContent } from "../attachments/composer";
 import { TextareaAttachments } from "../attachments/ui";
 import { markdownHTML } from "../editor/client";
 import { formatDateTime, formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Textarea } from "../ui/input";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "../ui/popover";

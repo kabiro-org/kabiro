@@ -1,4 +1,8 @@
-import { plainErrorMessage, plainFailureMessage, unreachableMessage } from "../command-error";
+import {
+  plainErrorMessage,
+  plainFailureMessage,
+  unreachableMessage,
+} from "../shared/command-error";
 
 export function bounded(value: string, limit: number) {
   return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;

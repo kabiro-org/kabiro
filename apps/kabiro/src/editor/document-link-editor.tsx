@@ -1,6 +1,6 @@
 import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 
 export function DocumentLinkEditor(props: {

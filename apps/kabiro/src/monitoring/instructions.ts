@@ -2,7 +2,7 @@ import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { auditEvent, monitoringHook, monitoringIncident } from "#db/schema";
 import { inputInstructions } from "#domain/conversation/monitoring";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   ACTIVE_INCIDENT_STATES,
   manageMonitoringIn,

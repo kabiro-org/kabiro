@@ -39,7 +39,7 @@ import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { createAgentTurnStore } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type RuntimeHub, resolveRepositoryRevision } from "../runtime/api";
 import { boundedSourceBody } from "./source-body";
 

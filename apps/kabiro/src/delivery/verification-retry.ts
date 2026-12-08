@@ -5,7 +5,7 @@ import { verificationDiagnosisInput } from "#domain/conversation/verification";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import { submittedCandidate } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { recordPolicyCommand, replayPolicyCommand } from "./controller-projection";
 
 // Retry only a queued workflow whose environment failed before accepting work.

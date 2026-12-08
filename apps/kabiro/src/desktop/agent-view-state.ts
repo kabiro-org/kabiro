@@ -1,5 +1,5 @@
-import type { AgentView } from "./agent/contracts";
-import { t } from "./i18n/client";
+import type { AgentView } from "../agent/contracts";
+import { t } from "../i18n/client";
 
 export type AgentSnapshot = { changeID: string; view: AgentView };
 

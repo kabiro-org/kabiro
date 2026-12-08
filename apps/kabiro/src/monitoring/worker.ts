@@ -28,10 +28,10 @@ import {
 import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
 import type { createChangeController } from "../change/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type BroadcastPhraser, broadcastWorkerGateForChangeIn } from "../conversations/api";
 import type { createDeliveryController } from "../delivery/api";
-import { reportFailure } from "../failure-log";
+import { reportFailure } from "../server/failure-log";
 import type { createKnowledgeController } from "../knowledge/api";
 import type { createMCPConnections } from "../mcp/api";
 import {

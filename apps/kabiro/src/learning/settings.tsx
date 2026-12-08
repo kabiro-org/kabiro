@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import type { LearningView } from "#domain/conversation/learning";
-import { APIRequestError } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { APIRequestError } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   decideLearning,

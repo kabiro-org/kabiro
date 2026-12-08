@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { SystemContractError } from "#domain/system-contract/system-contract";
-import { CommandError } from "../../command-error";
-import { logFailure } from "../../failure-log";
-import { json } from "../../http";
+import { CommandError } from "../../shared/command-error";
+import { logFailure } from "../failure-log";
+import { json } from "../http";
 import { appRequestFailureResponse } from "../../runtime/app-request-failure";
 
 export function protocolFailure(request: Request, cause: unknown): Response {

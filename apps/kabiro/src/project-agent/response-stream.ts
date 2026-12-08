@@ -1,4 +1,4 @@
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type ConversationStreamEvent, conversationViewSchema } from "./contracts";
 import type { ProjectResponseObserver } from "./controller";
 

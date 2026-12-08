@@ -30,7 +30,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { templateInitialSourceRole } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { trackNativeOperation } from "./native-lock";
 import {
   allow,

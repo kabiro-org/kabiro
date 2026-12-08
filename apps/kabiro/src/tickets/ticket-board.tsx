@@ -5,7 +5,7 @@ import type { PrerequisiteView } from "#domain/ticket/dependency";
 import { epicFamilyIds } from "#domain/ticket/epic";
 import type { Ticket } from "../change/contracts";
 import { formatNumber, formatPlural, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import type { InboxItem } from "../inbox/contracts";
 import type { Epic } from "../projects/contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";

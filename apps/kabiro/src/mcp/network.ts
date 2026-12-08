@@ -3,7 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { mcpEndpoint, publicMCPAddress } from "#domain/conversation/mcp-library";
-import { readBoundedRequestBody } from "../http";
+import { readBoundedRequestBody } from "../server/http";
 
 export { publicMCPAddress };
 

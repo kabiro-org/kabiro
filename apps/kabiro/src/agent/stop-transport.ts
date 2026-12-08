@@ -2,7 +2,7 @@ import { and, eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { change, runtimeAttempt } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 
 // Recovery may confirm Stop while its original dispatcher is still awaiting a

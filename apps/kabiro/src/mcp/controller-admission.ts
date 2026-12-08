@@ -17,7 +17,7 @@ import {
   validateMCPSelection,
 } from "#domain/conversation/mcp-library";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type BlobRef, isBlobRef, readJsonBlob, storeJsonBlob } from "../storage/objects";
 import {
   authorizeIn,

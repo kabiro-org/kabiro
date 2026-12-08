@@ -4,9 +4,9 @@ import {
   type ProjectSetupView,
   projectSetupFields,
 } from "#domain/project/setup";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { serverCall } from "../server-functions/result";
 import {
   beginSetupDraft,

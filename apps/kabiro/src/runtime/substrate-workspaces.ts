@@ -12,7 +12,7 @@ import {
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
 import { createCodingRuntimeShutdown } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateConfiguration } from "./substrate";
 import { readProvisionResources } from "./substrate-bound-provisioning";

@@ -1,17 +1,17 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { workspacePresence } from "#domain/interface/workspace-presence";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import {
   boundedCause,
   previewStatus,
   restoreUnknownDetail,
   restoreUnknownHeadline,
-} from "../preview-status";
+} from "./preview-status";
 import { VncStage } from "../review/vnc-stage";
 import { Button } from "../ui/button";
-import { createWaitElapsed, waitLabel } from "../wait-elapsed";
-import type { WorkspaceTab } from "../workspace-tabs";
+import { createWaitElapsed, waitLabel } from "../ui/wait-elapsed";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {

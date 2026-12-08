@@ -4,7 +4,7 @@ import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 
 const UNUSABLE_ATTEMPT_STATES = new Set([

@@ -5,8 +5,8 @@ import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import type { createRuntimeAccess } from "../access/runtime";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
-import { json, readBoundedJSON } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json, readBoundedJSON } from "../server/http";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import type { createChangeWriterController } from "../writer/api";
 import { executeEditingCommand } from "../writer/api";

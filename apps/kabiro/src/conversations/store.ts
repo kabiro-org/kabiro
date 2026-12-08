@@ -16,7 +16,7 @@ import type {
   sourceCitationInput,
 } from "#domain/conversation/conversation";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { contextIn } from "./contexts";
 
 type Database = ReturnType<typeof createDatabase>;

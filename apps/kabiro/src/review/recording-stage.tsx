@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { resolvedLocale, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import {
   initialMediaState,
   markMediaFailed,

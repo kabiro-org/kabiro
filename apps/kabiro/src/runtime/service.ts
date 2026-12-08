@@ -5,7 +5,7 @@ import type { createAccessController, createProjectAppPreviews } from "../access
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import type { createChangeController } from "../change/api";
 import { changeSchema, changesResponseSchema } from "../change/contracts";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { appPreviewsSchema, attemptsResponseSchema, runtimeAttemptSchema } from "./contracts";
 import type { createRuntimeController } from "./controller";
 

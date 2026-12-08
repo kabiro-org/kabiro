@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { completeOAuthCallback, connectMCP } from "./connection-lifecycle";
 import { canonicalMCPJSON, createMCPLibrary } from "./controller";
 import { secureMCPFetch } from "./network";

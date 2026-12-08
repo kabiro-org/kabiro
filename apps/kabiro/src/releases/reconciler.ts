@@ -15,7 +15,7 @@ import {
 import { runtimePublicationToken } from "#domain/runtime/identity";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type {
   ReleaseAccessGrants,
   ReleaseControllerOptions,

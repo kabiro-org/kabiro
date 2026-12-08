@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import solid from "@solidjs/vite-plugin";
 import { createServer, type ViteDevServer } from "vite";
-import { CommandError } from "../../../apps/kabiro/src/command-error";
+import { CommandError } from "../../../apps/kabiro/src/shared/command-error";
 import { kabiroFixtureStart } from "../../fixtures/start-plugins";
 import { fixtureValue } from "../../fixtures/value";
 
@@ -16,8 +16,8 @@ const ticketHydrationSurfaceSource = `
 import { render } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import { TicketWorkspace } from "../../apps/kabiro/src/tickets/ticket-workspace";
-import "../../apps/kabiro/src/tokens.css";
-import "../../apps/kabiro/src/style.css";
+import "../../apps/kabiro/src/styles/tokens.css";
+import "../../apps/kabiro/src/styles/style.css";
 import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";
 

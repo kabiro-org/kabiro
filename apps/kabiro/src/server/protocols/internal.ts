@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { project, runtimeAttempt } from "#db/schema";
-import { kabiroRequestURL } from "../../request-origin";
+import { kabiroRequestURL } from "../request-origin";
 import {
   runtimeSourcePath,
   serveRuntimeRepository,

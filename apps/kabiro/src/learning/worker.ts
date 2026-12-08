@@ -30,7 +30,7 @@ import {
   legacyWikiCallPattern,
   maxCalibrationGrades,
 } from "#domain/conversation/learning";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   createModelConnections,
   createModelSettingsController,

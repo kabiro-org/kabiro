@@ -4,7 +4,7 @@ import { sourceCitationInput } from "#domain/conversation/conversation";
 import { type RequirementContent, requirementContentInput } from "#domain/requirement/content";
 import { technicalDesignContentInput } from "#domain/requirement/technical-design";
 import type { KabiroZeroSchema } from "#zero-schema";
-import { optionalString } from "../optional-values";
+import { optionalString } from "../shared/optional-values";
 
 const requirementProposalSchema = z.object({
   id: z.uuid(),

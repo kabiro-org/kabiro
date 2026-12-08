@@ -13,7 +13,7 @@ import type { WriterView } from "../agent/contracts";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../change/contracts";
 import type { DeliveryView } from "../delivery/contracts";
 import { t } from "../i18n/client";
-import type { ActivityNavigationRequest } from "../ide-messages";
+import type { ActivityNavigationRequest } from "../workspace/ide-messages";
 import type { InboxItem } from "../inbox/contracts";
 import type { createKnowledgeState } from "../knowledge/state";
 import type { KabiroNavigation } from "../navigation/router";

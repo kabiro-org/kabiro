@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
-import { APIRequestError } from "../api-client";
-import { genericFailure } from "../command-error";
+import { APIRequestError } from "../shared/api-client";
+import { genericFailure } from "../shared/command-error";
 import { getInbox, markInboxItem } from "../server-functions/inbox";
 import { serverCall } from "../server-functions/result";
 import { observeKabiroRead } from "../zero/reads";

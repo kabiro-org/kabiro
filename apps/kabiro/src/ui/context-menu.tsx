@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "./icon";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuSeparator } from "./menu";
 
 export type ContextMenuItem =

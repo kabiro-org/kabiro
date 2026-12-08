@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { DatabaseTransaction } from "#db/client";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import type { ModelRole } from "#domain/conversation/model-inheritance";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { resolveTechnicalDesignModel } from "./turn-admission";
 import { resolveEnvTechnicalConnection } from "./turn-execution";
 import type { ProjectTurnAdmissionDeps } from "./turn-types";

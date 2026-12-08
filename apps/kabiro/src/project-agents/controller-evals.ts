@@ -9,7 +9,7 @@ import {
   projectAgentEvalCreateInput,
   type RepoAgentSummary,
 } from "#domain/project/agents";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import {
   type AgentRow,

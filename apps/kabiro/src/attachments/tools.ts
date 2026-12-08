@@ -7,7 +7,7 @@ import {
   attachmentToolCatalogue,
 } from "#domain/conversation/attachments";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { readTextBlob } from "../storage/objects";
 import { createAgentTurnAuthority } from "../turn-authority/api";
 import { attachmentContextIn, createAttachmentStore, readableAttachmentIn } from "./store";

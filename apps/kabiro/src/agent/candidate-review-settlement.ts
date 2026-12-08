@@ -8,7 +8,7 @@ import {
   type FindingCheckResult,
   reviewNeedsBrowser,
 } from "#domain/conversation/candidate-review";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   actualAppObservation,
   type FindingCheckReviewPhase,

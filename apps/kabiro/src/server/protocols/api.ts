@@ -1,7 +1,7 @@
-import { json, sameKabiroOrigin } from "../../http";
+import { json, sameKabiroOrigin } from "../http";
 import { installationInMaintenance } from "../../installation/maintenance";
-import { kabiroRequestURL } from "../../request-origin";
-import { appRuntimeOrigin } from "../../runtime-origins";
+import { kabiroRequestURL } from "../request-origin";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { handleZeroMutate, handleZeroQuery } from "../../zero/http";
 import type { KabiroApplication } from "../application";
 

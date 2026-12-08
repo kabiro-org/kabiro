@@ -1,6 +1,6 @@
 import type { ForgeRepository } from "#forge/contracts";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export function kabiroForgeSource(
   value: string,

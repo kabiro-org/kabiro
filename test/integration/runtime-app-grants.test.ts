@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
-import { appRuntimeOrigin } from "../../apps/kabiro/src/runtime-origins";
+import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 

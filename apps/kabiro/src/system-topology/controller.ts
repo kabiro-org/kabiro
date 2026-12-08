@@ -18,7 +18,7 @@ import {
 } from "#domain/project/system-topology";
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createMCPConnections } from "../mcp/api";
 import type { RuntimeHub } from "../runtime/api";
 import { readTextBlob } from "../storage/objects";

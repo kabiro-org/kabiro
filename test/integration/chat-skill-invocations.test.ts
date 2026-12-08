@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";

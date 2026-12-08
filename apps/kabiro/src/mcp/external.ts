@@ -1,7 +1,7 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod";
-import { CommandError } from "../command-error";
-import { json } from "../http";
+import { CommandError } from "../shared/command-error";
+import { json } from "../server/http";
 import { createWorkspaceLifecycle } from "../workspace/api";
 import { registerFactoryTools } from "./external-factory";
 import { registerFileTools } from "./external-files";

@@ -1,4 +1,4 @@
-import { logFailure } from "../failure-log";
+import { logFailure } from "./failure-log";
 
 export type BackgroundJobHandle = {
   /** Schedule an immediate coalesced run (no-op if stopping). */

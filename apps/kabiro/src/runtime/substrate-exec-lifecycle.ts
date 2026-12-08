@@ -29,8 +29,8 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../agent/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import { removeRuntimeRepository } from "./git-http";
 import {
   allow,

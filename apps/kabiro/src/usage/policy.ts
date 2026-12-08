@@ -16,7 +16,7 @@ import {
   tighterExecutionPolicy,
 } from "#domain/conversation/execution-policy";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { computeAllocationIn } from "./allocation";
 
 function fingerprint(value: unknown) {

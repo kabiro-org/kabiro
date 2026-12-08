@@ -1,5 +1,5 @@
 import type { WriterView } from "../agent/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 
 const AGENT_WORK_LABEL = {

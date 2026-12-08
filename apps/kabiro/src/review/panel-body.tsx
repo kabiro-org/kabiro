@@ -12,7 +12,7 @@ import {
 } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { FeedbackItem, ReviewComposer } from "./feedback-item";
 import { executeReviewCommand, type PanelCommandContext } from "./panel-commands";

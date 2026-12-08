@@ -7,7 +7,7 @@ import type {
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { markdownHTML } from "../editor/client";
 import { formatPlural, formatTime, t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { createProjectAgentEval } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";

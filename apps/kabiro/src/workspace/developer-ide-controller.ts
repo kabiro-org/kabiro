@@ -15,8 +15,8 @@ import {
 } from "#runtime-kubernetes/developer-ide";
 import type { DeveloperIDEResources } from "#runtime-kubernetes/developer-ide-manifest";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 
 const DEVELOPER_IDE_KIND = "workspace.developer_ide";
 type Database = ReturnType<typeof createDatabase>;

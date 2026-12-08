@@ -5,9 +5,8 @@ import { resolve } from "node:path";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
-import { fixtureValue } from "../../../test/fixtures/value";
-import { confirmAccessStopped } from "./access-stop";
-import { apiUpload, protocolRequest } from "./api-client";
+import { fixtureValue } from "../../../../test/fixtures/value";
+import { apiUpload, protocolRequest } from "../shared/api-client";
 import { kabiroBuildDirectory } from "./build-directory";
 import {
   CommandError,
@@ -19,7 +18,7 @@ import {
   plainFailureMessage,
   unreachableMessage,
   untilReachable,
-} from "./command-error";
+} from "../shared/command-error";
 import {
   describeFailure,
   type LogContext,
@@ -31,9 +30,13 @@ import {
 import { readBoundedJSON, sameKabiroOrigin } from "./http";
 import { serveKabiro } from "./http-listener";
 import { kabiroRequestURL } from "./request-origin";
-import { appRuntimeOrigin, isolatedRuntimeOrigin, runtimeAppOriginRoute } from "./runtime-origins";
+import {
+  appRuntimeOrigin,
+  isolatedRuntimeOrigin,
+  runtimeAppOriginRoute,
+} from "../shared/runtime-origins";
 import { createStaticAssets } from "./static-assets";
-import { developerIDEOrigin } from "./workspace/developer-ide-origin";
+import { developerIDEOrigin } from "../workspace/developer-ide-origin";
 
 const ID = "01994a7d-0000-7000-8000-000000000001";
 const KABIRO_ORIGIN = "https://kabiro.example.com";
@@ -775,81 +778,9 @@ describe("static-assets and build-directory", () => {
   });
 
   test("kabiroBuildDirectory keeps packaged default and explicit owned artifacts separate", () => {
-    expect(kabiroBuildDirectory("")).toBe(new URL("../dist", import.meta.url).pathname);
+    expect(kabiroBuildDirectory("")).toBe(new URL("../../dist", import.meta.url).pathname);
     expect(kabiroBuildDirectory("/owned/proof/build")).toBe("/owned/proof/build");
     expect(kabiroBuildDirectory("/owned/proof/build")).not.toBe(kabiroBuildDirectory(""));
-  });
-});
-
-describe("access-stop", () => {
-  test("waits for confirmed Stop, fails fast on failed/rejected Stop, and respects abort", async () => {
-    const calls: string[] = [];
-    const states = ["stop-intended", "stopped"];
-    await confirmAccessStopped(
-      new AbortController().signal,
-      {
-        stop: async () => void calls.push("stop"),
-        read: async () => {
-          const state = states.shift();
-          if (!state) throw new Error("Unexpected observation");
-          calls.push(state);
-          return { state };
-        },
-        wait: async () => void calls.push("wait"),
-      },
-      "Editor Stop was not confirmed.",
-    );
-    expect(calls).toEqual(["stop", "stop-intended", "wait", "stopped"]);
-
-    await expect(
-      confirmAccessStopped(
-        new AbortController().signal,
-        {
-          stop: async () => {},
-          read: async () => ({ state: "failed" }),
-          wait: async () => {
-            throw new Error("A failed Stop must not be polled again");
-          },
-        },
-        "Editor Stop was not confirmed.",
-      ),
-    ).rejects.toThrow("Editor Stop was not confirmed.");
-
-    await expect(
-      confirmAccessStopped(
-        new AbortController().signal,
-        {
-          stop: async () => {
-            throw new Error("Stop rejected");
-          },
-          read: async () => {
-            throw new Error("Must not observe a rejected Stop");
-          },
-          wait: async () => {},
-        },
-        "Editor Stop was not confirmed.",
-      ),
-    ).rejects.toThrow("Stop rejected");
-
-    const entered = Promise.withResolvers<void>();
-    const result = Promise.withResolvers<{ state: string }>();
-    const cancel = new AbortController();
-    const recovery = confirmAccessStopped(
-      cancel.signal,
-      {
-        stop: async () => {},
-        read: async () => {
-          entered.resolve();
-          return result.promise;
-        },
-        wait: async () => {},
-      },
-      "Editor Stop was not confirmed.",
-    );
-    await entered.promise;
-    cancel.abort(new Error("Editor selection changed"));
-    result.resolve({ state: "stopped" });
-    await expect(recovery).rejects.toThrow("Editor selection changed");
   });
 });
 

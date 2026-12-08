@@ -9,7 +9,7 @@ import {
 import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   type BrowserAuthorizationPurpose,
   type BrowserControllerDatabase,

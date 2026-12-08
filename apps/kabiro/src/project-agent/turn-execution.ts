@@ -8,7 +8,7 @@ import {
 } from "#domain/requirement/technical-design";
 import type { createAgentTurnStore } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   appendConversationEntry,
   type ConversationEntry,

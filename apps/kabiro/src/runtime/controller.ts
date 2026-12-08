@@ -5,8 +5,8 @@ import type { createForgejoClient } from "#forge/forge";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createAccessController } from "../access/api";
 import { createCodingRuntimeShutdown, type PendingWriterHandoff } from "../agent/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import { requireSetupReady } from "../setup/execution-gate";
 import {
   authorizePersonalWorkspaceStart,

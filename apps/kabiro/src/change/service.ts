@@ -17,8 +17,8 @@ import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requireme
 import type { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
 import type { createAccessController } from "../access/api";
 import type { createAgentController } from "../agent/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import type { createProjectAgentController } from "../project-agent/api";
 import { isBlobRef, readJsonBlob } from "../storage/objects";
 import { saveTechnicalDesignIn, technicalPlanningOutstandingIn } from "../technical-design/api";

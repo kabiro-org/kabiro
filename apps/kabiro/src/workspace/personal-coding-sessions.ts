@@ -17,7 +17,7 @@ import { type StudioFocus, studioFocusInput } from "#domain/conversation/convers
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import type { createOpenCodeClient } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createModelSettingsController } from "../models/api";
 import { readJsonBlob, storeJsonBlob } from "../storage/objects";
 import type {

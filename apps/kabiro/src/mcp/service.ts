@@ -7,7 +7,7 @@ import {
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/conversation/mcp-library";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { mcpGrantInput } from "./commands";
 import type { createMCPConnections } from "./connections";
 

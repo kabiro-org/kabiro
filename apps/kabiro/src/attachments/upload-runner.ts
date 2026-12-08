@@ -4,8 +4,8 @@ import {
   attachmentSummary,
   attachmentURL,
 } from "#domain/conversation/attachments";
-import { apiUpload } from "../api-client";
-import { plainErrorMessage } from "../command-error";
+import { apiUpload } from "../shared/api-client";
+import { plainErrorMessage } from "../shared/command-error";
 import {
   beginAttachment,
   getAttachmentMetadata,

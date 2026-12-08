@@ -11,7 +11,7 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { createRequirementRevision } from "#domain/requirement/requirement";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { createKnowledgeController } from "../knowledge/api";
 import type { createMCPConnections } from "../mcp/api";

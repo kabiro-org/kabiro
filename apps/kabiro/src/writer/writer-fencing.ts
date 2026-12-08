@@ -3,7 +3,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, changeCommitOperation } from "#db/schema";
 import { lockChangeWriterIn, retainedSourcePreparationIn } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { createAgentTurnAuthority } from "../turn-authority/api";
 import {
   ACTIVE_AGENT_TURN_STATES,

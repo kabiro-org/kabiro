@@ -1,13 +1,13 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
-import { appProcessCause, appResponseNotice, previewStatus } from "../preview-status";
+import { Icon } from "../ui/icon";
+import { appProcessCause, appResponseNotice, previewStatus } from "./preview-status";
 import { ReviewPanel } from "../review/panel";
 import { PreviewReview } from "../review/preview";
 import { type VncConnectionState, VncStage } from "../review/vnc-stage";
-import { appRuntimeOrigin } from "../runtime-origins";
+import { appRuntimeOrigin } from "../shared/runtime-origins";
 import { Input } from "../ui/input";
-import { createWaitElapsed, waitLabel } from "../wait-elapsed";
+import { createWaitElapsed, waitLabel } from "../ui/wait-elapsed";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 
 export interface RuntimeReviewContext {

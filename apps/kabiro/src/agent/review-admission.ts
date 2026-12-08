@@ -20,7 +20,7 @@ import type { ModelConnectionReference } from "#domain/conversation/model-connec
 import { projectAuthorityIn } from "../access/authority";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../access/change-writer";
 import { freezeFeedbackAttachmentsIn } from "../attachments/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { storeTextBlob } from "../storage/objects";
 import { createAgentTurnStore } from "./turn-store";
 

@@ -14,7 +14,7 @@ import {
   slugifyAgentName,
 } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Button } from "../ui/button";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "../ui/dialog";
 import { ChoiceSelect } from "../ui/select";

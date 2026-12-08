@@ -1,4 +1,4 @@
-import { kabiroRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "../server/request-origin";
 import type { RuntimeProcessSnapshot } from "./process-contract";
 
 export { RuntimeParentOperationError } from "#domain/runtime/errors";

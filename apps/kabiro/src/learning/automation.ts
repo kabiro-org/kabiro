@@ -16,7 +16,7 @@ import {
   type ReplayAnswers,
   validateReplayAnswers,
 } from "#domain/conversation/learning-comparison";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { knownModelRejection } from "../models/execution-policy";
 import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";

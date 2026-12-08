@@ -1,6 +1,6 @@
 import { createTwoFilesPatch } from "diff";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type {
   Inventory,
   ReviewCache,

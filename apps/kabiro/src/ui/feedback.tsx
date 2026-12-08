@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, Loading, Show } from "solid-js";
-import { plainErrorFor } from "../command-error";
+import { plainErrorFor } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { Button } from "./button";
 import { createClipboardFeedback } from "./clipboard";

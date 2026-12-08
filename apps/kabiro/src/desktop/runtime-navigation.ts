@@ -1,9 +1,9 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import type { AgentMessage } from "../agent/contracts";
 import type { Change } from "../change/contracts";
-import { plainErrorMessage, untilReachable } from "../command-error";
+import { plainErrorMessage, untilReachable } from "../shared/command-error";
 import { t } from "../i18n/client";
-import type { ActivityNavigationRequest } from "../ide-messages";
+import type { ActivityNavigationRequest } from "../workspace/ide-messages";
 import { retryableMainPreview } from "../runtime/client";
 import type { RuntimeAttempt, RuntimeDockTarget } from "../runtime/contracts";
 import { serverCall } from "../server-functions/result";
@@ -13,7 +13,7 @@ import {
   ensurePersonalSource,
   ensureWorkspaceSource,
 } from "../server-functions/workspaces";
-import type { WorkspaceTab } from "../workspace-tabs";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 import type { DesktopMutation } from "./contracts";
 
 interface RuntimeNavigationDependencies {

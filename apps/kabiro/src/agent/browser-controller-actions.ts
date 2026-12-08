@@ -5,7 +5,7 @@ import {
   buildBrowserCallInput,
   buildBrowserResultInput,
 } from "#domain/conversation/browser-tools";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { BrowserExecutionAuthority } from "../runtime/api";
 import { beginBrowserRecording } from "./browser-controller-media";
 import {

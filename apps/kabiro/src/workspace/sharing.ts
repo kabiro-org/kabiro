@@ -15,7 +15,7 @@ import {
 } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
 

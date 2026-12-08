@@ -30,8 +30,8 @@ import {
   requirePendingWriterHandoffIn,
   requireStoppedAgentInputsIn,
 } from "../agent/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import type { RuntimeHub } from "./hub";
 import type { RuntimeAttemptView } from "./types";
 

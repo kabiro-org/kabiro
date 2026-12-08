@@ -6,8 +6,8 @@ import {
   visualReviewSchema,
 } from "#domain/conversation/visual-review";
 import type { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
-import { reportFailure } from "../failure-log";
+import { CommandError } from "../shared/command-error";
+import { reportFailure } from "../server/failure-log";
 import type { createVisualReviewController } from "./controller";
 
 function command<T>(raw: unknown, schema: z.ZodType<T>) {

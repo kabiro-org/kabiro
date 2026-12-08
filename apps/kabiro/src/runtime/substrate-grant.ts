@@ -20,7 +20,7 @@ import { retainedSourcePreparationIn } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
 import { createAgentTurnStore } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 export const substrateBootstrapContinuationBlocked =
   "Initial startup has an unsettled outcome with Source retained in its original Actor. Reconcile the startup outcome before continuing; no Feature or lifecycle hook was repeated.";

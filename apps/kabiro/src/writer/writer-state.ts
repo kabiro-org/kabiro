@@ -11,7 +11,7 @@ import {
 import { lockChangeWriterIn, type SourceRoleFence, type WriterActivity } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import type { PendingWriterHandoff } from "../agent/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 
 export const CHANGE_EDITING_DECISION_KIND = "access.change_editing_decision";

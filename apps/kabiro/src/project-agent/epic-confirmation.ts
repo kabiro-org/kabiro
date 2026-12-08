@@ -18,7 +18,7 @@ import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation/epic-proposal";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { projectAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { lockConversation } from "../conversations/api";
 
 export function proposalIdentity(entryID: string, key: string) {

@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/command-error";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import type { PersonalCodingView } from "../../apps/kabiro/src/workspace/contracts";
 import { test } from "../fixtures/browser-test";

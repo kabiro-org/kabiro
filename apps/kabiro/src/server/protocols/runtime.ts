@@ -1,6 +1,6 @@
-import { CommandError } from "../../command-error";
-import { json } from "../../http";
-import { kabiroRequestURL } from "../../request-origin";
+import { CommandError } from "../../shared/command-error";
+import { json } from "../http";
+import { kabiroRequestURL } from "../request-origin";
 import { runtimeDocumentRequest } from "../../runtime/demand";
 import {
   previewBridgeResponse,
@@ -8,7 +8,7 @@ import {
   scopeRuntimeEmbedding,
 } from "../../runtime/embedding";
 import { previewAttachmentFailure } from "../../runtime/preview-attachment-failure";
-import { runtimeAppOriginRoute } from "../../runtime-origins";
+import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import type { KabiroApplication } from "../application";
 
 import { protocolFailure } from "./failure";

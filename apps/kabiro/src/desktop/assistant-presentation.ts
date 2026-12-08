@@ -5,7 +5,7 @@ import type { ConversationMode } from "#domain/conversation/conversation";
 import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { assistantContext } from "#domain/interface/assistant-context";
 import type { AgentView, WriterView } from "../agent/contracts";
-import { buildAgentNeedsStart } from "../agent-view-state";
+import { buildAgentNeedsStart } from "./agent-view-state";
 import { conversationTimeline, groupConversationActivities } from "../conversations/client";
 import { t } from "../i18n/client";
 import type { ConversationView } from "../project-agent/contracts";

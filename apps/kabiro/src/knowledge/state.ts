@@ -1,7 +1,7 @@
 import { type Accessor, createEffect, createSignal } from "solid-js";
 import { zeroQueries } from "#zero-schema";
 import { useZeroPreload, useZeroQuery } from "#zero-solid";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import {
   archiveKnowledgePage,
   generateKnowledge,
@@ -13,7 +13,7 @@ import {
   searchKnowledge,
 } from "../server-functions/knowledge";
 import { serverCall } from "../server-functions/result";
-import type { WorkspaceTab } from "../workspace-tabs";
+import type { WorkspaceTab } from "../shared/workspace-tabs";
 import type {
   KnowledgeGeneration,
   KnowledgeRevision,

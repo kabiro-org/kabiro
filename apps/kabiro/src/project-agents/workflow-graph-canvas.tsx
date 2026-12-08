@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { ProjectAgentWorkflowStepState, RepoWorkflowNode } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
+import { Icon, type IconName } from "../ui/icon";
 import { AgentOrb } from "./agent-orb";
 import {
   cubicPoint,

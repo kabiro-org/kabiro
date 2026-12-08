@@ -4,8 +4,8 @@ import {
   type ActivityNavigationRequest,
   type DevelopmentPreviewMessage,
   developmentPreviewMessage,
-} from "../ide-messages";
-import { selectedSourcePreparation } from "../selected-source-preparation";
+} from "./ide-messages";
+import { selectedSourcePreparation } from "./selected-source-preparation";
 import { serverCall } from "../server-functions/result";
 import {
   ensureDeveloperIDE,
@@ -14,8 +14,8 @@ import {
   getDeveloperIDE,
   getWorkspaceSource,
 } from "../server-functions/workspaces";
-import { resolvedTheme } from "../theme";
-import { createWaitElapsed, waitLabel } from "../wait-elapsed";
+import { resolvedTheme } from "../ui/theme";
+import { createWaitElapsed, waitLabel } from "../ui/wait-elapsed";
 import {
   type EditorPhase,
   editorErrorMessage,

@@ -9,7 +9,7 @@ import {
   projectAgentRun,
 } from "#db/schema";
 import { slugifyAgentName } from "#domain/project/agents";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { type BlobRef, storeJsonBlob, storeTextBlob } from "../storage/objects";
 import { ACTIVE_INCIDENT_STATES } from "./authority";
 import {

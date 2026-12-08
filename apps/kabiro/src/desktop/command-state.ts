@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import type { DesktopMutation } from "./contracts";
 

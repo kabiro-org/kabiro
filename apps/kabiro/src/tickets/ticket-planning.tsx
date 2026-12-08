@@ -12,7 +12,7 @@ import {
 import { documentationLanguage } from "#domain/knowledge/language";
 import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import type { TechnicalDesignRevision } from "../change/contracts";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { createClipboardFeedback, setCopyButtonState } from "../ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";

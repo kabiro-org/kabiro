@@ -5,7 +5,7 @@ import type { knowledgeIcons } from "#domain/knowledge/page-tree";
 import { MarkdownEditor } from "../editor/markdown-editor";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { SaveFeedback } from "../ui/feedback";
 import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../ui/menu";

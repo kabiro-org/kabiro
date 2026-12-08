@@ -4,7 +4,7 @@ import { auditEvent, change, monitoringIncident } from "#db/schema";
 import { forgeUsername } from "#forge/access";
 import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   awaitRuntimeStopped,
   fenceAgentForTakeover,

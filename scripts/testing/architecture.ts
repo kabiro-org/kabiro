@@ -9,7 +9,7 @@ const testModule = /\.(?:test|spec)\.[cm]?tsx?$/;
 const domain = /^packages\/domain\/src\//;
 const product = /^(?:apps\/kabiro\/src\/|packages\/[^/]+\/src\/)/;
 const browserEntry =
-  /^apps\/kabiro\/src\/(?:.*\.tsx$|(?:desktop|ui|navigation)\/|[^/]+\/(?:contracts|client)\.[cm]?ts$|optional-values\.ts$)/;
+  /^apps\/kabiro\/src\/(?:.*\.tsx$|(?:desktop|ui|navigation|shared)\/|[^/]+\/(?:contracts|client)\.[cm]?ts$)/;
 const domainLibraries = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibraries = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const browserServerLibraries =
@@ -18,7 +18,7 @@ const browserServerLibraries =
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
 const serverImplementation =
-  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:secrets\/|storage\/|installation\/|server\/|(?:server|start-server|http-listener|static-assets)(?:\.|$)|zero\/server(?:\.|$)|server-functions\/(?:context|entry)(?:\.|$)|[^/]+\/(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)(?:\.|\/|$)))/;
+  /^(?:packages\/(?:db|auth|forge|runtime-kubernetes)\/|packages\/zero-schema\/src\/(?:generate|server|[^/]+-server)(?:\.|\/|$)|apps\/kabiro\/src\/(?:secrets\/|storage\/|installation\/|server\/|(?:server|start-server)(?:\.|$)|zero\/server(?:\.|$)|server-functions\/(?:context|entry)(?:\.|$)|[^/]+\/(?:[^/]*-)?(?:controller|service|store|secrets|openbao|native|integration|hub|routes)(?:\.|\/|$)))/;
 const serverRoute = /^apps\/kabiro\/src\/routes\/(?:api|editor|health|hooks|internal|runtime)\//;
 const generatedRouteTree = "apps/kabiro/src/routeTree.gen.ts";
 
@@ -218,7 +218,9 @@ function forbidden(edge: ImportEdge, boundary: string) {
 // features inside server-functions. Other files in that directory get no exemption.
 function featureOwner(file: string) {
   const owner = /^apps\/kabiro\/src\/([^/]+)\//.exec(file)?.[1];
-  return owner && !["server", "bootstrap", "routes", "desktop"].includes(owner) ? owner : undefined;
+  return owner && !["server", "bootstrap", "routes", "desktop", "shared", "styles"].includes(owner)
+    ? owner
+    : undefined;
 }
 const functionCompositionOwners = new Set([
   "apps/kabiro/src/server-functions/context.ts",
@@ -290,6 +292,8 @@ const publicFeatureEntries = new Set([
   "storage/objects",
   "server-functions/result",
   "server-functions/shared-reads",
+  "ui/theme",
+  "ui/wait-elapsed",
 ]);
 
 function featureEntry(file: string, module: Module | undefined) {

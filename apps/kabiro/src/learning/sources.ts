@@ -27,7 +27,7 @@ import {
   usageOperation,
 } from "#db/schema";
 import { type LearningCase, sampleLearningCase } from "#domain/conversation/learning";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import {
   createPrivateObjects,
   objectStorageConfigured,

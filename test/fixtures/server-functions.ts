@@ -5,7 +5,7 @@ import {
   decodeResponse as decodeNativeResponse,
   serializeString,
 } from "@solidjs/web/server-functions/client";
-import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/server/build-directory";
 import { streamConversation } from "../../apps/kabiro/src/conversations/client";
 import type {
   KabiroFunctionContext,

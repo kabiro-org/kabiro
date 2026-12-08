@@ -27,7 +27,7 @@ import {
 } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import { createAccessController } from "../access/api";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 import { projectReadInput, projectSearchInput, researchSource } from "./contracts";
 

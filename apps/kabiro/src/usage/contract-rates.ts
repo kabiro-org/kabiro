@@ -5,7 +5,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { auditEvent, installationSetting } from "#db/schema";
 import { usageRate } from "#domain/conversation/usage";
 import { requireSystemManagerIn } from "../access/authority";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { lockUsageIn } from "./policy";
 import { usageCatalogue } from "./rates";
 

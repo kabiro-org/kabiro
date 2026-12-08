@@ -12,7 +12,7 @@ import {
   identityConfigurationWrite,
   identityMetadata,
 } from "#domain/identity/configuration";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createOpenBaoKV } from "../secrets/openbao";
 import { requireActiveAccountIn } from "./authority";
 

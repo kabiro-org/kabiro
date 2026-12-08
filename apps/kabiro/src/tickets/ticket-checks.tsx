@@ -3,7 +3,7 @@ import type { CandidateReviewResult } from "#domain/conversation/candidate-revie
 import { deliveryCleanupProgress } from "#domain/interface/ticket-progress";
 import type { ProjectAgentEvalSummary } from "#domain/project/agents";
 import { t } from "../i18n/client";
-import { forgejoSsoURL } from "../source-review";
+import { forgejoSsoURL } from "../shared/source-review";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   checksWaitingForCapacity,

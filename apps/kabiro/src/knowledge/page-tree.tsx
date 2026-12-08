@@ -1,8 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { pageSiblings } from "#domain/knowledge/page-tree";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import type { KnowledgePageOutline, RepositoryDocument } from "./contracts";
 import { defaultExpandedKeys } from "./page-tree-state";
 

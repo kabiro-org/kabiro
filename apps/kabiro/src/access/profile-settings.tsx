@@ -1,5 +1,5 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorMessage } from "../shared/command-error";
 import { t } from "../i18n/client";
 import { updateOwnProfile } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";

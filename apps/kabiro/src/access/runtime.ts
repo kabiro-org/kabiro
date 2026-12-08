@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, gt, ne, or } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, runtimeAttempt, userSSHKey } from "#db/schema";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { createAccessController } from "./controller";
 
 type Grant = {

@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { type AttachmentSummary, attachmentURL } from "#domain/conversation/attachments";
 import { t } from "../i18n/client";
-import { Icon } from "../icon";
+import { Icon } from "../ui/icon";
 import { Feedback } from "../ui/feedback";
 import { type FileTransfer, type FileTransferState, formatFileSize } from "./upload-state";
 

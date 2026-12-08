@@ -5,7 +5,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, conversationEntry, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { appendConversationEntry } from "../conversations/api";
 import type { projectReadInput, projectSearchInput } from "../project-agent/api";
 import { createAgentTurnAuthority } from "../turn-authority/api";

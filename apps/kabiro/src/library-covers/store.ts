@@ -2,7 +2,7 @@ import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { libraryItem } from "#db/schema";
 import { type LibraryCoverKey, libraryCoverState } from "#domain/conversation/library-covers";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 
 type LibraryKind = "skill" | "mcp";
 

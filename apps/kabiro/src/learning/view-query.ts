@@ -32,7 +32,7 @@ import {
   learningView,
   maxCalibrationGrades,
 } from "#domain/conversation/learning";
-import { CommandError } from "../command-error";
+import { CommandError } from "../shared/command-error";
 import { readLearningCaseSnapshot, readLearningReviewInput } from "./blobs";
 import {
   caseVisibility,
