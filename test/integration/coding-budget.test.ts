@@ -11,7 +11,7 @@ test.each(["retained session", "before session"] as const)(
     try {
       if (phase === "before session")
         await owned.database
-          .client`DELETE FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+          .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
       const accepted = await createChangeAdmission(owned.database, "owned-model").admit(
         owned.changeID,
         owned.userID,

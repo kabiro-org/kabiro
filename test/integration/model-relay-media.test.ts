@@ -71,8 +71,8 @@ test("the admitted model can receive retained browser screenshots beyond the old
     await owned.database
       .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
     await owned.database
-      .client`UPDATE kabiro.change_agent_session SET active_turn_id=${turn.id},state='working',
-      opencode_session_id=(SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}) WHERE change_id=${owned.changeID}`;
+      .client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},session_state='working',
+      opencode_session_id=(SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}) WHERE id=${owned.changeID}`;
 
     const secret = "owned-media-relay-secret";
     const epoch = async () => {
@@ -94,7 +94,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
         expect(sessionID).toBe(intent?.["session_id"]);
         if (revokeDuringDrain)
           await owned.database
-            .client`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=true WHERE change_id=${owned.changeID}`;
+            .client`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true WHERE id=${owned.changeID}`;
       },
     );
     const postRelay = (reqBody: BodyInit, headers: Record<string, string> = {}) =>
@@ -130,7 +130,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
 
     revokeDuringDrain = false;
     await owned.database
-      .client`UPDATE kabiro.change_agent_session SET state='working',stop_pending=false WHERE change_id=${owned.changeID}`;
+      .client`UPDATE kabiro.change SET session_state='working',session_stop_pending=false WHERE id=${owned.changeID}`;
     let phase = 0;
     pending = postRelay(
       new ReadableStream({
@@ -147,7 +147,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
     );
     await uploadedPrefix.promise;
     await owned.database
-      .client`UPDATE kabiro.change_agent_session SET state='stopped' WHERE change_id=${owned.changeID}`;
+      .client`UPDATE kabiro.change SET session_state='stopped' WHERE id=${owned.changeID}`;
     finishUpload.resolve();
     expect((await pending).status).toBe(403);
     expect(calls).toBe(1);

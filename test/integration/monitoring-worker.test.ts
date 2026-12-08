@@ -201,7 +201,7 @@ test.each([
         "App/source mismatch",
         async (sql) => {
           await sql`UPDATE kabiro.candidate_review SET state='incomplete',completed_at=now() WHERE id=${f.reviewID}`;
-          await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
         },
       );
       const delivery = createDeliveryController(

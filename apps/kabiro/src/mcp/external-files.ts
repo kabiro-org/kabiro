@@ -164,26 +164,38 @@ export function registerFileTools({ services, actor, request, tool }: ExternalTo
     },
   );
 
+  async function mutatePath(
+    input: {
+      workspaceID: string;
+      path: string;
+      location: "checkout" | "container";
+      requestID?: string | undefined;
+    },
+    action: "mkdir" | "rename" | "delete",
+    extra?: { destination?: string; overwrite?: boolean; recursive?: boolean },
+  ) {
+    if (input.location === "container") {
+      const requestID = await requireContainerRequestID(
+        input.requestID,
+        "Container mutations require a requestID",
+      );
+      return workspaceFiles.mutate(userID, {
+        requestID,
+        workspaceID: input.workspaceID,
+        path: input.path,
+        ...extra,
+        action,
+      });
+    }
+    return source(input.workspaceID, action, { path: input.path, ...extra });
+  }
+
   tool(
     "createDirectory",
     "Create a directory in canonical source.",
     fileInput.extend({ requestID: z.uuid().optional() }),
     true,
-    async (input) => {
-      if (input.location === "container") {
-        const requestID = await requireContainerRequestID(
-          input.requestID,
-          "Container mutations require a requestID",
-        );
-        return workspaceFiles.mutate(userID, {
-          requestID,
-          workspaceID: input.workspaceID,
-          path: input.path,
-          action: "mkdir",
-        });
-      }
-      return source(input.workspaceID, "mkdir", { path: input.path });
-    },
+    (input) => mutatePath(input, "mkdir"),
   );
 
   tool(
@@ -195,27 +207,11 @@ export function registerFileTools({ services, actor, request, tool }: ExternalTo
       overwrite: z.boolean().default(false),
     }),
     true,
-    async (input) => {
-      if (input.location === "container") {
-        const requestID = await requireContainerRequestID(
-          input.requestID,
-          "Container mutations require a requestID",
-        );
-        return workspaceFiles.mutate(userID, {
-          requestID,
-          workspaceID: input.workspaceID,
-          path: input.path,
-          destination: input.destination,
-          overwrite: input.overwrite,
-          action: "rename",
-        });
-      }
-      return source(input.workspaceID, "rename", {
-        path: input.path,
+    (input) =>
+      mutatePath(input, "rename", {
         destination: input.destination,
         overwrite: input.overwrite,
-      });
-    },
+      }),
   );
 
   tool(
@@ -226,25 +222,7 @@ export function registerFileTools({ services, actor, request, tool }: ExternalTo
       recursive: z.boolean().default(false),
     }),
     true,
-    async (input) => {
-      if (input.location === "container") {
-        const requestID = await requireContainerRequestID(
-          input.requestID,
-          "Container mutations require a requestID",
-        );
-        return workspaceFiles.mutate(userID, {
-          requestID,
-          workspaceID: input.workspaceID,
-          path: input.path,
-          recursive: input.recursive,
-          action: "delete",
-        });
-      }
-      return source(input.workspaceID, "delete", {
-        path: input.path,
-        recursive: input.recursive,
-      });
-    },
+    (input) => mutatePath(input, "delete", { recursive: input.recursive }),
   );
 
   tool(

@@ -1,9 +1,15 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
-import { createKabiroTicketCommand } from "./kabiro-actions";
-import { registerKabiroReadTools } from "./kabiro-read-tools";
-import { canCreateKabiroTicket, type KabiroMCPInput } from "./kabiro-schemas";
-import { registerKabiroPlanningTools, registerKabiroWorkerTools } from "./kabiro-worker-tools";
+import {
+  canCreateKabiroTicket,
+  createKabiroTicketCommand,
+  type KabiroMCPInput,
+} from "./kabiro-actions";
+import {
+  registerKabiroPlanningTools,
+  registerKabiroReadTools,
+  registerKabiroWorkerTools,
+} from "./kabiro-tools";
 import type { MCPSourceTool } from "./source-tool-contract";
 
 export { createKabiroTicketCommand };

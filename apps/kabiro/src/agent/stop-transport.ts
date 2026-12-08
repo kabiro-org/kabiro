@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change, changeAgentSession, runtimeAttempt } from "#db/schema";
+import { change, runtimeAttempt } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 
@@ -22,28 +22,26 @@ export function createStopTransport(
         ? undefined
         : async (send) => {
             await database.client.begin(async (sql) => {
-              const session = alias(changeAgentSession, "session");
               const lockedChange = alias(change, "change");
               const attempt = alias(runtimeAttempt, "attempt");
               const current = await drizzleTransaction(sql)
-                .select({ id: session.changeId })
-                .from(session)
-                .innerJoin(lockedChange, eq(lockedChange.id, session.changeId))
-                .innerJoin(attempt, eq(attempt.id, session.runtimeAttemptId))
+                .select({ id: lockedChange.id })
+                .from(lockedChange)
+                .innerJoin(attempt, eq(attempt.id, lockedChange.sessionRuntimeAttemptId))
                 .where(
                   and(
-                    eq(session.changeId, target.changeID),
-                    eq(session.state, "stopped"),
-                    eq(session.stopPending, true),
-                    eq(session.stopDispatched, true),
-                    eq(session.stopId, target.stopID),
-                    eq(session.runtimeAttemptId, target.attemptID),
+                    eq(lockedChange.id, target.changeID),
+                    eq(lockedChange.sessionState, "stopped"),
+                    eq(lockedChange.sessionStopPending, true),
+                    eq(lockedChange.sessionStopDispatched, true),
+                    eq(lockedChange.sessionStopId, target.stopID),
+                    eq(lockedChange.sessionRuntimeAttemptId, target.attemptID),
                     eq(lockedChange.runtimeAttemptId, target.attemptID),
-                    eq(session.opencodeSessionId, target.sessionID),
+                    eq(lockedChange.opencodeSessionId, target.sessionID),
                     eq(attempt.state, "ready"),
                   ),
                 )
-                .for("update", { of: session });
+                .for("update", { of: lockedChange });
               if (!current[0])
                 throw new CommandError("conflict", "Stop authority changed before dispatch");
               send();

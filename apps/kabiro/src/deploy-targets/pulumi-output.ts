@@ -5,15 +5,14 @@ import {
   deployPlanDiffSchema,
   summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
-import {
-  JSON_BEGIN,
-  JSON_END,
-  MAX_LOG_BYTES,
-  OUTPUTS_BEGIN,
-  OUTPUTS_END,
-  REFRESH_BEGIN,
-  REFRESH_END,
-} from "./pulumi-types";
+
+const MAX_LOG_BYTES = 16_384;
+const JSON_BEGIN = "__KABIRO_PULUMI_JSON_BEGIN__";
+const JSON_END = "__KABIRO_PULUMI_JSON_END__";
+const OUTPUTS_BEGIN = "__KABIRO_PULUMI_OUTPUTS_BEGIN__";
+const OUTPUTS_END = "__KABIRO_PULUMI_OUTPUTS_END__";
+const REFRESH_BEGIN = "__KABIRO_PULUMI_REFRESH_BEGIN__";
+const REFRESH_END = "__KABIRO_PULUMI_REFRESH_END__";
 
 /**
  * Strips all known credentials, bearer tokens, and URL-embedded passwords from

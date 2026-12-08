@@ -211,7 +211,7 @@ async function withFinding<T>(
       proposal.summary,
       async (sql) => {
         await sql`UPDATE kabiro.candidate_review SET state='changes-requested',completed_at=now() WHERE id=${f.reviewID}`;
-        await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
       },
     );
     const checkID = uid();
@@ -466,7 +466,7 @@ test("independent review freezes the exact candidate and the original Coding con
   withReview(async (f) => {
     const sql = f.database.client;
     const readWriter = () =>
-      sql`SELECT state,epoch::text,turn_id,updated_at::text FROM kabiro.change_writer WHERE change_id=${f.changeID}`;
+      sql`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_updated_at::text AS updated_at FROM kabiro.change WHERE id=${f.changeID}`;
     const before = await readWriter();
     const aborting = {
       ...f.database,
@@ -816,7 +816,7 @@ test.each([false, true])(
         "Original App inspected",
         async (sql) => {
           await sql`UPDATE kabiro.candidate_review SET state='passed',completed_at=now() WHERE id=${f.reviewID}`;
-          await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
         },
       );
       const sql = f.database.client;
@@ -1262,8 +1262,8 @@ test.each([false, true])(
       );
       const [session] = await f.database.client<
         { state: string; current: string; implementation: string }[]
-      >`SELECT state,opencode_session_id AS current,implementation_session_id AS implementation
-        FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+      >`SELECT session_state AS state,opencode_session_id AS current,session_implementation_session_id AS implementation
+        FROM kabiro.change WHERE id=${f.changeID}`;
       expect(session).toMatchObject({
         state: "committed",
         current: native.id,

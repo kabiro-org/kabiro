@@ -117,9 +117,9 @@ for (const phase of ["monitor", "recovery"] as const) {
             { state: string; owner: string | null; summary: string | null; stopPending: boolean }[]
           >`
             SELECT turn.state,turn.owner_token AS owner,turn.outcome_summary AS summary,
-              session.stop_pending AS "stopPending"
-            FROM kabiro.agent_turn turn JOIN kabiro.change_agent_session session
-              ON session.active_turn_id=turn.id WHERE turn.command_id=${commandID}`
+              session.session_stop_pending AS "stopPending"
+            FROM kabiro.agent_turn turn JOIN kabiro.change session
+              ON session.session_active_turn_id=turn.id WHERE turn.command_id=${commandID}`
         )[0];
       const realSleep = Bun.sleep;
       const sleep = spyOn(Bun, "sleep").mockImplementation(async (duration) => {

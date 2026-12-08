@@ -1,2 +1,2 @@
-export { canonicalMCPJSON, mcpDigest } from "./controller-types";
+export { canonicalMCPJSON, mcpDigest } from "./controller-library";
 export { createMCPLibrary } from "./library-service";

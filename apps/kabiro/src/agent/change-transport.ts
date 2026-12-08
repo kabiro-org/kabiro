@@ -30,16 +30,15 @@ export function createChangeAgentTransport(
                 FROM kabiro.change_agent_turn_intent intent
                 JOIN kabiro.agent_turn turn ON turn.id = intent.turn_id
                 JOIN kabiro.change change ON change.id = intent.change_id
-                JOIN kabiro.change_agent_session session ON session.change_id = change.id
                 JOIN kabiro.runtime_attempt attempt ON attempt.id = intent.runtime_attempt_id
-                JOIN kabiro.change_writer writer ON writer.change_id=change.id AND writer.state='agent' AND writer.turn_id=turn.id
                 WHERE intent.turn_id = ${turnID} AND intent.runtime_attempt_id = ${attemptID}
                   AND turn.owner_token = ${ownerToken} AND turn.owner_expires_at > clock_timestamp()
                   AND turn.state IN ('pending', 'dispatching', 'running')
+                  AND change.writer_state = 'agent' AND change.writer_turn_id = turn.id
                   AND change.runtime_attempt_id = ${attemptID} AND attempt.state = 'ready'
-                  AND session.runtime_attempt_id = ${attemptID} AND session.active_turn_id = ${turnID}
-                  AND session.opencode_session_id = intent.session_id
-                  AND session.state IN ('starting', 'working', 'failed') AND NOT session.stop_pending`;
+                  AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = ${turnID}
+                  AND change.opencode_session_id = intent.session_id
+                  AND change.session_state IN ('starting', 'working', 'failed') AND NOT change.session_stop_pending`;
               // Include SQL/result delivery time conservatively. This uses the
               // database lease clock without assuming the app clock matches it.
               if (!current[0] || performance.now() - queryStarted >= current[0].leaseRemainingMS)

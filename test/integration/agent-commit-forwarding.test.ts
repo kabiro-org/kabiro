@@ -126,7 +126,7 @@ test.each([
     if (boundary === "generation")
       await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
     if (boundary === "Session")
-      await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_replacement' WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_replacement' WHERE id = ${owned.changeID}`;
     if (boundary === "operation")
       await sql`UPDATE kabiro.change_commit_operation SET state = 'failed', completed_at = now() WHERE id = ${scope.operation.operationId}`;
     if (boundary === "runtime")

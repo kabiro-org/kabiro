@@ -11,33 +11,26 @@ import { Checkbox } from "../ui/checkbox";
 import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
+import { decodeUploadedFile } from "./library-state";
 
 async function readSkillAttachmentFile(
   file: File,
 ): Promise<{ path: string; body: string; encoding: "utf8" | "base64" }> {
   if (file.size > 700000) throw new Error(t("settingsOps.skillsErrAttachmentSize"));
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let body: string;
-  let encoding: "utf8" | "base64" = "utf8";
-  try {
-    body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    let binary = "";
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    body = btoa(binary);
-    encoding = "base64";
-  }
+  const { body, encoding } = await decodeUploadedFile(file);
   return { path: `assets/${file.name.replace(/[^A-Za-z0-9_.-]/g, "-")}`, body, encoding };
 }
 
+function slugifySkillKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+}
+
 function defaultSkillKey(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 64) || "custom-skill"
-  );
+  return slugifySkillKey(name) || "custom-skill";
 }
 
 export function SkillRevisionEditor(props: {
@@ -203,11 +196,7 @@ export function SkillRevisionEditor(props: {
           value={draft().name}
           disabled={busy()}
           onValueChange={(name) => {
-            const key = name
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-")
-              .replace(/^-|-$/g, "")
-              .slice(0, 64);
+            const key = slugifySkillKey(name);
             update({ name, ...(!props.entry && key.length > 1 ? { key } : {}) });
           }}
         />

@@ -1,20 +1,23 @@
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { runtimeAttempt } from "#db/schema";
 import type { createIdentityConfiguration } from "../access/api";
-import type { createChangeWriterController } from "../writer/api";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { createRuntimeAccess } from "../access/runtime";
+import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
 import type { createProjectService } from "../projects/service";
-import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/api";
+import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import type {
   createWorkspaceCollaboration,
   createWorkspaceCommands,
   createWorkspaceContainerFiles,
   createWorkspaceSharing,
+  createWorkspaceSourceController,
   createWorkspaceSubmission,
 } from "../workspace/api";
-import type { createWorkspaceSourceController } from "../workspace/api";
+import type { createChangeWriterController } from "../writer/api";
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;
@@ -53,6 +56,10 @@ export type ExternalToolContext = {
 
 export const workspaceInput = z.strictObject({ workspaceID: z.uuid() });
 export const lifecycleInput = workspaceInput.extend({ requestID: z.uuid() });
+export const ticketEditingEpochInput = workspaceInput.extend({
+  requestID: z.uuid(),
+  epoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
 
 export const startWorkspaceInput = z
   .strictObject({
@@ -107,4 +114,58 @@ export function resolveStartWorkspaceTarget(
   if (input.projectID)
     return { target: "project", projectID: input.projectID, requestID: input.requestID };
   throw new CommandError("invalid", "Choose exactly one Workspace or Project");
+}
+
+export function iso(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+export function paginateRows<T>(rows: T[], offset: number, limit: number) {
+  return {
+    items: rows.slice(0, limit),
+    nextOffset: rows.length > limit ? offset + limit : null,
+  };
+}
+
+export function requireProjectAuthority(ctx: ExternalToolContext, projectID: string) {
+  return ctx.services.database.client.begin((sql) =>
+    projectAuthorityIn(sql, ctx.actor.userID, projectID),
+  );
+}
+
+export function requireProjectDevelopmentAuthority(ctx: ExternalToolContext, projectID: string) {
+  return ctx.services.database.client.begin((sql) =>
+    projectDevelopmentAuthorityIn(sql, ctx.actor.userID, projectID),
+  );
+}
+
+export function requireWorkspaceAuthority(
+  ctx: ExternalToolContext,
+  workspaceID: string,
+  write?: boolean,
+) {
+  return ctx.services.database.client.begin((sql) =>
+    workspaceAuthorityIn(sql, workspaceID, ctx.actor.userID, write),
+  );
+}
+
+export async function requireTicketWorkspaceChange(ctx: ExternalToolContext, workspaceID: string) {
+  const access = await requireWorkspaceAuthority(ctx, workspaceID, true);
+  if (!access.changeID)
+    throw new CommandError("invalid", "Personal Workspaces do not have a Ticket writer handoff");
+  return access.changeID;
+}
+
+export async function latestRuntimeAttempt(
+  database: ReturnType<typeof createDatabase>,
+  workspaceID: string,
+) {
+  const [attempt] = await drizzleTransaction(database.client)
+    .select({ id: runtimeAttempt.id, bindingIntent: runtimeAttempt.bindingIntent })
+    .from(runtimeAttempt)
+    .where(eq(runtimeAttempt.workspaceId, workspaceID))
+    .orderBy(desc(runtimeAttempt.generation))
+    .limit(1);
+  return attempt;
 }

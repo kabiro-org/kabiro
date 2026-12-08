@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import type { SkillRevision } from "#domain/conversation/skills";
 import { MarkdownReader } from "../editor/markdown-reader";
@@ -11,6 +12,49 @@ type RevisionDetailsProps = {
   expanded?: boolean | undefined;
   reading?: boolean | undefined;
 };
+
+export function SkillDialogRow(props: {
+  class: string;
+  rowTitle: string;
+  rowSubtitle: JSX.Element;
+  buttonLabel: string;
+  dialogTitle: string;
+  dialogSubtitle?: string;
+  children: JSX.Element;
+}) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <section class={props.class}>
+      <div class="settings-rows">
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <strong>{props.rowTitle}</strong>
+            <small>{props.rowSubtitle}</small>
+          </div>
+          <div class="settings-row-control">
+            <button type="button" class="quiet-button" onClick={() => setOpen(true)}>
+              {props.buttonLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+      <SettingsDialog
+        open={open()}
+        title={props.dialogTitle}
+        subtitle={props.dialogSubtitle}
+        wide
+        onClose={() => setOpen(false)}
+        footer={
+          <button type="button" class="primary-button" onClick={() => setOpen(false)}>
+            {t("common.done")}
+          </button>
+        }
+      >
+        {props.children}
+      </SettingsDialog>
+    </section>
+  );
+}
 
 export function SkillRevisionDetails(props: RevisionDetailsProps) {
   return (
@@ -43,43 +87,25 @@ export function SkillRevisionDetails(props: RevisionDetailsProps) {
 }
 
 export function SkillRevisionSource(props: RevisionDetailsProps) {
-  const [open, setOpen] = createSignal(false);
   return (
-    <section class="settings-section skill-details skill-revision-source mx-auto mt-5 w-full max-w-[65ch] [&>:is(details,a,button)]:mt-3">
-      <div class="settings-rows">
-        <div class="settings-row">
-          <div class="settings-row-copy">
-            <strong>{t("settingsOps.skillsSourceFilesVersionTitle")}</strong>
-            <small>
-              {t("settingsOps.skillsVersionHeading", { version: props.revision.revision })} ·{" "}
-              <code>/{props.revision.content.key}</code>
-            </small>
-          </div>
-          <div class="settings-row-control">
-            <button type="button" class="quiet-button" onClick={() => setOpen(true)}>
-              {t("settingsOps.skillsInspectSourceBtn")}
-            </button>
-          </div>
-        </div>
-      </div>
-      <SettingsDialog
-        open={open()}
-        title={t("settingsOps.skillsSourceFilesVersionTitle")}
-        subtitle={t("settingsOps.skillsSourceFilesVersionSubtitle", {
-          version: props.revision.revision,
-          key: props.revision.content.key,
-        })}
-        wide
-        onClose={() => setOpen(false)}
-        footer={
-          <button type="button" class="primary-button" onClick={() => setOpen(false)}>
-            {t("common.done")}
-          </button>
-        }
-      >
-        <SkillSource {...props} />
-      </SettingsDialog>
-    </section>
+    <SkillDialogRow
+      class="settings-section skill-details skill-revision-source mx-auto mt-5 w-full max-w-[65ch] [&>:is(details,a,button)]:mt-3"
+      rowTitle={t("settingsOps.skillsSourceFilesVersionTitle")}
+      rowSubtitle={
+        <>
+          {t("settingsOps.skillsVersionHeading", { version: props.revision.revision })} ·{" "}
+          <code>/{props.revision.content.key}</code>
+        </>
+      }
+      buttonLabel={t("settingsOps.skillsInspectSourceBtn")}
+      dialogTitle={t("settingsOps.skillsSourceFilesVersionTitle")}
+      dialogSubtitle={t("settingsOps.skillsSourceFilesVersionSubtitle", {
+        version: props.revision.revision,
+        key: props.revision.content.key,
+      })}
+    >
+      <SkillSource {...props} />
+    </SkillDialogRow>
   );
 }
 

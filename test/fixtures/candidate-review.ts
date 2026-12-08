@@ -1,5 +1,5 @@
-import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import type { createDatabase } from "#db/client";
+import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
@@ -48,10 +48,10 @@ export async function candidateReviewFixture(
   const commit = "d".repeat(40);
   const verificationID = crypto.randomUUID();
   const reviewID = crypto.randomUUID();
-  await owned.database.client`UPDATE kabiro.change_agent_session SET
-    implementation_session_id=opencode_session_id,implementation_session_confirmed_at=native_session_confirmed_at,
-    active_turn_id=${initial.turn.id}
-    WHERE change_id=${owned.changeID}`;
+  await owned.database.client`UPDATE kabiro.change SET
+    session_implementation_session_id=opencode_session_id,session_implementation_session_confirmed_at=session_native_session_confirmed_at,
+    session_active_turn_id=${initial.turn.id}
+    WHERE id=${owned.changeID}`;
   await owned.database.client`INSERT INTO kabiro.change_commit_operation(
     id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
     observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
@@ -79,8 +79,8 @@ export async function candidateReviewFixture(
     if (!intent) throw new Error("Missing owned review intent");
     await owned.database
       .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
-    await owned.database.client`UPDATE kabiro.change_agent_session SET active_turn_id=${turn.id},
-      opencode_session_id=${intent.session},state='starting' WHERE change_id=${owned.changeID}`;
+    await owned.database.client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
+      opencode_session_id=${intent.session},session_state='starting' WHERE id=${owned.changeID}`;
     await turns.beginDispatch(turn.id, turn.ownerToken);
     // This retained running review must exist in the native peer too. An ID
     // pattern alone is not proof that its Session was ever created.
@@ -93,7 +93,7 @@ export async function candidateReviewFixture(
       permissions: candidateReviewPermissions,
     });
     await turns.markRunning(turn.id, turn.ownerToken, async (sql) => {
-      await sql`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`;
     });
     return { ...turn, ownerToken: turn.ownerToken, sessionID: intent.session };

@@ -17,18 +17,16 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import {
+  accountAccess,
   agentTurn,
-  changeAgentSession,
   changeCommitOperation,
   change as changeTable,
-  changeWriter,
   deliveryApproval,
   developmentWorkspace,
   operation as operationTable,
   projectMembership,
   runtimeAttempt,
   verification,
-  accountAccess,
 } from "#db/schema";
 import type { ChangeView } from "./types";
 
@@ -101,20 +99,14 @@ function currentBuildTurn(db: Database["db"]) {
               eq(developmentWorkspace.changeId, changeTable.id),
             ),
           )
-          .innerJoin(
-            changeWriter,
-            and(
-              eq(changeWriter.changeId, changeTable.id),
-              eq(
-                changeWriter.epoch,
-                query<number>`(${submissionOp.payload}->>'writerEpoch')::bigint`,
-              ),
-              eq(changeWriter.state, "unassigned"),
-              eq(changeWriter.fenceRequired, false),
-            ),
-          )
           .where(
             and(
+              eq(
+                changeTable.writerEpoch,
+                query<number>`(${submissionOp.payload}->>'writerEpoch')::bigint`,
+              ),
+              eq(changeTable.writerState, "unassigned"),
+              eq(changeTable.writerFenceRequired, false),
               eq(submitted.source, "workspace"),
               eq(submitted.state, "succeeded"),
               eq(submitted.commitSha, submitted.observedRemoteSha),
@@ -126,22 +118,22 @@ function currentBuildTurn(db: Database["db"]) {
                   .from(codingRuntime)
                   .where(
                     and(
-                      eq(codingRuntime.id, changeAgentSession.runtimeAttemptId),
+                      eq(codingRuntime.id, changeTable.sessionRuntimeAttemptId),
                       eq(codingRuntime.workspaceId, developmentWorkspace.id),
                       eq(codingRuntime.changeId, changeTable.id),
                     ),
                   ),
               ),
-              eq(changeAgentSession.state, "committed"),
-              eq(changeAgentSession.stopPending, false),
-              isNull(changeAgentSession.activeInboxId),
-              isNull(changeAgentSession.lastError),
+              eq(changeTable.sessionState, "committed"),
+              eq(changeTable.sessionStopPending, false),
+              isNull(changeTable.sessionActiveInboxId),
+              isNull(changeTable.sessionLastError),
               or(
-                isNull(changeAgentSession.activeTurnId),
-                eq(changeAgentSession.activeTurnId, turn.id),
+                isNull(changeTable.sessionActiveTurnId),
+                eq(changeTable.sessionActiveTurnId, turn.id),
               ),
-              or(isNull(changeAgentSession.stopTurnId), eq(changeAgentSession.stopTurnId, turn.id)),
-              gte(changeAgentSession.updatedAt, submitted.completedAt),
+              or(isNull(changeTable.sessionStopTurnId), eq(changeTable.sessionStopTurnId, turn.id)),
+              gte(changeTable.sessionUpdatedAt, submitted.completedAt),
               ne(query<string>`${turn.input}->>'kind'`, "change-review"),
               inArray(turn.state, ["completed", "failed", "stopped"]),
               lt(turn.createdAt, submissionOp.createdAt),
@@ -258,7 +250,7 @@ function changeViewQuery(db: Database["db"]) {
         THEN 'failed' ELSE ${verified.state}::text END`,
         buildTurnState: build.state,
         buildTurnPurpose: build.purpose,
-        implementationState: changeAgentSession.state,
+        implementationState: changeTable.sessionState,
         deliveryApprovedAt: approval.approvedAt,
         mergeState: merge.state,
         promotionState: query<string | null>`promotion.state`,
@@ -273,7 +265,6 @@ function changeViewQuery(db: Database["db"]) {
         ),
       )
       .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-      .leftJoin(changeAgentSession, eq(changeAgentSession.changeId, changeTable.id))
       .leftJoinLateral(build, query`true`)
       .leftJoinLateral(verified, query`true`)
       .leftJoin(

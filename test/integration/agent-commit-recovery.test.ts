@@ -83,11 +83,11 @@ test.each(["same Workspace", "Stop"])(
           FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
         await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacementID}`;
       });
-      await sql`UPDATE kabiro.change SET runtime_attempt_id = ${replacementID} WHERE id = ${owned.changeID}`;
-      await sql`UPDATE kabiro.change_agent_session
-        SET state = ${boundary === "Stop" ? "stopped" : "waiting"}::kabiro.change_agent_state,
-          stop_pending = ${boundary === "Stop"}, stop_id = ${boundary === "Stop" ? uid() : null}::uuid
-        WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change
+        SET runtime_attempt_id = ${replacementID},
+          session_state = ${boundary === "Stop" ? "stopped" : "waiting"}::kabiro.change_agent_state,
+          session_stop_pending = ${boundary === "Stop"}, session_stop_id = ${boundary === "Stop" ? uid() : null}::uuid
+        WHERE id = ${owned.changeID}`;
       const hub = new RuntimeHub(async () => {});
       openParentSocket(hub, replacementID, 2, (frame) => {
         actions.push(frame.action);
@@ -181,7 +181,7 @@ test.each([
         await sql`UPDATE kabiro.change_commit_operation SET state = 'commit-intended', completed_at = NULL,
           last_error = 'Commit outcome not confirmed. New Build waits for recovery. workspace has no changes to commit'
           WHERE id = ${accepted.turn?.id ?? ""}`;
-        await sql`UPDATE kabiro.change_agent_session SET state = 'waiting' WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state = 'waiting' WHERE id = ${owned.changeID}`;
         await recovery.recover();
         await recovery.shutdown();
       }
@@ -216,11 +216,11 @@ test.each([
           admission.admit(owned.changeID, owned.userID, { ...nextInput, commandId: uid() }),
         ).rejects.toThrow();
         await sql`UPDATE kabiro.change_commit_operation SET state='failed',completed_at=now() WHERE id=${accepted.turn?.id ?? ""}`;
-        await sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=true,stop_id=${uid()} WHERE change_id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()} WHERE id=${owned.changeID}`;
         await expect(
           admission.admit(owned.changeID, owned.userID, { ...nextInput, commandId: uid() }),
         ).rejects.toThrow();
-        await sql`UPDATE kabiro.change_agent_session SET state='waiting',stop_pending=false,stop_id=NULL WHERE change_id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='waiting',session_stop_pending=false,session_stop_id=NULL WHERE id=${owned.changeID}`;
         const next = await admission.admit(owned.changeID, owned.userID, {
           ...nextInput,
           commandId: uid(),
@@ -228,7 +228,7 @@ test.each([
         expect(next.turn.id).not.toBe(accepted.turn?.id);
         expect(next.turn.state).toBe("pending");
         const [writer] = await sql<{ turn: string; required: boolean; attempt: string }[]>`
-          SELECT turn_id AS turn,fence_required AS required,fence_attempt_id AS attempt FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+          SELECT writer_turn_id AS turn,writer_fence_required AS required,writer_fence_attempt_id AS attempt FROM kabiro.change WHERE id=${owned.changeID}`;
         expect(writer).toEqual({ turn: next.turn.id, required: true, attempt: owned.attemptID });
         const events: string[] = [];
         let stopped = false;
@@ -337,7 +337,7 @@ test.each(cases)(
       if (boundary === "runtime")
         await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       if (boundary === "Session") {
-        await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_owned_replacement', last_error = 'Retain replacement Session' WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_owned_replacement', session_last_error = 'Retain replacement Session' WHERE id = ${owned.changeID}`;
       }
       const before = frames.length;
       losing = false;

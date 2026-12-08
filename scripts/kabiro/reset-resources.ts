@@ -27,8 +27,8 @@ export async function readResetResources(database: ReturnType<typeof createDatab
   return database.client.begin(async (sql) => {
     const pending = await sql`SELECT id FROM kabiro.runtime_attempt
       WHERE state NOT IN ('stopped','failed') LIMIT 1`;
-    const unsettled = await sql`SELECT change_id FROM kabiro.change_agent_session
-      WHERE stop_pending OR state IN ('starting','working')
+    const unsettled = await sql`SELECT id AS change_id FROM kabiro.change
+      WHERE session_stop_pending OR session_state IN ('starting','working')
       UNION ALL SELECT change_id FROM kabiro.agent_turn
       WHERE state IN ('pending','dispatching','running','uncertain')
       UNION ALL SELECT change_id FROM kabiro.change_commit_operation

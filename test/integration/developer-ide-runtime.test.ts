@@ -101,7 +101,7 @@ test(
       ).rejects.toThrow("observation-only");
       await expect(call(`${prefix}/activity`, "POST")).rejects.toThrow("observation-only");
       expect(actions).toHaveLength(0);
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID} WHERE id=${owned.changeID}`;
       expect((await call(`${prefix}/activity`, "POST"))?.status).toBe(204);
       expect(await call(`${prefix}/start-fresh`, "POST")).toBeUndefined();
       expect(await call(`${prefix}/start-fresh`, "GET")).toBeUndefined();
@@ -209,7 +209,7 @@ test(
         },
         { mode: "build", modelId: "owned-no-inference", requirementRevisionId: owned.revisionID },
       );
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID} WHERE id=${owned.changeID}`;
       const stoppedRuntime: string[] = [];
       const stoppedAgent: string[] = [];
       let loseForgeReply = false;

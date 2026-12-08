@@ -19,7 +19,6 @@ import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#d
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeAgentTurnIntent,
   conversationContext,
   operation,
@@ -296,7 +295,6 @@ export function createSessionArchives(
         return (
           await query
             .innerJoin(change, eq(change.id, agentTurn.changeId))
-            .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
             .innerJoin(
               ticketConversation,
               and(
@@ -313,18 +311,18 @@ export function createSessionArchives(
                 eq(change.id, target.changeID),
                 eq(agentTurn.projectId, change.projectId),
                 eq(agentTurn.id, target.turnID),
-                eq(changeAgentSession.activeTurnId, agentTurn.id),
-                inArray(changeAgentSession.state, ["waiting", "committed", "stopped", "failed"]),
-                isNotNull(changeAgentSession.nativeSessionConfirmedAt),
+                eq(change.sessionActiveTurnId, agentTurn.id),
+                inArray(change.sessionState, ["waiting", "committed", "stopped", "failed"]),
+                isNotNull(change.sessionNativeSessionConfirmedAt),
                 eq(operation.kind, SESSION_ARCHIVE_KIND),
                 eq(operation.scopeType, "agent_turn"),
                 eq(operation.idempotencyKey, sessionArchiveKey(target.turnID)),
                 eq(operation.state, "saved"),
                 sql`(${operation.payload}->>'runtimeAttemptId')::uuid = ${target.runtimeAttemptID}::uuid`,
-                sql`(${operation.payload}->>'runtimeAttemptId')::uuid = ${changeAgentSession.runtimeAttemptId}`,
+                sql`(${operation.payload}->>'runtimeAttemptId')::uuid = ${change.sessionRuntimeAttemptId}`,
                 sql`${operation.payload}->>'sessionId' = ${target.sessionID}`,
-                sql`${operation.payload}->>'sessionId' = ${changeAgentSession.opencodeSessionId}`,
-                sql`${operation.payload}->>'sessionId' = COALESCE(${changeAgentSession.implementationSessionId},${changeAgentSession.opencodeSessionId})`,
+                sql`${operation.payload}->>'sessionId' = ${change.opencodeSessionId}`,
+                sql`${operation.payload}->>'sessionId' = COALESCE(${change.sessionImplementationSessionId},${change.opencodeSessionId})`,
                 sql`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${ticketConversation.activeCodingContextId}::text`,
                 or(
                   isNull(ticketConversation.activeCodingContextId),

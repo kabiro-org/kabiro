@@ -3,15 +3,15 @@ import type { FetchLike } from "@modelcontextprotocol/client";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
 import { completeOAuthCallback, connectMCP } from "./connection-lifecycle";
+import { canonicalMCPJSON, createMCPLibrary } from "./controller";
+import { secureMCPFetch } from "./network";
+import { createRemoteConnection } from "./oauth-provider";
 import {
   type MCPConnectionContext,
   type MCPDatabase,
   markConnectionReview,
-} from "./connection-state";
-import { canonicalMCPJSON, createMCPLibrary } from "./controller";
-import { secureMCPFetch } from "./network";
-import { createRemoteConnection } from "./oauth-provider";
-import { recoverSecretWrites } from "./secret-store";
+  recoverSecretWrites,
+} from "./secret-store";
 import type { MCPSecrets } from "./secrets";
 
 export function createMCPConnections(

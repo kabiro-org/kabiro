@@ -2,22 +2,22 @@ import {
   type inClusterKubernetesRequest,
   isInClusterKubernetes,
 } from "#runtime-kubernetes/kubernetes-api";
+import type { DeployExecutionRunner } from "./pulumi-env";
 import {
   executeInIsolatedKubernetesPod,
   pollIsolatedKubernetesPod,
   startIsolatedKubernetesPod,
 } from "./pulumi-k8s";
 import { executeLocalPulumiCli } from "./pulumi-local";
-import type { DeployExecutionRunner } from "./pulumi-types";
 
-export { buildRunnerEnvironment, resolvePulumiStateBackend } from "./pulumi-env";
-export { renderDeployRunnerPodResources } from "./pulumi-k8s";
-export { parsePulumiExecutionOutput, scrubRunnerLogs } from "./pulumi-output";
 export type {
   DeployExecutionRunner,
   DeployRunnerRequest,
   DeployRunnerResult,
-} from "./pulumi-types";
+} from "./pulumi-env";
+export { buildRunnerEnvironment, resolvePulumiStateBackend } from "./pulumi-env";
+export { renderDeployRunnerPodResources } from "./pulumi-k8s";
+export { parsePulumiExecutionOutput, scrubRunnerLogs } from "./pulumi-output";
 
 export function createPulumiDeployRunner(options: {
   runtimeSecret: string;

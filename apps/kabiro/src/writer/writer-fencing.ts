@@ -1,11 +1,10 @@
 import { and, eq, inArray, notExists, notInArray, or, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, changeAgentSession, changeCommitOperation, changeWriter } from "#db/schema";
+import { agentTurn, change, changeCommitOperation } from "#db/schema";
+import { lockChangeWriterIn, retainedSourcePreparationIn } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
-import type { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
-import { retainedSourcePreparationIn } from "../access/api";
-import { lockChangeWriterIn } from "../access/api";
+import type { createAgentTurnAuthority } from "../turn-authority/api";
 import {
   ACTIVE_AGENT_TURN_STATES,
   SETTLED_COMMIT_STATES,
@@ -65,13 +64,13 @@ function activeAgentTurnsForChange(db: WriterDatabase["db"], changeID: string) {
 
 export async function isAgentSessionSettledIn(db: WriterTransactionDB, changeID: string) {
   const [settled] = await db
-    .select({ changeID: changeAgentSession.changeId })
-    .from(changeAgentSession)
+    .select({ changeID: change.id })
+    .from(change)
     .where(
       and(
-        eq(changeAgentSession.changeId, changeID),
-        inArray(changeAgentSession.state, ["committed", "stopped"]),
-        eq(changeAgentSession.stopPending, false),
+        eq(change.id, changeID),
+        inArray(change.sessionState, ["committed", "stopped"]),
+        eq(change.sessionStopPending, false),
         notExists(
           db
             .select({ id: agentTurn.id })
@@ -106,38 +105,37 @@ export async function fenceAgentForTakeover(
 ) {
   const { database } = context;
   const [running] = await database.db
-    .select({ changeID: changeAgentSession.changeId })
-    .from(changeAgentSession)
+    .select({ changeID: change.id })
+    .from(change)
     .where(
       and(
-        eq(changeAgentSession.changeId, changeID),
+        eq(change.id, changeID),
         or(
-          changeAgentSession.stopPending,
-          inArray(changeAgentSession.state, ["starting", "working", "failed"]),
+          change.sessionStopPending,
+          inArray(change.sessionState, ["starting", "working", "failed"]),
         ),
       ),
     )
     .unionAll(activeAgentTurnsForChange(database.db, changeID));
   if (running) await context.stopAgent(changeID);
-  const [unsubmittedFailure] = await database.client`SELECT session.change_id
-    FROM kabiro.change_agent_session session
-    JOIN kabiro.change change ON change.id=session.change_id
-    JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
-    WHERE session.change_id=${changeID} AND session.state='stopped' AND session.stop_pending
-      AND session.native_session_confirmed_at IS NULL
-      AND session.implementation_session_confirmed_at IS NULL
-      AND session.runtime_attempt_id=${fenceAttemptID}
-      AND change.runtime_attempt_id=session.runtime_attempt_id
+  const [unsubmittedFailure] = await database.client`SELECT change.id AS change_id
+    FROM kabiro.change change
+    JOIN kabiro.runtime_attempt attempt ON attempt.id=change.session_runtime_attempt_id
+    WHERE change.id=${changeID} AND change.session_state='stopped' AND change.session_stop_pending
+      AND change.session_native_session_confirmed_at IS NULL
+      AND change.session_implementation_session_confirmed_at IS NULL
+      AND change.session_runtime_attempt_id=${fenceAttemptID}
+      AND change.runtime_attempt_id=change.session_runtime_attempt_id
       AND attempt.state IN ('failed','cleanup-failed')
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent intent
         JOIN kabiro.agent_turn turn ON turn.id=intent.turn_id
-        WHERE turn.change_id=session.change_id AND intent.runtime_attempt_id=session.runtime_attempt_id
+        WHERE turn.change_id=change.id AND intent.runtime_attempt_id=change.session_runtime_attempt_id
           AND (intent.bootstrap IS DISTINCT FROM true
-            OR intent.session_id IS DISTINCT FROM session.opencode_session_id))
+            OR intent.session_id IS DISTINCT FROM change.opencode_session_id))
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn
-        WHERE change_id=session.change_id AND state IN ('pending','dispatching','running','uncertain'))
+        WHERE change_id=change.id AND state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation
-        WHERE change_id=session.change_id AND state NOT IN ('succeeded','failed'))`;
+        WHERE change_id=change.id AND state NOT IN ('succeeded','failed'))`;
   if (unsubmittedFailure) {
     // Stop has already fenced late native confirmation and all prompts.
     // A failed bootstrap cannot supply live OpenCode history. Confirm
@@ -151,9 +149,9 @@ export async function fenceAgentForTakeover(
     await context.stopAgent(changeID);
   }
   const [unsettled] = await database.db
-    .select({ changeID: changeAgentSession.changeId })
-    .from(changeAgentSession)
-    .where(and(eq(changeAgentSession.changeId, changeID), changeAgentSession.stopPending))
+    .select({ changeID: change.id })
+    .from(change)
+    .where(and(eq(change.id, changeID), change.sessionStopPending))
     .unionAll(activeAgentTurnsForChange(database.db, changeID))
     .unionAll(
       database.db
@@ -266,13 +264,13 @@ async function grantAgentWriterIn(
     throw new CommandError("conflict", "Build authority changed before writer grant");
   await context.protect(changeID, [context.agentUsername]);
   await drizzleTransaction(sql)
-    .update(changeWriter)
+    .update(change)
     .set({
-      state: "agent",
-      fenceRequired: false,
-      updatedAt: query`now()`,
+      writerState: "agent",
+      writerFenceRequired: false,
+      writerUpdatedAt: query`now()`,
     })
-    .where(eq(changeWriter.changeId, changeID));
+    .where(eq(change.id, changeID));
 }
 
 export async function prepareAgentWriter(

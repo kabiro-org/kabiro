@@ -16,7 +16,6 @@ import {
   agentTurn,
   auditEvent,
   candidateReview,
-  changeAgentSession,
   changeCommitOperation,
   change as changeTable,
   runtimeAttempt,
@@ -121,10 +120,10 @@ export async function ensureCandidateReview(
     .limit(1);
   if (!review) return;
   const [session] = await db
-    .select({ state: changeAgentSession.state, stopping: changeAgentSession.stopPending })
-    .from(changeAgentSession)
-    .where(eq(changeAgentSession.changeId, change.id));
-  if (session?.stopping || (session && session.state !== "committed")) return;
+    .select({ state: changeTable.sessionState, stopping: changeTable.sessionStopPending })
+    .from(changeTable)
+    .where(eq(changeTable.id, change.id));
+  if (session?.stopping || (session?.state && session.state !== "committed")) return;
   const [work] = await db
     .select({ id: agentTurn.id })
     .from(agentTurn)
@@ -237,19 +236,18 @@ export async function resumeDeliveryChecks(
       return;
     }
     const [candidate] = await sql<
-      { state: string; stopping: boolean; stopID: string | null; submitted: boolean }[]
+      { state: string | null; stopping: boolean; stopID: string | null; submitted: boolean }[]
     >`
-      SELECT session.state,session.stop_pending AS stopping,session.stop_id AS "stopID",
+      SELECT change.session_state AS state,change.session_stop_pending AS stopping,change.session_stop_id AS "stopID",
         ${submittedCandidate(sql)} AS submitted
       FROM kabiro.verification verification
       JOIN kabiro.change change ON change.id=verification.change_id
-      JOIN kabiro.change_agent_session session ON session.change_id=change.id
-      JOIN kabiro.change_writer writer ON writer.change_id=change.id
       JOIN LATERAL (
         SELECT id,commit_sha FROM kabiro.change_commit_operation
         WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1
       ) commit ON commit.commit_sha=verification.commit_sha
       WHERE verification.id=${verificationID} AND change.id=${changeID}
+        AND change.session_state IS NOT NULL
         AND verification.state<>'cancelled' AND change.state='active'`;
     if (
       !writer.available ||
@@ -266,9 +264,9 @@ export async function resumeDeliveryChecks(
     // Restore only the submitted candidate's delivery eligibility. No turn,
     // prompt, source edit or Stop confirmation is created or replayed here.
     await tx
-      .update(changeAgentSession)
-      .set({ state: "committed", lastError: null, updatedAt: query`now()` })
-      .where(eq(changeAgentSession.changeId, changeID));
+      .update(changeTable)
+      .set({ sessionState: "committed", sessionLastError: null, sessionUpdatedAt: query`now()` })
+      .where(eq(changeTable.id, changeID));
     await tx.insert(auditEvent).values({
       id: commandID,
       kind: "usage.policy_command",
@@ -363,9 +361,9 @@ export async function retryCandidateReview(
       .orderBy(desc(candidateReview.ordinal))
       .limit(1);
     const [session] = await tx
-      .select({ stopping: changeAgentSession.stopPending })
-      .from(changeAgentSession)
-      .where(eq(changeAgentSession.changeId, changeID));
+      .select({ stopping: changeTable.sessionStopPending })
+      .from(changeTable)
+      .where(eq(changeTable.id, changeID));
     const [active] = await tx
       .select({ id: agentTurn.id })
       .from(agentTurn)

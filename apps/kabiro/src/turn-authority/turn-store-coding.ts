@@ -1,6 +1,6 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, changeWriter, ticket, ticketConversation } from "#db/schema";
+import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
 import { lockChangeWriterIn } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
@@ -61,21 +61,21 @@ async function hasBlockingStopIn(
   renewingPreparation: boolean,
 ) {
   const stopping = await sql<Array<{ id: string }>>`
-    SELECT session.change_id AS id FROM kabiro.change_agent_session session
-      WHERE session.change_id = ${changeID} AND session.stop_pending
+    SELECT change.id FROM kabiro.change change
+      WHERE change.id = ${changeID} AND change.session_stop_pending
         AND NOT (${renewingPreparation && record.state === "pending"}
-          AND session.stop_turn_id IS DISTINCT FROM ${record.id}::uuid
+          AND change.session_stop_turn_id IS DISTINCT FROM ${record.id}::uuid
+          AND change.runtime_attempt_id = change.session_runtime_attempt_id
+          AND change.writer_turn_id = ${record.id}
+          AND change.writer_state = 'agent-preparing'
+          AND change.writer_fence_required
+          AND change.writer_fence_attempt_id = change.session_runtime_attempt_id
           AND EXISTS(
-            SELECT 1 FROM kabiro.change_writer writer
-            JOIN kabiro.change change ON change.id=writer.change_id
-              AND change.runtime_attempt_id=session.runtime_attempt_id
-            JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
-              AND attempt.change_id=change.id
-            JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=writer.turn_id
-              AND intent.change_id=change.id AND intent.runtime_attempt_id IS NULL
-            WHERE writer.change_id=change.id AND writer.turn_id=${record.id}
-              AND writer.state='agent-preparing' AND writer.fence_required
-              AND writer.fence_attempt_id=attempt.id))`;
+            SELECT 1 FROM kabiro.runtime_attempt attempt
+            JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = change.writer_turn_id
+              AND intent.change_id = change.id AND intent.runtime_attempt_id IS NULL
+            WHERE attempt.id = change.session_runtime_attempt_id
+              AND attempt.change_id = change.id))`;
   return Boolean(stopping[0]);
 }
 
@@ -88,7 +88,7 @@ async function validateBuildAuthorityIn(
 ) {
   const db = drizzleTransaction(sql);
   const locked = await db
-    .select({ id: change.id })
+    .select({ id: change.id, state: change.writerState, turnID: change.writerTurnId })
     .from(change)
     .innerJoin(ticket, eq(ticket.id, change.ticketId))
     .where(
@@ -99,15 +99,11 @@ async function validateBuildAuthorityIn(
       ),
     )
     .for("update");
-  if (!locked[0]) return false;
-  const [writer] = await db
-    .select({ state: changeWriter.state, turnID: changeWriter.turnId })
-    .from(changeWriter)
-    .where(eq(changeWriter.changeId, command.changeId));
+  const writer = locked[0];
+  if (!writer) return false;
   if (
-    writer &&
-    (["human", "handoff"].includes(writer.state) ||
-      (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== record.id))
+    ["human", "handoff"].includes(writer.state) ||
+    (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== record.id)
   ) {
     return false;
   }

@@ -238,7 +238,7 @@ test("Inbox retains responsibility and personal receipts while deriving current 
 
 test("Delivery, review supersession and blocked Inputs use the actual decision categories and independent management right", async () => {
   await withCandidateInbox(async ({ db, o, h }) => {
-    await db.client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,turn_id=NULL WHERE change_id=${o.changeID}`;
+    await db.client`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL,writer_turn_id=NULL WHERE id=${o.changeID}`;
     await db.client`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({ summary: "Exact candidate inspected." })}::jsonb,completed_at=now() WHERE id=${o.reviewID}`;
     const taskID = `delivery:${o.reviewID}`;
     expect(await h.has(o.userID, taskID)).toBe(true);

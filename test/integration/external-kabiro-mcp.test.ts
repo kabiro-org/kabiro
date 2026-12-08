@@ -1094,9 +1094,7 @@ test(
 
         expect((await authReq(savedKey.fingerprint)).status).toBe(403);
         expect((await authReq("SHA256:unknownfingerprint", sshGateway.secret)).status).toBe(401);
-        await sql`INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
-        VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
-        ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
+        await sql`UPDATE kabiro.change SET writer_state='human', writer_user_id=${f.userID}, writer_turn_id=NULL, writer_requested_by=NULL, writer_request_id=NULL, writer_updated_at=now() WHERE id=${f.changeID}`;
         expect((await authReq(savedKey.fingerprint, sshGateway.secret)).status).toBe(409);
         await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
         const okAuth = await authReq(savedKey.fingerprint, sshGateway.secret);
@@ -1178,10 +1176,7 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
       ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${sha("a")},
       'ready', ${"c".repeat(64)}, now(), ${f.userID}
     ) ON CONFLICT (id) DO UPDATE SET state='ready', workspace_id=${f.workspaceID}`;
-    await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-    await sql`INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
-      VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
-      ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
+    await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID}, writer_state='human', writer_user_id=${f.userID}, writer_turn_id=NULL, writer_requested_by=NULL, writer_request_id=NULL, writer_updated_at=now() WHERE id=${f.changeID}`;
     previewApp = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,

@@ -100,7 +100,7 @@ async function passingReview(f: Fixture) {
         findings: [],
         ui: "not-applicable",
       })}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
-      await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
     },
   );
 }
@@ -202,7 +202,6 @@ async function additionalTicket(f: Fixture, change = false) {
         await tx`SET LOCAL session_replication_role=replica`;
         await tx`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await tx`DELETE FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE ticket_id=${ticketID})`;
-        await tx`DELETE FROM kabiro.change_writer WHERE change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await tx`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
         await tx`DELETE FROM kabiro.requirement_approval WHERE ticket_id=${ticketID}`;
         await tx`DELETE FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}`;
@@ -361,7 +360,7 @@ test.each(["open", "implemented"] as const)(
       let integrations = 0;
       let reviews = 0;
       await retainedPR(f);
-      await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
       await sql`DELETE FROM kabiro.candidate_review WHERE id=${f.reviewID}`;
       await sql`DELETE FROM kabiro.verification WHERE id=${f.verificationID}`;
       await sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha)
@@ -439,7 +438,7 @@ run(
   async (f) => {
     const sql = f.database.client;
     await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
-    await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
     const actions: string[] = [];
     f.hub.parentOperation = async (_attempt, message, beforeSend) => {
       let sent = false;
@@ -600,7 +599,7 @@ run(
 run("only observed integration conflicts commission the existing implementer", async (f) => {
   await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
   await f.database
-    .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+    .client`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
   f.hub.parentOperation = async (_attempt, _message, beforeSend) => {
     await beforeSend?.(() => {});
     throw new RuntimeParentOperationError("git-prepare-integration", "integration has conflicts");
@@ -627,7 +626,7 @@ run("only observed integration conflicts commission the existing implementer", a
 run("a human writer fences integration without dispatching Git or inference", async (f) => {
   await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
   await f.database
-    .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},turn_id=NULL WHERE change_id=${f.changeID}`;
+    .client`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_turn_id=NULL WHERE id=${f.changeID}`;
   f.hub.parentOperation = async () => {
     throw new Error("Must not dispatch");
   };
@@ -765,7 +764,7 @@ run(
   async (f) => {
     const sql = f.database.client;
     await createDeliveryCoordination(f.database).claim(f.projectID, f.changeID);
-    await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
     await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
     const actions: string[] = [];
     f.hub.parentOperation = async (_attempt, message, beforeSend) => {

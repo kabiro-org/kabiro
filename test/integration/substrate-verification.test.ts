@@ -261,7 +261,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     )[0];
   let runtime = controller(configuration);
   try {
-    await sql`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1 WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
     let codingActor: ReturnType<typeof f.actor> | undefined;
     await f
       .execution(async (method) => {
@@ -303,7 +303,9 @@ test("native Verification continues initial capacity rejection on its exact-job 
       sources: [
         ...(await sql`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
       ],
-      writers: [...(await sql`SELECT * FROM kabiro.change_writer WHERE change_id=${f.changeID}`)],
+      writers: [
+        ...(await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`),
+      ],
     });
     const retainedCoding = await codingState();
     const submittedID = uid();

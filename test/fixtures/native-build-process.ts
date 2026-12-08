@@ -165,10 +165,10 @@ export async function nativeBuildProcessFixture(
         const [session] = await database.client<
           { state: string; turnState: string; error: string | null }[]
         >`
-          SELECT session.state,turn.state AS "turnState",session.last_error AS error
-          FROM kabiro.change_agent_session session JOIN kabiro.agent_turn turn
-            ON turn.id=session.active_turn_id
-          WHERE session.change_id=${owned.changeID}`;
+          SELECT session.session_state AS state,turn.state AS "turnState",session.session_last_error AS error
+          FROM kabiro.change session JOIN kabiro.agent_turn turn
+            ON turn.id=session.session_active_turn_id
+          WHERE session.id=${owned.changeID}`;
         if (session?.error)
           throw Error(`Controlled prior Session did not settle: ${session.error}`);
         return session;

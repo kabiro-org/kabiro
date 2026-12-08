@@ -3,7 +3,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentSession,
   changeAgentTurnIntent,
   change as changeTable,
   runtimeAttempt,
@@ -52,29 +51,28 @@ async function readPendingStopCandidate(
 ): Promise<StopCandidate | undefined> {
   const [row] = await database.db
     .select({
-      attemptID: changeAgentSession.runtimeAttemptId,
-      sessionID: changeAgentSession.opencodeSessionId,
+      attemptID: runtimeAttempt.id,
+      sessionID: changeTable.opencodeSessionId,
       runtimeState: runtimeAttempt.state,
-      dispatched: changeAgentSession.stopDispatched,
-      stopID: changeAgentSession.stopId,
-      turnID: changeAgentSession.stopTurnId,
+      dispatched: changeTable.sessionStopDispatched,
+      stopID: changeTable.sessionStopId,
+      turnID: changeTable.sessionStopTurnId,
       promptID: changeAgentTurnIntent.promptId,
       intentAttemptID: changeAgentTurnIntent.runtimeAttemptId,
       currentAttemptID: changeTable.runtimeAttemptId,
       bootstrap: changeAgentTurnIntent.bootstrap,
       intendedSessionID: changeAgentTurnIntent.sessionId,
-      sessionConfirmed: query<boolean>`${changeAgentSession.nativeSessionConfirmedAt} IS NOT NULL`,
-      implementationConfirmed: query<boolean>`${changeAgentSession.implementationSessionConfirmedAt} IS NOT NULL`,
+      sessionConfirmed: query<boolean>`${changeTable.sessionNativeSessionConfirmedAt} IS NOT NULL`,
+      implementationConfirmed: query<boolean>`${changeTable.sessionImplementationSessionConfirmedAt} IS NOT NULL`,
       turnState: agentTurn.state,
     })
-    .from(changeAgentSession)
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
-    .innerJoin(changeTable, eq(changeTable.id, changeAgentSession.changeId))
+    .from(changeTable)
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
     .leftJoin(
       changeAgentTurnIntent,
-      eq(changeAgentTurnIntent.turnId, changeAgentSession.stopTurnId),
+      eq(changeAgentTurnIntent.turnId, changeTable.sessionStopTurnId),
     )
-    .leftJoin(agentTurn, eq(agentTurn.id, changeAgentSession.stopTurnId))
+    .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionStopTurnId))
     .where(pendingStopSessionPredicate(changeID, { stopID: expectedStopID }));
   return row;
 }
@@ -88,8 +86,8 @@ async function dispatchAndInterruptLiveStop(
   // Commit the CAS before HTTP. It elects one dispatcher without holding
   // a pool connection. Unknown external outcomes are never replayed.
   const dispatched = await database.db
-    .update(changeAgentSession)
-    .set({ stopDispatched: true, updatedAt: query`now()` })
+    .update(changeTable)
+    .set({ sessionStopDispatched: true, sessionUpdatedAt: query`now()` })
     .where(
       pendingStopSessionPredicate(changeID, {
         dispatched: false,
@@ -99,7 +97,7 @@ async function dispatchAndInterruptLiveStop(
         matchSessionID: true,
       }),
     )
-    .returning({ id: changeAgentSession.changeId });
+    .returning({ id: changeTable.id });
   if (!dispatched[0]) return { confirmed: false, absent: false };
   const interruption = await interruptOpenCodeSession(client, current.sessionID);
   if (interruption === "unconfirmed") return { confirmed: false, absent: false };
@@ -201,8 +199,13 @@ async function commitStopConfirmation(
       if (!matched) return false;
     }
     const confirmed = await db
-      .update(changeAgentSession)
-      .set({ stopPending: false, stopDispatched: false, lastError: null, updatedAt: query`now()` })
+      .update(changeTable)
+      .set({
+        sessionStopPending: false,
+        sessionStopDispatched: false,
+        sessionLastError: null,
+        sessionUpdatedAt: query`now()`,
+      })
       .where(
         pendingStopSessionPredicate(changeID, {
           stopID: current.stopID,
@@ -214,7 +217,7 @@ async function commitStopConfirmation(
           requireUnconfirmedImplementation: proof.pausedBootstrap,
         }),
       )
-      .returning({ id: changeAgentSession.changeId });
+      .returning({ id: changeTable.id });
     return confirmed.length === 1;
   });
 }
@@ -282,32 +285,34 @@ export function createChangeAgentStop(
     ) {
       // One compact recovery outcome after the observer's finite budget, not
       // persistent polling history. A late observer cannot overwrite a new Stop.
-      const current = alias(changeAgentSession, "current");
+      const current = alias(changeTable, "current");
       await database.db
-        .update(changeAgentSession)
+        .update(changeTable)
         .set({
-          lastError: query`'Stop remains unconfirmed. The last confirmation check ended without confirmation. ' || CASE
-            WHEN ${changeTable.runtimeAttemptId} IS DISTINCT FROM ${changeAgentSession.runtimeAttemptId}
-              OR (${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL AND ${changeAgentTurnIntent.runtimeAttemptId} <> ${changeAgentSession.runtimeAttemptId})
+          sessionLastError: query`'Stop remains unconfirmed. The last confirmation check ended without confirmation. ' || CASE
+            WHEN ${changeTable.runtimeAttemptId} IS DISTINCT FROM ${changeTable.sessionRuntimeAttemptId}
+              OR (${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL AND ${changeAgentTurnIntent.runtimeAttemptId} <> ${changeTable.sessionRuntimeAttemptId})
               THEN 'The stopped input belongs to a different Workspace generation; its outcome still needs confirmation.'
             WHEN ${runtimeAttempt.state} = 'stopped' AND ${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL
               THEN 'Stopped compute cannot prove that assigned input was canceled. Restarting alone does not confirm Stop.'
             WHEN ${runtimeAttempt.state} = 'paused' AND ${changeAgentTurnIntent.runtimeAttemptId} IS NOT NULL
               THEN 'Paused compute retains assigned input. A durable Source checkpoint does not confirm its cancellation.'
-            WHEN ${changeAgentSession.opencodeSessionId} IS NULL
+            WHEN ${changeTable.opencodeSessionId} IS NULL
               THEN 'The OpenCode Session is not yet identifiable; its create outcome still needs confirmation.'
             WHEN ${runtimeAttempt.state} <> 'ready' OR NOT ${hub.connected(target.attemptID)}
               THEN 'Live Workspace status is unavailable; execution and queued input still need confirmation.'
-            WHEN NOT ${changeAgentSession.stopDispatched}
+            WHEN NOT ${changeTable.sessionStopDispatched}
               THEN 'Interruption has not been dispatched. A read-only check will not send it.'
             ELSE 'Ordered history has not proved that execution and queued input are settled.'
           END`,
-          updatedAt: query`now()`,
+          sessionUpdatedAt: query`now()`,
         })
-        .from(changeTable)
-        .innerJoin(current, eq(current.changeId, changeTable.id))
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, current.runtimeAttemptId))
-        .leftJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, current.stopTurnId))
+        .from(current)
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, current.sessionRuntimeAttemptId))
+        .leftJoin(
+          changeAgentTurnIntent,
+          eq(changeAgentTurnIntent.turnId, current.sessionStopTurnId),
+        )
         .where(
           and(
             pendingStopSessionPredicate(changeID, {
@@ -316,9 +321,8 @@ export function createChangeAgentStop(
               sessionID: target.sessionID,
               matchSessionID: true,
             }),
-            eq(current.changeId, changeAgentSession.changeId),
-            eq(changeTable.id, changeAgentSession.changeId),
-            eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId),
+            eq(current.id, changeTable.id),
+            eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId),
           ),
         );
     },

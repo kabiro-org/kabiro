@@ -14,10 +14,8 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   auditEvent,
-  changeAgentSession,
   changeCommitOperation,
   change as changeTable,
-  changeWriter,
   deliveryApproval,
   operation as operationTable,
   project,
@@ -86,12 +84,15 @@ async function verifyDelegatedDeliveryIn(
       )
       .limit(1);
     const [writer] = await tx
-      .select({ changeId: changeWriter.changeId })
-      .from(changeWriter)
+      .select({ changeId: changeTable.id })
+      .from(changeTable)
       .where(
         and(
-          eq(changeWriter.changeId, changeID),
-          or(inArray(changeWriter.state, ["human", "handoff"]), isNotNull(changeWriter.userId)),
+          eq(changeTable.id, changeID),
+          or(
+            inArray(changeTable.writerState, ["human", "handoff"]),
+            isNotNull(changeTable.writerUserId),
+          ),
         ),
       );
     if (human || writer)
@@ -149,9 +150,9 @@ async function verifyChangeReadyForDeliveryIn(
       ),
     );
   const [session] = await tx
-    .select({ state: changeAgentSession.state })
-    .from(changeAgentSession)
-    .where(eq(changeAgentSession.changeId, changeID));
+    .select({ state: changeTable.sessionState })
+    .from(changeTable)
+    .where(eq(changeTable.id, changeID));
   const [commit] = await tx
     .select({ sha: changeCommitOperation.commitSha })
     .from(changeCommitOperation)
@@ -188,7 +189,7 @@ async function verifyChangeReadyForDeliveryIn(
   if (
     current?.state !== "active" ||
     work ||
-    (session && session.state !== "committed") ||
+    (session?.state !== null && session?.state !== undefined && session.state !== "committed") ||
     commit?.sha !== verification.commitSHA ||
     !review
   )

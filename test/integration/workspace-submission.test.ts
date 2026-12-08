@@ -39,7 +39,7 @@ async function withSubmission<T>(
 ) {
   const f = await fixture();
   const sql = f.database.client;
-  await sql`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1 WHERE change_id=${f.changeID}`;
+  await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
   const cfg = build(f);
   await cfg.beforeCreate?.();
   const service = createWorkspaceSubmission(
@@ -117,7 +117,7 @@ test.each([
       (f) => ({
         beforeCreate: async () => {
           const [original] = await f.database.client<{ epoch: string }[]>`
-            SELECT epoch::text FROM kabiro.change_writer WHERE change_id=${f.changeID}`;
+            SELECT writer_epoch::text AS epoch FROM kabiro.change WHERE id=${f.changeID}`;
           originalEpoch = original?.epoch ?? "0";
         },
         hub: {
@@ -139,7 +139,7 @@ test.each([
           commitSHA: null,
         });
         const [writer] = await f.database.client<{ state: string; user: string; epoch: string }[]>`
-          SELECT state,user_id AS user,epoch::text FROM kabiro.change_writer WHERE change_id=${f.changeID}`;
+          SELECT writer_state AS state,writer_user_id AS user,writer_epoch::text AS epoch FROM kabiro.change WHERE id=${f.changeID}`;
         expect(writer).toEqual({
           state: "human",
           user: f.userID,
@@ -180,7 +180,7 @@ test("shared submission fences human Source and confirms Kabiro branch writer be
           expect(writable).toBe(false);
           await f.database.client.begin(async (sql) => {
             const [writer] = await sql<{ state: string; epoch: string }[]>`
-              SELECT state,epoch::text FROM kabiro.change_writer WHERE change_id=${changeID} FOR UPDATE NOWAIT`;
+              SELECT writer_state AS state,writer_epoch::text AS epoch FROM kabiro.change WHERE id=${changeID} FOR UPDATE NOWAIT`;
             expect(writer).toEqual({ state: "unassigned", epoch });
           });
           calls.push("source-fenced");
@@ -287,7 +287,7 @@ test.each(["writer epoch", "Project access"])(
           fenceSource: async () => {
             if (boundary === "writer epoch")
               await f.database
-                .client`UPDATE kabiro.change_writer SET epoch=epoch+1 WHERE change_id=${f.changeID}`;
+                .client`UPDATE kabiro.change SET writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
             else
               await f.database
                 .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
@@ -376,7 +376,7 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
         (
           await f.database.client<
             { state: string }[]
-          >`SELECT state FROM kabiro.change_writer WHERE change_id=${f.changeID}`
+          >`SELECT writer_state AS state FROM kabiro.change WHERE id=${f.changeID}`
         )[0]?.state,
       ).toBe("unassigned");
     },
@@ -434,7 +434,7 @@ test.each([
           (
             await f.database.client<
               { state: string }[]
-            >`SELECT state FROM kabiro.change_writer WHERE change_id=${f.changeID}`
+            >`SELECT writer_state AS state FROM kabiro.change WHERE id=${f.changeID}`
           )[0]?.state,
         ).toBe("human");
       },
@@ -470,7 +470,7 @@ test.each([
               else if (boundary === "Workspace Stop")
                 await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`;
               else if (boundary === "Agent Stop")
-                await sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=true,stop_id=${uid()} WHERE change_id=${f.changeID}`;
+                await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()} WHERE id=${f.changeID}`;
               else if (boundary === "native Delete")
                 await sql`UPDATE kabiro.runtime_attempt SET delete_intended_at=now() WHERE id=${f.attemptID}`;
               else
@@ -520,12 +520,12 @@ test.each([
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`DELETE FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${f.changeID}`;
           else {
-            await sql`UPDATE kabiro.change_agent_session
-              SET state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"},
-                stop_id=${stopID},stop_pending=false,updated_at=clock_timestamp()
-              WHERE change_id=${f.changeID}`;
+            await sql`UPDATE kabiro.change
+              SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"},
+                session_stop_id=${stopID},session_stop_pending=false,session_updated_at=clock_timestamp()
+              WHERE id=${f.changeID}`;
           }
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
         },
@@ -634,13 +634,13 @@ test.each([
             submitInput(f.workspaceID, "Submit human implementation"),
           );
           if (previousSession === "later-stop") {
-            await sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_id=${uid()},updated_at=clock_timestamp() WHERE change_id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_id=${uid()},session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           }
           if (previousSession === "newer-writer") {
-            await sql`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1,updated_at=now() WHERE change_id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_epoch=writer_epoch+1,writer_updated_at=now() WHERE id=${f.changeID}`;
           }
           if (previousSession === "pending-stop") {
-            await sql`UPDATE kabiro.change_agent_session SET stop_pending=true,updated_at=clock_timestamp() WHERE change_id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_stop_pending=true,session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           }
           await delivery.sweep();
           if (["later-stop", "newer-writer", "pending-stop"].includes(previousSession)) {
@@ -650,7 +650,7 @@ test.each([
               (
                 await sql<
                   { state: string }[]
-                >`SELECT state FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`
+                >`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`
               )[0]?.state,
             ).toBe("stopped");
             expect(
@@ -679,8 +679,8 @@ test.each([
           expect(revokedRunners).toEqual([42]);
           const sessions = await sql<
             { state: string; session: string; attempt: string; stop: string }[]
-          >`SELECT state,opencode_session_id AS session,runtime_attempt_id AS attempt,stop_id AS stop
-            FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+          >`SELECT session_state AS state,opencode_session_id AS session,session_runtime_attempt_id AS attempt,session_stop_id AS stop
+            FROM kabiro.change WHERE id=${f.changeID} AND session_state IS NOT NULL`;
           expect([...sessions]).toEqual(
             previousSession === "absent"
               ? []
@@ -780,7 +780,7 @@ test("shared submission refuses unsaved buffers and recovers a lost push by obse
       await f.database
         .client`UPDATE kabiro.change SET state='failed',failure='A newer human decision' WHERE id=${f.changeID}`;
       await f.database
-        .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1 WHERE change_id=${f.changeID}`;
+        .client`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
       expect((await service.submit(f.userID, input)).commitSHA).toBe(commit);
       expect(pushes).toBe(1);
       expect(

@@ -11,7 +11,6 @@ import {
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
-  changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
   developmentWorkspace,
@@ -123,18 +122,18 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
     JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
       AND c.project_id=a.project_id AND c.state IN ('starting','active','failed')
       AND c.cancel_requested_at IS NULL
+      AND c.session_runtime_attempt_id=a.id
+      AND NOT c.session_stop_pending AND c.session_state IN ('failed','waiting','committed','stopped')
     JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.id=w.ticket_id
       AND ticket.trashed_at IS NULL
     JOIN kabiro.requirement_approval approval ON approval.id=c.requirement_approval_id
-    JOIN kabiro.change_agent_session session ON session.change_id=c.id AND session.runtime_attempt_id=a.id
-      AND NOT session.stop_pending AND session.state IN ('failed','waiting','committed','stopped')
-    JOIN kabiro.agent_turn original ON original.id=session.active_turn_id AND original.change_id=c.id
+    JOIN kabiro.agent_turn original ON original.id=c.session_active_turn_id AND original.change_id=c.id
       AND original.project_id=a.project_id AND original.ticket_id=ticket.id
       AND original.created_by=a.created_by AND original.authority->>'mode'='build'
       AND original.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
       AND original.state IN ('failed','completed','stopped')
     JOIN kabiro.change_agent_turn_intent input ON input.turn_id=original.id
-      AND input.runtime_attempt_id=a.id AND input.session_id=session.opencode_session_id
+      AND input.runtime_attempt_id=a.id AND input.session_id=c.opencode_session_id
     JOIN kabiro.substrate_source s ON s.workspace_id=w.id AND s.actor_uid=a.actor_uid
       AND s.owner='actor' AND s.writable AND s.checkpoint_id IS NULL
     JOIN kabiro.operation pause ON pause.kind='runtime.actor_rpc'
@@ -180,14 +179,13 @@ export async function substrateRuntimePrincipalIn(
   if (preparation) return preparation.userID;
   const [principal] = await sql<{ userID: string | null }[]>`
     SELECT CASE WHEN w.kind='personal' THEN w.owner_user_id
-      WHEN writer.state='human' THEN writer.user_id
-      WHEN writer.state='agent' THEN turn.created_by END AS "userID"
+      WHEN c.writer_state='human' THEN c.writer_user_id
+      WHEN c.writer_state='agent' THEN turn.created_by END AS "userID"
     FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w
       ON w.id=a.workspace_id AND w.project_id=a.project_id
         AND w.change_id IS NOT DISTINCT FROM a.change_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-    LEFT JOIN kabiro.change_writer writer ON writer.change_id=c.id
-    LEFT JOIN kabiro.agent_turn turn ON turn.id=writer.turn_id AND turn.change_id=c.id
+    LEFT JOIN kabiro.agent_turn turn ON turn.id=c.writer_turn_id AND turn.change_id=c.id
     WHERE a.id=${attemptID} AND a.stop_intended_at IS NULL
        AND (a.state IN ('starting','ready') OR (${retainedSourceParent} AND a.state IN ('failed','pausing')
          AND w.kind='personal'
@@ -236,9 +234,9 @@ export async function substrateRetainedSourceIn(
         WHERE newer.workspace_id=w.id AND newer.generation>a.generation)
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=a.change_id
         AND active.state IN ('pending','dispatching','running','uncertain'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session
-        WHERE session.runtime_attempt_id=a.id
-          AND (session.stop_pending OR session.state IN ('starting','working')))`;
+      AND NOT EXISTS(SELECT 1 FROM kabiro.change session
+        WHERE session.session_runtime_attempt_id=a.id
+          AND (session.session_stop_pending OR session.session_state IN ('starting','working')))`;
   return source ?? null;
 }
 
@@ -271,14 +269,9 @@ export async function substrateWorkspaceGrantIn(
   if (!writer.available) throw new CommandError("conflict", "Ticket execution is no longer active");
   if (newExecution) {
     const [pendingStop] = await db
-      .select({ changeID: changeAgentSession.changeId })
-      .from(changeAgentSession)
-      .where(
-        and(
-          eq(changeAgentSession.changeId, workspace.changeID),
-          eq(changeAgentSession.stopPending, true),
-        ),
-      );
+      .select({ changeID: change.id })
+      .from(change)
+      .where(and(eq(change.id, workspace.changeID), eq(change.sessionStopPending, true)));
     if (pendingStop)
       throw new CommandError(
         "conflict",
@@ -314,7 +307,7 @@ export async function substrateWorkspaceGrantIn(
       AND t.authority->>'mode'='build'
       AND t.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
       AND t.state IN ('pending','dispatching','running','completed')
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session s WHERE s.change_id=c.id AND s.stop_pending)`;
+      AND NOT c.session_stop_pending`;
   if (writer.state !== "agent" || !turn)
     throw new CommandError("forbidden", "Current commissioned Ticket writer required");
   if (
@@ -331,8 +324,7 @@ export async function substrateWorkspaceGrantIn(
       JOIN kabiro.change c ON c.id=operation.change_id
       JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id AND ticket.trashed_at IS NULL
       JOIN kabiro.requirement_approval approval ON approval.id=c.requirement_approval_id
-      JOIN kabiro.change_agent_session session ON session.change_id=c.id
-      JOIN kabiro.agent_turn completed ON completed.id=session.active_turn_id
+      JOIN kabiro.agent_turn completed ON completed.id=c.session_active_turn_id
       JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
       JOIN kabiro.project project ON project.id=c.project_id
         AND project.delivery_queue_change_id=c.id
@@ -345,7 +337,7 @@ export async function substrateWorkspaceGrantIn(
         AND attempt.state IN ('starting','ready','paused','resuming')
         AND attempt.actor_uid IS NOT NULL AND attempt.create_attempted_at IS NOT NULL
         AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL AND NOT attempt.create_rejected
-        AND session.runtime_attempt_id=attempt.id AND session.state='committed' AND NOT session.stop_pending
+        AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
         AND completed.id=${turn.id} AND completed.change_id=c.id AND completed.state='completed'
         AND operation.expected_parent_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
           WHERE change_id=c.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)

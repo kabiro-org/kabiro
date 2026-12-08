@@ -6,19 +6,7 @@ import { serverCall } from "../server-functions/result";
 import { previewRepositorySkill, previewSkillImport } from "../server-functions/skills";
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
-
-async function decodeImportFile(
-  file: File,
-): Promise<{ body: string; encoding: "utf8" | "base64" }> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  try {
-    return { body: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf8" };
-  } catch {
-    let binary = "";
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return { body: btoa(binary), encoding: "base64" };
-  }
-}
+import { decodeUploadedFile } from "./library-state";
 
 export function SkillImportPanel(props: {
   onPreview: (preview: { content: SkillContent; warnings: string[] }) => void;
@@ -62,7 +50,7 @@ export function SkillImportPanel(props: {
         const relative = file.webkitRelativePath || file.name;
         if (prefix && !relative.startsWith(prefix))
           throw new Error(t("settingsOps.skillsImportIncompleteDir"));
-        const { body, encoding } = await decodeImportFile(file);
+        const { body, encoding } = await decodeUploadedFile(file);
         files.push({ path: relative.slice(prefix.length), body, encoding });
       }
       return serverCall(previewSkillImport({ data: [{ files }] }));

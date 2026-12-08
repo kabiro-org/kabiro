@@ -137,9 +137,7 @@ test.each([
         })}::jsonb WHERE workspace_id=${f.workspaceID}`;
         await sql`UPDATE kabiro.substrate_source SET owner='actor',actor_uid=${actor.metadata.uid},writable=true,writer_epoch=3,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
         await sql`UPDATE kabiro.runtime_attempt SET state=${paused ? "paused" : "ready"},ready_at=CASE WHEN ${scenario === "unadmitted"} THEN NULL ELSE now() END WHERE id=${f.attemptID}`;
-        await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-        await sql`INSERT INTO kabiro.change_agent_session(change_id,runtime_attempt_id,opencode_session_id,state,native_session_confirmed_at,created_by)
-          VALUES(${f.changeID},${f.attemptID},${`ses_owned_${f.changeID.replaceAll("-", "")}`},'committed',now(),${f.userID})`;
+        await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},session_runtime_attempt_id=${f.attemptID},opencode_session_id=${`ses_owned_${f.changeID.replaceAll("-", "")}`},session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${f.userID},session_created_at=now(),session_updated_at=now() WHERE id=${f.changeID}`;
       });
       const admit = (text: string) =>
         createChangeAdmission(f.database, "owned-stopped-model").admit(f.changeID, f.userID, {
@@ -149,7 +147,7 @@ test.each([
         });
       const admitted = await admit("Previously admitted input");
       await db`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${admitted.turn.id}`;
-      await db`UPDATE kabiro.change_agent_session SET state='working',active_turn_id=${admitted.turn.id} WHERE change_id=${f.changeID}`;
+      await db`UPDATE kabiro.change SET session_state='working',session_active_turn_id=${admitted.turn.id} WHERE id=${f.changeID}`;
       await createChangeAgentStop(f.database, f.hub).persist(f.changeID);
       if (scenario === "native-transition") actor.status.state = "ACTOR_STATE_SUSPENDING";
       if (scenario === "pending-snapshot")
@@ -182,7 +180,7 @@ test.each([
       }
       const before = await sources.lease(f.workspaceID);
       const [stop] =
-        await db`SELECT stop_id,stop_pending FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+        await db`SELECT session_stop_id AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`;
       if (!stop) throw Error("Original Stop missing");
       expect(stop["stop_pending"]).toBe(true);
       const [provision] = await db<{ configuration: SubstrateWorkspaceConfiguration }[]>`
@@ -207,7 +205,7 @@ test.each([
         const execution = await owner.forAttempt(target.attemptID, sql);
         const retained = (await execution?.stoppedWorkRetainedIn(sql, target.stopID)) ?? false;
         if (scenario === "new-stop")
-          await sql`UPDATE kabiro.change_agent_session SET stop_id=${uid()} WHERE change_id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET session_stop_id=${uid()} WHERE id=${f.changeID}`;
         return retained;
       });
       if (["running", "memory", "rootfs"].includes(scenario)) {
@@ -241,7 +239,7 @@ test.each([
       expect(await sources.lease(f.workspaceID)).toEqual(before);
       expect(
         Array.from(
-          await db`SELECT stop_id,stop_pending FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`,
+          await db`SELECT session_stop_id AS stop_id,session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${f.changeID}`,
         ),
       ).toEqual([stop]);
       expect(

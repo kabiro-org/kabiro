@@ -65,6 +65,8 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
   return z.array(feedbackSchema).parse(rows);
 }
 
+const EDITABLE_CHANGE_STATES = new Set(["active", "starting", "branch-pending"]);
+
 export async function reviewChangeIn(
   sql: DatabaseTransaction,
   changeID: string,
@@ -93,7 +95,7 @@ export async function reviewChangeIn(
     .for("update");
   if (!current) throw new CommandError("not-found", "Change not found");
   await projectAuthorityIn(sql, userID, current.projectID);
-  if (write && !["active", "starting", "branch-pending"].includes(current.state))
+  if (write && !EDITABLE_CHANGE_STATES.has(current.state))
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
   return current;
 }
@@ -339,14 +341,16 @@ async function resolveFeedbackAnnotation(params: {
   return resolvePreviewAnnotation(db, changeID, media, annotation);
 }
 
+type CurrentChange = Awaited<ReturnType<typeof reviewChangeIn>>;
+
 async function updateFeedbackInTx(params: {
   sql: DatabaseTransaction;
   changeID: string;
   userID: string;
+  current: CurrentChange;
   input: FeedbackUpdatePayload;
 }) {
-  const { sql, changeID, userID, input } = params;
-  const change = await reviewChangeIn(sql, changeID, userID, true);
+  const { sql, changeID, userID, current, input } = params;
   const db = drizzleTransaction(sql);
   const [feedback] = await db
     .select({
@@ -362,7 +366,7 @@ async function updateFeedbackInTx(params: {
     throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
   if (input.action !== "reply") {
     if (feedback.authorID !== userID)
-      await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
+      await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
     await db
       .update(reviewFeedback)
       .set({
@@ -374,7 +378,7 @@ async function updateFeedbackInTx(params: {
     return { feedbackId: input.feedbackId };
   }
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
-  await assertMessageAttachmentsIn(sql, change.projectID, userID, input.body);
+  await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
   await db.insert(reviewMessage).values({
     id: crypto.randomUUID(),
     feedbackId: input.feedbackId,
@@ -409,18 +413,17 @@ function projectVisualReviewScenarios(
 ) {
   if (!recording && !hasReview) return [];
   const ordered = Array.isArray(raw) ? [...raw].sort(compareScenarios) : [];
+  const baseScenario = (item: Record<string, unknown>) => ({
+    id: String(item["id"] ?? ""),
+    title: String(item["title"] ?? ""),
+    category: item["category"],
+    observationKind: item["observationKind"] ?? null,
+    expected: String(item["expected"] ?? ""),
+    observed: typeof item["observed"] === "string" ? item["observed"] : null,
+    status: item["status"] ?? null,
+  });
   if (!recording) {
-    return ordered.map((item) => ({
-      id: String(item["id"] ?? ""),
-      title: String(item["title"] ?? ""),
-      category: item["category"],
-      observationKind: item["observationKind"] ?? null,
-      expected: String(item["expected"] ?? ""),
-      observed: typeof item["observed"] === "string" ? item["observed"] : null,
-      startedMs: 0,
-      endedMs: null,
-      status: item["status"] ?? null,
-    }));
+    return ordered.map((item) => ({ ...baseScenario(item), startedMs: 0, endedMs: null }));
   }
   const durationMs = recording.durationMs ?? 0;
   const recordingSessionId = recording.browserSessionId ?? null;
@@ -442,16 +445,10 @@ function projectVisualReviewScenarios(
     const nextMs =
       typeof nextCase?.["mediaStartedMs"] === "number" ? nextCase["mediaStartedMs"] : null;
     return {
-      id: String(item["id"] ?? ""),
-      title: String(item["title"] ?? ""),
-      category: item["category"],
-      observationKind: item["observationKind"] ?? null,
-      expected: String(item["expected"] ?? ""),
-      observed: typeof item["observed"] === "string" ? item["observed"] : null,
+      ...baseScenario(item),
       startedMs: Math.min(durationMs, mediaStartedMs ?? 0),
       endedMs: Math.min(durationMs, Math.max(mediaStartedMs ?? 0, nextMs ?? durationMs)),
       hasRecordingPosition,
-      status: item["status"] ?? null,
     };
   });
 }
@@ -465,7 +462,10 @@ export function createVisualReviewController(
     changeID: string,
     userID: string,
     input: T,
-    work: (sql: DatabaseTransaction) => Promise<{ feedbackId?: string; turnId?: string }>,
+    work: (
+      sql: DatabaseTransaction,
+      current: CurrentChange,
+    ) => Promise<{ feedbackId?: string; turnId?: string }>,
   ) {
     return database.client.begin(async (sql) => {
       await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`visual-review:${input.commandId}`}, 0))`;
@@ -496,8 +496,8 @@ export function createVisualReviewController(
         if (!same) throw new CommandError("conflict", "Feedback command changed input");
         return previous;
       }
-      await reviewChangeIn(sql, changeID, userID, true);
-      const result = await work(sql);
+      const current = await reviewChangeIn(sql, changeID, userID, true);
+      const result = await work(sql, current);
       await db.insert(auditEvent).values({
         id: input.commandId,
         kind: "review.feedback_command",
@@ -605,12 +605,12 @@ export function createVisualReviewController(
               reason: recording.reason,
             }
           : null;
+        const editable = EDITABLE_CHANGE_STATES.has(change.state);
         return visualReviewSchema.parse({
           feedback,
-          readOnly: !["active", "starting", "branch-pending"].includes(change.state),
+          readOnly: !editable,
           currentCommitSha: change.commitSHA,
-          canSendCorrections:
-            !busy && ["active", "starting", "branch-pending"].includes(change.state),
+          canSendCorrections: !busy && editable,
           recordingCurrent: Boolean(recording && recording["reviewId"] === review?.id),
           recording: formattedRecording,
           scenarios,
@@ -619,15 +619,14 @@ export function createVisualReviewController(
     },
     async create(changeID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
-      return command(changeID, userID, input, async (sql) => {
-        const change = await reviewChangeIn(sql, changeID, userID, true);
-        await assertMessageAttachmentsIn(sql, change.projectID, userID, input.body);
+      return command(changeID, userID, input, async (sql, current) => {
+        await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
         const db = drizzleTransaction(sql);
         const { commitSHA, annotation } = await resolveFeedbackAnnotation({
           db,
           changeID,
           userID,
-          defaultCommitSHA: change.commitSHA,
+          defaultCommitSHA: current.commitSHA,
           annotation: input.annotation,
         });
         const id = crypto.randomUUID();
@@ -655,8 +654,8 @@ export function createVisualReviewController(
     },
     async update(changeID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
-      return command(changeID, userID, input, (sql) =>
-        updateFeedbackInTx({ sql, changeID, userID, input }),
+      return command(changeID, userID, input, (sql, current) =>
+        updateFeedbackInTx({ sql, changeID, userID, current, input }),
       );
     },
     async dispatch(
@@ -668,7 +667,7 @@ export function createVisualReviewController(
       const input = feedbackDispatchInput.parse(raw);
       if (new Set(input.feedback.map((item) => item.id)).size !== input.feedback.length)
         throw new CommandError("conflict", "A revision batch cannot contain duplicate Threads");
-      return command(changeID, userID, input, async (sql) => {
+      return command(changeID, userID, input, async (sql, current) => {
         const pending = pendingReviewThreads(await feedbackIn(sql, changeID));
         if (
           pending.length !== input.feedback.length ||
@@ -695,8 +694,7 @@ export function createVisualReviewController(
           ),
         ].join("\n\n");
         const turnId = await admit(sql, text, input.commandId);
-        const change = await reviewChangeIn(sql, changeID, userID, true);
-        await freezeFeedbackAttachmentsIn(sql, turnId, change.projectID, userID, pending);
+        await freezeFeedbackAttachmentsIn(sql, turnId, current.projectID, userID, pending);
         return { turnId };
       });
     },

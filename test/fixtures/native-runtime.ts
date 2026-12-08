@@ -2,17 +2,17 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeConnectorTokens } from "#domain/runtime/identity";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/api";
-import { nativeProjectTemplate } from "./native-project";
 import { envForgejoClient } from "./env-forge-client";
+import { nativeProjectTemplate } from "./native-project";
 import { substrateFixture } from "./substrate";
 
 // Actual Kabiro owners/PostgreSQL with controlled official RPC responses.
@@ -101,8 +101,8 @@ export async function nativeRuntimeFixture(
   await f.database
     .client`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
   if (kind === "ticket")
-    await f.database.client`UPDATE kabiro.change_writer
-    SET state='human',user_id=${f.userID},epoch=2 WHERE change_id=${f.changeID}`;
+    await f.database.client`UPDATE kabiro.change
+    SET writer_state='human',writer_user_id=${f.userID},writer_epoch=2 WHERE id=${f.changeID}`;
   const configuration: SubstrateInstallationConfiguration = {
     deployment: "owned-test",
     database: f.config.database,

@@ -4,7 +4,6 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeAgentTurnIntent,
   runtimeAttempt,
   workspaceCodingSession,
@@ -225,22 +224,21 @@ async function loadActiveBuildTurn(
       modelId: expression<string>`${agentTurn.authority}->>'modelId'`,
       modelConnection: expression<ModelConnectionReference | null>`${agentTurn.authority}->'modelConnection'`,
       codingReasoning: expression<string | null>`${agentTurn.authority}->>'codingReasoning'`,
-      sessionID: expression<string>`${changeAgentSession.opencodeSessionId}`,
+      sessionID: expression<string>`${change.opencodeSessionId}`,
     })
-    .from(changeAgentSession)
-    .innerJoin(agentTurn, eq(agentTurn.id, changeAgentSession.activeTurnId))
+    .from(change)
+    .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
     .innerJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
-    .innerJoin(change, eq(change.id, changeAgentSession.changeId))
     .where(
       and(
-        eq(changeAgentSession.runtimeAttemptId, attemptID),
+        eq(change.sessionRuntimeAttemptId, attemptID),
         eq(changeAgentTurnIntent.runtimeAttemptId, attemptID),
-        eq(agentTurn.changeId, changeAgentSession.changeId),
+        eq(agentTurn.changeId, change.id),
         eq(changeAgentTurnIntent.changeId, change.id),
         eq(change.runtimeAttemptId, attemptID),
-        eq(changeAgentSession.opencodeSessionId, changeAgentTurnIntent.sessionId),
-        not(changeAgentSession.stopPending),
-        inArray(changeAgentSession.state, ["starting", "working"]),
+        eq(change.opencodeSessionId, changeAgentTurnIntent.sessionId),
+        not(change.sessionStopPending),
+        inArray(change.sessionState, ["starting", "working"]),
         inArray(agentTurn.state, ["dispatching", "running"]),
         gt(agentTurn.ownerExpiresAt, expression`clock_timestamp()`),
         isNull(changeAgentTurnIntent.terminalOutcome),
@@ -287,25 +285,24 @@ async function dispatchAdmittedBuildRequest(params: {
     async (sql) => {
       const db = drizzleTransaction(sql);
       const [current] = await db
-        .select({ id: changeAgentSession.changeId })
-        .from(changeAgentSession)
-        .innerJoin(change, eq(change.id, changeAgentSession.changeId))
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
+        .select({ id: change.id })
+        .from(change)
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
         .innerJoin(
           changeAgentTurnIntent,
-          eq(changeAgentTurnIntent.turnId, changeAgentSession.activeTurnId),
+          eq(changeAgentTurnIntent.turnId, change.sessionActiveTurnId),
         )
         .where(
           and(
-            eq(changeAgentSession.activeTurnId, params.active.id),
-            eq(changeAgentSession.runtimeAttemptId, params.attemptID),
+            eq(change.sessionActiveTurnId, params.active.id),
+            eq(change.sessionRuntimeAttemptId, params.attemptID),
             eq(change.runtimeAttemptId, params.attemptID),
             eq(runtimeAttempt.state, "ready"),
             eq(changeAgentTurnIntent.changeId, change.id),
             eq(changeAgentTurnIntent.runtimeAttemptId, params.attemptID),
-            eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
-            inArray(changeAgentSession.state, ["starting", "working"]),
-            not(changeAgentSession.stopPending),
+            eq(changeAgentTurnIntent.sessionId, change.opencodeSessionId),
+            inArray(change.sessionState, ["starting", "working"]),
+            not(change.sessionStopPending),
             isNull(changeAgentTurnIntent.terminalOutcome),
           ),
         );

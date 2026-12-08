@@ -19,8 +19,8 @@ test.each(["stopped", "paused"] as const)(
       );
       await owned.database.client`UPDATE kabiro.change_agent_turn_intent
         SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
-      await owned.database.client`UPDATE kabiro.change_agent_session
-        SET state='starting',active_turn_id=${admitted.turn.id} WHERE change_id=${owned.changeID}`;
+      await owned.database.client`UPDATE kabiro.change
+        SET session_state='starting',session_active_turn_id=${admitted.turn.id} WHERE id=${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
       await owned.database.client`UPDATE kabiro.runtime_attempt SET state=${runtimeState}
@@ -33,8 +33,8 @@ test.each(["stopped", "paused"] as const)(
           stop_turn_id: string;
         }[]
       >`
-        SELECT stop_id,runtime_attempt_id,opencode_session_id,stop_turn_id
-        FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+        SELECT session_stop_id AS stop_id,session_runtime_attempt_id AS runtime_attempt_id,opencode_session_id,session_stop_turn_id AS stop_turn_id
+        FROM kabiro.change WHERE id=${owned.changeID}`;
       if (!before) throw new Error("Owned saved Stop is missing");
       const operationID = `turn:${admitted.turn.id}`;
       await createUsageJournal(owned.database).begin({
@@ -49,8 +49,8 @@ test.each(["stopped", "paused"] as const)(
       });
       expect(await stop.confirm(owned.changeID)).toBe(true);
       const [after] = await owned.database.client`
-        SELECT stop_id,runtime_attempt_id,opencode_session_id,stop_turn_id,stop_pending
-        FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+        SELECT session_stop_id AS stop_id,session_runtime_attempt_id AS runtime_attempt_id,opencode_session_id,session_stop_turn_id AS stop_turn_id,session_stop_pending AS stop_pending
+        FROM kabiro.change WHERE id=${owned.changeID}`;
       expect(after).toEqual({ ...before, stop_pending: false });
       expect(owned.requests()).toBe(0);
       expect(owned.interrupts()).toBe(0);

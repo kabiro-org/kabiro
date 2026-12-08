@@ -129,10 +129,10 @@ test("idle Pause waits for Build admission and retains pending, working and unce
       1,
       0,
     );
-    await database.client`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
+    await database.client`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
     await idle.sweep();
     expect(claims).toBe(0);
-    await database.client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
+    await database.client`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
     const commandId = crypto.randomUUID();
     admission = database.client.begin(async (sql) => {
       await createChangeAdmission(database, buildModelID).admitIn(
@@ -301,10 +301,10 @@ test.each([
         60_000,
       );
       if (kind === "capacity-wait") {
-        await database.client`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
+        await database.client`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
         await idle.sweep();
         expect(claims).toBe(0);
-        await database.client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
+        await database.client`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
         canClaim = false;
         await idle.sweep();
         expect(claims).toBe(1);

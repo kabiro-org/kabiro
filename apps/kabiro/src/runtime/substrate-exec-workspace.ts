@@ -17,7 +17,6 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeAgentTurnIntent,
   developmentWorkspace,
   installationSetting,
@@ -422,22 +421,19 @@ export async function stoppedWorkRetainedIn(
     )
     .innerJoin(
       change,
-      and(eq(change.id, runtimeAttempt.changeId), eq(change.runtimeAttemptId, runtimeAttempt.id)),
-    )
-    .innerJoin(
-      changeAgentSession,
       and(
-        eq(changeAgentSession.changeId, change.id),
-        eq(changeAgentSession.runtimeAttemptId, runtimeAttempt.id),
+        eq(change.id, runtimeAttempt.changeId),
+        eq(change.runtimeAttemptId, runtimeAttempt.id),
+        eq(change.sessionRuntimeAttemptId, runtimeAttempt.id),
       ),
     )
     .innerJoin(
       changeAgentTurnIntent,
       and(
-        eq(changeAgentTurnIntent.turnId, changeAgentSession.stopTurnId),
+        eq(changeAgentTurnIntent.turnId, change.sessionStopTurnId),
         eq(changeAgentTurnIntent.changeId, change.id),
         eq(changeAgentTurnIntent.runtimeAttemptId, runtimeAttempt.id),
-        eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
+        eq(changeAgentTurnIntent.sessionId, change.opencodeSessionId),
         isNotNull(changeAgentTurnIntent.promptId),
       ),
     )
@@ -462,10 +458,10 @@ export async function stoppedWorkRetainedIn(
               ),
             ),
         ),
-        eq(changeAgentSession.state, "stopped"),
-        eq(changeAgentSession.stopPending, true),
-        eq(changeAgentSession.stopId, stopID),
-        isNotNull(changeAgentSession.nativeSessionConfirmedAt),
+        eq(change.sessionState, "stopped"),
+        eq(change.sessionStopPending, true),
+        eq(change.sessionStopId, stopID),
+        isNotNull(change.sessionNativeSessionConfirmedAt),
         inArray(agentTurn.state, ["failed", "stopped", "completed"]),
         eq(substrateSource.writable, true),
         gt(substrateSource.generation, 0),

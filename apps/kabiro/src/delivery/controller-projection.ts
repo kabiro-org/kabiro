@@ -103,15 +103,13 @@ export async function isChangeBlockedForDelivery(
   changeID: string,
   commitSHA: string,
 ) {
-  const [blocked] =
-    await database.client`SELECT session.change_id FROM kabiro.change_agent_session session
-      JOIN kabiro.change_writer writer ON writer.change_id=session.change_id
-      LEFT JOIN kabiro.agent_turn turn ON turn.id=session.active_turn_id
-       WHERE session.change_id=${changeID} AND (session.stop_pending OR (session.state IN ('failed','stopped','waiting') AND NOT EXISTS(
+  const [blocked] = await database.client`SELECT change.id AS change_id FROM kabiro.change change
+      LEFT JOIN kabiro.agent_turn turn ON turn.id=change.session_active_turn_id
+       WHERE change.id=${changeID} AND change.session_state IS NOT NULL AND (change.session_stop_pending OR (change.session_state IN ('failed','stopped','waiting') AND NOT EXISTS(
          SELECT id FROM kabiro.change_commit_operation WHERE change_id=${changeID} AND source::text='workspace' AND state='succeeded'
            AND sequence=(SELECT max(sequence) FROM kabiro.change_commit_operation WHERE change_id=${changeID} AND state='succeeded')))
-        OR (session.state IN ('starting','working') AND turn.authority->'review' IS NULL)
-        OR writer.state IN ('human','handoff') OR EXISTS(
+        OR (change.session_state IN ('starting','working') AND turn.authority->'review' IS NULL)
+        OR change.writer_state IN ('human','handoff') OR EXISTS(
           SELECT 1 FROM kabiro.candidate_review review
           JOIN kabiro.verification verification ON verification.id=review.verification_id
           LEFT JOIN kabiro.agent_turn reviewer ON reviewer.id=review.turn_id
@@ -194,16 +192,16 @@ export async function getDeliveryView(database: Database, changeID: string) {
   const rows = await database.client<Array<Record<string, unknown>>>`
     SELECT (pr.result->>'number')::bigint AS "pullRequestNumber",
       verification.id AS "verificationId",
-      CASE WHEN session.state='stopped' AND NOT session.stop_pending
-        AND writer.state IN ('agent','unassigned') AND change.cancel_requested_at IS NULL
+      CASE WHEN change.session_state='stopped' AND NOT change.session_stop_pending
+        AND change.writer_state IN ('agent','unassigned') AND change.cancel_requested_at IS NULL
         AND ${submittedCandidate(database.client)}
         AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id AND trashed_at IS NULL)
         AND verification.state<>'cancelled' AND change.state='active'
-        THEN session.stop_id END AS "checksStopId",
+        THEN change.session_stop_id END AS "checksStopId",
       CASE WHEN verification.state='failed' AND change.state='active'
         AND change.cancel_requested_at IS NULL
-        AND (session.change_id IS NULL OR (session.state='committed' AND NOT session.stop_pending))
-        AND writer.state IN ('agent','unassigned')
+        AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
+        AND change.writer_state IN ('agent','unassigned')
         AND verification.runner_id IS NULL AND verification.action_run_id IS NOT NULL
         AND verification.completed_at IS NOT NULL AND verification.repair_prompted_at IS NULL
         AND verification_runtime.state='stopped' AND verification_runtime.verification_id=verification.id
@@ -233,8 +231,8 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND verification_runtime.ready_at IS NULL AND verification_runtime.stop_intended_at IS NULL
         AND verification.state IN ('pending','runner-starting')
         AND change.state='active' AND change.cancel_requested_at IS NULL
-        AND session.state='committed' AND NOT session.stop_pending
-        AND writer.state IN ('agent','unassigned')
+        AND change.session_state='committed' AND NOT change.session_stop_pending
+        AND change.writer_state IN ('agent','unassigned')
         AND EXISTS(SELECT 1 FROM auth."user" principal
           JOIN kabiro.account_access access ON access.user_id=principal.id
           WHERE principal.id=verification.created_by
@@ -270,8 +268,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
       left(replacement.failure,2000) AS "promotionFailure"
     FROM kabiro.change change
     LEFT JOIN kabiro.monitoring_incident autofix ON autofix.ticket_id=change.ticket_id
-    LEFT JOIN kabiro.change_agent_session session ON session.change_id=change.id
-    LEFT JOIN kabiro.change_writer writer ON writer.change_id=change.id
     LEFT JOIN LATERAL (
       SELECT input,state FROM kabiro.agent_turn WHERE change_id=change.id
       ORDER BY created_at DESC,id DESC LIMIT 1

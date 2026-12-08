@@ -66,7 +66,7 @@ test.each(["restore", "mode revoked", "Session replaced"] as const)(
           await sql`UPDATE kabiro.ticket_conversation SET mode = 'plan', version = version + 1 WHERE id = ${conversation.id}`;
         }
         if (boundary === "Session replaced") {
-          await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_owned_replacement', last_error = 'Retain replacement Session' WHERE change_id = ${owned.changeID}`;
+          await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_owned_replacement', session_last_error = 'Retain replacement Session' WHERE id = ${owned.changeID}`;
         }
         const recovered = await proc.start();
         expect(recovered.pid).not.toBe(first.pid);

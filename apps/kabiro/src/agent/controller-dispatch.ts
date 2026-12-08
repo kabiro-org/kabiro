@@ -4,7 +4,6 @@ import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   candidateReview,
-  changeAgentSession,
   changeAgentTurnIntent,
   change as changeTable,
   runtimeAttempt,
@@ -142,17 +141,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
             SELECT intent.turn_id FROM kabiro.change_agent_turn_intent intent
             JOIN kabiro.agent_turn turn ON turn.id=intent.turn_id
             JOIN kabiro.change change ON change.id=intent.change_id
-            JOIN kabiro.change_agent_session session ON session.change_id=change.id
             JOIN kabiro.runtime_attempt attempt ON attempt.id=intent.runtime_attempt_id
-            JOIN kabiro.change_writer writer ON writer.change_id=change.id
             WHERE intent.turn_id=${turnID} AND intent.session_id=${intent.sessionID}
               AND intent.runtime_attempt_id=${attemptID} AND change.runtime_attempt_id=${attemptID}
-              AND session.runtime_attempt_id=${attemptID} AND session.active_turn_id=${turnID}
-              AND session.opencode_session_id=${intent.sessionID} AND session.state='starting'
-              AND NOT session.stop_pending AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
-              AND writer.state='agent' AND writer.turn_id=${turnID} AND NOT writer.fence_required
+              AND change.session_runtime_attempt_id=${attemptID} AND change.session_active_turn_id=${turnID}
+              AND change.opencode_session_id=${intent.sessionID} AND change.session_state='starting'
+              AND NOT change.session_stop_pending AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
+              AND change.writer_state='agent' AND change.writer_turn_id=${turnID} AND NOT change.writer_fence_required
               AND turn.owner_token=${ownerToken} AND turn.owner_expires_at>clock_timestamp()
-            FOR SHARE OF attempt,session`;
+            FOR SHARE OF attempt,change`;
           if (!matched)
             throw new CommandError(
               "conflict",
@@ -232,33 +229,24 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         );
       const implementationSessionID = isReview ? null : intent.sessionID;
       await db
-        .insert(changeAgentSession)
-        .values({
-          changeId: changeID,
-          runtimeAttemptId: attemptID,
+        .update(changeTable)
+        .set({
+          sessionRuntimeAttemptId: attemptID,
+          sessionCreatedBy: expression`COALESCE(${changeTable.sessionCreatedBy}, ${userID}::uuid)`,
+          sessionCreatedAt: expression`COALESCE(${changeTable.sessionCreatedAt}, now())`,
+          sessionImplementationSessionId: expression`COALESCE(${implementationSessionID}::text,${changeTable.sessionImplementationSessionId},${changeTable.opencodeSessionId})`,
+          sessionImplementationSessionConfirmedAt: expression`COALESCE(${changeTable.sessionImplementationSessionConfirmedAt},
+            CASE WHEN ${changeTable.sessionImplementationSessionId} IS NULL THEN ${changeTable.sessionNativeSessionConfirmedAt} END)`,
+          sessionNativeSessionConfirmedAt: expression`CASE WHEN ${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${intent.sessionID}::text
+            THEN ${changeTable.sessionNativeSessionConfirmedAt} END`,
           opencodeSessionId: intent.sessionID,
-          state: "starting",
-          createdBy: userID,
-          activeTurnId: turnID,
-          implementationSessionId: implementationSessionID,
+          sessionState: "starting",
+          sessionActiveTurnId: turnID,
+          sessionActiveInboxId: null,
+          sessionLastError: null,
+          sessionUpdatedAt: expression`now()`,
         })
-        .onConflictDoUpdate({
-          target: changeAgentSession.changeId,
-          set: {
-            runtimeAttemptId: attemptID,
-            implementationSessionId: expression`COALESCE(${implementationSessionID}::text,${changeAgentSession.implementationSessionId},${changeAgentSession.opencodeSessionId})`,
-            implementationSessionConfirmedAt: expression`COALESCE(${changeAgentSession.implementationSessionConfirmedAt},
-              CASE WHEN ${changeAgentSession.implementationSessionId} IS NULL THEN ${changeAgentSession.nativeSessionConfirmedAt} END)`,
-            nativeSessionConfirmedAt: expression`CASE WHEN ${changeAgentSession.opencodeSessionId} IS NOT DISTINCT FROM ${intent.sessionID}::text
-              THEN ${changeAgentSession.nativeSessionConfirmedAt} END`,
-            opencodeSessionId: intent.sessionID,
-            state: "starting",
-            activeTurnId: turnID,
-            activeInboxId: null,
-            lastError: null,
-            updatedAt: expression`now()`,
-          },
-        });
+        .where(eq(changeTable.id, changeID));
       return true;
     });
   }
@@ -307,18 +295,18 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         );
     }
     await database.db
-      .update(changeAgentSession)
+      .update(changeTable)
       .set({
-        state: "failed",
-        lastError: dispatched
+        sessionState: "failed",
+        sessionLastError: dispatched
           ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${summary}`
           : summary,
-        updatedAt: expression`now()`,
+        sessionUpdatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(changeAgentSession.activeTurnId, turnID),
-          inArray(changeAgentSession.state, ["starting", "working"]),
+          eq(changeTable.sessionActiveTurnId, turnID),
+          inArray(changeTable.sessionState, ["starting", "working"]),
         ),
       );
   }
@@ -472,21 +460,21 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     const running = await turns.markRunning(turnID, ownerToken, async (sql) => {
       const db = drizzleTransaction(sql);
       const rows = await db
-        .update(changeAgentSession)
+        .update(changeTable)
         .set({
-          state: "working",
-          activeInboxId: intent.promptID,
-          lastError: null,
-          updatedAt: expression`now()`,
+          sessionState: "working",
+          sessionActiveInboxId: intent.promptID,
+          sessionLastError: null,
+          sessionUpdatedAt: expression`now()`,
         })
         .where(
           and(
-            eq(changeAgentSession.changeId, changeID),
-            eq(changeAgentSession.state, "starting"),
-            eq(changeAgentSession.activeTurnId, turnID),
+            eq(changeTable.id, changeID),
+            eq(changeTable.sessionState, "starting"),
+            eq(changeTable.sessionActiveTurnId, turnID),
           ),
         )
-        .returning({ id: changeAgentSession.changeId });
+        .returning({ id: changeTable.id });
       if (!rows[0])
         throw new CommandError("conflict", "Build ownership changed before recording dispatch");
       if (reviewAuthority?.reviewId)

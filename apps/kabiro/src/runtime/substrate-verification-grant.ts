@@ -45,8 +45,7 @@ export async function substrateVerificationAuthorityIn(
       AND verification.runner_token IS NOT NULL AND verification.runner_job_handle IS NOT NULL
       AND change.state='active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
       AND (verification.runtime_attempt_id IS NULL OR verification.runtime_attempt_id=${attemptID ?? null})
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session
-        WHERE session.change_id=change.id AND (session.state='stopped' OR session.stop_pending))
+      AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending
     FOR UPDATE OF verification`;
   if (!scope)
     throw new CommandError("conflict", "Current exact native Verification authority is required");

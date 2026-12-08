@@ -53,10 +53,17 @@ export function previewSkillImport(value: unknown) {
   return { content, warnings };
 }
 
-export async function previewRepositorySkill(value: unknown) {
+function parseGitHubSource(value: unknown) {
   const input = repositorySkillImportInput.parse(value);
-  const repository = input.repository.replace(/\/$/, "").slice("https://github.com/".length);
-  const directory = input.path.slice(0, -"/SKILL.md".length);
+  return {
+    input,
+    repository: input.repository.replace(/\/$/, "").slice("https://github.com/".length),
+    directory: input.path.slice(0, -"/SKILL.md".length),
+  };
+}
+
+export async function previewRepositorySkill(value: unknown) {
+  const { input, repository, directory } = parseGitHubSource(value);
   const fetchPinned = async (url: string) => {
     const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
     if (!response.ok) throw new Error(`The pinned source could not be read (${response.status})`);
@@ -144,9 +151,7 @@ export async function previewRepositorySkill(value: unknown) {
   return preview;
 }
 export async function checkSkillSourceUpdate(value: unknown) {
-  const input = repositorySkillImportInput.parse(value);
-  const repository = input.repository.replace(/\/$/, "").slice("https://github.com/".length);
-  const directory = input.path.slice(0, -"/SKILL.md".length);
+  const { input, repository, directory } = parseGitHubSource(value);
   const response = await fetch(
     `https://api.github.com/repos/${repository}/commits?path=${encodeURIComponent(directory)}&per_page=1`,
     { redirect: "error", signal: AbortSignal.timeout(15000) },

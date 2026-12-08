@@ -140,19 +140,18 @@ export async function loadLockedChangeContextIn(
       (SELECT json_build_object('sourceCommit',source_commit,'content',canonical_content::jsonb,'sources',citations)::text
         FROM kabiro.technical_design_revision WHERE id=approval.technical_design_revision_id) AS "technicalDesign",
       conversation.mode, conversation.version::float8 AS "conversationVersion",
-      CASE WHEN COALESCE(session.implementation_session_confirmed_at, session.native_session_confirmed_at) IS NOT NULL
-        THEN COALESCE(session.implementation_session_id, session.opencode_session_id) END AS "sessionID", session.state AS "sessionState",
-      session.stop_pending AS "stopPending",conversation.active_coding_context_id AS "contextID",
-      COALESCE(session.implementation_session_confirmed_at,session.native_session_confirmed_at) IS NOT NULL AS "nativeConfirmed"
+      CASE WHEN COALESCE(change.session_implementation_session_confirmed_at, change.session_native_session_confirmed_at) IS NOT NULL
+        THEN COALESCE(change.session_implementation_session_id, change.opencode_session_id) END AS "sessionID", change.session_state AS "sessionState",
+      change.session_stop_pending AS "stopPending",conversation.active_coding_context_id AS "contextID",
+      COALESCE(change.session_implementation_session_confirmed_at,change.session_native_session_confirmed_at) IS NOT NULL AS "nativeConfirmed"
     FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
     JOIN kabiro.requirement_approval approval ON approval.id = change.requirement_approval_id
     JOIN kabiro.requirement_revision revision ON revision.id = approval.requirement_revision_id
     LEFT JOIN kabiro.ticket_conversation conversation ON conversation.ticket_id = ticket.id
-    LEFT JOIN kabiro.change_agent_session session ON session.change_id = change.id
     WHERE change.id = ${changeID}
       AND (change.state IN ('branch-pending', 'starting', 'active') OR (
         change.state='failed'
-        AND (session.change_id IS NULL OR (session.state IN ('failed','stopped') AND NOT session.stop_pending))
+        AND (change.session_state IS NULL OR (change.session_state IN ('failed','stopped') AND NOT change.session_stop_pending))
         AND EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id=change.id::text AND state='succeeded')
         AND EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=change.runtime_attempt_id AND state IN ('failed','stopped'))
       ))

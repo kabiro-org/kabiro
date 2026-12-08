@@ -1,6 +1,90 @@
 import { createHmac } from "node:crypto";
-import { buildReleaseArtifactEnv, type DeployTargetView } from "#domain/project/deploy-targets";
-import type { DeployRunnerRequest, PulumiStateBackendResolution } from "./pulumi-types";
+import {
+  buildReleaseArtifactEnv,
+  type DeployPlanDiff,
+  type DeployReleaseArtifactRef,
+  type DeployTargetView,
+  type StoredRunnerHandle,
+} from "#domain/project/deploy-targets";
+import type { StoredDeployTargetSecret } from "./openbao";
+
+export const DEFAULT_DEADLINE_SECONDS = 600;
+
+export type DeployRunnerRequest = {
+  mode: "plan" | "apply";
+  promotionId: string;
+  projectId: string;
+  projectSlug: string;
+  target: DeployTargetView;
+  commitSha: string;
+  releaseVersion: string;
+  releaseArtifacts?: readonly DeployReleaseArtifactRef[] | undefined;
+  registryHost?: string | undefined;
+  packageOwner?: string | undefined;
+  registryPullUsername?: string | undefined;
+  registryPullToken?: string | undefined;
+  repositoryCloneUrl: string;
+  credentials: StoredDeployTargetSecret | undefined;
+  otelEndpoint: string | null;
+  otelToken: string | null;
+  oidcToken?: string | null | undefined;
+};
+
+export type DeployRunnerResult =
+  | {
+      status: "ok";
+      plan: DeployPlanDiff;
+      liveUrls: string[];
+      logs: string;
+      executionMode: "kubernetes-pod" | "local-pulumi";
+    }
+  | {
+      status: "failed";
+      error: string;
+      logs: string;
+      executionMode: "kubernetes-pod" | "local-pulumi";
+    }
+  | {
+      status: "uncertain";
+      error: string;
+      logs: string;
+      executionMode: "kubernetes-pod" | "local-pulumi";
+    };
+
+export type DeployRunnerStartResult =
+  | {
+      status: "started";
+      handle: StoredRunnerHandle;
+      executionMode: "kubernetes-pod";
+    }
+  | DeployRunnerResult;
+
+export type DeployRunnerPollResult =
+  | { status: "running"; phase?: string; logs?: string }
+  | DeployRunnerResult;
+
+export type DeployExecutionRunner = {
+  readonly configured: boolean;
+  readonly mode: "kubernetes-pod" | "local-pulumi" | "disabled";
+  execute(request: DeployRunnerRequest): Promise<DeployRunnerResult>;
+  start?(request: DeployRunnerRequest): Promise<DeployRunnerStartResult>;
+  poll?(
+    handle: StoredRunnerHandle,
+    context: {
+      target: Pick<DeployTargetView, "id" | "environment" | "stateBackendMode" | "stateBackendUrl">;
+      projectId: string;
+      releaseVersion: string;
+      secretsToScrub?: readonly string[];
+    },
+  ): Promise<DeployRunnerPollResult>;
+};
+
+export type PulumiStateBackendResolution = {
+  backendUrl: string;
+  env: Record<string, string>;
+  files: Record<string, string>;
+  secretsToScrub: string[];
+};
 
 const GARAGE_AWS_PROFILE = "kabiro-state";
 
@@ -17,6 +101,60 @@ const RESERVED_ENV_KEYS = new Set([
   "KUBECONFIG",
   "AWS_SHARED_CREDENTIALS_FILE",
 ]);
+
+function parseGcpOidcRoleArn(oidcRoleArn: string | null | undefined): {
+  poolProvider: string | undefined;
+  serviceAccountEmail: string | undefined;
+  audience: string;
+} {
+  const [partA, partB] = (oidcRoleArn ?? "").split("|").map((s) => s.trim());
+  const hasPoolProvider = Boolean(partA?.includes("workloadIdentityPools/"));
+  const poolProvider = hasPoolProvider ? partA : undefined;
+  const serviceAccountEmail = hasPoolProvider ? partB : partA || undefined;
+  const audience = poolProvider
+    ? poolProvider.startsWith("//iam.googleapis.com/")
+      ? poolProvider
+      : `//iam.googleapis.com/${poolProvider.replace(/^\/+/, "")}`
+    : "https://iam.googleapis.com";
+  return { poolProvider, serviceAccountEmail, audience };
+}
+
+export function oidcAudienceForTarget(
+  target: Pick<DeployTargetView, "provider" | "oidcRoleArn">,
+): string {
+  if (target.provider === "gcp") return parseGcpOidcRoleArn(target.oidcRoleArn).audience;
+  if (target.provider === "azure") return "api://AzureADTokenExchange";
+  return "sts.amazonaws.com";
+}
+
+export function buildFallbackStackOutputs(
+  target: Pick<DeployTargetView, "environment" | "stateBackendMode" | "stateBackendUrl">,
+  releaseVersion: string,
+): Record<string, string> {
+  return {
+    deployedVersion: releaseVersion,
+    environment: target.environment,
+    stateBackend:
+      target.stateBackendMode === "external"
+        ? (target.stateBackendUrl ?? "external")
+        : "kabiro-garage-encrypted",
+  };
+}
+
+export function collectCredentialSecrets(
+  credentials: StoredDeployTargetSecret | undefined,
+  extra: ReadonlyArray<string | null | undefined> = [],
+): string[] {
+  const secrets: string[] = [];
+  if (credentials?.providerToken) secrets.push(credentials.providerToken);
+  for (const s of credentials?.runtimeSecrets ?? []) {
+    if (s.value) secrets.push(s.value);
+  }
+  for (const item of extra) {
+    if (item) secrets.push(item);
+  }
+  return secrets;
+}
 
 /**
  * Resolves the Pulumi state backend URL: external URL under Advanced,
@@ -53,20 +191,13 @@ export function resolvePulumiStateBackend(
     };
   }
 
-  const bucket =
-    env["KABIRO_PULUMI_STATE_S3_BUCKET"]?.trim() || env["KABIRO_OBJECT_S3_BUCKET"]?.trim();
-  const endpoint =
-    env["KABIRO_PULUMI_STATE_S3_ENDPOINT"]?.trim() || env["KABIRO_OBJECT_S3_ENDPOINT"]?.trim();
-  const region =
-    env["KABIRO_PULUMI_STATE_S3_REGION"]?.trim() ||
-    env["KABIRO_OBJECT_S3_REGION"]?.trim() ||
-    "garage";
-  const accessKey =
-    env["KABIRO_PULUMI_STATE_S3_ACCESS_KEY_ID"]?.trim() ||
-    env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"]?.trim();
-  const secretKey =
-    env["KABIRO_PULUMI_STATE_S3_SECRET_ACCESS_KEY"]?.trim() ||
-    env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"]?.trim();
+  const stateEnv = (suffix: string) =>
+    env[`KABIRO_PULUMI_STATE_S3_${suffix}`]?.trim() || env[`KABIRO_OBJECT_S3_${suffix}`]?.trim();
+  const bucket = stateEnv("BUCKET");
+  const endpoint = stateEnv("ENDPOINT");
+  const region = stateEnv("REGION") || "garage";
+  const accessKey = stateEnv("ACCESS_KEY_ID");
+  const secretKey = stateEnv("SECRET_ACCESS_KEY");
 
   if (!bucket || !endpoint) {
     return {
@@ -79,9 +210,8 @@ export function resolvePulumiStateBackend(
 
   const parsed = new URL(endpoint);
   const disableSSL = parsed.protocol === "http:" ? "true" : "false";
-  const endpointHost = parsed.host;
   const profileParam = accessKey && secretKey ? `&awssdk=v2&profile=${GARAGE_AWS_PROFILE}` : "";
-  const backendUrl = `s3://${bucket}/pulumi-state/${input.projectId}/${input.target.id}?endpoint=${encodeURIComponent(endpointHost)}&region=${encodeURIComponent(region)}&s3ForcePathStyle=true&disableSSL=${disableSSL}${profileParam}`;
+  const backendUrl = `s3://${bucket}/pulumi-state/${input.projectId}/${input.target.id}?endpoint=${encodeURIComponent(parsed.host)}&region=${encodeURIComponent(region)}&s3ForcePathStyle=true&disableSSL=${disableSSL}${profileParam}`;
 
   if (accessKey && secretKey) {
     const mountDir = input.secretMountDir ?? "/run/kabiro-deploy";
@@ -138,20 +268,14 @@ function applyAwsCredentials(ctx: ProviderAuthContext): OidcProjectionResult {
 
 function applyGcpCredentials(ctx: ProviderAuthContext): OidcProjectionResult {
   if (ctx.target.authMode === "oidc" && ctx.target.oidcRoleArn) {
-    let oidcAudience = "https://iam.googleapis.com";
-    const [partA, partB] = ctx.target.oidcRoleArn.split("|").map((s) => s.trim());
-    const hasPoolProvider = Boolean(partA?.includes("workloadIdentityPools/"));
-    const poolProvider = hasPoolProvider ? partA : undefined;
-    const serviceAccountEmail = hasPoolProvider ? partB : partA;
+    const { poolProvider, serviceAccountEmail, audience } = parseGcpOidcRoleArn(
+      ctx.target.oidcRoleArn,
+    );
     if (serviceAccountEmail) {
       ctx.env["GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"] = serviceAccountEmail;
     }
     ctx.env["KABIRO_OIDC_TOKEN_FILE"] = ctx.oidcTokenPath;
     if (poolProvider) {
-      const audience = poolProvider.startsWith("//iam.googleapis.com/")
-        ? poolProvider
-        : `//iam.googleapis.com/${poolProvider.replace(/^\/+/, "")}`;
-      oidcAudience = audience;
       ctx.files["gcp-wif-credentials.json"] = JSON.stringify(
         {
           universe_domain: "googleapis.com",
@@ -174,7 +298,7 @@ function applyGcpCredentials(ctx: ProviderAuthContext): OidcProjectionResult {
       );
       ctx.env["GOOGLE_APPLICATION_CREDENTIALS"] = `${ctx.secretMountDir}/gcp-wif-credentials.json`;
     }
-    return { needsOidcProjection: !ctx.oidcJwt, oidcAudience };
+    return { needsOidcProjection: !ctx.oidcJwt, oidcAudience: audience };
   }
   if (ctx.providerToken) {
     ctx.files["gcp-credentials.json"] = ctx.providerToken;
@@ -355,4 +479,18 @@ export function buildRunnerEnvironment(input: {
     needsOidcProjection: oidc.needsOidcProjection,
     ...(oidc.oidcAudience ? { oidcAudience: oidc.oidcAudience } : {}),
   };
+}
+
+export function resolveDeployRunnerEnv(
+  request: DeployRunnerRequest,
+  runtimeSecret: string,
+  secretMountDir: string,
+) {
+  const stateBackend = resolvePulumiStateBackend({
+    projectId: request.projectId,
+    target: request.target,
+    runtimeSecret,
+    secretMountDir,
+  });
+  return buildRunnerEnvironment({ request, stateBackend, secretMountDir });
 }

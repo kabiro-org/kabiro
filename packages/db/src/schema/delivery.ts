@@ -15,7 +15,14 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { changeCommitSource, changeCommitState, changeState, verificationState } from "./enums";
+import { agentTurn } from "./coding";
+import {
+  changeAgentState,
+  changeCommitSource,
+  changeCommitState,
+  changeState,
+  verificationState,
+} from "./enums";
 import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -41,6 +48,43 @@ export const change = kabiroSchema.table(
     failure: text("failure"),
     runtimeAttemptId: uuid("runtime_attempt_id"),
     deliveryWaitingSha: text("delivery_waiting_sha"),
+    writerState: text("writer_state")
+      .$type<"unassigned" | "agent-preparing" | "agent" | "handoff" | "human">()
+      .default("unassigned")
+      .notNull(),
+    writerEpoch: bigint("writer_epoch", { mode: "number" }).default(1).notNull(),
+    writerUserId: uuid("writer_user_id"),
+    writerTurnId: uuid("writer_turn_id"),
+    writerFenceAttemptId: uuid("writer_fence_attempt_id"),
+    writerFenceRequired: boolean("writer_fence_required").default(false).notNull(),
+    writerRequestedBy: uuid("writer_requested_by"),
+    writerRequestId: uuid("writer_request_id"),
+    writerHandoffKind: text("writer_handoff_kind")
+      .$type<"takeover" | "release">()
+      .default("takeover")
+      .notNull(),
+    writerUpdatedAt: timestamp("writer_updated_at", { withTimezone: true }).defaultNow().notNull(),
+    sessionRuntimeAttemptId: uuid("session_runtime_attempt_id"),
+    opencodeSessionId: text("opencode_session_id"),
+    sessionState: changeAgentState("session_state"),
+    sessionActiveInboxId: text("session_active_inbox_id"),
+    sessionLastError: text("session_last_error"),
+    sessionCreatedBy: uuid("session_created_by"),
+    sessionCreatedAt: timestamp("session_created_at", { withTimezone: true }),
+    sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
+    sessionActiveTurnId: uuid("session_active_turn_id"),
+    sessionStopPending: boolean("session_stop_pending").default(false).notNull(),
+    sessionStopDispatched: boolean("session_stop_dispatched").default(false).notNull(),
+    sessionStopId: uuid("session_stop_id"),
+    sessionStopTurnId: uuid("session_stop_turn_id"),
+    sessionNativeSessionConfirmedAt: timestamp("session_native_session_confirmed_at", {
+      withTimezone: true,
+    }),
+    sessionImplementationSessionId: text("session_implementation_session_id"),
+    sessionImplementationSessionConfirmedAt: timestamp(
+      "session_implementation_session_confirmed_at",
+      { withTimezone: true },
+    ),
   },
   (table): PgTableExtraConfigValue[] => [
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
@@ -49,6 +93,9 @@ export const change = kabiroSchema.table(
       .where(
         sql`(${table.state} = ANY (ARRAY['branch-pending'::change_state, 'starting'::change_state, 'active'::change_state, 'cancelling'::change_state]))`,
       ),
+    uniqueIndex("change_opencode_session_uidx")
+      .using("btree", table.opencodeSessionId.asc().nullsLast())
+      .where(sql`(${table.opencodeSessionId} IS NOT NULL)`),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
@@ -74,6 +121,36 @@ export const change = kabiroSchema.table(
       foreignColumns: [ticket.id, ticket.projectId],
       name: "change_ticket_id_project_id_fkey",
     }),
+    foreignKey({
+      columns: [table.writerFenceAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "change_fence_attempt_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.writerRequestedBy],
+      foreignColumns: [authUser.id],
+      name: "change_handoff_requested_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.writerUserId],
+      foreignColumns: [authUser.id],
+      name: "change_editor_user_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.sessionActiveTurnId],
+      foreignColumns: [agentTurn.id],
+      name: "change_session_active_turn_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.sessionCreatedBy],
+      foreignColumns: [authUser.id],
+      name: "change_session_created_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.sessionRuntimeAttemptId, table.id],
+      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
+      name: "change_session_runtime_change_fk",
+    }),
     unique("change_id_branch_name_base_sha_key").on(table.id, table.branchName, table.baseSha),
     unique("change_id_project_id_base_sha_key").on(table.id, table.projectId, table.baseSha),
     unique("change_id_project_id_key").on(table.id, table.projectId),
@@ -91,6 +168,59 @@ export const change = kabiroSchema.table(
       sql`(${table.state} = 'cancelled'::change_state) = (${table.cancelledAt} IS NOT NULL)`,
     ),
     check("change_version_check", sql`${table.version} > 0`),
+    check(
+      "change_human_writer_check",
+      sql`(${table.writerState} = 'human'::text) = (${table.writerUserId} IS NOT NULL)`,
+    ),
+    check(
+      "change_agent_writer_check",
+      sql`(${table.writerState} = ANY (ARRAY['agent-preparing'::text, 'agent'::text])) = (${table.writerTurnId} IS NOT NULL)`,
+    ),
+    check(
+      "change_handoff_writer_check",
+      sql`(${table.writerState} = 'handoff'::text) = ((${table.writerRequestedBy} IS NOT NULL) AND (${table.writerRequestId} IS NOT NULL))`,
+    ),
+    check("change_epoch_check", sql`${table.writerEpoch} > 0`),
+    check(
+      "change_handoff_kind_check",
+      sql`${table.writerHandoffKind} = ANY (ARRAY['takeover'::text, 'release'::text])`,
+    ),
+    check(
+      "change_editing_state_check",
+      sql`${table.writerState} = ANY (ARRAY['unassigned'::text, 'agent-preparing'::text, 'agent'::text, 'handoff'::text, 'human'::text])`,
+    ),
+    check(
+      "change_session_presence_check",
+      sql`((${table.sessionState} IS NULL) AND (${table.sessionRuntimeAttemptId} IS NULL) AND (${table.opencodeSessionId} IS NULL) AND (${table.sessionActiveInboxId} IS NULL) AND (${table.sessionLastError} IS NULL) AND (${table.sessionCreatedBy} IS NULL) AND (${table.sessionCreatedAt} IS NULL) AND (${table.sessionUpdatedAt} IS NULL) AND (${table.sessionActiveTurnId} IS NULL) AND (NOT ${table.sessionStopPending}) AND (NOT ${table.sessionStopDispatched}) AND (${table.sessionStopId} IS NULL) AND (${table.sessionStopTurnId} IS NULL) AND (${table.sessionNativeSessionConfirmedAt} IS NULL) AND (${table.sessionImplementationSessionId} IS NULL) AND (${table.sessionImplementationSessionConfirmedAt} IS NULL)) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionRuntimeAttemptId} IS NOT NULL) AND (${table.sessionCreatedBy} IS NOT NULL) AND (${table.sessionCreatedAt} IS NOT NULL) AND (${table.sessionUpdatedAt} IS NOT NULL))`,
+    ),
+    check(
+      "change_session_implementation_confirmation",
+      sql`(${table.sessionImplementationSessionConfirmedAt} IS NULL) OR (${table.sessionImplementationSessionId} IS NOT NULL)`,
+    ),
+    check(
+      "change_session_native_confirmation",
+      sql`(${table.sessionNativeSessionConfirmedAt} IS NULL) OR (${table.opencodeSessionId} IS NOT NULL)`,
+    ),
+    check(
+      "change_session_active_inbox_id_check",
+      sql`length(COALESCE(${table.sessionActiveInboxId}, ''::text)) <= 200`,
+    ),
+    check(
+      "change_session_starting_check",
+      sql`(${table.sessionState} IS DISTINCT FROM 'starting'::change_agent_state) OR (${table.opencodeSessionId} IS NULL) OR (length(${table.opencodeSessionId}) > 0)`,
+    ),
+    check(
+      "change_session_opencode_session_id_check",
+      sql`length(COALESCE(${table.opencodeSessionId}, ''::text)) <= 200`,
+    ),
+    check(
+      "change_session_stop_dispatch_state",
+      sql`(NOT ${table.sessionStopDispatched}) OR ${table.sessionStopPending}`,
+    ),
+    check(
+      "change_session_stop_pending_state",
+      sql`(NOT ${table.sessionStopPending}) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionState} = 'stopped'::change_agent_state))`,
+    ),
   ],
 );
 

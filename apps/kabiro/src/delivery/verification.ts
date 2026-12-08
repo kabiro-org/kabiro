@@ -1,6 +1,10 @@
 import { and, eq, inArray, isNull, notInArray, or, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { changeAgentSession, runtimeAttempt, verification as verificationTable } from "#db/schema";
+import {
+  change as changeTable,
+  runtimeAttempt,
+  verification as verificationTable,
+} from "#db/schema";
 import {
   verificationChangeScope,
   verificationDiagnosisInput,
@@ -153,7 +157,7 @@ export function createDeliveryVerification(
           AND verification.commit_sha=(SELECT commit_sha FROM kabiro.change_commit_operation
             WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1)
           AND change.state = 'active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
-          AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session WHERE session.change_id = change.id AND (session.state = 'stopped' OR session.stop_pending))) AS active
+          AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending) AS active
     `;
     return current?.active === true;
   }
@@ -182,7 +186,7 @@ export function createDeliveryVerification(
         SELECT change.id FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
         WHERE change.id = ${change.id} AND change.state = 'active' AND change.cancel_requested_at IS NULL
           AND ticket.trashed_at IS NULL
-          AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session WHERE session.change_id = change.id AND (session.state = 'stopped' OR session.stop_pending))
+          AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending
         FOR UPDATE OF change, ticket
       `;
       if (!active[0]) return;
@@ -266,9 +270,9 @@ export function createDeliveryVerification(
   ): Promise<void> {
     if (!(await isVerificationStillActive(verification.id))) return;
     const sessions = await db
-      .select({ state: changeAgentSession.state })
-      .from(changeAgentSession)
-      .where(eq(changeAgentSession.changeId, change.id));
+      .select({ state: changeTable.sessionState })
+      .from(changeTable)
+      .where(eq(changeTable.id, change.id));
     if (sessions[0]?.state !== "committed") return;
     if ((await failedCorrections(change.id)) >= 3) {
       await database.client
@@ -520,7 +524,7 @@ export function createDeliveryVerification(
           inArray(verificationTable.state, ["pending", "runner-starting", "running"]),
           query`EXISTS(SELECT 1 FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
             WHERE change.id = ${change.id} AND change.state = 'active' AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
-            AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session WHERE session.change_id = change.id AND (session.state = 'stopped' OR session.stop_pending)))`,
+            AND change.session_state IS DISTINCT FROM 'stopped' AND NOT change.session_stop_pending)`,
         ),
       );
     if (saved.count !== 1) {

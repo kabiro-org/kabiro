@@ -65,8 +65,8 @@ test("shared writer reads expose pending Stop without clearing it or offering wr
     });
     expect(after).toEqual(before);
     const [session] = await owned.database.client<{ pending: boolean }[]>`
-      SELECT stop_pending AS pending FROM kabiro.change_agent_session
-      WHERE change_id=${owned.changeID}`;
+      SELECT session_stop_pending AS pending FROM kabiro.change
+      WHERE id=${owned.changeID}`;
     expect(session?.pending).toBe(true);
     expect(owned.requests()).toBe(0);
     expect(owned.interrupts()).toBe(0);

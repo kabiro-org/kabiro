@@ -7,8 +7,13 @@ import { observeKabiroRead } from "../zero/reads";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
-import { MCPLibraryGallery, MCPLibraryHeader, MCPLibraryScopeContext } from "./library-gallery";
-import { MCPLibraryFeedback, MCPMonitoringSetupBanner } from "./library-monitoring-banner";
+import {
+  MCPLibraryFeedback,
+  MCPLibraryGallery,
+  MCPLibraryHeader,
+  MCPLibraryScopeContext,
+  MCPMonitoringSetupBanner,
+} from "./library-gallery";
 import type { MCPEntry, MCPMonitoringSetup } from "./library-shared";
 import * as state from "./library-state";
 import { createMCPNavigation } from "./navigation";

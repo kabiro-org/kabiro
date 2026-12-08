@@ -315,8 +315,8 @@ ownedTest(
     const commandID = uid();
     const sql = owned.database.client;
     const readWriter = () =>
-      sql`SELECT state,epoch::text,turn_id,fence_required,fence_attempt_id,updated_at::text
-        FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+      sql`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_fence_required AS fence_required,writer_fence_attempt_id AS fence_attempt_id,writer_updated_at::text AS updated_at
+        FROM kabiro.change WHERE id=${owned.changeID}`;
     const before = await readWriter();
     await expect(
       sql.begin(async (tx) => {
@@ -338,7 +338,7 @@ ownedTest(
         expect(intent?.["skill_manifest"]).not.toBeNull();
         expect(
           (
-            await tx`SELECT state,turn_id FROM kabiro.change_writer WHERE change_id=${owned.changeID}`
+            await tx`SELECT writer_state AS state,writer_turn_id AS turn_id FROM kabiro.change WHERE id=${owned.changeID}`
           )[0],
         ).toEqual({ state: "agent-preparing", turn_id: accepted.turn.id });
         expect(owned.requests()).toBe(0);
@@ -406,7 +406,7 @@ ownedTest(
   "explicit Build retry recovers a failed pre-Session runtime without rewriting its old turn",
   async (owned) => {
     const sql = owned.database.client;
-    await sql`DELETE FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+    await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
     await seedBranchCreated(owned);
     const {
       turn: first,
@@ -466,14 +466,14 @@ ownedTest(
       }
       return null;
     });
-    await sql`DELETE FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+    await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
     await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${owned.attemptID}`;
     await seedBranchCreated(owned);
     await ctl.start(owned.changeID, owned.userID, firstCommand);
     await until(async () =>
       Boolean(
         (
-          await sql`SELECT change_id FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`
+          await sql`SELECT id FROM kabiro.change WHERE id=${owned.changeID} AND session_state IS NOT NULL`
         )[0],
       ),
     );
@@ -1109,16 +1109,16 @@ describe("pending preparation authority", () => {
         try {
           await buildConversation(owned);
           const { turn } = await admit(owned, { kind: "change-start", commandId: uid() });
-          await sql`UPDATE kabiro.change_writer
-            SET fence_required=true,fence_attempt_id=${owned.attemptID}
-            WHERE change_id=${owned.changeID} AND turn_id=${turn.id}`;
+          await sql`UPDATE kabiro.change
+            SET writer_fence_required=true,writer_fence_attempt_id=${owned.attemptID}
+            WHERE id=${owned.changeID} AND writer_turn_id=${turn.id}`;
           if (boundary === "predecessor Stop fence") {
-            await sql`UPDATE kabiro.change_agent_session
-              SET state='stopped',stop_pending=true,stop_id=${uid()} WHERE change_id=${owned.changeID}`;
+            await sql`UPDATE kabiro.change
+              SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()} WHERE id=${owned.changeID}`;
             owned.hub.connected = () => false;
           }
           const sessionBefore =
-            await sql`SELECT * FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+            await sql`SELECT session_runtime_attempt_id,opencode_session_id,session_state,session_active_inbox_id,session_last_error,session_created_by,session_created_at,session_updated_at,session_active_turn_id,session_stop_pending,session_stop_dispatched,session_stop_id,session_stop_turn_id,session_native_session_confirmed_at,session_implementation_session_id,session_implementation_session_confirmed_at FROM kabiro.change WHERE id=${owned.changeID}`;
           const writers = createChangeWriterController({
             database: owned.database,
             agentUsername: "owned-control",
@@ -1158,7 +1158,7 @@ describe("pending preparation authority", () => {
             ownerExpiresAt: null,
           });
           expect(
-            await sql`SELECT * FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`,
+            await sql`SELECT session_runtime_attempt_id,opencode_session_id,session_state,session_active_inbox_id,session_last_error,session_created_by,session_created_at,session_updated_at,session_active_turn_id,session_stop_pending,session_stop_dispatched,session_stop_id,session_stop_turn_id,session_native_session_confirmed_at,session_implementation_session_id,session_implementation_session_confirmed_at FROM kabiro.change WHERE id=${owned.changeID}`,
           ).toEqual(sessionBefore);
           expect(starts).toBe(0);
           expect(owned.requests()).toBe(0);
@@ -1183,9 +1183,9 @@ describe("pending preparation authority", () => {
         commandId: uid(),
       });
       await modeRoundTrip(owned, conv);
-      await owned.database.client`UPDATE kabiro.change_agent_session
-        SET state='stopped',stop_pending=true,stop_id=${uid()},stop_turn_id=${turn.id}
-        WHERE change_id=${owned.changeID}`;
+      await owned.database.client`UPDATE kabiro.change
+        SET session_state='stopped',session_stop_pending=true,session_stop_id=${uid()},session_stop_turn_id=${turn.id}
+        WHERE id=${owned.changeID}`;
       expect(
         await turns.failRevokedPendingPreparation(turn.id, ownerToken, "Must not win Stop"),
       ).toBe(false);
@@ -1340,7 +1340,7 @@ ownedTest(
       await owned.database
         .client`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
       await owned.database
-        .client`DELETE FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
+        .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id = ${owned.changeID}`;
       const accepted = await ctl.start(owned.changeID, owned.userID, cmd);
       await starting.promise;
       expect(accepted).toMatchObject({ state: "starting", turn: { commandId: cmd } });
@@ -1625,7 +1625,7 @@ test.each(["unchanged", "Stop", "mode version", "generation", "invalid admission
       });
       await store.beginDispatch(turn.id, ownerToken);
       await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
-      await sql`UPDATE kabiro.change_agent_session SET state = 'starting', active_turn_id = ${turn.id} WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
       await sql`UPDATE kabiro.agent_turn SET owner_expires_at = clock_timestamp() - interval '1 second' WHERE id = ${turn.id}`;
       const intent = await admission.intent(turn.id);
       interceptHub(owned, async (url, input, next) => {

@@ -16,9 +16,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeCommitOperation,
-  changeWriter,
   operation as operationTable,
   project,
   reviewFeedback,
@@ -67,9 +65,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
             .select({ id: change.id })
             .from(change)
             .innerJoin(ticket, eq(ticket.id, change.ticketId))
-            .leftJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
-            .leftJoin(agentTurn, eq(agentTurn.id, changeAgentSession.activeTurnId))
-            .leftJoin(changeWriter, eq(changeWriter.changeId, change.id))
+            .leftJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
             .where(
               and(
                 eq(change.id, slot.changeID),
@@ -90,13 +86,13 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
                       .orderBy(desc(changeCommitOperation.sequence))
                       .limit(1),
                   ),
-                  eq(changeAgentSession.stopPending, true),
-                  inArray(changeAgentSession.state, ["failed", "stopped", "waiting"]),
+                  eq(change.sessionStopPending, true),
+                  inArray(change.sessionState, ["failed", "stopped", "waiting"]),
                   and(
-                    inArray(changeAgentSession.state, ["starting", "working"]),
+                    inArray(change.sessionState, ["starting", "working"]),
                     query`${agentTurn.authority}->'review' IS NULL`,
                   ),
-                  inArray(changeWriter.state, ["human", "handoff"]),
+                  inArray(change.writerState, ["human", "handoff"]),
                   exists(
                     db
                       .select({ id: reviewFeedback.id })

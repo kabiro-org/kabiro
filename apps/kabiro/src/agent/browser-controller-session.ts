@@ -94,7 +94,6 @@ export async function validateBrowserAuthorityIn(
     FROM kabiro.build_browser_session browser
     JOIN kabiro.agent_turn turn ON turn.id = browser.turn_id
     JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id = turn.id
-    JOIN kabiro.change_agent_session session ON session.change_id = browser.change_id
     JOIN kabiro.change change ON change.id = browser.change_id
     JOIN kabiro.runtime_attempt attempt ON attempt.id = browser.runtime_attempt_id
     WHERE browser.id = ${session.id}
@@ -105,9 +104,9 @@ export async function validateBrowserAuthorityIn(
       AND intent.runtime_attempt_id = browser.runtime_attempt_id AND intent.change_id = browser.change_id
       AND intent.session_id = browser.agent_session_id AND attempt.generation = browser.generation
       AND change.runtime_attempt_id = browser.runtime_attempt_id AND attempt.state = 'ready'
-      AND session.runtime_attempt_id = browser.runtime_attempt_id AND session.active_turn_id = browser.turn_id
-      AND session.opencode_session_id = browser.agent_session_id AND NOT session.stop_pending
-      AND session.state IN ('starting', 'working') FOR UPDATE OF browser`;
+      AND change.session_runtime_attempt_id = browser.runtime_attempt_id AND change.session_active_turn_id = browser.turn_id
+      AND change.opencode_session_id = browser.agent_session_id AND NOT change.session_stop_pending
+      AND change.session_state IN ('starting', 'working') FOR UPDATE OF browser`;
   if (!current || ownerIdentity(ownerToken) !== session.ownerID) {
     throw new CommandError("conflict", "Browser no longer owns this Build execution");
   }

@@ -4,9 +4,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeAgentTurnIntent,
-  changeWriter,
   requirementRevision,
   runtimeAttempt,
 } from "#db/schema";
@@ -149,10 +147,8 @@ async function saveTerminalCheckpoint(
     const rows = await drizzleTransaction(sql)
       .update(changeAgentTurnIntent)
       .set({ terminalOutcome: checkpoint })
-      .from(changeAgentSession)
-      .innerJoin(change, eq(change.id, changeAgentSession.changeId))
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
-      .innerJoin(changeWriter, eq(changeWriter.changeId, change.id))
+      .from(change)
+      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
       .where(
         and(
           eq(changeAgentTurnIntent.turnId, input.turnID),
@@ -165,22 +161,20 @@ async function saveTerminalCheckpoint(
             changeAgentTurnIntent.modelRequestEpoch,
             query`${checkpoint.modelRequestEpoch}::bigint`,
           ),
-          eq(changeAgentSession.changeId, changeAgentTurnIntent.changeId),
-          eq(changeAgentSession.activeTurnId, changeAgentTurnIntent.turnId),
-          eq(changeAgentSession.opencodeSessionId, changeAgentTurnIntent.sessionId),
-          eq(changeAgentSession.activeInboxId, changeAgentTurnIntent.promptId),
-          eq(changeAgentSession.state, "working"),
-          isNotNull(changeAgentSession.nativeSessionConfirmedAt),
-          eq(changeAgentSession.stopPending, false),
-          eq(changeAgentSession.runtimeAttemptId, changeAgentTurnIntent.runtimeAttemptId),
           eq(change.id, changeAgentTurnIntent.changeId),
+          eq(change.sessionActiveTurnId, changeAgentTurnIntent.turnId),
+          eq(change.opencodeSessionId, changeAgentTurnIntent.sessionId),
+          eq(change.sessionActiveInboxId, changeAgentTurnIntent.promptId),
+          eq(change.sessionState, "working"),
+          isNotNull(change.sessionNativeSessionConfirmedAt),
+          eq(change.sessionStopPending, false),
+          eq(change.sessionRuntimeAttemptId, changeAgentTurnIntent.runtimeAttemptId),
           eq(change.runtimeAttemptId, changeAgentTurnIntent.runtimeAttemptId),
           eq(runtimeAttempt.id, changeAgentTurnIntent.runtimeAttemptId),
           eq(runtimeAttempt.state, "ready"),
-          eq(changeWriter.changeId, change.id),
-          eq(changeWriter.state, "agent"),
-          eq(changeWriter.turnId, changeAgentTurnIntent.turnId),
-          eq(changeWriter.fenceRequired, false),
+          eq(change.writerState, "agent"),
+          eq(change.writerTurnId, changeAgentTurnIntent.turnId),
+          eq(change.writerFenceRequired, false),
         ),
       )
       .returning({ turnID: changeAgentTurnIntent.turnId });

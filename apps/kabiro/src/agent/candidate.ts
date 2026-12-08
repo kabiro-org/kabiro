@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, changeCommitOperation, changeWriter, operation } from "#db/schema";
+import { change, changeCommitOperation, operation } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { lockChangeWriterIn } from "../access/change-writer";
@@ -102,15 +102,15 @@ export async function recordWorkspaceCandidateIn(
     source: "workspace",
   });
   await db
-    .update(changeWriter)
+    .update(change)
     .set({
-      state: "unassigned",
-      userId: null,
-      turnId: null,
-      epoch: query`${changeWriter.epoch}+1`,
-      updatedAt: query`now()`,
+      writerState: "unassigned",
+      writerUserId: null,
+      writerTurnId: null,
+      writerEpoch: query`${change.writerEpoch}+1`,
+      writerUpdatedAt: query`now()`,
     })
-    .where(eq(changeWriter.changeId, intent.changeID));
+    .where(eq(change.id, intent.changeID));
   await db.insert(operation).values({
     id: intent.id,
     kind: "workspace.submission",
@@ -236,14 +236,14 @@ export async function submitWorkspaceCandidate<T extends WorkspaceCandidate>(
           .returning({ id: changeCommitOperation.id });
         if (failed && writer.state === "unassigned" && writer.epoch === candidate.epoch)
           await db
-            .update(changeWriter)
+            .update(change)
             .set({
-              state: "human",
-              userId: candidate.actorID,
-              epoch: query`${changeWriter.epoch}+1`,
-              updatedAt: query`now()`,
+              writerState: "human",
+              writerUserId: candidate.actorID,
+              writerEpoch: query`${change.writerEpoch}+1`,
+              writerUpdatedAt: query`now()`,
             })
-            .where(eq(changeWriter.changeId, candidate.changeID));
+            .where(eq(change.id, candidate.changeID));
       });
     throw cause;
   }

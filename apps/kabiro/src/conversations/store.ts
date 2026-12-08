@@ -4,7 +4,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeCommitOperation,
   conversationEntry,
   ticket,
@@ -133,10 +132,9 @@ export async function ensureConversationIn(
       )
       .unionAll(
         db
-          .select({ id: changeAgentSession.changeId })
-          .from(changeAgentSession)
-          .innerJoin(change, eq(change.id, changeAgentSession.changeId))
-          .where(and(eq(change.ticketId, ticketID), eq(changeAgentSession.stopPending, true))),
+          .select({ id: change.id })
+          .from(change)
+          .where(and(eq(change.ticketId, ticketID), eq(change.sessionStopPending, true))),
       )
       .unionAll(
         db

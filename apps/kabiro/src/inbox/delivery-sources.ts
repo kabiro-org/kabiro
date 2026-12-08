@@ -17,9 +17,7 @@ import {
   agentTurn,
   candidateReview,
   change,
-  changeAgentSession,
   changeCommitOperation,
-  changeWriter,
   deliveryApproval,
   requirementApproval,
   reviewFeedback,
@@ -88,10 +86,6 @@ export async function collectDeliverySources(
     })
     .from(change)
     .innerJoin(
-      changeAgentSession,
-      and(eq(changeAgentSession.changeId, change.id), eq(changeAgentSession.state, "committed")),
-    )
-    .innerJoin(
       verification,
       and(eq(verification.changeId, change.id), eq(verification.state, "succeeded")),
     )
@@ -105,7 +99,9 @@ export async function collectDeliverySources(
         inArray(change.projectId, projectIDs),
         eq(change.state, "active"),
         isNull(change.cancelRequestedAt),
-        eq(changeAgentSession.stopPending, false),
+        eq(change.sessionState, "committed"),
+        eq(change.sessionStopPending, false),
+        inArray(change.writerState, ["agent", "unassigned"]),
         eq(verification.commitSha, currentCommitForChange(db)),
         eq(candidateReview.ordinal, latestReviewOrdinal(db, verification.id)),
         eq(
@@ -131,17 +127,6 @@ export async function collectDeliverySources(
             ),
         ),
         noActiveChangeTurn(db, ["pending", "dispatching", "running", "uncertain"]),
-        notExists(
-          db
-            .select({ id: changeWriter.changeId })
-            .from(changeWriter)
-            .where(
-              and(
-                eq(changeWriter.changeId, change.id),
-                notInArray(changeWriter.state, ["agent", "unassigned"]),
-              ),
-            ),
-        ),
         notExists(
           db
             .select({ id: changeCommitOperation.id })

@@ -102,7 +102,6 @@ export async function deleteKabiroProject(
            OR (kind='runtime.browser' AND scope_type='build_browser_session' AND scope_id IN (SELECT id::text FROM kabiro.build_browser_session WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})))
            OR (scope_type='workspace' AND scope_id IN (SELECT id::text FROM kabiro.development_workspace WHERE project_id=${projectID}))`;
       await transaction`DELETE FROM kabiro.execution_policy WHERE scope=${projectID}`;
-      await transaction`DELETE FROM kabiro.change_writer WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;
       await transaction`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.conversation_context WHERE conversation_id IN
         (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
@@ -130,10 +129,6 @@ export async function deleteKabiroProject(
       await transaction`DELETE FROM kabiro.knowledge_page WHERE project_id = ${projectID}`;
       await transaction`
         DELETE FROM kabiro.delivery_approval
-        WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})
-      `;
-      await transaction`
-        DELETE FROM kabiro.change_agent_session
         WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})
       `;
       await transaction`

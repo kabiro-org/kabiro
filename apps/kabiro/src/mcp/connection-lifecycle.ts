@@ -5,6 +5,8 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpLibrary, operation } from "#db/schema";
 import { mcpConnectInput } from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
+import { mcpDigest } from "./controller";
+import { createRemoteConnection } from "./oauth-provider";
 import {
   advisoryLock,
   completeOperation,
@@ -15,10 +17,25 @@ import {
   markConnectionReconnect,
   markConnectionReview,
   oauthFlowPayload,
-} from "./connection-state";
-import { mcpDigest } from "./controller";
-import { createRemoteConnection } from "./oauth-provider";
-import { persistMaterial } from "./secret-store";
+  persistMaterial,
+} from "./secret-store";
+
+async function failAuthorizingConnection(
+  ctx: MCPConnectionContext,
+  operationId: string,
+  connectionId: string,
+  epoch: string,
+  operationError: string,
+  userMessage: string,
+  clearActiveKey = false,
+): Promise<never> {
+  await completeOperation(ctx.database.db, eq(operation.id, operationId), "failed", {
+    ...(clearActiveKey ? { clearActiveKey: true } : {}),
+    error: operationError,
+  });
+  await markConnectionReconnect(ctx.database.db, connectionId, epoch, "authorizing");
+  throw new CommandError("unavailable", userMessage);
+}
 
 type ConnectInput = typeof mcpConnectInput._output;
 
@@ -211,14 +228,14 @@ export async function connectMCP(
     });
     return { authorizationUrl };
   } catch {
-    await completeOperation(ctx.database.db, eq(operation.id, admission.operationId), "failed", {
-      clearActiveKey: true,
-      error: "Could not connect to the MCP server",
-    });
-    await markConnectionReconnect(ctx.database.db, id, input.commandId, "authorizing");
-    throw new CommandError(
-      "unavailable",
+    return await failAuthorizingConnection(
+      ctx,
+      admission.operationId,
+      id,
+      input.commandId,
+      "Could not connect to the MCP server",
       "Could not connect to the MCP server. Check its endpoint, account access and OAuth callback allowlist",
+      true,
     );
   } finally {
     await client?.close().catch(() => {});
@@ -311,17 +328,12 @@ export async function completeOAuthCallback(
     }
     return { connected: true };
   } catch {
-    await completeOperation(ctx.database.db, eq(operation.id, flow.id), "failed", {
-      error: "MCP authorization could not be completed",
-    });
-    await markConnectionReconnect(
-      ctx.database.db,
+    return await failAuthorizingConnection(
+      ctx,
+      flow.id,
       flow.connectionId,
       flow.credentialEpoch,
-      "authorizing",
-    );
-    throw new CommandError(
-      "unavailable",
+      "MCP authorization could not be completed",
       "MCP authorization could not be completed. Start a new connection in Settings",
     );
   } finally {

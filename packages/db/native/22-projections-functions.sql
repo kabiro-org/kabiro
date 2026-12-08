@@ -15,8 +15,8 @@ BEGIN
         IS NOT DISTINCT FROM
          (NEW.conversation_id,NEW.kind,NEW.mode,NEW.ordinal,NEW.title,NEW.change_id,NEW.native_session_id,NEW.previous_context_id,NEW.original)
         THEN RETURN NULL; END IF;
-    ELSIF (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token']) =
-          (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token']) THEN RETURN NULL;
+    ELSIF (to_jsonb(OLD)-ARRAY['updated_at','writer_updated_at','session_updated_at','owner_expires_at','owner_token']) =
+          (to_jsonb(NEW)-ARRAY['updated_at','writer_updated_at','session_updated_at','owner_expires_at','owner_token']) THEN RETURN NULL;
     END IF;
   END IF;
   record := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
@@ -85,8 +85,8 @@ BEGIN
   END IF;
   IF ticket IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'ticket',ticket,audience); END IF;
   IF change IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'review',change,audience); END IF;
-  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review','change_agent_session',
-    'change_writer','delivery_approval','staging_promotion','review_feedback','review_media','review_message')
+  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
+    'delivery_approval','staging_promotion','review_feedback','review_media','review_message')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
     OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request')) THEN

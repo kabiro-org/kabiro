@@ -139,9 +139,11 @@ export async function fixture(
         VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${connectorHash ?? "b".repeat(64)}, now(), ${userID}, ${`fa-${attemptID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}')`;
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id = ${attemptID} WHERE id = ${changeID}`;
-      await sql`INSERT INTO kabiro.change_agent_session(change_id, runtime_attempt_id, opencode_session_id, state, native_session_confirmed_at, created_by)
-      VALUES (${changeID}, ${attemptID}, ${sessionID}, 'committed', now(), ${userID})`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id = ${attemptID},
+        session_runtime_attempt_id = ${attemptID}, opencode_session_id = ${sessionID},
+        session_state = 'committed', session_native_session_confirmed_at = now(),
+        session_created_by = ${userID}, session_created_at = now(), session_updated_at = now()
+        WHERE id = ${changeID}`;
     })
     .catch(async (cause: unknown) => {
       try {
@@ -590,7 +592,7 @@ export async function fixture(
             WHERE kind IN ('delivery.merge','delivery.pull_request','delivery.branch_create')
               AND scope_type='change' AND scope_id=${changeID}`;
           await sql`DELETE FROM kabiro.delivery_approval WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.change_agent_session WHERE change_id = ${changeID}`;
+          await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${changeID}`;
           await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.substrate_provision WHERE kind='verification' AND owner_id IN
             (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`;
@@ -622,7 +624,6 @@ export async function fixture(
           await sql`SET LOCAL session_replication_role = origin`;
           await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
           await sql`SET LOCAL session_replication_role = replica`;
-          await sql`DELETE FROM kabiro.change_writer WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.change_commit_operation WHERE change_id = ${changeID}`;
           // Recovery may create another immutable attempt in this exact owned
           // Project. The guard above rejects every actually created runtime.

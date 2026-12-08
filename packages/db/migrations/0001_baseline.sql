@@ -273,16 +273,6 @@ CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURN
   ORDER BY prerequisite.title, prerequisite.id
 $$;
 
--- Native 15-coding-functions.sql.
--- Coding routines. Run before Drizzle tables, with check_function_bodies disabled.
-
-CREATE FUNCTION kabiro.initialize_change_writer() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  INSERT INTO kabiro.change_writer(change_id) VALUES(NEW.id);
-  RETURN NEW;
-END;
-$$;
-
 -- Native 22-projections-functions.sql.
 -- Projections routines. Run before Drizzle tables, with check_function_bodies disabled.
 
@@ -301,8 +291,8 @@ BEGIN
         IS NOT DISTINCT FROM
          (NEW.conversation_id,NEW.kind,NEW.mode,NEW.ordinal,NEW.title,NEW.change_id,NEW.native_session_id,NEW.previous_context_id,NEW.original)
         THEN RETURN NULL; END IF;
-    ELSIF (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token']) =
-          (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token']) THEN RETURN NULL;
+    ELSIF (to_jsonb(OLD)-ARRAY['updated_at','writer_updated_at','session_updated_at','owner_expires_at','owner_token']) =
+          (to_jsonb(NEW)-ARRAY['updated_at','writer_updated_at','session_updated_at','owner_expires_at','owner_token']) THEN RETURN NULL;
     END IF;
   END IF;
   record := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
@@ -371,8 +361,8 @@ BEGIN
   END IF;
   IF ticket IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'ticket',ticket,audience); END IF;
   IF change IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'review',change,audience); END IF;
-  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review','change_agent_session',
-    'change_writer','delivery_approval','staging_promotion','review_feedback','review_media','review_message')
+  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
+    'delivery_approval','staging_promotion','review_feedback','review_media','review_message')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
     OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request')) THEN
@@ -719,6 +709,32 @@ CREATE TABLE "kabiro"."change" (
 	"failure" text,
 	"runtime_attempt_id" uuid,
 	"delivery_waiting_sha" text,
+	"writer_state" text DEFAULT 'unassigned' NOT NULL,
+	"writer_epoch" bigint DEFAULT 1 NOT NULL,
+	"writer_user_id" uuid,
+	"writer_turn_id" uuid,
+	"writer_fence_attempt_id" uuid,
+	"writer_fence_required" boolean DEFAULT false NOT NULL,
+	"writer_requested_by" uuid,
+	"writer_request_id" uuid,
+	"writer_handoff_kind" text DEFAULT 'takeover' NOT NULL,
+	"writer_updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"session_runtime_attempt_id" uuid,
+	"opencode_session_id" text,
+	"session_state" "kabiro"."change_agent_state",
+	"session_active_inbox_id" text,
+	"session_last_error" text,
+	"session_created_by" uuid,
+	"session_created_at" timestamp with time zone,
+	"session_updated_at" timestamp with time zone,
+	"session_active_turn_id" uuid,
+	"session_stop_pending" boolean DEFAULT false NOT NULL,
+	"session_stop_dispatched" boolean DEFAULT false NOT NULL,
+	"session_stop_id" uuid,
+	"session_stop_turn_id" uuid,
+	"session_native_session_confirmed_at" timestamp with time zone,
+	"session_implementation_session_id" text,
+	"session_implementation_session_confirmed_at" timestamp with time zone,
 	CONSTRAINT "change_id_branch_name_base_sha_key" UNIQUE("id","branch_name","base_sha"),
 	CONSTRAINT "change_id_project_id_base_sha_key" UNIQUE("id","project_id","base_sha"),
 	CONSTRAINT "change_id_project_id_key" UNIQUE("id","project_id"),
@@ -729,34 +745,21 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_base_sha_check" CHECK ("kabiro"."change"."base_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
 	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text),
 	CONSTRAINT "change_check" CHECK (("kabiro"."change"."state" = 'cancelled'::change_state) = ("kabiro"."change"."cancelled_at" IS NOT NULL)),
-	CONSTRAINT "change_version_check" CHECK ("kabiro"."change"."version" > 0)
-);
-
-CREATE TABLE "kabiro"."change_agent_session" (
-	"change_id" uuid PRIMARY KEY NOT NULL,
-	"runtime_attempt_id" uuid NOT NULL,
-	"opencode_session_id" text,
-	"state" "kabiro"."change_agent_state" NOT NULL,
-	"active_inbox_id" text,
-	"last_error" text,
-	"created_by" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"active_turn_id" uuid,
-	"stop_pending" boolean DEFAULT false NOT NULL,
-	"stop_dispatched" boolean DEFAULT false NOT NULL,
-	"stop_id" uuid,
-	"stop_turn_id" uuid,
-	"native_session_confirmed_at" timestamp with time zone,
-	"implementation_session_id" text,
-	"implementation_session_confirmed_at" timestamp with time zone,
-	CONSTRAINT "change_agent_implementation_confirmation" CHECK (("kabiro"."change_agent_session"."implementation_session_confirmed_at" IS NULL) OR ("kabiro"."change_agent_session"."implementation_session_id" IS NOT NULL)),
-	CONSTRAINT "change_agent_native_session_confirmation" CHECK (("kabiro"."change_agent_session"."native_session_confirmed_at" IS NULL) OR ("kabiro"."change_agent_session"."opencode_session_id" IS NOT NULL)),
-	CONSTRAINT "change_agent_session_active_inbox_id_check" CHECK (length(COALESCE("kabiro"."change_agent_session"."active_inbox_id", ''::text)) <= 200),
-	CONSTRAINT "change_agent_session_check" CHECK (("kabiro"."change_agent_session"."state" <> 'starting'::change_agent_state) OR ("kabiro"."change_agent_session"."opencode_session_id" IS NULL) OR (length("kabiro"."change_agent_session"."opencode_session_id") > 0)),
-	CONSTRAINT "change_agent_session_opencode_session_id_check" CHECK (length(COALESCE("kabiro"."change_agent_session"."opencode_session_id", ''::text)) <= 200),
-	CONSTRAINT "change_agent_stop_dispatch_state" CHECK ((NOT "kabiro"."change_agent_session"."stop_dispatched") OR "kabiro"."change_agent_session"."stop_pending"),
-	CONSTRAINT "change_agent_stop_pending_state" CHECK ((NOT "kabiro"."change_agent_session"."stop_pending") OR ("kabiro"."change_agent_session"."state" = 'stopped'::change_agent_state))
+	CONSTRAINT "change_version_check" CHECK ("kabiro"."change"."version" > 0),
+	CONSTRAINT "change_human_writer_check" CHECK (("kabiro"."change"."writer_state" = 'human'::text) = ("kabiro"."change"."writer_user_id" IS NOT NULL)),
+	CONSTRAINT "change_agent_writer_check" CHECK (("kabiro"."change"."writer_state" = ANY (ARRAY['agent-preparing'::text, 'agent'::text])) = ("kabiro"."change"."writer_turn_id" IS NOT NULL)),
+	CONSTRAINT "change_handoff_writer_check" CHECK (("kabiro"."change"."writer_state" = 'handoff'::text) = (("kabiro"."change"."writer_requested_by" IS NOT NULL) AND ("kabiro"."change"."writer_request_id" IS NOT NULL))),
+	CONSTRAINT "change_epoch_check" CHECK ("kabiro"."change"."writer_epoch" > 0),
+	CONSTRAINT "change_handoff_kind_check" CHECK ("kabiro"."change"."writer_handoff_kind" = ANY (ARRAY['takeover'::text, 'release'::text])),
+	CONSTRAINT "change_editing_state_check" CHECK ("kabiro"."change"."writer_state" = ANY (ARRAY['unassigned'::text, 'agent-preparing'::text, 'agent'::text, 'handoff'::text, 'human'::text])),
+	CONSTRAINT "change_session_presence_check" CHECK ((("kabiro"."change"."session_state" IS NULL) AND ("kabiro"."change"."session_runtime_attempt_id" IS NULL) AND ("kabiro"."change"."opencode_session_id" IS NULL) AND ("kabiro"."change"."session_active_inbox_id" IS NULL) AND ("kabiro"."change"."session_last_error" IS NULL) AND ("kabiro"."change"."session_created_by" IS NULL) AND ("kabiro"."change"."session_created_at" IS NULL) AND ("kabiro"."change"."session_updated_at" IS NULL) AND ("kabiro"."change"."session_active_turn_id" IS NULL) AND (NOT "kabiro"."change"."session_stop_pending") AND (NOT "kabiro"."change"."session_stop_dispatched") AND ("kabiro"."change"."session_stop_id" IS NULL) AND ("kabiro"."change"."session_stop_turn_id" IS NULL) AND ("kabiro"."change"."session_native_session_confirmed_at" IS NULL) AND ("kabiro"."change"."session_implementation_session_id" IS NULL) AND ("kabiro"."change"."session_implementation_session_confirmed_at" IS NULL)) OR (("kabiro"."change"."session_state" IS NOT NULL) AND ("kabiro"."change"."session_runtime_attempt_id" IS NOT NULL) AND ("kabiro"."change"."session_created_by" IS NOT NULL) AND ("kabiro"."change"."session_created_at" IS NOT NULL) AND ("kabiro"."change"."session_updated_at" IS NOT NULL))),
+	CONSTRAINT "change_session_implementation_confirmation" CHECK (("kabiro"."change"."session_implementation_session_confirmed_at" IS NULL) OR ("kabiro"."change"."session_implementation_session_id" IS NOT NULL)),
+	CONSTRAINT "change_session_native_confirmation" CHECK (("kabiro"."change"."session_native_session_confirmed_at" IS NULL) OR ("kabiro"."change"."opencode_session_id" IS NOT NULL)),
+	CONSTRAINT "change_session_active_inbox_id_check" CHECK (length(COALESCE("kabiro"."change"."session_active_inbox_id", ''::text)) <= 200),
+	CONSTRAINT "change_session_starting_check" CHECK (("kabiro"."change"."session_state" IS DISTINCT FROM 'starting'::change_agent_state) OR ("kabiro"."change"."opencode_session_id" IS NULL) OR (length("kabiro"."change"."opencode_session_id") > 0)),
+	CONSTRAINT "change_session_opencode_session_id_check" CHECK (length(COALESCE("kabiro"."change"."opencode_session_id", ''::text)) <= 200),
+	CONSTRAINT "change_session_stop_dispatch_state" CHECK ((NOT "kabiro"."change"."session_stop_dispatched") OR "kabiro"."change"."session_stop_pending"),
+	CONSTRAINT "change_session_stop_pending_state" CHECK ((NOT "kabiro"."change"."session_stop_pending") OR (("kabiro"."change"."session_state" IS NOT NULL) AND ("kabiro"."change"."session_state" = 'stopped'::change_agent_state)))
 );
 
 CREATE TABLE "kabiro"."change_agent_turn_intent" (
@@ -815,26 +818,6 @@ CREATE TABLE "kabiro"."change_commit_operation" (
 	CONSTRAINT "change_commit_operation_observed_remote_sha_check" CHECK (("kabiro"."change_commit_operation"."observed_remote_sha" IS NULL) OR ("kabiro"."change_commit_operation"."observed_remote_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)),
 	CONSTRAINT "change_commit_operation_sequence_check" CHECK ("kabiro"."change_commit_operation"."sequence" > 0),
 	CONSTRAINT "change_commit_operation_source_check" CHECK ((("kabiro"."change_commit_operation"."source")::text = ANY (ARRAY['agent'::text, 'integration'::text, 'workspace'::text])) AND ("kabiro"."change_commit_operation"."runtime_attempt_id" IS NOT NULL))
-);
-
-CREATE TABLE "kabiro"."change_writer" (
-	"change_id" uuid PRIMARY KEY NOT NULL,
-	"state" text DEFAULT 'unassigned' NOT NULL,
-	"epoch" bigint DEFAULT 1 NOT NULL,
-	"user_id" uuid,
-	"turn_id" uuid,
-	"fence_attempt_id" uuid,
-	"fence_required" boolean DEFAULT false NOT NULL,
-	"requested_by" uuid,
-	"request_id" uuid,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"handoff_kind" text DEFAULT 'takeover' NOT NULL,
-	CONSTRAINT "change_writer_check" CHECK (("kabiro"."change_writer"."state" = 'human'::text) = ("kabiro"."change_writer"."user_id" IS NOT NULL)),
-	CONSTRAINT "change_writer_check1" CHECK (("kabiro"."change_writer"."state" = ANY (ARRAY['agent-preparing'::text, 'agent'::text])) = ("kabiro"."change_writer"."turn_id" IS NOT NULL)),
-	CONSTRAINT "change_writer_check2" CHECK (("kabiro"."change_writer"."state" = 'handoff'::text) = (("kabiro"."change_writer"."requested_by" IS NOT NULL) AND ("kabiro"."change_writer"."request_id" IS NOT NULL))),
-	CONSTRAINT "change_writer_epoch_check" CHECK ("kabiro"."change_writer"."epoch" > 0),
-	CONSTRAINT "change_writer_handoff_kind_check" CHECK ("kabiro"."change_writer"."handoff_kind" = ANY (ARRAY['takeover'::text, 'release'::text])),
-	CONSTRAINT "change_writer_state_check" CHECK ("kabiro"."change_writer"."state" = ANY (ARRAY['unassigned'::text, 'agent-preparing'::text, 'agent'::text, 'handoff'::text, 'human'::text]))
 );
 
 CREATE TABLE "kabiro"."conversation_context" (
@@ -2315,20 +2298,18 @@ ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_project_id_fkey" FOREIGN KE
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_requirement_approval_id_ticket_id_fkey" FOREIGN KEY ("requirement_approval_id","ticket_id") REFERENCES "kabiro"."requirement_approval"("id","ticket_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_runtime_attempt_fk" FOREIGN KEY ("runtime_attempt_id","id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_ticket_id_project_id_fkey" FOREIGN KEY ("ticket_id","project_id") REFERENCES "kabiro"."ticket"("id","project_id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_session" ADD CONSTRAINT "change_agent_session_active_turn_id_fkey" FOREIGN KEY ("active_turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_session" ADD CONSTRAINT "change_agent_session_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_session" ADD CONSTRAINT "change_agent_session_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_agent_session" ADD CONSTRAINT "change_agent_session_runtime_change_fk" FOREIGN KEY ("runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_fence_attempt_id_fkey" FOREIGN KEY ("writer_fence_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_handoff_requested_by_fkey" FOREIGN KEY ("writer_requested_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_editor_user_id_fkey" FOREIGN KEY ("writer_user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_active_turn_id_fkey" FOREIGN KEY ("session_active_turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_created_by_fkey" FOREIGN KEY ("session_created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_runtime_change_fk" FOREIGN KEY ("session_runtime_attempt_id","id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_turn_intent_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_turn_intent_runtime_attempt_id_change_id_fkey" FOREIGN KEY ("runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_agent_turn_intent" ADD CONSTRAINT "change_agent_turn_intent_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."change_commit_operation" ADD CONSTRAINT "change_commit_operation_runtime_change_fk" FOREIGN KEY ("runtime_attempt_id","change_id") REFERENCES "kabiro"."runtime_attempt"("id","change_id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_fence_attempt_id_fkey" FOREIGN KEY ("fence_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_requested_by_fkey" FOREIGN KEY ("requested_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."change_writer" ADD CONSTRAINT "change_writer_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -2537,7 +2518,7 @@ CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING 
 CREATE UNIQUE INDEX "candidate_review_finding_source_idx" ON "kabiro"."candidate_review" USING btree ("finding_source_id") WHERE (("kabiro"."candidate_review"."finding_source_id" IS NOT NULL) AND ("kabiro"."candidate_review"."supersedes_id" IS NULL));
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id");
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['branch-pending'::change_state, 'starting'::change_state, 'active'::change_state, 'cancelling'::change_state]));
-CREATE UNIQUE INDEX "change_agent_opencode_session_uidx" ON "kabiro"."change_agent_session" USING btree ("opencode_session_id") WHERE ("kabiro"."change_agent_session"."opencode_session_id" IS NOT NULL);
+CREATE UNIQUE INDEX "change_opencode_session_uidx" ON "kabiro"."change" USING btree ("opencode_session_id") WHERE ("kabiro"."change"."opencode_session_id" IS NOT NULL);
 CREATE UNIQUE INDEX "change_commit_one_active_uidx" ON "kabiro"."change_commit_operation" USING btree ("change_id") WHERE ("kabiro"."change_commit_operation"."state" <> ALL (ARRAY['succeeded'::change_commit_state, 'failed'::change_commit_state]));
 CREATE UNIQUE INDEX "conversation_context_original" ON "kabiro"."conversation_context" USING btree ("conversation_id") WHERE "kabiro"."conversation_context"."original";
 CREATE UNIQUE INDEX "conversation_entry_question_answer_uidx" ON "kabiro"."conversation_entry" USING btree ("in_reply_to_entry_id") WHERE (("kabiro"."conversation_entry"."kind" = 'answer'::conversation_entry_kind) AND ("kabiro"."conversation_entry"."in_reply_to_entry_id" IS NOT NULL));
@@ -2681,11 +2662,6 @@ CREATE TRIGGER epic_hierarchy_guard BEFORE INSERT OR UPDATE OF id, project_id, p
 CREATE TRIGGER knowledge_hierarchy_guard BEFORE INSERT OR UPDATE OF id, project_id, parent_id ON kabiro.knowledge_page FOR EACH ROW EXECUTE FUNCTION kabiro.guard_tree_hierarchy('Wiki page', 'Wiki pages');
 CREATE TRIGGER ticket_dependency_guard BEFORE INSERT OR UPDATE ON kabiro.ticket_dependency FOR EACH ROW EXECUTE FUNCTION kabiro.guard_ticket_dependency();
 
--- Native 55-coding-triggers.sql.
--- Coding triggers. Run after all Drizzle tables, indexes and foreign keys.
-
-CREATE TRIGGER initialize_change_writer AFTER INSERT ON kabiro.change FOR EACH ROW EXECUTE FUNCTION kabiro.initialize_change_writer();
-
 -- Native 62-projections-triggers.sql.
 -- Projections triggers. Run after all Drizzle tables, indexes and foreign keys.
 
@@ -2695,8 +2671,6 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT ON kabiro.audit_event DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((NEW.kind = 'tickets.responsibility_event' AND NEW.scope_type = 'ticket') OR (NEW.kind = 'access.change_editing_decision' AND NEW.scope_type = 'change')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.candidate_review DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_agent_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_writer DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_context DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_entry DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.delivery_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
@@ -2783,5 +2757,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'474b74ebce2c3cbc732d35d7473e84a75cd679d7ed85c70607b02f7ff762e351');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'664f1ba94891450f17b4243e9a2c69c40e297440e25d43ec5ae4bbee0bfdd6da');
 COMMIT;

@@ -49,13 +49,13 @@ async function setup(reviewMS = 0) {
     );
     async function retained() {
       const [row] = await database.client`
-        SELECT change.state,session.state AS session,session.active_turn_id AS turn,
-          session.opencode_session_id AS native,workspace.id AS workspace,
+        SELECT change.state,change.session_state AS session,change.session_active_turn_id AS turn,
+          change.opencode_session_id AS native,workspace.id AS workspace,
           workspace.source_revision AS revision,
           (SELECT commit_sha FROM kabiro.change_commit_operation
             WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1) AS commit,
           (SELECT count(*) FROM kabiro.requirement_approval WHERE ticket_id=change.ticket_id) AS approvals
-        FROM kabiro.change change JOIN kabiro.change_agent_session session ON session.change_id=change.id
+        FROM kabiro.change change
         JOIN kabiro.development_workspace workspace ON workspace.change_id=change.id WHERE change.id=${f.changeID}`;
       return row;
     }
@@ -108,7 +108,7 @@ test.each(["Coding", "completed Review"])(
             findings: [],
             ui: "not-applicable",
           })}::jsonb WHERE id=${f.reviewID}`;
-            await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
           },
         );
       }
@@ -184,8 +184,8 @@ test.each([
       await f.writers.prepareAgent(f.changeID, turn.id);
       await f.database.client`UPDATE kabiro.change_agent_turn_intent
       SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${turn.id}`;
-      await f.database.client`UPDATE kabiro.change_agent_session SET active_turn_id=${turn.id},
-      state='working' WHERE change_id=${f.changeID}`;
+      await f.database.client`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
+      session_state='working' WHERE id=${f.changeID}`;
       await f.turns.beginDispatch(turn.id, turn.ownerToken);
       await f.turns.settle(
         turn.id,
@@ -193,14 +193,14 @@ test.each([
         condition === "uncertain" ? "uncertain" : "failed",
         "Owned request outcome",
       );
-      await f.database.client`UPDATE kabiro.change_agent_session SET state='failed'
-      WHERE change_id=${f.changeID}`;
+      await f.database.client`UPDATE kabiro.change SET session_state='failed'
+      WHERE id=${f.changeID}`;
       if (condition === "human")
-        await f.database.client`UPDATE kabiro.change_writer SET state='human',turn_id=NULL,
-        user_id=${f.userID},fence_required=false,fence_attempt_id=NULL WHERE change_id=${f.changeID}`;
+        await f.database.client`UPDATE kabiro.change SET writer_state='human',writer_turn_id=NULL,
+        writer_user_id=${f.userID},writer_fence_required=false,writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
       if (condition === "unknown-session")
-        await f.database.client`UPDATE kabiro.change_agent_session SET active_turn_id=NULL
-        WHERE change_id=${f.changeID}`;
+        await f.database.client`UPDATE kabiro.change SET session_active_turn_id=NULL
+        WHERE id=${f.changeID}`;
       if (condition === "active-use") f.setActiveUse(true);
       if (condition === "pending")
         await createChangeAdmission(f.database, buildModelID).admit(f.changeID, f.userID, {
@@ -241,11 +241,11 @@ test.each([
   try {
     let expectedAttemptID = f.attemptID;
     if (condition === "human-writer")
-      await f.database.client`UPDATE kabiro.change_writer SET state='human',turn_id=NULL,
-          user_id=${f.userID},fence_required=false,fence_attempt_id=NULL WHERE change_id=${f.changeID}`;
+      await f.database.client`UPDATE kabiro.change SET writer_state='human',writer_turn_id=NULL,
+          writer_user_id=${f.userID},writer_fence_required=false,writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
     if (condition === "unsubmitted")
       await f.database
-        .client`UPDATE kabiro.change_agent_session SET active_turn_id=NULL WHERE change_id=${f.changeID}`;
+        .client`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
     if (condition === "unknown-source-runtime") {
       expectedAttemptID = crypto.randomUUID();
       await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopped',
@@ -264,9 +264,9 @@ test.each([
         .client`UPDATE kabiro.change SET runtime_attempt_id=${expectedAttemptID} WHERE id=${f.changeID}`;
       const [association] = await f.database.client<
         { revision: string; sessionRuntime: string }[]
-      >`SELECT attempt.revision,session.runtime_attempt_id AS "sessionRuntime"
-        FROM kabiro.runtime_attempt attempt JOIN kabiro.change_agent_session session
-          ON session.change_id=attempt.change_id WHERE attempt.id=${expectedAttemptID}`;
+      >`SELECT attempt.revision,session.session_runtime_attempt_id AS "sessionRuntime"
+        FROM kabiro.runtime_attempt attempt JOIN kabiro.change session
+          ON session.id=attempt.change_id WHERE attempt.id=${expectedAttemptID}`;
       expect(association).toEqual({ revision: f.commit, sessionRuntime: f.attemptID });
     }
     if (condition === "unfinished-commit")
@@ -278,7 +278,7 @@ test.each([
           FROM kabiro.change_commit_operation WHERE id=${f.initial.id}`;
     if (condition === "waiting")
       await f.database
-        .client`UPDATE kabiro.change_agent_session SET state='waiting' WHERE change_id=${f.changeID}`;
+        .client`UPDATE kabiro.change SET session_state='waiting' WHERE id=${f.changeID}`;
     if (condition === "active-use") f.setActiveUse(true);
     if (condition === "new-work" || condition === "uncertain") {
       const admitted = await createChangeAdmission(f.database, buildModelID).admit(

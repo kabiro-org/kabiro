@@ -1,17 +1,18 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildRunnerEnvironment, resolvePulumiStateBackend } from "./pulumi-env";
+import {
+  buildFallbackStackOutputs,
+  DEFAULT_DEADLINE_SECONDS,
+  type DeployRunnerRequest,
+  type DeployRunnerResult,
+  resolveDeployRunnerEnv,
+} from "./pulumi-env";
 import {
   buildRunnerShellScript,
   parsePulumiExecutionOutput,
   scrubRunnerLogs,
 } from "./pulumi-output";
-import {
-  DEFAULT_DEADLINE_SECONDS,
-  type DeployRunnerRequest,
-  type DeployRunnerResult,
-} from "./pulumi-types";
 
 const LOCAL_RUNNER_ENV_ALLOWLIST = [
   "PATH",
@@ -57,17 +58,7 @@ export async function executeLocalPulumiCli(
   const scratchDir = await mkdtemp(join(tmpdir(), "kabiro-pulumi-"));
   const secretsDir = join(scratchDir, "secrets");
   const repoWorkdir = join(scratchDir, "repo");
-  const stateBackend = resolvePulumiStateBackend({
-    projectId: request.projectId,
-    target: request.target,
-    runtimeSecret: options.runtimeSecret,
-    secretMountDir: secretsDir,
-  });
-  const built = buildRunnerEnvironment({
-    request,
-    stateBackend,
-    secretMountDir: secretsDir,
-  });
+  const built = resolveDeployRunnerEnv(request, options.runtimeSecret, secretsDir);
 
   try {
     await Bun.$`mkdir -p ${secretsDir}`.quiet();
@@ -136,14 +127,7 @@ export async function executeLocalPulumiCli(
 
     const parsed = parsePulumiExecutionOutput({
       rawLogs: combined,
-      fallbackOutputs: {
-        deployedVersion: request.releaseVersion,
-        environment: request.target.environment,
-        stateBackend:
-          request.target.stateBackendMode === "external"
-            ? (request.target.stateBackendUrl ?? "external")
-            : "kabiro-garage-encrypted",
-      },
+      fallbackOutputs: buildFallbackStackOutputs(request.target, request.releaseVersion),
     });
     return {
       status: "ok",

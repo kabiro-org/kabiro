@@ -1,29 +1,25 @@
-import { createHash } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { agentTurn, change, skillRevision } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { librarySkillAssignments, skillChoiceInput } from "#domain/conversation/skill-library";
 import {
-  type SkillContent,
   type SkillRevision,
   type SkillRole,
   skillContentInput,
   skillRevisionInput,
 } from "#domain/conversation/skills";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, change, skillRevision } from "#db/schema";
 import { projectAuthorityIn, requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { createSkillLibraryController } from "./library-controller";
-
-function digest(content: SkillContent) {
-  return createHash("sha256").update(JSON.stringify(content)).digest("hex");
-}
+import {
+  createSkillLibraryController,
+  hashSkillContent,
+  lockSkillsIn,
+  skillRevisionColumns,
+} from "./library-controller";
 
 export function createSkillController(database: ReturnType<typeof createDatabase>) {
   const library = createSkillLibraryController(database);
-  async function lock(sql: DatabaseTransaction) {
-    await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-skills', 0))`;
-  }
   function choice(value: unknown, projectID?: string) {
     const input = skillChoiceInput.parse(value);
     if (projectID && input.projectId !== projectID)
@@ -33,7 +29,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
   return {
     async invocations(projectID: string, userID: string, role: SkillRole, changeID?: string) {
       return database.client.begin(async (sql) => {
-        await lock(sql);
+        await lockSkillsIn(sql);
         await projectAuthorityIn(sql, userID, projectID);
         let ids: string[] | undefined;
         if (changeID) {
@@ -96,7 +92,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     },
     async setPublication(revisionID: string, published: boolean, userID: string) {
       return database.client.begin(async (sql) => {
-        await lock(sql);
+        await lockSkillsIn(sql);
         await requireSystemManagerIn(sql, userID);
         const [changed] = await drizzleTransaction(sql)
           .update(skillRevision)
@@ -147,13 +143,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     async load(ids: string[], transaction?: DatabaseTransaction): Promise<SkillRevision[]> {
       if (!ids.length) return [];
       const rows = await drizzleTransaction(transaction ?? database.client)
-        .select({
-          id: skillRevision.id,
-          revision: skillRevision.revision,
-          content: skillRevision.content,
-          digest: skillRevision.contentDigest,
-          published: skillRevision.published,
-        })
+        .select(skillRevisionColumns)
         .from(skillRevision)
         .where(inArray(skillRevision.id, ids));
       const revisions = rows.map((row) =>
@@ -161,7 +151,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       );
       return ids.map((id) => {
         const revision = revisions.find((revision) => revision.id === id);
-        if (!revision || digest(revision.content) !== revision.digest)
+        if (!revision || hashSkillContent(revision.content) !== revision.digest)
           throw new CommandError(
             "unavailable",
             "The exact admitted Skill content could not be loaded",

@@ -11,7 +11,7 @@ import {
   or,
 } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   change,
@@ -22,38 +22,74 @@ import {
   workspaceShare,
 } from "#db/schema";
 import { workspaceShareInput } from "#domain/workspace/sharing";
-import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { workspaceAuthorityIn } from "../access/workspace";
+import {
+  DEFAULT_NATIVE_WORKSPACE_FOLDER,
+  workspaceLocalIDEURL,
+  workspaceSSHCommand,
+  workspaceSSHConfigBlock,
+  workspaceSSHHostAlias,
+  workspaceSSHUsername,
+} from "#domain/workspace/ssh";
 import { CommandError } from "../command-error";
 import { appRuntimeOrigin } from "../runtime-origins";
-import type { createWorkspaceLifecycle } from "../workspace/api";
+import { type createWorkspaceLifecycle, resolvePublicSSHConfig } from "../workspace/api";
 import {
   type ExternalToolContext,
+  latestRuntimeAttempt,
   lifecycleInput,
   openWorkspaceInput,
+  paginateRows,
+  requireProjectDevelopmentAuthority,
+  requireTicketWorkspaceChange,
+  requireWorkspaceAuthority,
   resolveOpenWorkspaceTarget,
   resolveStartWorkspaceTarget,
   startWorkspaceInput,
+  ticketEditingEpochInput,
   workspaceInput,
 } from "./external-schemas";
 
-async function currentAttemptID(
-  database: ReturnType<typeof createDatabase>,
-  workspaceID: string,
-): Promise<string | null> {
-  const [attempt] = await drizzleTransaction(database.client)
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.workspaceId, workspaceID))
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1);
-  return attempt?.id ?? null;
+async function readWorkspaceSsh(ctx: ExternalToolContext, workspaceID: string) {
+  const { database, kabiroOrigin } = ctx.services;
+  const access = await requireWorkspaceAuthority(ctx, workspaceID);
+  const attempt = await latestRuntimeAttempt(database, workspaceID);
+  const intent =
+    attempt?.bindingIntent && typeof attempt.bindingIntent === "object"
+      ? (attempt.bindingIntent as Record<string, unknown>)
+      : undefined;
+  const remoteFolder =
+    typeof intent?.["workspaceFolder"] === "string" && intent["workspaceFolder"].startsWith("/")
+      ? intent["workspaceFolder"]
+      : DEFAULT_NATIVE_WORKSPACE_FOLDER;
+  const ssh = resolvePublicSSHConfig(kabiroOrigin);
+  const sshHostAlias = workspaceSSHHostAlias(workspaceID);
+  const sshUser = workspaceSSHUsername(workspaceID);
+  const ideTarget = { host: ssh.host, port: ssh.port, workspaceID, remoteFolder };
+  return {
+    workspaceID,
+    kind: access.kind,
+    canConnect: access.permission === "collaborate",
+    sshEnabled: ssh.enabled,
+    sshHost: ssh.host,
+    sshPort: ssh.port,
+    sshUser,
+    workspaceFolder: remoteFolder,
+    sshHostAlias,
+    sshCommand: workspaceSSHCommand({ host: ssh.host, port: ssh.port, workspaceID }),
+    sshConfigSnippet: workspaceSSHConfigBlock({ host: ssh.host, port: ssh.port, workspaceID }),
+    ideUrls: {
+      vscode: workspaceLocalIDEURL("vscode", ideTarget),
+      cursor: workspaceLocalIDEURL("cursor", ideTarget),
+      zed: workspaceLocalIDEURL("zed", ideTarget),
+    },
+  };
 }
 
 export function registerWorkspaceTools(
-  { services, actor, tool }: ExternalToolContext,
+  ctx: ExternalToolContext,
   lifecycle: ReturnType<typeof createWorkspaceLifecycle>,
 ) {
+  const { services, actor, tool } = ctx;
   const {
     database,
     kabiroOrigin,
@@ -75,9 +111,7 @@ export function registerWorkspaceTools(
     }),
     false,
     async (input) => {
-      await database.client.begin((sql) =>
-        projectDevelopmentAuthorityIn(sql, userID, input.projectID),
-      );
+      await requireProjectDevelopmentAuthority(ctx, input.projectID);
       const rows = await drizzleTransaction(database.client)
         .select({
           changeID: change.id,
@@ -100,10 +134,8 @@ export function registerWorkspaceTools(
         .orderBy(desc(change.createdAt), desc(change.id))
         .offset(input.offset)
         .limit(input.limit + 1);
-      return {
-        workspaces: rows.slice(0, input.limit),
-        nextOffset: rows.length > input.limit ? input.offset + input.limit : null,
-      };
+      const { items, nextOffset } = paginateRows(rows, input.offset, input.limit);
+      return { workspaces: items, nextOffset };
     },
   );
 
@@ -113,9 +145,7 @@ export function registerWorkspaceTools(
     workspaceInput,
     false,
     async (input) => {
-      const access = await database.client.begin((sql) =>
-        workspaceAuthorityIn(sql, input.workspaceID, userID),
-      );
+      const access = await requireWorkspaceAuthority(ctx, input.workspaceID);
       return access.changeID
         ? services.writers.view(access.changeID, userID)
         : {
@@ -129,28 +159,31 @@ export function registerWorkspaceTools(
   tool(
     "takeOverTicketEditing",
     "Deliberately take over the exact observed Ticket writer epoch through Kabiro's existing handoff. This stops and fences previous Agent work, but grants no requirements or Delivery approval and starts no inference. Active human editing still follows Kabiro's release rules.",
-    workspaceInput.extend({
-      requestID: z.uuid(),
-      epoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    }),
+    ticketEditingEpochInput,
     true,
     async (input) => {
-      const access = await database.client.begin((sql) =>
-        workspaceAuthorityIn(sql, input.workspaceID, userID, true),
-      );
-      if (!access.changeID)
-        throw new CommandError(
-          "invalid",
-          "Personal Workspaces do not have a Ticket writer handoff",
-        );
+      const changeID = await requireTicketWorkspaceChange(ctx, input.workspaceID);
       return services.writers.takeOver(
-        access.changeID,
+        changeID,
         userID,
         input.requestID,
         undefined,
         undefined,
         input.epoch,
       );
+    },
+  );
+
+  tool(
+    "releaseTicketEditing",
+    "Explicitly release your active Ticket writer epoch back to Kabiro so its coding agent or another developer can continue. Never starts inference or grants approval.",
+    ticketEditingEpochInput,
+    true,
+    async (input) => {
+      const changeID = await requireTicketWorkspaceChange(ctx, input.workspaceID);
+      if (!services.writers.release)
+        throw new CommandError("unavailable", "Ticket editing release is unavailable");
+      return services.writers.release(changeID, userID, input.requestID, input.epoch);
     },
   );
 
@@ -168,8 +201,7 @@ export function registerWorkspaceTools(
     z.strictObject({ projectID: z.uuid().optional() }),
     false,
     async ({ projectID }) => {
-      if (projectID)
-        await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
+      if (projectID) await requireProjectDevelopmentAuthority(ctx, projectID);
       const db = drizzleTransaction(database.client);
       const rows = await db
         .select({
@@ -256,16 +288,22 @@ export function registerWorkspaceTools(
     workspaceInput,
     false,
     async ({ workspaceID }) => {
-      const access = await database.client.begin((sql) =>
-        workspaceAuthorityIn(sql, workspaceID, userID),
-      );
-      const attemptID = await currentAttemptID(database, workspaceID);
+      const access = await requireWorkspaceAuthority(ctx, workspaceID);
+      const attempt = await latestRuntimeAttempt(database, workspaceID);
       return {
         workspaceID,
         ...access,
-        runtime: attemptID ? await runtimeController.get(attemptID) : null,
+        runtime: attempt ? await runtimeController.get(attempt.id) : null,
       };
     },
+  );
+
+  tool(
+    "getWorkspaceSsh",
+    "Get native OpenSSH and local IDE connection details for an authorized Workspace without waking compute or copying source files locally.",
+    workspaceInput,
+    false,
+    ({ workspaceID }) => readWorkspaceSsh(ctx, workspaceID),
   );
 
   tool(
@@ -314,21 +352,21 @@ export function registerWorkspaceTools(
     }),
     false,
     async ({ workspaceID, app }) => {
-      await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID));
-      const attemptID = await currentAttemptID(database, workspaceID);
-      if (!attemptID) throw new CommandError("not-found", "No Workspace execution exists");
+      await requireWorkspaceAuthority(ctx, workspaceID);
+      const attempt = await latestRuntimeAttempt(database, workspaceID);
+      if (!attempt) throw new CommandError("not-found", "No Workspace execution exists");
       const [declared] = await drizzleTransaction(database.client)
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
         .where(
           and(
-            eq(runtimeAttempt.id, attemptID),
+            eq(runtimeAttempt.id, attempt.id),
             expression`${runtimeAttempt.declaredApps} @> ${JSON.stringify([app])}::jsonb`,
           ),
         );
       if (!declared) throw new CommandError("not-found", "Declared App not found");
       const token = await runtimeAccess.issue({
-        attemptID,
+        attemptID: attempt.id,
         channel: "app",
         appChannel: app,
         userID,
@@ -337,16 +375,16 @@ export function registerWorkspaceTools(
         mode: "top-level",
       });
       const url = new URL(
-        `/runtime/${attemptID}/preview/${app}/`,
-        appRuntimeOrigin(kabiroOrigin, attemptID, app),
+        `/runtime/${attempt.id}/preview/${app}/`,
+        appRuntimeOrigin(kabiroOrigin, attempt.id, app),
       );
       url.searchParams.set("kabiro-grant", token);
       return {
         workspaceID,
-        attemptID,
+        attemptID: attempt.id,
         app,
         url: url.href,
-        connected: runtimeHub.connected(attemptID),
+        connected: runtimeHub.connected(attempt.id),
       };
     },
   );

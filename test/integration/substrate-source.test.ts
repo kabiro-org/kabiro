@@ -78,8 +78,7 @@ async function seedReadyAttempt(f: SubFixture, actorUID: string, ticket = false)
       VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${ticket ? f.changeID : null},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     if (ticket) {
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-      await sql`UPDATE kabiro.change_writer SET state='human',epoch=42,user_id=${f.userID} WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},writer_state='human',writer_epoch=42,writer_user_id=${f.userID} WHERE id=${f.changeID}`;
     }
   });
 }
@@ -253,7 +252,7 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
     );
     await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = false;
-    await sql`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL,writer_epoch=44 WHERE id=${f.changeID}`;
     await expect(source.forward(f.workspaceID, f.userID, "write", req())).rejects.toThrow(
       "observation-only",
     );
@@ -647,7 +646,7 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
     } finally {
       await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     }
-    await sql`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
+    await sql`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL,writer_epoch=44 WHERE id=${f.changeID}`;
     const count = calls.length;
     await expect(source.forward(f.workspaceID, f.userID, "write", req())).rejects.toThrow(
       "observation-only",

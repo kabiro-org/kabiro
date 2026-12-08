@@ -13,7 +13,6 @@ import {
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentSession,
   change as changeModel,
   operation as operationTable,
   projectRelease,
@@ -272,19 +271,17 @@ export async function stopRuntimeAttempt(
         eq(changeModel.runtimeAttemptId, runtimeAttempt.id),
       ),
     )
-    .leftJoin(
-      changeAgentSession,
-      and(
-        eq(changeAgentSession.changeId, changeModel.id),
-        eq(changeAgentSession.runtimeAttemptId, runtimeAttempt.id),
-      ),
-    )
     .where(
       and(
         eq(runtimeAttempt.id, attemptID),
         or(
-          eq(changeAgentSession.stopPending, true),
-          notInArray(changeAgentSession.state, ["committed", "stopped"]),
+          and(
+            eq(changeModel.sessionRuntimeAttemptId, runtimeAttempt.id),
+            or(
+              eq(changeModel.sessionStopPending, true),
+              notInArray(changeModel.sessionState, ["committed", "stopped"]),
+            ),
+          ),
           exists(
             database.db
               .select({ id: agentTurn.id })

@@ -91,7 +91,7 @@ export function ChangeWriterStatus(props: {
     },
   );
 
-  // Zero reactivity: instant updates whenever change_writer or decisions change!
+  // Zero reactivity: instant updates whenever change editing state or decisions change!
   observeKabiroRead(
     () =>
       props.active && props.projectID && props.changeID

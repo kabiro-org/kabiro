@@ -18,7 +18,6 @@ import {
 } from "#domain/conversation/mcp-library";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { viewMCPLibraryIn } from "./controller-library";
 import {
   authorizeIn,
   connectionIn,
@@ -28,7 +27,8 @@ import {
   recordAccessDecisionIn,
   selectApprovedTools,
   usableIn,
-} from "./controller-types";
+  viewMCPLibraryIn,
+} from "./controller-library";
 
 export async function reviewMCPConnection(
   database: MCPDatabase,

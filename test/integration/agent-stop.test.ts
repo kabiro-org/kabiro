@@ -33,8 +33,8 @@ const run = (name: string, fn: (owned: Owned) => Promise<void>, timeout?: number
 async function pendingStop(owned: Owned) {
   const [row] = await owned.database.client<
     Array<{ id: string; turnID: string | null; pending: boolean; dispatched: boolean }>
-  >`SELECT stop_id AS id, stop_turn_id AS "turnID", stop_pending AS pending, stop_dispatched AS dispatched
-    FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
+  >`SELECT session_stop_id AS id, session_stop_turn_id AS "turnID", session_stop_pending AS pending, session_stop_dispatched AS dispatched
+    FROM kabiro.change WHERE id = ${owned.changeID}`;
   if (!row) throw new Error("Owned Session required");
   return row;
 }
@@ -69,7 +69,7 @@ test.each(["before Session", "retained Session"] as const)(
       const target = await fixture(undefined, undefined, database);
       await database.client`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${target.attemptID}`;
       if (boundary === "before Session")
-        await database.client`DELETE FROM kabiro.change_agent_session WHERE change_id = ${target.changeID}`;
+        await database.client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id = ${target.changeID}`;
       controller = target.controller(async () => {
         entered.resolve();
         await release.promise;
@@ -117,7 +117,7 @@ test("a missing Session cannot release a stopped input already assigned to OpenC
   const database = isolated.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
-    await database.client`DELETE FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+    await database.client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
     const admission = createChangeAdmission(database, buildModelID);
     const original = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-start",
@@ -397,7 +397,7 @@ run("a late acknowledgement cannot clear a newer Stop identity", async (owned) =
     const next = await admit(owned, "This new turn has its own Stop");
     await owned.database.client.begin(async (sql) => {
       await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${next.turn.id}`;
-      await sql`UPDATE kabiro.change_agent_session SET state='starting',active_turn_id=${next.turn.id} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='starting',session_active_turn_id=${next.turn.id} WHERE id=${owned.changeID}`;
     });
     empty = false;
     await stopOf(owned).persist(owned.changeID);

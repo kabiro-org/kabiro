@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { deployPromotion, deployTarget, monitoringHook } from "#db/schema";
+import { deployPromotion, deployTarget, monitoringHook, project } from "#db/schema";
 import {
+  canonicalDeployPlanPayload,
+  type DeployPlanDiff,
   type DeployPromotionState,
   type DeployPromotionView,
   type DeployReleaseArtifactRef,
@@ -20,6 +23,7 @@ import { CommandError } from "../command-error";
 import { deriveDeployOtelToken } from "../monitoring/api";
 import type { KabiroDeployOidcIssuer } from "./oidc";
 import type { DeployTargetSecretsStore } from "./openbao";
+import { oidcAudienceForTarget } from "./pulumi-env";
 import type { DeployExecutionRunner } from "./pulumi-runner";
 
 export type DeployTargetsControllerDeps = {
@@ -93,6 +97,15 @@ export function parsePromotionPayload(raw: unknown): StoredPromotionPayload {
   return storedPromotionPayloadSchema.parse(raw);
 }
 
+export function computeDeployPlanHash(input: {
+  targetId: string;
+  releaseVersion: string;
+  commitSha: string;
+  plan: DeployPlanDiff;
+}): string {
+  return createHash("sha256").update(canonicalDeployPlanPayload(input)).digest("hex");
+}
+
 export function toTargetView(row: typeof deployTarget.$inferSelect): DeployTargetView {
   const payload = parseTargetPayload(row.payload);
   const result = storedTargetResultSchema.catch({}).parse(row.result ?? {});
@@ -148,20 +161,6 @@ export function toPromotionView(row: typeof deployPromotion.$inferSelect): Deplo
   };
 }
 
-function oidcAudienceForTarget(target: Pick<DeployTargetView, "provider" | "oidcRoleArn">): string {
-  if (target.provider === "gcp") {
-    const partA = target.oidcRoleArn?.split("|")[0]?.trim();
-    if (partA?.includes("workloadIdentityPools/")) {
-      return partA.startsWith("//iam.googleapis.com/")
-        ? partA
-        : `//iam.googleapis.com/${partA.replace(/^\/+/, "")}`;
-    }
-    return "https://iam.googleapis.com";
-  }
-  if (target.provider === "azure") return "api://AzureADTokenExchange";
-  return "sts.amazonaws.com";
-}
-
 export async function mintOidcTokenIfNeeded(
   ctx: DeployTargetsContext,
   projectID: string,
@@ -187,14 +186,16 @@ export async function mintOidcTokenIfNeeded(
   });
 }
 
+function readProjectAccess(ctx: DeployTargetsContext, userID: string, projectID: string) {
+  return ctx.database.client.begin((sql) => projectAccessIn(sql, userID, projectID));
+}
+
 export async function requireSystemAuthority(
   ctx: DeployTargetsContext,
   userID: string,
   projectID: string,
 ) {
-  const access = await ctx.database.client.begin(async (sql) =>
-    projectAccessIn(sql, userID, projectID),
-  );
+  const access = await readProjectAccess(ctx, userID, projectID);
   if (!access.develop && !access.manage) {
     throw new CommandError(
       "forbidden",
@@ -209,9 +210,7 @@ export async function requireProjectManager(
   userID: string,
   projectID: string,
 ) {
-  const access = await ctx.database.client.begin(async (sql) =>
-    projectAccessIn(sql, userID, projectID),
-  );
+  const access = await readProjectAccess(ctx, userID, projectID);
   if (!access.manage) {
     throw new CommandError(
       "forbidden",
@@ -236,6 +235,39 @@ export async function listRawPromotions(ctx: DeployTargetsContext, projectID: st
     .where(eq(deployPromotion.projectId, projectID))
     .orderBy(desc(deployPromotion.createdAt))
     .limit(30);
+}
+
+export async function loadActiveTargetRow(
+  ctx: DeployTargetsContext,
+  projectID: string,
+  targetID: string,
+) {
+  const [targetRow] = await ctx.database.db
+    .select()
+    .from(deployTarget)
+    .where(
+      and(
+        eq(deployTarget.id, targetID),
+        eq(deployTarget.projectId, projectID),
+        eq(deployTarget.state, "active"),
+      ),
+    )
+    .limit(1);
+  if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
+  return {
+    targetRow,
+    target: toTargetView(targetRow),
+    rawTargetPayload: parseTargetPayload(targetRow.payload),
+  };
+}
+
+export async function loadProjectMeta(ctx: DeployTargetsContext, projectID: string) {
+  const [proj] = await ctx.database.db
+    .select({ slug: project.slug, name: project.name, repositoryUrl: project.repositoryUrl })
+    .from(project)
+    .where(eq(project.id, projectID))
+    .limit(1);
+  return proj;
 }
 
 export function resolveRegistryHost(ctx: DeployTargetsContext): string {
@@ -299,11 +331,15 @@ export function resolveReleaseArtifacts(
   return out;
 }
 
+export function deployTargetSecretKey(projectID: string, secretRevisionId: string): string {
+  return `deploy-targets/${projectID}/${secretRevisionId}`;
+}
+
 export async function loadTargetCredentials(
   ctx: DeployTargetsContext,
   projectID: string,
   secretRevisionId: string | null,
 ) {
   if (!secretRevisionId || !ctx.secrets.configured) return undefined;
-  return ctx.secrets.read(`deploy-targets/${projectID}/${secretRevisionId}`);
+  return ctx.secrets.read(deployTargetSecretKey(projectID, secretRevisionId));
 }

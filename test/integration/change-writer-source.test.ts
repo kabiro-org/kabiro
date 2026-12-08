@@ -161,7 +161,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       sources.forward(workspace.id, owned.userID, "write", save("late")),
     ).rejects.toThrow("observation-only");
     const [writer] = await sql<{ epoch: number; writable: boolean }[]>`
-      SELECT epoch::float8 AS epoch,state='human' AS writable FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+      SELECT writer_epoch::float8 AS epoch,writer_state='human' AS writable FROM kabiro.change WHERE id=${owned.changeID}`;
     if (!writer) throw Error("Owned native Source writer disappeared");
     access.writerEpoch = writer.epoch;
     access.readOnly = !writer.writable;

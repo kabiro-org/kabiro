@@ -175,6 +175,35 @@ async function resolveStillOrigin(
   };
 }
 
+function assertPublishableMediaIntent(
+  intent: { state: string; sha: string | null } | undefined,
+  sha: string,
+): "already-complete" | "ready" {
+  if (intent?.sha && intent.sha !== sha)
+    throw new CommandError("conflict", "Media identity changed its original content");
+  if (intent?.state === "complete" && intent.sha === sha) return "already-complete";
+  if (!intent || !["intended", "recording"].includes(intent.state))
+    throw new CommandError("conflict", "Media publication is no longer current");
+  return "ready";
+}
+
+function completeMediaWhere(id: string, changeID: string) {
+  return and(
+    eq(reviewMedia.id, id),
+    eq(reviewMedia.changeId, changeID),
+    eq(reviewMedia.state, "complete"),
+  );
+}
+
+function unattachedStillPredicate(db: ReturnType<typeof createDatabase>["db"] | MediaDrizzle) {
+  return notExists(
+    db
+      .select({ id: reviewFeedback.id })
+      .from(reviewFeedback)
+      .where(eq(reviewFeedback.mediaId, reviewMedia.id)),
+  );
+}
+
 export function createReviewMedia(
   database: ReturnType<typeof createDatabase>,
   objects: PrivateObjects = createPrivateObjects(),
@@ -203,14 +232,10 @@ export function createReviewMedia(
       })
       .from(reviewMedia)
       .where(eq(reviewMedia.id, id));
-    if (intent?.sha && intent.sha !== sha)
-      throw new CommandError("conflict", "Media identity changed its original content");
-    if (intent?.state === "complete" && intent.sha === sha) return proof;
-    if (!intent || !["intended", "recording"].includes(intent.state))
-      throw new CommandError("conflict", "Media publication is no longer current");
+    if (assertPublishableMediaIntent(intent, sha) === "already-complete") return proof;
     if (data.byteLength < 1 || data.byteLength > maximumRecordingBytes)
       throw new CommandError("conflict", "Media publication exceeds its size bound");
-    if (intent.kind === "recording" && intent.context?.["format"] === "terminal") {
+    if (intent?.kind === "recording" && intent.context?.["format"] === "terminal") {
       try {
         validateTerminalCastBytes(data);
       } catch {
@@ -230,7 +255,11 @@ export function createReviewMedia(
       .returning({ id: reviewMedia.id });
     if (!claimed)
       throw new CommandError("conflict", "Media publication changed its original content");
-    await objects.put(await key(id), data, recordingContentType(intent.kind, intent.context));
+    await objects.put(
+      await key(id),
+      data,
+      recordingContentType(intent?.kind ?? "recording", intent?.context ?? null),
+    );
     return proof;
   }
   async function complete(
@@ -245,11 +274,7 @@ export function createReviewMedia(
       .from(reviewMedia)
       .where(eq(reviewMedia.id, proof.id))
       .for("update");
-    if (intent?.sha && intent.sha !== proof.sha)
-      throw new CommandError("conflict", "Media identity changed its original content");
-    if (intent?.state === "complete" && intent.sha === proof.sha) return;
-    if (!intent || !["intended", "recording"].includes(intent.state))
-      throw new CommandError("conflict", "Media publication is no longer current");
+    if (assertPublishableMediaIntent(intent, proof.sha) === "already-complete") return;
     await db
       .update(reviewMedia)
       .set({
@@ -345,6 +370,7 @@ export function createReviewMedia(
       return { id, ...(page ? { page } : {}) };
     },
     async read(changeID: string, userID: string, id: string, range: string | null) {
+      const mediaID = z.uuid().parse(id);
       const media = await database.client.begin(async (sql) => {
         await reviewChangeIn(sql, changeID, userID);
         const [media] = await drizzleTransaction(sql)
@@ -354,13 +380,7 @@ export function createReviewMedia(
             context: expression<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
           })
           .from(reviewMedia)
-          .where(
-            and(
-              eq(reviewMedia.id, z.uuid().parse(id)),
-              eq(reviewMedia.changeId, changeID),
-              eq(reviewMedia.state, "complete"),
-            ),
-          );
+          .where(completeMediaWhere(mediaID, changeID));
         return media;
       });
       if (!media) return new Response(null, { status: 404 });
@@ -393,7 +413,7 @@ export function createReviewMedia(
       } else {
         headers.set("content-length", String(media.bytes));
       }
-      const response = await objects.open(await key(id), requested);
+      const response = await objects.open(await key(mediaID), requested);
       if (response.status === 404) {
         await response.body?.cancel();
         return new Response(null, { status: 404 });
@@ -412,13 +432,7 @@ export function createReviewMedia(
           const [current] = await drizzleTransaction(sql)
             .select({ id: reviewMedia.id })
             .from(reviewMedia)
-            .where(
-              and(
-                eq(reviewMedia.id, id),
-                eq(reviewMedia.changeId, changeID),
-                eq(reviewMedia.state, "complete"),
-              ),
-            );
+            .where(completeMediaWhere(mediaID, changeID));
           if (!current)
             throw new CommandError("unavailable", "Review media is no longer available.");
         });
@@ -494,12 +508,7 @@ export function createReviewMedia(
             eq(reviewMedia.kind, "still"),
             lt(reviewMedia.createdAt, expression`now()-interval '1 day'`),
             inArray(reviewMedia.state, ["intended", "complete"]),
-            notExists(
-              db
-                .select({ id: reviewFeedback.id })
-                .from(reviewFeedback)
-                .where(eq(reviewFeedback.mediaId, reviewMedia.id)),
-            ),
+            unattachedStillPredicate(db),
           ),
         );
       for (const item of unattached)
@@ -519,12 +528,7 @@ export function createReviewMedia(
               and(
                 eq(reviewMedia.id, item.id),
                 inArray(reviewMedia.state, ["intended", "complete"]),
-                notExists(
-                  db
-                    .select({ id: reviewFeedback.id })
-                    .from(reviewFeedback)
-                    .where(eq(reviewFeedback.mediaId, reviewMedia.id)),
-                ),
+                unattachedStillPredicate(db),
               ),
             );
         });

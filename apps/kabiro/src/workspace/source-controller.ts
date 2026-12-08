@@ -440,17 +440,18 @@ export function createWorkspaceSourceController(
           const [binding] = await sql`SELECT a.id FROM kabiro.runtime_attempt a
             JOIN kabiro.change change ON change.id=a.change_id AND change.runtime_attempt_id=a.id
               AND change.project_id=a.project_id
-            JOIN kabiro.change_writer writer ON writer.change_id=change.id AND writer.state='agent'
-              AND writer.turn_id=${commission.turnID} AND writer.epoch=${epoch}::bigint
-            JOIN kabiro.agent_turn turn ON turn.id=writer.turn_id AND turn.state='pending'
+              AND change.writer_state='agent'
+              AND change.writer_turn_id=${commission.turnID} AND change.writer_epoch=${epoch}::bigint
+              AND change.session_runtime_attempt_id=a.id
+              AND change.session_state='starting' AND NOT change.session_stop_pending
+            JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.state='pending'
               AND turn.change_id=change.id AND turn.project_id=a.project_id
               AND turn.owner_token=${commission.ownerToken} AND turn.owner_expires_at>clock_timestamp()
-            JOIN kabiro.change_agent_turn_intent input ON input.turn_id=writer.turn_id
+            JOIN kabiro.change_agent_turn_intent input ON input.turn_id=change.writer_turn_id
               AND input.change_id=change.id
               AND input.runtime_attempt_id=a.id AND input.session_id=${commission.sessionID}
-            JOIN kabiro.change_agent_session session ON session.change_id=change.id
-              AND session.runtime_attempt_id=a.id AND session.opencode_session_id=input.session_id
-              AND session.active_turn_id=input.turn_id AND session.state='starting' AND NOT session.stop_pending
+              AND change.opencode_session_id=input.session_id
+              AND change.session_active_turn_id=input.turn_id
             JOIN kabiro.substrate_source source ON source.workspace_id=a.workspace_id
               AND source.actor_uid=a.actor_uid AND source.owner='actor' AND source.writable
             WHERE a.id=${commission.attemptID} AND a.workspace_id=${workspace.id}

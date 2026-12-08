@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { resolvedLocale, t } from "../i18n/client";
+import { Icon } from "../icon";
 import {
   initialMediaState,
   markMediaFailed,
@@ -14,17 +15,17 @@ import {
 } from "./panel-machine";
 import {
   buildWebVttCaptions,
+  getRetainedReviewView,
   type PanelReviewCapture,
   shouldPreservePausedScenario,
 } from "./panel-state";
 import { scenarioAt } from "./playback";
-import { ReviewPlayerControls } from "./player-controls";
 import {
-  captureRecordingFrame,
-  readVideoMetrics,
-  restoreRetainedPlayhead,
-} from "./recording-capture";
-import { RecordingScenarioSummary, RecordingSurfaceOverlays } from "./recording-scenarios";
+  handlePlayerKeyDown,
+  RecordingScenarioSummary,
+  type RecordingStageHandle,
+  ReviewPlayerControls,
+} from "./player-controls";
 
 function localizedRecordingEmptyMessage(recording: VisualReview["recording"] | undefined): string {
   if (recording?.state === "deleted") return t("workspace.recordingEmptyDeleted");
@@ -33,13 +34,183 @@ function localizedRecordingEmptyMessage(recording: VisualReview["recording"] | u
   return recording?.reason ?? t("workspace.recordingEmptyNone");
 }
 
-export type RecordingStageHandle = {
-  pause(): void;
-  currentTime(): number;
-  seek(seconds: number, scenarioID?: string): void;
-  scrollIntoView(): void;
-  exitFullscreen(): Promise<void>;
-};
+function readVideoMetrics(
+  video: HTMLVideoElement | undefined,
+  recording: VisualReview["recording"] | undefined,
+) {
+  return {
+    ratio: video?.videoHeight ? video.videoWidth / video.videoHeight : undefined,
+    duration:
+      video && Number.isFinite(video.duration)
+        ? video.duration
+        : (recording?.durationMs ?? 0) / 1000,
+  };
+}
+
+function restoreRetainedPlayhead(
+  video: HTMLVideoElement | undefined,
+  viewKey: string,
+  recordingID: string | undefined,
+) {
+  const retained = getRetainedReviewView(viewKey);
+  if (
+    video &&
+    retained &&
+    retained.recordingID === recordingID &&
+    Number.isFinite(video.duration) &&
+    Math.abs(video.currentTime - retained.time) > 0.05
+  )
+    video.currentTime = Math.min(retained.time, video.duration);
+}
+
+async function captureRecordingFrame(options: {
+  video: HTMLVideoElement | undefined;
+  player: HTMLDivElement | undefined;
+  recording: VisualReview["recording"] | undefined;
+  currentRecordingID: () => string | undefined;
+  hasDraftBody: boolean;
+  onOpenComposer: () => void;
+  onCapturedFrame: (capture: PanelReviewCapture) => void;
+  onError: (message: string) => void;
+}) {
+  if (document.fullscreenElement === options.player)
+    await document.exitFullscreen().catch(() => {});
+  if (options.hasDraftBody) {
+    options.onOpenComposer();
+    return;
+  }
+  const { video, recording } = options;
+  if (!video || !recording || recording.state !== "complete") return;
+  video.pause();
+  const source = video.currentSrc;
+  if (video.seeking) {
+    const ready = await new Promise<boolean>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        video.removeEventListener("seeked", done);
+        resolve(false);
+      }, 5_000);
+      video.addEventListener("seeked", done, { once: true });
+    });
+    if (!ready) {
+      options.onError("This frame did not load. Seek again before annotating.");
+      return;
+    }
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  if (!canvas.width || !canvas.height) {
+    options.onError("Wait for the video to load before annotating.");
+    return;
+  }
+  if (options.currentRecordingID() !== recording.id || video.currentSrc !== source) {
+    options.onError("The QA recording changed. Choose a frame from the current recording.");
+    return;
+  }
+  canvas.getContext("2d")?.drawImage(video, 0, 0);
+  const timestampMs = Math.round(video.currentTime * 1000);
+  const frame = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, "image/jpeg", 0.88),
+  );
+  if (!frame) return;
+  options.onCapturedFrame({
+    id: crypto.randomUUID(),
+    frame,
+    context: { source: "recording", recordingId: recording.id, timestampMs },
+    timestampMs,
+    page: `QA ${recording.commitSha.slice(0, 8)}`,
+  });
+}
+
+function RecordingSurfaceOverlays(props: {
+  view: VisualReview;
+  playhead: number;
+  readOnly: boolean;
+  videoReady: boolean;
+  locked: boolean;
+  markingVideo: boolean;
+  commentButtonRef: (el: HTMLButtonElement) => void;
+  onCancelMarkingOnEscape(event: KeyboardEvent): void;
+  onToggleComment(): void;
+  onSelectPoint(x: number, y: number, rect: DOMRect): void;
+  onFocusFeedback(item: ReviewFeedback): void;
+}) {
+  return (
+    <>
+      <Show when={!props.markingVideo && props.view.recording?.state === "complete"}>
+        <For each={props.view.feedback} keyed={(item) => item.id}>
+          {(item, index) => {
+            const point = () => {
+              const annotation = item().annotation;
+              return annotation?.source === "recording" &&
+                annotation.recordingId === props.view.recording?.id &&
+                Math.abs(annotation.timestampMs / 1000 - props.playhead) <= 0.35
+                ? annotation.region
+                : undefined;
+            };
+            return (
+              <Show when={point()}>
+                {(region) => (
+                  <button
+                    type="button"
+                    class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 -translate-x-1/2 -translate-y-1/2 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium leading-none"
+                    aria-label={t("workspace.recordingOpenFeedbackAria", { index: index() + 1 })}
+                    style={{ left: `${region().x * 100}%`, top: `${region().y * 100}%` }}
+                    onClick={() => props.onFocusFeedback(item())}
+                  >
+                    {index() + 1}
+                  </button>
+                )}
+              </Show>
+            );
+          }}
+        </For>
+      </Show>
+      <Show when={props.view.recording?.state === "complete" && !props.readOnly}>
+        <button
+          ref={props.commentButtonRef}
+          type="button"
+          class="review-comment-fab quiet-button absolute end-3 bottom-3 z-[3] bg-popover shadow-float"
+          disabled={!props.videoReady || props.locked}
+          aria-pressed={props.markingVideo ? "true" : "false"}
+          onKeyDown={props.onCancelMarkingOnEscape}
+          onClick={props.onToggleComment}
+        >
+          <Icon name="comment" />
+          {props.markingVideo ? t("common.cancel") : t("workspace.recordingComment")}
+        </button>
+      </Show>
+      <Show when={props.markingVideo}>
+        <button
+          type="button"
+          class="review-video-selection absolute inset-0 z-[2] bg-transparent border-0 rounded-sm shadow-none cursor-crosshair w-full"
+          aria-label={t("workspace.recordingChoosePointAria")}
+          onKeyDown={props.onCancelMarkingOnEscape}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x =
+              event.detail === 0
+                ? 0.5
+                : Math.max(0, Math.min(0.999, (event.clientX - rect.x) / rect.width));
+            const y =
+              event.detail === 0
+                ? 0.5
+                : Math.max(0, Math.min(0.999, (event.clientY - rect.y) / rect.height));
+            props.onSelectPoint(x, y, rect);
+          }}
+        >
+          <span class="absolute top-3 start-3 max-w-[calc(100%-var(--space-6))] bg-popover text-ink px-3 py-2 rounded-xs">
+            {t("workspace.recordingClickToPin")}
+          </span>
+        </button>
+      </Show>
+    </>
+  );
+}
 
 export function RecordingStage(props: {
   view: VisualReview;
@@ -217,19 +388,14 @@ export function RecordingStage(props: {
               aria-label={t("workspace.recordingTitle")}
               tabindex="0"
               onClick={togglePlayback}
-              onKeyDown={(event) => {
-                if (event.ctrlKey || event.metaKey || event.altKey) return;
-                if (event.key === " " || event.key.toLowerCase() === "k") {
-                  event.preventDefault();
-                  togglePlayback();
-                } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                  event.preventDefault();
-                  seek(playhead() + (event.key === "ArrowRight" ? 5 : -5));
-                } else if (event.key.toLowerCase() === "f") {
-                  event.preventDefault();
-                  void toggleFullscreen();
-                }
-              }}
+              onKeyDown={(event) =>
+                handlePlayerKeyDown(event, {
+                  currentSeconds: playhead,
+                  togglePlayback,
+                  seek,
+                  toggleFullscreen: () => void toggleFullscreen(),
+                })
+              }
               onPlay={() => setMedia((prev) => setMediaPaused(prev, false))}
               onPause={() => setMedia((prev) => setMediaPaused(prev, true))}
               onEnded={() => setMedia((prev) => setMediaPaused(prev, true))}

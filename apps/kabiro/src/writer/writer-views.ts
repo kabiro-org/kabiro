@@ -1,13 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  auditEvent,
-  authUser,
-  changeAgentSession,
-  changeWriter,
-  runtimeAttempt,
-} from "#db/schema";
+import { agentTurn, auditEvent, authUser, change, runtimeAttempt } from "#db/schema";
 import type { WriterActivity } from "../access/api";
 import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -60,9 +53,9 @@ export async function readWriterView(
           .where(eq(authUser.id, writer.requestedBy))
       : [];
     const [agent] = await db
-      .select({ stopPending: changeAgentSession.stopPending })
-      .from(changeAgentSession)
-      .where(eq(changeAgentSession.changeId, changeID));
+      .select({ stopPending: change.sessionStopPending })
+      .from(change)
+      .where(eq(change.id, changeID));
     const stopPending = agent?.stopPending ?? false;
     const presence =
       writer.state === "human" && writer.userID
@@ -127,18 +120,18 @@ export async function findPendingViewContinuation(
   // commission a human takeover and silently block exact-commit Verification.
   // Only already recorded human decisions may continue here.
   const [pending] = await database.db
-    .select({ commandID: changeWriter.requestId })
-    .from(changeWriter)
-    .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeWriter.fenceAttemptId))
+    .select({ commandID: change.writerRequestId })
+    .from(change)
+    .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, change.writerFenceAttemptId))
     .where(
       and(
-        eq(changeWriter.changeId, changeID),
-        eq(changeWriter.state, "handoff"),
-        eq(changeWriter.handoffKind, "takeover"),
-        eq(changeWriter.requestedBy, userID),
-        isNotNull(changeWriter.requestId),
+        eq(change.id, changeID),
+        eq(change.writerState, "handoff"),
+        eq(change.writerHandoffKind, "takeover"),
+        eq(change.writerRequestedBy, userID),
+        isNotNull(change.writerRequestId),
         or(
-          isNull(changeWriter.fenceAttemptId),
+          isNull(change.writerFenceAttemptId),
           inArray(runtimeAttempt.state, ["stopped", "paused"]),
         ),
       ),
@@ -149,28 +142,28 @@ export async function findPendingViewContinuation(
   if (pending?.commandID) return { kind: "takeover", commandID: pending.commandID };
   const [release] = await database.db
     .select({
-      commandID: changeWriter.requestId,
+      commandID: change.writerRequestId,
       epoch: query<number>`(${auditEvent.payload}->>'fromEpoch')::bigint::float8`,
     })
-    .from(changeWriter)
+    .from(change)
     .innerJoin(
       auditEvent,
       and(
-        eq(auditEvent.id, changeWriter.requestId),
+        eq(auditEvent.id, change.writerRequestId),
         eq(auditEvent.kind, CHANGE_EDITING_DECISION_KIND),
         eq(auditEvent.scopeType, "change"),
-        eq(auditEvent.scopeId, query<string>`${changeWriter.changeId}::text`),
-        eq(auditEvent.actorId, changeWriter.requestedBy),
+        eq(auditEvent.scopeId, query<string>`${change.id}::text`),
+        eq(auditEvent.actorId, change.writerRequestedBy),
         eq(query<string>`${auditEvent.payload}->>'kind'`, "release"),
-        eq(query`(${auditEvent.payload}->>'fromEpoch')::bigint + 1`, changeWriter.epoch),
+        eq(query`(${auditEvent.payload}->>'fromEpoch')::bigint + 1`, change.writerEpoch),
       ),
     )
     .where(
       and(
-        eq(changeWriter.changeId, changeID),
-        eq(changeWriter.state, "handoff"),
-        eq(changeWriter.handoffKind, "release"),
-        eq(changeWriter.requestedBy, userID),
+        eq(change.id, changeID),
+        eq(change.writerState, "handoff"),
+        eq(change.writerHandoffKind, "release"),
+        eq(change.writerRequestedBy, userID),
       ),
     );
   // Reconcile the already commissioned release, not a new editing command.

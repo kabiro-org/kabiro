@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   DeployTargetConnectionTestResult,
-  DeployTargetProvider,
   DeployTargetView,
 } from "#domain/project/deploy-targets";
 import { plainErrorMessage } from "../command-error";
@@ -19,7 +18,8 @@ import type { SystemDeployData } from "../system-topology/system-studio-workspac
 import { Button } from "../ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { ProviderIcon } from "./provider-icon";
-import { ALL_PROVIDERS, DeployTargetDialog } from "./target-wizard";
+import { DeployTargetDialog } from "./target-wizard";
+import { deployProviderLabel } from "./target-wizard-state";
 
 export function DeployTargetSettings(props: {
   projectID: string;
@@ -148,9 +148,6 @@ export function DeployTargetSettings(props: {
     }
   }
 
-  const providerLabel = (p: DeployTargetProvider) =>
-    ALL_PROVIDERS.find((item) => item.value === p)?.label ?? p;
-
   return (
     <div class="flex h-full min-h-0 flex-col bg-transparent text-ink">
       <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
@@ -239,7 +236,7 @@ export function DeployTargetSettings(props: {
                           <ProviderIcon provider={target.provider} size={16} />
                           <strong class="text-[13px] font-medium text-ink">{target.name}</strong>
                           <span class="font-mono text-[11px] text-ink-muted">
-                            {providerLabel(target.provider)}
+                            {deployProviderLabel(target.provider)}
                           </span>
                           <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
                             {target.environment}

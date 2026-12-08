@@ -7,15 +7,17 @@ import {
   listMCPTurnAssignments,
   reviewMCPConnection,
 } from "./controller-admission";
-import { chooseMCPDefault } from "./controller-choices";
-import { saveMCPLibraryCover, saveMCPLibraryEntry, viewMCPLibraryIn } from "./controller-library";
 import {
   authorizeIn,
+  chooseMCPDefault,
   connectionIn,
   type MCPDatabase,
   revisionIn,
+  saveMCPLibraryCover,
+  saveMCPLibraryEntry,
   usableIn,
-} from "./controller-types";
+  viewMCPLibraryIn,
+} from "./controller-library";
 
 export function createMCPLibrary(database: MCPDatabase) {
   return {

@@ -1,5 +1,6 @@
+import { z } from "zod";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
-import { APIRequestError } from "../api-client";
+import { APIRequestError, protocolRequest } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
@@ -8,7 +9,6 @@ import {
   sendReviewRevision,
   updateReviewFeedback,
 } from "../server-functions/review";
-import { uploadReviewStill } from "./media-client";
 import {
   type ComposerPhase,
   initialComposerPhase,
@@ -31,7 +31,28 @@ import {
   restorePendingCommand,
   saveRetainedReviewView,
 } from "./panel-state";
-import type { RecordingStageHandle } from "./recording-stage";
+import type { RecordingStageHandle } from "./player-controls";
+
+// HTML media needs authenticated, range-capable URLs. Exact JPEG uploads
+// retain their HTTP boundary; Review decisions do not.
+export function reviewMediaURL(changeID: string, mediaID: string) {
+  return `/api/changes/${changeID}/review/media/${mediaID}`;
+}
+
+async function uploadReviewStill(
+  changeID: string,
+  input: { id: string; frame: Blob; context: unknown },
+) {
+  const form = new FormData();
+  form.set("id", input.id);
+  form.set("frame", input.frame, "frame.jpg");
+  form.set("context", JSON.stringify(input.context));
+  return protocolRequest(
+    z.object({ id: z.uuid(), page: z.string().optional() }),
+    `/api/changes/${changeID}/review/stills`,
+    { method: "POST", body: form },
+  );
+}
 
 export type PanelCommandContext = {
   changeID: () => string;

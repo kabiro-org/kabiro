@@ -13,31 +13,97 @@ import {
   SettingsScopeTabs,
 } from "../ui/settings-controls";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
-import { cover, endpointHost, type MCPEntry, type MCPScope } from "./library-shared";
+import {
+  cover,
+  endpointHost,
+  localizedMCPScope,
+  localizedMCPState,
+  type MCPEntry,
+  type MCPMonitoringSetup,
+  type MCPScope,
+} from "./library-shared";
 
-function localizedMCPScope(scope: MCPScope) {
-  return scope === "personal"
-    ? t("settingsOps.scopePersonal")
-    : scope === "project"
-      ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeKabiro");
+export function MCPMonitoringSetupBanner(props: {
+  setup: MCPMonitoringSetup | undefined;
+  setupHere: boolean;
+  hasView: boolean;
+  canManageProject: boolean;
+  busy: boolean;
+  onHeadingRef: (element: HTMLHeadingElement) => void;
+  onReturn: () => void;
+}) {
+  return (
+    <Show when={props.setup}>
+      {(setup) => (
+        <section
+          class="mcp-monitoring-setup mb-4 border-b border-line-subtle pt-0 pb-4 [&>h2]:mt-3 [&>h2]:mb-2 [&>h2]:text-2xl! [&>h2]:font-medium! [&>h2]:[overflow-wrap:anywhere] [&>p]:mb-0 [&>p]:max-w-[65ch] [&>p]:leading-[1.6]"
+          aria-label={t("settingsOps.mcpMonitoringSetupAria")}
+        >
+          <button
+            type="button"
+            class="quiet-button skill-back mb-0 inline-flex items-center gap-2 border-transparent bg-transparent [background-image:none] pl-0 text-river-deep shadow-none [backdrop-filter:none] [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:rotate-90"
+            disabled={props.busy}
+            onClick={props.onReturn}
+          >
+            <Icon name="chevron" />
+            {t("settingsOps.monitoringBackToInputs")}
+          </button>
+          <h2 tabindex="-1" ref={props.onHeadingRef}>
+            {t("settingsOps.mcpMonitoringSetupTitle", { project: setup().projectName })}
+          </h2>
+          <p>{t("settingsOps.mcpMonitoringSetupDesc")}</p>
+          <Show when={!props.setupHere}>
+            <p role="alert">
+              {t("settingsOps.mcpMonitoringSetupWrongProject", { project: setup().projectName })}
+            </p>
+          </Show>
+          <Show when={props.setupHere && props.hasView && !props.canManageProject}>
+            <p role="alert">{t("settingsOps.mcpMonitoringSetupNoAccess")}</p>
+          </Show>
+        </section>
+      )}
+    </Show>
+  );
 }
 
-function localizedMCPState(state: string | undefined) {
-  switch (state ?? "disconnected") {
-    case "authorizing":
-      return t("settingsOps.mcpStateAuthorizing");
-    case "review":
-      return t("settingsOps.mcpStateReview");
-    case "ready":
-      return t("settingsOps.mcpStateReady");
-    case "reconnect":
-      return t("settingsOps.mcpStateReconnect");
-    case "revoked":
-      return t("settingsOps.mcpStateRevoked");
-    default:
-      return t("settingsOps.mcpStateDisconnected");
-  }
+export function MCPLibraryFeedback(props: {
+  readError: string;
+  error: string;
+  statusText: string;
+  disabled: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      <Show when={props.readError}>
+        <div
+          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
+          role="alert"
+        >
+          <span>{props.readError}</span>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={props.disabled}
+            onClick={props.onRetry}
+          >
+            {t("settingsOps.mcpRetryLoading")}
+          </button>
+        </div>
+      </Show>
+      <Show when={props.error}>
+        <p
+          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
+          role="alert"
+        >
+          {props.error}
+        </p>
+      </Show>
+      <p class="skill-library-status text-ink-muted not-empty:mt-3" role="status">
+        {props.statusText}
+      </p>
+    </>
+  );
 }
 
 export function MCPLibraryHeader(props: {
@@ -242,6 +308,46 @@ export function MCPLibraryScopeContext(props: {
   );
 }
 
+function MCPCardTile(props: {
+  id?: string;
+  src: string;
+  name: string | undefined;
+  endpoint: string | undefined;
+  description: string | undefined;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      id={props.id}
+      type="button"
+      class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
+      disabled={props.disabled}
+      onClick={props.onClick}
+    >
+      <img
+        class="mcp-cover block aspect-[3/2] h-auto w-full rounded-sm object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
+        src={props.src}
+        width="768"
+        height="512"
+        alt=""
+        loading="lazy"
+      />
+      <span class="skill-tile-caption mt-2 block">
+        <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
+          {props.name}
+        </span>
+        <span class="mcp-service-endpoint mt-1 block text-xs text-ink-muted [overflow-wrap:anywhere]">
+          {endpointHost(props.endpoint)}
+        </span>
+        <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
+          {props.description}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 export function MCPLibraryGallery(props: {
   hidden: boolean;
   monitoringSetup: boolean;
@@ -272,32 +378,14 @@ export function MCPLibraryGallery(props: {
                 class="skill-gallery-card mcp-gallery-card min-w-0"
                 aria-label={item.revisions[0]?.content.name}
               >
-                <button
+                <MCPCardTile
                   id={`mcp-open-${item.id}`}
-                  type="button"
-                  class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
+                  src={cover(item.revisions[0]?.content.provider ?? "custom", item.cover)}
+                  name={item.revisions[0]?.content.name}
+                  endpoint={item.revisions[0]?.content.endpoint}
+                  description={item.revisions[0]?.content.description}
                   onClick={() => props.onOpenEntry(item)}
-                >
-                  <img
-                    class="mcp-cover block aspect-[3/2] h-auto w-full rounded-sm object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
-                    src={cover(item.revisions[0]?.content.provider ?? "custom", item.cover)}
-                    width="768"
-                    height="512"
-                    alt=""
-                    loading="lazy"
-                  />
-                  <span class="skill-tile-caption mt-2 block">
-                    <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
-                      {item.revisions[0]?.content.name}
-                    </span>
-                    <span class="mcp-service-endpoint mt-1 block text-xs text-ink-muted [overflow-wrap:anywhere]">
-                      {endpointHost(item.revisions[0]?.content.endpoint)}
-                    </span>
-                    <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
-                      {item.revisions[0]?.content.description}
-                    </span>
-                  </span>
-                </button>
+                />
                 <div class="mcp-card-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
                   <span
                     class="mcp-connection-state flex items-center gap-1 data-[state=ready]:text-river-deep [&_svg]:size-[14px]! [&_svg]:shrink-0"
@@ -340,32 +428,14 @@ export function MCPLibraryGallery(props: {
           <For each={recommendedMCPs}>
             {(suggestion) => (
               <article class="skill-gallery-card min-w-0">
-                <button
-                  type="button"
-                  class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
+                <MCPCardTile
+                  src={cover(suggestion.provider)}
+                  name={suggestion.name}
+                  endpoint={suggestion.endpoint}
+                  description={suggestion.description}
                   disabled={props.hasDraft || props.setupBlocked}
                   onClick={() => props.onSelectRecommendation(suggestion)}
-                >
-                  <img
-                    class="mcp-cover block aspect-[3/2] h-auto w-full rounded-sm object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
-                    src={cover(suggestion.provider)}
-                    width="768"
-                    height="512"
-                    alt=""
-                    loading="lazy"
-                  />
-                  <span class="skill-tile-caption mt-2 block">
-                    <span class="skill-tile-title block text-md font-semibold leading-[var(--leading-label)] group-hover:text-river-deep group-hover:underline group-hover:underline-offset-[3px]">
-                      {suggestion.name}
-                    </span>
-                    <span class="mcp-service-endpoint mt-1 block text-xs text-ink-muted [overflow-wrap:anywhere]">
-                      {endpointHost(suggestion.endpoint)}
-                    </span>
-                    <span class="skill-tile-description mt-1 line-clamp-2 text-ink-muted">
-                      {suggestion.description}
-                    </span>
-                  </span>
-                </button>
+                />
               </article>
             )}
           </For>

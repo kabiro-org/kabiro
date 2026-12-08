@@ -1,6 +1,6 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, changeAgentSession, installationSetting, runtimeAttempt } from "#db/schema";
+import { agentTurn, change, installationSetting, runtimeAttempt } from "#db/schema";
 import { confirmUndispatchedReviewStopsIn, createAgentTurnStore } from "../agent/api";
 import { createUsageJournal } from "../usage/api";
 
@@ -71,24 +71,24 @@ export async function beginInstallationMaintenance(
     if (observeRetainedStop) {
       const candidates: RetainedMaintenanceStop[] = await drizzleTransaction(sql)
         .select({
-          changeID: changeAgentSession.changeId,
-          stopID: expression<string>`${changeAgentSession.stopId}`,
+          changeID: change.id,
+          stopID: expression<string>`${change.sessionStopId}`,
           attemptID: runtimeAttempt.id,
           workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
           projectID: runtimeAttempt.projectId,
         })
-        .from(changeAgentSession)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
+        .from(change)
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.sessionRuntimeAttemptId))
         .where(
           and(
-            eq(changeAgentSession.state, "stopped"),
-            eq(changeAgentSession.stopPending, true),
-            isNotNull(changeAgentSession.stopId),
+            eq(change.sessionState, "stopped"),
+            eq(change.sessionStopPending, true),
+            isNotNull(change.sessionStopId),
             inArray(runtimeAttempt.state, ["paused", "ready"]),
             isNotNull(runtimeAttempt.workspaceId),
           ),
         )
-        .orderBy(asc(runtimeAttempt.workspaceId), asc(changeAgentSession.changeId));
+        .orderBy(asc(runtimeAttempt.workspaceId), asc(change.id));
       for (const target of candidates) {
         // Native lifecycle owns this same lock. Never wait for it while holding
         // the installation admission fence, or use cached state as native proof.
@@ -104,12 +104,12 @@ export async function beginInstallationMaintenance(
         OR EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='knowledge.generation' AND state IN ('pending','running'))
         OR EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='models.role_probe' AND state='probing')
         OR EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='project.setup_inspection' AND state IN ('inspecting','confirming'))
-        OR EXISTS(SELECT 1 FROM kabiro.change_agent_session session WHERE stop_pending
+        OR EXISTS(SELECT 1 FROM kabiro.change session WHERE session.session_stop_pending
           AND NOT EXISTS(
             SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(retained)}::text::jsonb)
               AS retained("changeID" uuid,"stopID" uuid,"attemptID" uuid)
-            WHERE retained."changeID"=session.change_id AND retained."stopID"=session.stop_id
-              AND retained."attemptID"=session.runtime_attempt_id))
+            WHERE retained."changeID"=session.id AND retained."stopID"=session.session_stop_id
+              AND retained."attemptID"=session.session_runtime_attempt_id))
         OR EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE state NOT IN ('succeeded','failed'))
         AS active`;
     if (work?.active)

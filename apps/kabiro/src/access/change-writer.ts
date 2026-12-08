@@ -5,7 +5,6 @@ import {
   agentTurn,
   change,
   changeCommitOperation,
-  changeWriter,
   developmentWorkspace,
   runtimeAttempt,
   ticket,
@@ -26,29 +25,22 @@ export async function lockChangeWriterIn(sql: DatabaseTransaction, changeID: str
     .select({
       projectID: lockedChange.projectId,
       available: query<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,
+      state: lockedChange.writerState,
+      epoch: query<string>`${lockedChange.writerEpoch}::text`,
+      userID: lockedChange.writerUserId,
+      turnID: lockedChange.writerTurnId,
+      fenceAttemptID: lockedChange.writerFenceAttemptId,
+      fenceRequired: lockedChange.writerFenceRequired,
+      requestedBy: lockedChange.writerRequestedBy,
+      requestID: lockedChange.writerRequestId,
+      handoffKind: lockedChange.writerHandoffKind,
     })
     .from(lockedChange)
     .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
     .where(eq(lockedChange.id, changeID))
     .for("update", { of: [lockedChange, lockedTicket] });
   if (!locked) throw new CommandError("not-found", "Change not found");
-  const [writer] = await db
-    .select({
-      state: changeWriter.state,
-      epoch: query<string>`${changeWriter.epoch}::text`,
-      userID: changeWriter.userId,
-      turnID: changeWriter.turnId,
-      fenceAttemptID: changeWriter.fenceAttemptId,
-      fenceRequired: changeWriter.fenceRequired,
-      requestedBy: changeWriter.requestedBy,
-      requestID: changeWriter.requestId,
-      handoffKind: changeWriter.handoffKind,
-    })
-    .from(changeWriter)
-    .where(eq(changeWriter.changeId, changeID))
-    .for("update");
-  if (!writer) throw new CommandError("unavailable", "Change writing authority is unavailable");
-  return { ...writer, ...locked };
+  return locked;
 }
 
 export async function claimAgentWriterIn(
@@ -116,19 +108,19 @@ export async function claimAgentWriterIn(
     throw new CommandError("conflict", "Wait for editing takeover before starting the Agent");
   if (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== turnID) {
     const [settled] = await sql<{ requiresFence: boolean | null }[]>`SELECT previous.id,
-        ((session.state='failed' AND previous.state='failed')
-          OR (session.change_id IS NOT NULL AND intent.runtime_attempt_id IS NULL
+        ((session.session_state='failed' AND previous.state='failed')
+          OR (session.session_state IS NOT NULL AND intent.runtime_attempt_id IS NULL
             AND previous.state IN ('failed','stopped'))
-          OR (session.state='waiting' AND previous.state='completed')) AS "requiresFence"
+          OR (session.session_state='waiting' AND previous.state='completed')) AS "requiresFence"
         FROM kabiro.agent_turn previous
-        LEFT JOIN kabiro.change_agent_session session ON session.change_id=previous.change_id
+        JOIN kabiro.change session ON session.id=previous.change_id
         LEFT JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=previous.id
         WHERE previous.id=${writer.turnID} AND previous.change_id=${changeID}
-          AND ((NOT session.stop_pending AND (session.state IN ('committed','stopped')
-          OR (session.state='failed' AND session.active_turn_id=${writer.turnID}
+          AND ((NOT session.session_stop_pending AND (session.session_state IN ('committed','stopped')
+          OR (session.session_state='failed' AND session.session_active_turn_id=${writer.turnID}
             AND previous.state='failed')
-          OR (session.state='waiting' AND session.active_turn_id=previous.id
-            AND previous.state='completed' AND session.runtime_attempt_id=intent.runtime_attempt_id
+          OR (session.session_state='waiting' AND session.session_active_turn_id=previous.id
+            AND previous.state='completed' AND session.session_runtime_attempt_id=intent.runtime_attempt_id
             AND session.opencode_session_id=intent.session_id
             AND EXISTS(SELECT 1 FROM kabiro.change_commit_operation operation
               WHERE operation.id=previous.id AND operation.change_id=${changeID}
@@ -138,7 +130,7 @@ export async function claimAgentWriterIn(
               WHERE operation.change_id=${changeID} AND operation.state NOT IN ('succeeded','failed')))))
           OR (previous.state IN ('failed','stopped')
             AND intent.turn_id IS NOT NULL AND intent.runtime_attempt_id IS NULL
-            AND (session.change_id IS NULL OR NOT session.stop_pending)))
+            AND (session.session_state IS NULL OR NOT session.session_stop_pending)))
           AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND id<>${turnID} AND state IN ('pending','dispatching','running','uncertain'))`;
     // Known failures and completed empty turns can still own hooks or background
     // processes. A completed no-change commit permits another explicit prompt,
@@ -160,21 +152,21 @@ export async function claimAgentWriterIn(
     fencePrevious ||= Boolean(settled.requiresFence);
   }
   await db
-    .update(changeWriter)
+    .update(change)
     .set({
-      state: "agent-preparing",
-      turnId: turnID,
-      userId: null,
-      fenceRequired: query`${changeWriter.fenceRequired} OR ${fencePrevious}`,
-      fenceAttemptId: query`CASE WHEN ${changeWriter.fenceRequired} THEN ${changeWriter.fenceAttemptId}
-      ELSE (${db.select({ id: change.runtimeAttemptId }).from(change).where(eq(change.id, changeID))}) END`,
-      requestedBy: null,
-      requestId: null,
-      handoffKind: "takeover",
-      epoch: query`${changeWriter.epoch}+1`,
-      updatedAt: query`now()`,
+      writerState: "agent-preparing",
+      writerTurnId: turnID,
+      writerUserId: null,
+      writerFenceRequired: query`${change.writerFenceRequired} OR ${fencePrevious}`,
+      writerFenceAttemptId: query`CASE WHEN ${change.writerFenceRequired} THEN ${change.writerFenceAttemptId}
+      ELSE ${change.runtimeAttemptId} END`,
+      writerRequestedBy: null,
+      writerRequestId: null,
+      writerHandoffKind: "takeover",
+      writerEpoch: query`${change.writerEpoch}+1`,
+      writerUpdatedAt: query`now()`,
     })
-    .where(eq(changeWriter.changeId, changeID));
+    .where(eq(change.id, changeID));
 }
 
 export async function workspaceWriteAuthorityIn(

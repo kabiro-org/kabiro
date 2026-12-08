@@ -115,9 +115,8 @@ async function entryFixture(
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
       if (f.kind === "ticket") {
-        await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${f.changeID}`;
-        await sql`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=2
-          WHERE change_id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID},writer_state='human',writer_user_id=${f.userID},writer_epoch=2
+          WHERE id=${f.changeID}`;
       }
     });
     if ((options.source ?? "actor") === "actor") await f.admitActorSource(actorUID);
@@ -721,14 +720,14 @@ test("native entry uses the current Ticket writer rather than the immutable crea
         VALUES(${currentUser},'Current native writer',${`${currentUser}@kabiro.test`},true)`;
       await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
         VALUES(${f.projectID},${currentUser},'developer',${f.userID})`;
-      await sql`UPDATE kabiro.change_writer SET user_id=${currentUser},epoch=epoch+1
-        WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_user_id=${currentUser},writer_epoch=writer_epoch+1
+        WHERE id=${f.changeID}`;
       await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
     });
     expect((await f.entry()).status).toBe(200);
     await f.database
-      .client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=epoch+1
-      WHERE change_id=${f.changeID}`;
+      .client`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL,writer_epoch=writer_epoch+1
+      WHERE id=${f.changeID}`;
     const reads = f.reads();
     expect((await f.entry()).status).toBe(403);
     expect(f.reads()).toBe(reads);

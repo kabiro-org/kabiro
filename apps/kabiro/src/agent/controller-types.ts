@@ -1,12 +1,6 @@
-import { and, eq, sql as expression, ne, not } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, ne, not } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  changeAgentSession,
-  change as changeTable,
-  runtimeAttempt,
-  ticket,
-} from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import type { RuntimeAttemptView } from "../runtime/types";
@@ -136,27 +130,28 @@ export async function readAgentRow(
       ticketTitle: ticket.title,
       branchName: changeTable.branchName,
       baseSHA: changeTable.baseSha,
-      runtimeAttemptID: changeAgentSession.runtimeAttemptId,
+      runtimeAttemptID: changeTable.sessionRuntimeAttemptId,
       runtimeState: runtimeAttempt.state,
-      state: changeAgentSession.state,
-      sessionID: changeAgentSession.opencodeSessionId,
-      sessionConfirmed: expression<boolean>`${changeAgentSession.nativeSessionConfirmedAt} IS NOT NULL`,
+      state: changeTable.sessionState,
+      sessionID: changeTable.opencodeSessionId,
+      sessionConfirmed: expression<boolean>`${changeTable.sessionNativeSessionConfirmedAt} IS NOT NULL`,
       implementationSessionID: expression<
         string | null
-      >`COALESCE(${changeAgentSession.implementationSessionId},${changeAgentSession.opencodeSessionId})`,
-      implementationSessionConfirmed: expression<boolean>`COALESCE(${changeAgentSession.implementationSessionConfirmedAt},${changeAgentSession.nativeSessionConfirmedAt}) IS NOT NULL`,
-      activeInboxID: changeAgentSession.activeInboxId,
-      lastError: changeAgentSession.lastError,
-      activeTurnID: changeAgentSession.activeTurnId,
-      stopPending: changeAgentSession.stopPending,
-      stopID: changeAgentSession.stopId,
+      >`COALESCE(${changeTable.sessionImplementationSessionId},${changeTable.opencodeSessionId})`,
+      implementationSessionConfirmed: expression<boolean>`COALESCE(${changeTable.sessionImplementationSessionConfirmedAt},${changeTable.sessionNativeSessionConfirmedAt}) IS NOT NULL`,
+      activeInboxID: changeTable.sessionActiveInboxId,
+      lastError: changeTable.sessionLastError,
+      activeTurnID: changeTable.sessionActiveTurnId,
+      stopPending: changeTable.sessionStopPending,
+      stopID: changeTable.sessionStopId,
     })
-    .from(changeAgentSession)
-    .innerJoin(changeTable, eq(changeTable.id, changeAgentSession.changeId))
+    .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
-    .where(eq(changeAgentSession.changeId, changeID));
-  return rows[0] ?? null;
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
+    .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.sessionState)));
+  const row = rows[0];
+  if (!row?.runtimeAttemptID || !row.state) return null;
+  return { ...row, runtimeAttemptID: row.runtimeAttemptID, state: row.state };
 }
 
 export async function confirmNativeSession(
@@ -167,23 +162,23 @@ export async function confirmNativeSession(
   sessionID: string,
 ) {
   const confirmed = await database.db
-    .update(changeAgentSession)
+    .update(changeTable)
     .set({
-      nativeSessionConfirmedAt: expression`COALESCE(${changeAgentSession.nativeSessionConfirmedAt}, now())`,
-      implementationSessionConfirmedAt: expression`CASE WHEN ${changeAgentSession.implementationSessionId} = ${sessionID}
-        THEN COALESCE(${changeAgentSession.implementationSessionConfirmedAt}, now()) ELSE ${changeAgentSession.implementationSessionConfirmedAt} END`,
+      sessionNativeSessionConfirmedAt: expression`COALESCE(${changeTable.sessionNativeSessionConfirmedAt}, now())`,
+      sessionImplementationSessionConfirmedAt: expression`CASE WHEN ${changeTable.sessionImplementationSessionId} = ${sessionID}
+        THEN COALESCE(${changeTable.sessionImplementationSessionConfirmedAt}, now()) ELSE ${changeTable.sessionImplementationSessionConfirmedAt} END`,
     })
     .where(
       and(
-        eq(changeAgentSession.changeId, changeID),
-        eq(changeAgentSession.activeTurnId, turnID),
-        eq(changeAgentSession.runtimeAttemptId, attemptID),
-        eq(changeAgentSession.opencodeSessionId, sessionID),
-        ne(changeAgentSession.state, "stopped"),
-        not(changeAgentSession.stopPending),
+        eq(changeTable.id, changeID),
+        eq(changeTable.sessionActiveTurnId, turnID),
+        eq(changeTable.sessionRuntimeAttemptId, attemptID),
+        eq(changeTable.opencodeSessionId, sessionID),
+        ne(changeTable.sessionState, "stopped"),
+        not(changeTable.sessionStopPending),
       ),
     )
-    .returning({ id: changeAgentSession.changeId });
+    .returning({ id: changeTable.id });
   if (confirmed.length !== 1)
     throw new CommandError("conflict", "Native Session confirmation no longer matches this Build");
 }

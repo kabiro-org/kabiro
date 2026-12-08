@@ -3,10 +3,9 @@ import type { z } from "zod";
 import { CommandError } from "../command-error";
 import { json } from "../http";
 import { createWorkspaceLifecycle } from "../workspace/api";
-import { registerCommandTools } from "./external-commands";
-import { registerDocumentTools } from "./external-documents";
 import { registerFactoryTools } from "./external-factory";
 import { registerFileTools } from "./external-files";
+import { registerOperationTools } from "./external-operations";
 import type {
   ExternalMCPActor,
   ExternalMCPServices,
@@ -87,8 +86,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
         const context = { services, actor, request, tool };
         registerWorkspaceTools(context, lifecycle);
         registerFactoryTools(context);
-        registerDocumentTools(context);
-        registerCommandTools(context);
+        registerOperationTools(context);
         registerFileTools(context);
         return server;
       },

@@ -48,7 +48,7 @@ async function retainedReadFixture(kind: "personal" | "ticket" = "ticket") {
   };
   try {
     if (kind === "ticket")
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID} WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID} WHERE id=${f.changeID}`;
     const runtime = await f.controller(async (method) => {
       if (method === "GetAtespace") return f.space;
       if (method === "GetActorTemplate") return f.template;
@@ -183,14 +183,15 @@ test.each(["active", "delivered"] as const)(
       try {
         if (state === "delivered") {
           const turnID = await seedChangeTurn(f, "completed");
-          await f.sql`UPDATE kabiro.change_writer SET state='agent',turn_id=${turnID},user_id=NULL WHERE change_id=${f.changeID}`;
+          await f.sql`UPDATE kabiro.change SET writer_state='agent',writer_turn_id=${turnID},writer_user_id=NULL WHERE id=${f.changeID}`;
         } else {
-          await f.sql`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL WHERE change_id=${f.changeID}`;
+          await f.sql`UPDATE kabiro.change SET writer_state='unassigned',writer_user_id=NULL WHERE id=${f.changeID}`;
         }
         await f.sql`UPDATE kabiro.change SET state=${state},
           cancel_requested_at=CASE WHEN ${state}='delivered' THEN now() ELSE NULL END
           WHERE id=${f.changeID}`;
-        const before = await f.sql`SELECT * FROM kabiro.change_writer`;
+        const before =
+          await f.sql`SELECT id,writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change ORDER BY id`;
         const lease = await f.sql`SELECT * FROM kabiro.substrate_source`;
         const actorUID = f.actor()?.metadata.uid;
         await expect(f.runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(
@@ -205,7 +206,9 @@ test.each(["active", "delivered"] as const)(
         expect(f.creates()).toBe(1);
         expect(f.requests).toHaveLength(2);
         expect(f.actor()?.metadata.uid).toBe(actorUID);
-        expect(await f.sql`SELECT * FROM kabiro.change_writer`).toEqual(before);
+        expect(
+          await f.sql`SELECT id,writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change ORDER BY id`,
+        ).toEqual(before);
         expect(await f.sql`SELECT * FROM kabiro.substrate_source`).toEqual(lease);
         expect(await f.sql`SELECT id FROM kabiro.agent_turn`).toHaveLength(
           state === "delivered" ? 1 : 0,
@@ -295,9 +298,9 @@ test.each([
     withRetained(async (f) => {
       if (scenario === "pending-coding") await seedChangeTurn(f, "pending");
       if (scenario === "pending-stop") {
-        await f.sql`INSERT INTO kabiro.change_agent_session
-          (change_id,runtime_attempt_id,state,created_by,stop_pending)
-          VALUES(${f.changeID},${f.attemptID},'stopped',${f.userID},true)`;
+        await f.sql`UPDATE kabiro.change
+          SET session_runtime_attempt_id=${f.attemptID},session_state='stopped',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_stop_pending=true
+          WHERE id=${f.changeID}`;
       }
       if (scenario === "source-frozen") {
         await f.sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=writer_epoch+1,checkpoint_id=${uid()} WHERE workspace_id=${f.workspaceID}`;

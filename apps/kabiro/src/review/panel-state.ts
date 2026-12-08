@@ -7,7 +7,7 @@ import {
   type reviewRegion,
   type VisualReview,
 } from "#domain/conversation/visual-review";
-import { reviewTime } from "./playback";
+import { reviewTime, timedScenarios } from "./playback";
 
 export const pendingCommand = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("feedback"), input: feedbackCreateInput }),
@@ -198,19 +198,14 @@ export function buildWebVttCaptions(
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll("\n\n", "\n");
-  const cues = scenarios
-    .filter(
-      (scenario) =>
-        scenario.observationKind !== "source" && scenario.hasRecordingPosition !== false,
-    )
-    .map((scenario) => {
-      const note =
-        scenario.status === "failed" || scenario.status === "unverified"
-          ? scenario.observed || scenario.expected || ""
-          : "";
-      const caption = [scenario.title, note ? note.slice(0, 120) : ""].filter(Boolean).join("\n");
-      return `${time(scenario.startedMs)} --> ${time(Math.max(scenario.startedMs + 1, scenario.endedMs ?? durationMs))}\n${text(caption)}`;
-    });
+  const cues = timedScenarios(scenarios).map((scenario) => {
+    const note =
+      scenario.status === "failed" || scenario.status === "unverified"
+        ? scenario.observed || scenario.expected || ""
+        : "";
+    const caption = [scenario.title, note ? note.slice(0, 120) : ""].filter(Boolean).join("\n");
+    return `${time(scenario.startedMs)} --> ${time(Math.max(scenario.startedMs + 1, scenario.endedMs ?? durationMs))}\n${text(caption)}`;
+  });
   return `WEBVTT\n\n${cues.join("\n\n")}\n`;
 }
 

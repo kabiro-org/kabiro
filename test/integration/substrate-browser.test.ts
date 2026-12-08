@@ -195,9 +195,9 @@ async function ownedBrowser() {
     await f.execution(rpc).start(f.userID);
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${turn.id}`;
-    await sql`INSERT INTO kabiro.change_agent_session(
-      change_id,runtime_attempt_id,opencode_session_id,state,created_by,active_turn_id,native_session_confirmed_at)
-      VALUES(${f.changeID},${f.attemptID},${agentSessionID},'starting',${f.userID},${turn.id},now())`;
+    await sql`UPDATE kabiro.change SET
+      session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=now()
+      WHERE id=${f.changeID}`;
     expect(await store.beginDispatch(turn.id, ownerToken)).not.toBeNull();
     f.hub.hasAppChannel = (_attempt, name) => name === "app";
     f.hub.parentOperation = async (_attempt, op, beforeSend) => {

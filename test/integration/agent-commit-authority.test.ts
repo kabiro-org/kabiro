@@ -198,7 +198,7 @@ test.each(["Stop", "generation", "Session", "mode"] as const)(
       if (boundary === "generation")
         await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       if (boundary === "Session")
-        await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_replacement' WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_replacement' WHERE id = ${owned.changeID}`;
       if (boundary === "mode")
         await sql`UPDATE kabiro.ticket_conversation SET mode = 'plan', version = version + 1 WHERE id = ${conversationID}`;
       hook.release.resolve();
@@ -207,7 +207,7 @@ test.each(["Stop", "generation", "Session", "mode"] as const)(
         SELECT state, observed_remote_sha AS remote FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`;
       expect([...rows]).toEqual([{ state: "succeeded", remote: "d".repeat(40) }]);
       const [session] = await sql<Array<{ state: string }>>`
-        SELECT state FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
+        SELECT session_state AS state FROM kabiro.change WHERE id = ${owned.changeID}`;
       expect(session?.state).toBe(boundary === "Stop" ? "stopped" : "waiting");
       expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
       expect(owned.requests()).toBe(1);

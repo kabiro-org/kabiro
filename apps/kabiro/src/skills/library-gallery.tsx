@@ -1,20 +1,186 @@
-import { createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show } from "solid-js";
 import type {
   SkillLibraryEntry,
   SkillLibraryView,
   SkillScope,
 } from "#domain/conversation/skill-library";
-import { t } from "../i18n/client";
+import { formatPlural, t } from "../i18n/client";
+import { Icon } from "../icon";
+import { Input } from "../ui/input";
+import { ChoiceSelect } from "../ui/select";
 import {
+  LibraryFilterPopover,
   SettingsAuthorityBadge,
   SettingsGallerySkeleton,
   type SettingsScopeOption,
   SettingsScopeTabs,
 } from "../ui/settings-controls";
-import { SettingsDialog } from "../ui/settings-dialog";
+import { WorkspaceActionBar } from "../ui/workspace-actions";
 import { skillCover, skillSummary } from "./cover";
 import { type SkillFilters, skillAvailability } from "./gallery-state";
-import { SkillRevisionDetails } from "./revision-details";
+import { activeSkillFilterCount } from "./library-state";
+import { SkillDialogRow, SkillRevisionDetails } from "./revision-details";
+
+function FilterSelectField(props: {
+  label: string;
+  value: string;
+  options: Array<{ value: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div class="grid gap-1">
+      <span class="text-sm font-medium">{props.label}</span>
+      <ChoiceSelect
+        class="w-full"
+        aria-label={props.label}
+        value={props.value}
+        options={props.options}
+        onChange={props.onChange}
+      />
+    </div>
+  );
+}
+
+export function SkillLibraryHeader(props: {
+  hidden: boolean;
+  browsing: boolean;
+  editorOpen: boolean;
+  importing: boolean;
+  hasView: boolean;
+  entryCount: number;
+  navigation?: JSX.Element;
+  busy: boolean;
+  hasDraft: boolean;
+  managing: boolean;
+  filters: SkillFilters;
+  filtersOpen: boolean;
+  onImportButtonRef: (element: HTMLButtonElement) => void;
+  onNewButtonRef: (element: HTMLButtonElement) => void;
+  onOpenImport: () => void;
+  onAddSkill: () => void;
+  onUpdateFilters: (patch: Partial<SkillFilters>) => void;
+  onFiltersOpenChange: (open: boolean) => void;
+}) {
+  const filterCount = () => activeSkillFilterCount(props.filters);
+  return (
+    <header
+      class="skill-library-heading workspace-heading relative mb-3 items-center @max-[760px]/skill-library:mb-4 [&[hidden]]:hidden!"
+      hidden={props.hidden}
+    >
+      <div class="skill-library-title workspace-heading-title flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 class="leading-[var(--leading-label)] @max-[760px]/skill-library:text-[24px]">
+          {t("settingsOps.skillsTitle")}
+        </h2>
+        <Show when={props.browsing}>
+          <span
+            class="skill-result-count text-xs tabular-nums whitespace-nowrap text-ink-muted"
+            aria-live="polite"
+          >
+            {props.hasView
+              ? formatPlural(props.entryCount, {
+                  one: "settingsOps.skillsCountOne",
+                  other: "settingsOps.skillsCountOther",
+                })
+              : ""}
+          </span>
+        </Show>
+      </div>
+      <WorkspaceActionBar
+        label={t("settingsOps.skillsLibraryActionsAria")}
+        leading={props.navigation}
+      >
+        <Show when={props.browsing}>
+          <button
+            ref={props.onImportButtonRef}
+            type="button"
+            class="workspace-action"
+            disabled={props.busy || props.hasDraft}
+            title={props.hasDraft ? t("settingsOps.skillsImportDraftBlockedTitle") : undefined}
+            onClick={props.onOpenImport}
+          >
+            {t("settingsOps.skillsImportBtn")}
+          </button>
+        </Show>
+        <button
+          ref={props.onNewButtonRef}
+          type="button"
+          class="workspace-action"
+          data-primary="true"
+          hidden={props.editorOpen}
+          disabled={props.busy || props.importing}
+          onClick={props.onAddSkill}
+        >
+          {props.hasDraft ? t("settingsOps.resumeDraft") : t("settingsOps.skillsAddBtn")}
+        </button>
+      </WorkspaceActionBar>
+      <div class="skill-library-tools workspace-heading-meta flex min-w-0 items-center justify-end gap-2 @max-[760px]/skill-library:grid @max-[760px]/skill-library:grid-cols-[minmax(0,1fr)_auto] @max-[760px]/skill-library:justify-stretch">
+        <Show when={props.browsing}>
+          <label class="skill-search relative w-[clamp(150px,16vw,200px)] shrink @max-[760px]/skill-library:w-full [&_svg]:pointer-events-none [&_svg]:absolute [&_svg]:top-1/2 [&_svg]:left-3 [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:-translate-y-1/2 [&_svg]:text-ink-muted">
+            <Icon name="search" />
+            <Input
+              type="search"
+              class="h-[34px] min-h-[34px]! w-full pl-9 font-normal placeholder:text-ink-muted @max-[440px]/skill-library:h-[38px] @max-[440px]/skill-library:text-lg pointer-coarse:min-h-11!"
+              aria-label={t("settingsOps.skillsSearchAria")}
+              placeholder={t("settingsOps.skillsSearchPlaceholder")}
+              value={props.filters.query}
+              onValueChange={(query) => props.onUpdateFilters({ query })}
+            />
+          </label>
+          <LibraryFilterPopover
+            open={props.filtersOpen}
+            onOpenChange={props.onFiltersOpenChange}
+            label={
+              filterCount() > 0
+                ? t("settingsOps.filterWithCount", { count: filterCount() })
+                : t("settingsOps.filter")
+            }
+          >
+            <FilterSelectField
+              label={t("settingsOps.filterOwnership")}
+              value={props.filters.owner}
+              options={[
+                { value: "all", label: t("settingsOps.filterAllOwners") },
+                ...(!props.managing
+                  ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
+                  : []),
+                { value: "project", label: t("settingsOps.scopeProject") },
+                { value: "system", label: t("settingsOps.scopeKabiro") },
+              ]}
+              onChange={(value) => props.onUpdateFilters({ owner: value as SkillFilters["owner"] })}
+            />
+            <FilterSelectField
+              label={t("settingsOps.filterWorkType")}
+              value={props.filters.role}
+              options={[
+                { value: "all", label: t("settingsOps.filterAllWorkTypes") },
+                { value: "planning", label: t("settingsOps.rolePlanning") },
+                { value: "build", label: t("settingsOps.roleBuild") },
+              ]}
+              onChange={(value) => props.onUpdateFilters({ role: value as SkillFilters["role"] })}
+            />
+            <FilterSelectField
+              label={t("settingsOps.skillsFilterAvailability")}
+              value={props.filters.availability}
+              options={[
+                { value: "all", label: t("settingsOps.skillsFilterAnyAvailability") },
+                { value: "enabled", label: t("common.enabled") },
+                { value: "disabled", label: t("settingsOps.skillsAvailabilityOff") },
+                { value: "required", label: t("settingsOps.optionRequired") },
+                { value: "updates", label: t("settingsOps.skillsFilterUpdatesAvailable") },
+              ]}
+              onChange={(value) =>
+                props.onUpdateFilters({
+                  availability: value as SkillFilters["availability"],
+                })
+              }
+            />
+          </LibraryFilterPopover>
+        </Show>
+      </div>
+    </header>
+  );
+}
 
 export function SkillManageContextBar(props: {
   managing: boolean;
@@ -110,7 +276,6 @@ export function SkillLibraryGallery(props: {
   onOpenSkill: (id: string) => void;
   onClearFilters: () => void;
 }) {
-  const [sharedHistoryOpen, setSharedHistoryOpen] = createSignal(false);
   return (
     <div
       class="skill-gallery-scroll min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
@@ -178,54 +343,27 @@ export function SkillLibraryGallery(props: {
         </div>
       </Show>
       <Show when={props.view?.sharedVersions.length && !props.managing}>
-        <section class="settings-section skill-shared-history mt-5">
-          <div class="settings-rows">
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <strong>{t("settingsOps.skillsSharedHistoryTitle")}</strong>
-                <small>{t("settingsOps.skillsSharedHistoryDesc")}</small>
-              </div>
-              <div class="settings-row-control">
-                <button
-                  type="button"
-                  class="quiet-button"
-                  onClick={() => setSharedHistoryOpen(true)}
-                >
-                  {t("settingsOps.skillsViewVersionsBtn", {
-                    count: props.view?.sharedVersions.length ?? 0,
-                  })}
-                </button>
-              </div>
-            </div>
-          </div>
-          <SettingsDialog
-            open={sharedHistoryOpen()}
-            title={t("settingsOps.skillsSharedHistoryTitle")}
-            subtitle={t("settingsOps.skillsSharedHistoryDesc")}
-            wide
-            onClose={() => setSharedHistoryOpen(false)}
-            footer={
-              <button
-                type="button"
-                class="primary-button"
-                onClick={() => setSharedHistoryOpen(false)}
-              >
-                {t("common.done")}
-              </button>
-            }
-          >
-            <For each={props.view?.sharedVersions}>
-              {(revision) => (
-                <section>
-                  <h4>
-                    {revision.content.name} · v{revision.revision}
-                  </h4>
-                  <SkillRevisionDetails revision={revision} />
-                </section>
-              )}
-            </For>
-          </SettingsDialog>
-        </section>
+        <SkillDialogRow
+          class="settings-section skill-shared-history mt-5"
+          rowTitle={t("settingsOps.skillsSharedHistoryTitle")}
+          rowSubtitle={t("settingsOps.skillsSharedHistoryDesc")}
+          buttonLabel={t("settingsOps.skillsViewVersionsBtn", {
+            count: props.view?.sharedVersions.length ?? 0,
+          })}
+          dialogTitle={t("settingsOps.skillsSharedHistoryTitle")}
+          dialogSubtitle={t("settingsOps.skillsSharedHistoryDesc")}
+        >
+          <For each={props.view?.sharedVersions}>
+            {(revision) => (
+              <section>
+                <h4>
+                  {revision.content.name} · v{revision.revision}
+                </h4>
+                <SkillRevisionDetails revision={revision} />
+              </section>
+            )}
+          </For>
+        </SkillDialogRow>
       </Show>
     </div>
   );

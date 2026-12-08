@@ -1,26 +1,176 @@
+import { createHash } from "node:crypto";
 import { and, eq, sql as expression, gt, inArray, isNull } from "drizzle-orm";
-import type { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { z } from "zod";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, conversationEntry, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
 import { appendConversationEntry } from "../conversations/api";
-import {
-  type ActionCitation,
-  canCreateKabiroTicket,
-  type DrizzleDB,
-  deterministicUUID,
-  escapeMarkdown,
-  inputDigest,
-  kabiroAssignEpicInput,
-  kabiroCreateEpicInput,
-  kabiroCreateTicketInput,
-  kabiroOpenViewInput,
-  kabiroUpdateTicketInput,
-  type SqlTransaction,
-} from "./kabiro-schemas";
+import type { projectReadInput, projectSearchInput } from "../project-agent/api";
+import { createAgentTurnAuthority } from "../turn-authority/api";
+
+const actionKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+
+export const kabiroCreateTicketInput = z.strictObject({
+  key: actionKey,
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(10_000).default(""),
+  stage: z.enum(["ideas", "requirements"]).default("requirements"),
+});
+
+export const kabiroCreateEpicInput = z.strictObject({
+  key: actionKey,
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(10_000).default(""),
+  parentId: z.uuid().nullable().optional(),
+});
+
+export const kabiroAssignEpicInput = z.strictObject({
+  key: actionKey,
+  ticketId: z.uuid(),
+  epicId: z.uuid().nullable(),
+});
+
+export const kabiroUpdateTicketInput = z
+  .strictObject({
+    key: actionKey,
+    ticketId: z.uuid(),
+    title: z.string().trim().min(1).max(200).optional(),
+    description: z.string().max(10_000).optional(),
+    stage: z.enum(["ideas", "requirements"]).optional(),
+  })
+  .refine(
+    (value) =>
+      value.title !== undefined || value.description !== undefined || value.stage !== undefined,
+    { message: "Provide at least one field to update (title, description, or stage)." },
+  );
+
+export const kabiroOpenViewInput = z.strictObject({
+  key: actionKey,
+  target: z.enum(["board", "ticket", "epic", "wiki", "ide", "preview", "settings"]),
+  id: z.uuid().optional(),
+  split: z.boolean().optional(),
+});
+
+export const kabiroWorkerStatusInput = z.strictObject({
+  ticketId: z.uuid(),
+});
+
+export const kabiroRouteToWorkerInput = z.strictObject({
+  key: actionKey,
+  ticketId: z.uuid(),
+  instruction: z.string().trim().min(1).max(4_000),
+});
+
+export const kabiroStopWorkerInput = z.strictObject({
+  key: actionKey,
+  ticketId: z.uuid(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export type ActionCitation = {
+  source: "ticket" | "epic";
+  id: string;
+  label: string;
+  reference: number;
+};
+
+type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
+
+export type KabiroMCPInput = {
+  database: ReturnType<typeof createDatabase>;
+  turn: AgentTurnRecord;
+  ownerToken: string;
+  signal: AbortSignal;
+  authorize(): Promise<void>;
+  canDevelop?: () => Promise<boolean>;
+  requireDevelopment?: () => Promise<void>;
+  coordinator?: {
+    promptWorker(
+      changeID: string,
+      text: string,
+      userID: string,
+      commandID: string,
+    ): Promise<unknown>;
+    stopWorker(changeID: string): Promise<unknown>;
+  };
+  search(args: z.infer<typeof projectSearchInput>): Promise<unknown>;
+  read(args: z.infer<typeof projectReadInput>): Promise<unknown>;
+  created?(id: string): void;
+  observedTicket?(id: string): void;
+};
+
+export const idempotentWriteAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+export function deterministicUUID(seed: string) {
+  const hash = createHash("sha256").update(seed).digest("hex");
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+export function escapeMarkdown(text: string) {
+  return text.replace(/[\\`*_{}[\]<>]/g, "\\$&");
+}
+
+export function inputDigest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+export function canCreateKabiroTicket(turn: AgentTurnRecord) {
+  return (
+    turn.authority.mode === "plan" &&
+    turn.command.kind === "project-message" &&
+    turn.command.ticketId === null &&
+    !turn.command.intent
+  );
+}
+
+export function jsonToolResult(value: unknown) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
+  };
+}
+
+export async function loadProjectTicket(
+  db: DrizzleDB,
+  projectId: string,
+  ticketId: string,
+  notFoundMessage = "Ticket not found in this Project.",
+) {
+  const [row] = await db
+    .select({
+      id: ticket.id,
+      title: ticket.title,
+      description: ticket.description,
+      state: ticket.state,
+      updatedAt: expression<string>`${ticket.updatedAt}::text`,
+    })
+    .from(ticket)
+    .where(and(eq(ticket.id, ticketId), eq(ticket.projectId, projectId), isNull(ticket.trashedAt)))
+    .limit(1);
+  if (!row) throw new CommandError("not-found", notFoundMessage);
+  return row;
+}
+
+async function loadProjectEpic(
+  db: DrizzleDB,
+  projectId: string,
+  epicId: string,
+  notFoundMessage = "Epic not found in this Project.",
+) {
+  const [row] = await db
+    .select({ id: epic.id, title: epic.title })
+    .from(epic)
+    .where(and(eq(epic.id, epicId), eq(epic.projectId, projectId)))
+    .limit(1);
+  if (!row) throw new CommandError("not-found", notFoundMessage);
+  return row;
+}
 
 export async function findActionReceipt<T>(
   db: DrizzleDB,
@@ -61,7 +211,7 @@ export type ActionReceiptEntry = {
 };
 
 export async function appendActionReceipt(
-  sql: SqlTransaction,
+  sql: DatabaseTransaction,
   turn: AgentTurnRecord,
   conversationID: string,
   entry: ActionReceiptEntry,
@@ -198,15 +348,13 @@ export function createKabiroEpicCommand(database: ReturnType<typeof createDataba
     conflictMessage: "This action key already created a different Epic.",
     async execute({ db, turn, input }) {
       const parentId = input.parentId ?? null;
-      if (parentId) {
-        const [parentRow] = await db
-          .select({ id: epic.id })
-          .from(epic)
-          .where(and(eq(epic.id, parentId), eq(epic.projectId, turn.command.projectId)))
-          .limit(1);
-        if (!parentRow)
-          throw new CommandError("not-found", "Parent Epic not found in this Project.");
-      }
+      if (parentId)
+        await loadProjectEpic(
+          db,
+          turn.command.projectId,
+          parentId,
+          "Parent Epic not found in this Project.",
+        );
       const id = deterministicUUID(`kabiro-epic:${turn.id}:${input.key}`);
       await db.insert(epic).values({
         id,
@@ -232,28 +380,10 @@ export function assignKabiroEpicCommand(database: ReturnType<typeof createDataba
     forbiddenMessage: "Epic assignment requires an active personal Project chat.",
     conflictMessage: "This action key already assigned a different Epic.",
     async execute({ db, turn, input }) {
-      const [targetTicket] = await db
-        .select({ id: ticket.id, title: ticket.title })
-        .from(ticket)
-        .where(
-          and(
-            eq(ticket.id, input.ticketId),
-            eq(ticket.projectId, turn.command.projectId),
-            isNull(ticket.trashedAt),
-          ),
-        )
-        .limit(1);
-      if (!targetTicket) throw new CommandError("not-found", "Ticket not found in this Project.");
-      let epicTitle: string | null = null;
-      if (input.epicId) {
-        const [targetEpic] = await db
-          .select({ id: epic.id, title: epic.title })
-          .from(epic)
-          .where(and(eq(epic.id, input.epicId), eq(epic.projectId, turn.command.projectId)))
-          .limit(1);
-        if (!targetEpic) throw new CommandError("not-found", "Epic not found in this Project.");
-        epicTitle = targetEpic.title;
-      }
+      const targetTicket = await loadProjectTicket(db, turn.command.projectId, input.ticketId);
+      const epicTitle = input.epicId
+        ? (await loadProjectEpic(db, turn.command.projectId, input.epicId)).title
+        : null;
       await db
         .update(ticket)
         .set({
@@ -287,23 +417,7 @@ export function updateKabiroTicketCommand(database: ReturnType<typeof createData
     forbiddenMessage: "Ticket updates require an active personal Project chat.",
     conflictMessage: "This action key already updated a different Ticket.",
     async execute({ db, turn, input }) {
-      const [targetTicket] = await db
-        .select({
-          id: ticket.id,
-          title: ticket.title,
-          description: ticket.description,
-          state: ticket.state,
-        })
-        .from(ticket)
-        .where(
-          and(
-            eq(ticket.id, input.ticketId),
-            eq(ticket.projectId, turn.command.projectId),
-            isNull(ticket.trashedAt),
-          ),
-        )
-        .limit(1);
-      if (!targetTicket) throw new CommandError("not-found", "Ticket not found in this Project.");
+      const targetTicket = await loadProjectTicket(db, turn.command.projectId, input.ticketId);
       if (targetTicket.state !== "inbox" && targetTicket.state !== "ready")
         throw new CommandError(
           "conflict",
@@ -351,26 +465,10 @@ export function openKabiroViewCommand(database: ReturnType<typeof createDatabase
     async execute({ db, turn, input }) {
       if (input.target === "ticket") {
         if (!input.id) throw new CommandError("invalid", "Opening a Ticket requires its id.");
-        const [targetTicket] = await db
-          .select({ id: ticket.id })
-          .from(ticket)
-          .where(
-            and(
-              eq(ticket.id, input.id),
-              eq(ticket.projectId, turn.command.projectId),
-              isNull(ticket.trashedAt),
-            ),
-          )
-          .limit(1);
-        if (!targetTicket) throw new CommandError("not-found", "Ticket not found in this Project.");
+        await loadProjectTicket(db, turn.command.projectId, input.id);
       } else if (input.target === "epic") {
         if (!input.id) throw new CommandError("invalid", "Opening an Epic requires its id.");
-        const [targetEpic] = await db
-          .select({ id: epic.id })
-          .from(epic)
-          .where(and(eq(epic.id, input.id), eq(epic.projectId, turn.command.projectId)))
-          .limit(1);
-        if (!targetEpic) throw new CommandError("not-found", "Epic not found in this Project.");
+        await loadProjectEpic(db, turn.command.projectId, input.id);
       }
       return {
         outcome: {

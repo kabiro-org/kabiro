@@ -33,8 +33,8 @@ async function withEmptySession(
       await store.beginDispatch(turn.id, claimed.ownerToken);
       await owned.database.client`UPDATE kabiro.change_agent_turn_intent
         SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
-      await owned.database.client`UPDATE kabiro.change_agent_session
-        SET state = 'starting', active_turn_id = ${turn.id} WHERE change_id = ${owned.changeID}`;
+      await owned.database.client`UPDATE kabiro.change
+        SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
       const boundaryClient = boundary.client;
       await observe(
         () => boundaryClient.model.list({ location: { directory: "/workspace/project" } }),
@@ -118,8 +118,8 @@ test.each(["before-prompt", "promoted"] as const)(
       const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
         SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
         FROM kabiro.change_agent_turn_intent intent
-        JOIN kabiro.change_agent_session session ON session.active_turn_id = intent.turn_id
-        WHERE session.change_id = ${owned.changeID}`;
+        JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
+        WHERE session.id = ${owned.changeID}`;
       const input = turns[0];
       if (!input) throw new Error("Owned assigned input required");
       if (state === "promoted") {
@@ -218,8 +218,8 @@ test("lost native cancellation response recovers queued Stop without replaying m
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
       SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
       FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.change_agent_session session ON session.active_turn_id = intent.turn_id
-      WHERE session.change_id = ${owned.changeID}`;
+      JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
+      WHERE session.id = ${owned.changeID}`;
     const input = turns[0];
     if (!input) throw new Error("Owned assigned input required");
     await boundary.client.session.prompt({
@@ -271,8 +271,8 @@ test("lost cancellation before native acceptance retains the queue and never rep
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
       SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
       FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.change_agent_session session ON session.active_turn_id = intent.turn_id
-      WHERE session.change_id = ${owned.changeID}`;
+      JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
+      WHERE session.id = ${owned.changeID}`;
     const input = turns[0];
     if (!input) throw new Error("Owned assigned input required");
     await boundary.client.session.prompt({
@@ -378,8 +378,8 @@ test("read-only recovery cannot treat a native queued input without messages as 
     const turns = await owned.database.client<Array<{ promptID: string; text: string }>>`
       SELECT intent.prompt_id AS "promptID", intent.prompt_text AS text
       FROM kabiro.change_agent_turn_intent intent
-      JOIN kabiro.change_agent_session session ON session.active_turn_id = intent.turn_id
-      WHERE session.change_id = ${owned.changeID}`;
+      JOIN kabiro.change session ON session.session_active_turn_id = intent.turn_id
+      WHERE session.id = ${owned.changeID}`;
     const input = turns[0];
     if (!input) throw new Error("Owned assigned input required");
     await boundary.client.session.prompt({
@@ -398,7 +398,7 @@ test("read-only recovery cannot treat a native queued input without messages as 
     // A read-only recovery check must observe that difference, not dispatch
     // the missing cancellation or infer absence from the empty message page.
     await owned.database
-      .client`UPDATE kabiro.change_agent_session SET stop_dispatched=true WHERE change_id=${owned.changeID}`;
+      .client`UPDATE kabiro.change SET session_stop_dispatched=true WHERE id=${owned.changeID}`;
     await boundary.client.session.interrupt({ sessionID: owned.sessionID });
     let mutations = 0;
     owned.hub.request = async (...args) => {

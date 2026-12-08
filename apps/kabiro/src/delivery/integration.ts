@@ -15,7 +15,6 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeCommitOperation,
   project,
   requirementApproval,
@@ -146,7 +145,6 @@ export function createChangeIntegration(
               requirementApproval,
               eq(requirementApproval.id, change.requirementApprovalId),
             )
-            .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
             .innerJoin(currentAttempt, eq(currentAttempt.id, change.runtimeAttemptId))
             .innerJoin(
               originalAttempt,
@@ -170,8 +168,8 @@ export function createChangeIntegration(
                 eq(change.state, "active"),
                 isNull(change.cancelRequestedAt),
                 isNull(ticket.trashedAt),
-                eq(changeAgentSession.state, "committed"),
-                eq(changeAgentSession.stopPending, false),
+                eq(change.sessionState, "committed"),
+                eq(change.sessionStopPending, false),
                 eq(currentAttempt.id, current.id),
                 eq(currentAttempt.state, "ready"),
                 eq(currentAttempt.workspaceId, originalAttempt.workspaceId),
@@ -277,7 +275,6 @@ export function createChangeIntegration(
           branch: change.branchName,
         })
         .from(change)
-        .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
         .innerJoin(
           project,
           and(eq(project.id, change.projectId), eq(project.deliveryQueueChangeId, change.id)),
@@ -285,8 +282,8 @@ export function createChangeIntegration(
         .where(
           and(
             eq(change.id, changeID),
-            eq(changeAgentSession.state, "committed"),
-            eq(changeAgentSession.stopPending, false),
+            eq(change.sessionState, "committed"),
+            eq(change.sessionStopPending, false),
             notExists(
               db
                 .select({ id: agentTurn.id })

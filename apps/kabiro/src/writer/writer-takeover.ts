@@ -1,6 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, change, changeWriter, monitoringIncident } from "#db/schema";
+import { auditEvent, change, monitoringIncident } from "#db/schema";
 import { forgeUsername } from "#forge/access";
 import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -108,14 +108,14 @@ async function validateHumanWriterTakeoverIn(
   if (!holderActive) {
     // Revoked writers cannot strand retained Project work indefinitely.
     await db
-      .update(changeWriter)
-      .set({ state: "unassigned", userId: null })
-      .where(eq(changeWriter.changeId, changeID));
+      .update(change)
+      .set({ writerState: "unassigned", writerUserId: null })
+      .where(eq(change.id, changeID));
   }
   const [current] = await db
-    .select({ changeID: changeWriter.changeId })
-    .from(changeWriter)
-    .where(and(eq(changeWriter.changeId, changeID), eq(changeWriter.state, "human")));
+    .select({ changeID: change.id })
+    .from(change)
+    .where(and(eq(change.id, changeID), eq(change.writerState, "human")));
   if (current && !authorizedTransfer)
     throw new CommandError("conflict", "Another developer is editing this implementation");
 }
@@ -146,15 +146,15 @@ async function resolveExistingHandoffIn(
       targetUserID: userID,
     });
     await db
-      .update(changeWriter)
+      .update(change)
       .set({
-        requestedBy: userID,
-        requestId: commandID,
-        handoffKind: "takeover",
-        epoch: query`${changeWriter.epoch}+1`,
-        updatedAt: query`now()`,
+        writerRequestedBy: userID,
+        writerRequestId: commandID,
+        writerHandoffKind: "takeover",
+        writerEpoch: query`${change.writerEpoch}+1`,
+        writerUpdatedAt: query`now()`,
       })
-      .where(eq(changeWriter.changeId, changeID));
+      .where(eq(change.id, changeID));
     return lockChangeWriterIn(sql, changeID);
   }
   throw new CommandError("conflict", "An editing takeover is already in progress");
@@ -276,17 +276,17 @@ async function confirmTakeoverIn(
     // authorized save confirms it, including after a lost acknowledgement.
     const db = drizzleTransaction(sql);
     await db
-      .update(changeWriter)
+      .update(change)
       .set({
-        state: "human",
-        epoch: query`${changeWriter.epoch}+1`,
-        userId: userID,
-        requestedBy: null,
-        requestId: null,
-        fenceRequired: false,
-        updatedAt: query`now()`,
+        writerState: "human",
+        writerEpoch: query`${change.writerEpoch}+1`,
+        writerUserId: userID,
+        writerRequestedBy: null,
+        writerRequestId: null,
+        writerFenceRequired: false,
+        writerUpdatedAt: query`now()`,
       })
-      .where(eq(changeWriter.changeId, changeID));
+      .where(eq(change.id, changeID));
   });
 }
 

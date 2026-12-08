@@ -334,8 +334,8 @@ test("relay streams the active exact model and rejects revoked/runtime/token aut
     if (!owner?.ownerToken) throw new Error("Owned turn was not claimed");
     await turns.beginDispatch(owner.id, owner.ownerToken);
     await database.client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${owner.id}`;
-    await database.client`UPDATE kabiro.change_agent_session SET active_turn_id = ${owner.id}, state = 'working',
-      opencode_session_id = (SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id = ${owner.id}) WHERE change_id = ${owned.changeID}`;
+    await database.client`UPDATE kabiro.change SET session_active_turn_id = ${owner.id}, session_state = 'working',
+      opencode_session_id = (SELECT session_id FROM kabiro.change_agent_turn_intent WHERE turn_id = ${owner.id}) WHERE id = ${owned.changeID}`;
     const secret = "owned-relay-secret";
     const attemptID = owned.attemptID;
     const relay = createModelRelay(database, secret, {
@@ -417,7 +417,7 @@ test("relay streams the active exact model and rejects revoked/runtime/token aut
     expect(calls).toBe(1);
     const dispatched = callRelay(req());
     await inFlight.promise;
-    await database.client`UPDATE kabiro.change_agent_session SET state = 'stopped' WHERE change_id = ${owned.changeID}`;
+    await database.client`UPDATE kabiro.change SET session_state = 'stopped' WHERE id = ${owned.changeID}`;
     expect((await callRelay(req())).status).toBe(403);
     expect(calls).toBe(2);
     finishInFlight.resolve();

@@ -53,9 +53,7 @@ test.each([
       if (!coding || !personal || !staging)
         throw Error("Owned native cancellation controls missing");
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id IN (${coding.id},${personal.id},${staging.id})`;
-      await sql`UPDATE kabiro.change SET state='active' WHERE id=${owned.changeID}`;
-      await sql`INSERT INTO kabiro.change_agent_session(change_id,runtime_attempt_id,opencode_session_id,state,native_session_confirmed_at,created_by)
-        VALUES(${owned.changeID},${coding.id},'ses_owned_cancellation','committed',now(),${owned.userID})`;
+      await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${coding.id},opencode_session_id='ses_owned_cancellation',session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now() WHERE id=${owned.changeID}`;
       const commitSHA = "d".repeat(40);
       await sql`INSERT INTO kabiro.change_commit_operation(
         id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,
@@ -221,9 +219,7 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
       const repository = new URL(`/${encodeURIComponent(owner)}/owned-cancelled-admission`, forge);
       await sql`UPDATE kabiro.project SET repository_url=${repository.href} WHERE id=${owned.projectID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${owned.attemptID}`;
-      await sql`UPDATE kabiro.change SET state='active' WHERE id=${owned.changeID}`;
-      await sql`INSERT INTO kabiro.change_agent_session(change_id,runtime_attempt_id,opencode_session_id,state,native_session_confirmed_at,created_by)
-        VALUES(${owned.changeID},${owned.attemptID},'ses_owned_cancelled_admission','committed',now(),${owned.userID})`;
+      await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${owned.attemptID},opencode_session_id='ses_owned_cancelled_admission',session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now() WHERE id=${owned.changeID}`;
       const sources = [...(await sql`SELECT * FROM kabiro.substrate_source`)];
       owned.calls.splice(0);
       const verificationID = uid();

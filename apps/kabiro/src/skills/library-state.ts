@@ -260,3 +260,16 @@ export function finishSkillMutation(activity: SkillActivityState): SkillActivity
   if (activity.kind !== "saving") return activity;
   return { kind: "idle", status: activity.status, error: activity.error };
 }
+
+export async function decodeUploadedFile(
+  file: File,
+): Promise<{ body: string; encoding: "utf8" | "base64" }> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try {
+    return { body: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf8" };
+  } catch {
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return { body: btoa(binary), encoding: "base64" };
+  }
+}

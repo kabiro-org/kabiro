@@ -16,7 +16,6 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
-  changeAgentSession,
   changeCommitOperation,
   operation,
   runtimeAttempt,
@@ -127,14 +126,14 @@ export function createIdleCompute(
               ),
               exists(
                 db
-                  .select({ changeID: changeAgentSession.changeId })
-                  .from(changeAgentSession)
+                  .select({ changeID: change.id })
+                  .from(change)
                   .where(
                     and(
-                      eq(changeAgentSession.changeId, runtimeAttempt.changeId),
+                      eq(change.id, runtimeAttempt.changeId),
                       or(
-                        inArray(changeAgentSession.state, ["starting", "working"]),
-                        changeAgentSession.stopPending,
+                        inArray(change.sessionState, ["starting", "working"]),
+                        change.sessionStopPending,
                       ),
                     ),
                   ),

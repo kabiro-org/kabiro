@@ -1,6 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { auditEvent, changeWriter } from "#db/schema";
+import { auditEvent, change } from "#db/schema";
 import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -101,16 +101,16 @@ export async function releaseChangeWriter(
         throw new CommandError("conflict", "Editing release changed before confirmation.");
       const db = drizzleTransaction(sql);
       await db
-        .update(changeWriter)
+        .update(change)
         .set({
-          state: "unassigned",
-          epoch: query`${changeWriter.epoch}+1`,
-          requestedBy: null,
-          requestId: null,
-          fenceRequired: false,
-          updatedAt: query`now()`,
+          writerState: "unassigned",
+          writerEpoch: query`${change.writerEpoch}+1`,
+          writerRequestedBy: null,
+          writerRequestId: null,
+          writerFenceRequired: false,
+          writerUpdatedAt: query`now()`,
         })
-        .where(eq(changeWriter.changeId, changeID));
+        .where(eq(change.id, changeID));
     });
     activity.clear(changeID);
     return readWriterView(database, activity, changeID, userID);

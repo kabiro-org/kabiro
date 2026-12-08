@@ -5,7 +5,7 @@ import {
   drizzleTransaction,
   withAdvisoryLock,
 } from "#db/client";
-import { change, changeWriter, developmentWorkspace, substrateSource, ticket } from "#db/schema";
+import { change, developmentWorkspace, substrateSource, ticket } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   objectDigest,
@@ -308,13 +308,12 @@ export async function readSourceWriter(row: SubstrateSourceLeaseRow, sql: Source
   const [workspace] = await drizzleTransaction(sql)
     .select({
       kind: developmentWorkspace.kind,
-      epoch: changeWriter.epoch,
-      writable: expression<boolean | null>`(${changeWriter.state}='human'
+      epoch: change.writerEpoch,
+      writable: expression<boolean | null>`(${change.writerState}='human'
         AND ${change.state} IN ('starting','active','failed')
         AND ${change.cancelRequestedAt} IS NULL AND ${ticket.trashedAt} IS NULL)`,
     })
     .from(developmentWorkspace)
-    .leftJoin(changeWriter, eq(changeWriter.changeId, developmentWorkspace.changeId))
     .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
     .leftJoin(ticket, eq(ticket.id, developmentWorkspace.ticketId))
     .where(eq(developmentWorkspace.id, row.workspaceID));

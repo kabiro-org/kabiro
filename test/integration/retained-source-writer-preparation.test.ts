@@ -109,7 +109,7 @@ test.each([
           const connect = async () => {
             await sql.begin(async (tx) => {
               await tx`SET LOCAL lock_timeout='500ms'`;
-              await tx`SELECT 1 FROM kabiro.change_writer WHERE change_id=${f.changeID} FOR UPDATE`;
+              await tx`SELECT 1 FROM kabiro.change WHERE id=${f.changeID} FOR UPDATE`;
               await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
             });
             const restore = await sources.restoreEndpoint(
@@ -272,14 +272,14 @@ test.each([
       };
       const original = await admit("change-start");
       const sessionID = `ses_owned_${original.id.replaceAll("-", "")}`;
-      await sql`UPDATE kabiro.change_writer SET state='agent' WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='agent' WHERE id=${f.changeID}`;
       await sql`INSERT INTO kabiro.change_agent_turn_intent(
         turn_id,change_id,session_id,prompt_id,prompt_text,bootstrap,session_title,runtime_attempt_id)
         VALUES(${original.id},${f.changeID},${sessionID},${`msg_owned_${original.id.replaceAll("-", "")}`},
           'Owned completed Coding',true,'Owned Coding',${f.attemptID})`;
-      await sql`INSERT INTO kabiro.change_agent_session(
-        change_id,runtime_attempt_id,opencode_session_id,state,created_by,active_turn_id,native_session_confirmed_at)
-        VALUES(${f.changeID},${f.attemptID},${sessionID},'committed',${f.userID},${original.id},now())`;
+      await sql`UPDATE kabiro.change SET
+        session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${original.id},session_native_session_confirmed_at=now()
+        WHERE id=${f.changeID}`;
       expect(await turns.beginDispatch(original.id, original.ownerToken)).not.toBeNull();
       expect(
         await turns.settle(original.id, original.ownerToken, "completed", "Owned submission"),
@@ -307,10 +307,9 @@ test.each([
             SELECT session_id AS "sessionID" FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
           if (!intent) throw Error("Owned historical review input missing");
           reviewSessionID = intent.sessionID;
-          await sql`UPDATE kabiro.change_writer SET state='agent' WHERE change_id=${f.changeID}`;
+          await sql`UPDATE kabiro.change SET writer_state='agent',session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
+            session_implementation_session_id=${sessionID},session_implementation_session_confirmed_at=session_native_session_confirmed_at WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${turn.id}`;
-          await sql`UPDATE kabiro.change_agent_session SET active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
-            implementation_session_id=${sessionID},implementation_session_confirmed_at=native_session_confirmed_at WHERE change_id=${f.changeID}`;
           expect(await turns.beginDispatch(repair.id, repair.ownerToken)).not.toBeNull();
           expect(
             await turns.settle(
@@ -380,7 +379,7 @@ test.each([
           if (scenario === "expiry-after-ack" && commission?.mode === "initial-bootstrap")
             await commission.sql`UPDATE kabiro.agent_turn SET owner_expires_at=clock_timestamp()-interval '1 millisecond' WHERE id=${repair.id}`;
           if (scenario === "epoch-after-ack" && commission?.mode === "initial-bootstrap")
-            await commission.sql`UPDATE kabiro.change_writer SET epoch=epoch+1 WHERE change_id=${changeID}`;
+            await commission.sql`UPDATE kabiro.change SET writer_epoch=writer_epoch+1 WHERE id=${changeID}`;
         },
         agentUsername: "owned-paused-repair",
         async protect(_changeID, w) {
@@ -393,7 +392,7 @@ test.each([
       const before = await sources.lease(f.workspaceID);
       const [writer] = await sql<
         { epoch: number }[]
-      >`SELECT epoch::float8 AS epoch FROM kabiro.change_writer WHERE change_id=${f.changeID}`;
+      >`SELECT writer_epoch::float8 AS epoch FROM kabiro.change WHERE id=${f.changeID}`;
       if (!writer) throw Error("Owned preparing writer missing");
       expectedEpoch = writer.epoch;
       expect(before).toMatchObject({
@@ -438,7 +437,7 @@ test.each([
       if (!input) throw Error("Owned pending input missing");
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
       await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${repair.id}`;
-      await sql`UPDATE kabiro.change_agent_session SET active_turn_id=${repair.id},opencode_session_id=${input.sessionID},state='starting' WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_active_turn_id=${repair.id},opencode_session_id=${input.sessionID},session_state='starting' WHERE id=${f.changeID}`;
       const confirmation = writers.confirmSource(
         f.changeID,
         repair.id,

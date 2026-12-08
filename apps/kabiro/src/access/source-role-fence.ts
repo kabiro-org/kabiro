@@ -41,28 +41,27 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
       state: string;
     }[]
   >`SELECT c.id AS "changeID",w.id AS "workspaceID",turn.created_by AS "userID",
-      turn.id AS "turnID",turn.owner_token AS "ownerToken",writer.epoch::text,a.state
+      turn.id AS "turnID",turn.owner_token AS "ownerToken",c.writer_epoch::text AS epoch,a.state
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
       AND w.change_id=a.change_id AND w.kind='ticket'
     JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
       AND c.project_id=a.project_id AND c.state='active' AND c.cancel_requested_at IS NULL
-    JOIN kabiro.change_writer writer ON writer.change_id=c.id AND writer.state='agent-preparing'
-      AND NOT writer.fence_required AND writer.fence_attempt_id=a.id
-    JOIN kabiro.agent_turn turn ON turn.id=writer.turn_id AND turn.change_id=c.id
+      AND c.writer_state='agent-preparing'
+      AND NOT c.writer_fence_required AND c.writer_fence_attempt_id=a.id
+      AND c.session_runtime_attempt_id=a.id AND c.session_state='committed' AND NOT c.session_stop_pending
+      AND c.session_native_session_confirmed_at IS NOT NULL
+    JOIN kabiro.agent_turn turn ON turn.id=c.writer_turn_id AND turn.change_id=c.id
       AND turn.project_id=a.project_id AND turn.ticket_id=c.ticket_id
       AND turn.state='pending' AND turn.owner_token IS NOT NULL
       AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
       AND turn.input->>'kind' IN ('change-repair','change-review')
     JOIN kabiro.change_agent_turn_intent input ON input.turn_id=turn.id
       AND input.change_id=c.id AND input.runtime_attempt_id IS NULL
-    JOIN kabiro.change_agent_session session ON session.change_id=c.id
-      AND session.runtime_attempt_id=a.id AND session.state='committed' AND NOT session.stop_pending
-      AND session.native_session_confirmed_at IS NOT NULL
-    JOIN kabiro.agent_turn previous ON previous.id=session.active_turn_id
+    JOIN kabiro.agent_turn previous ON previous.id=c.session_active_turn_id
       AND previous.change_id=c.id AND previous.state='completed' AND previous.id<>turn.id
     JOIN kabiro.change_agent_turn_intent prior ON prior.turn_id=previous.id AND prior.change_id=c.id
-      AND prior.runtime_attempt_id=a.id AND prior.session_id=session.opencode_session_id
+      AND prior.runtime_attempt_id=a.id AND prior.session_id=c.opencode_session_id
       AND prior.prompt_id<>input.prompt_id
     JOIN kabiro.substrate_source source ON source.workspace_id=w.id AND source.actor_uid=a.actor_uid
       AND source.owner='actor' AND source.writable AND source.checkpoint_id IS NULL
@@ -77,7 +76,7 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
       AND a.ready_at IS NOT NULL AND a.failure IS NULL AND a.stop_intended_at IS NULL
       AND ((turn.input->>'kind'='change-repair' AND NOT (turn.authority ? 'review')
         AND NOT input.bootstrap
-        AND input.session_id=COALESCE(session.implementation_session_id,prior.session_id)
+        AND input.session_id=COALESCE(c.session_implementation_session_id,prior.session_id)
         AND EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent implementation
           JOIN kabiro.agent_turn coding ON coding.id=implementation.turn_id
             AND coding.change_id=c.id AND coding.state='completed'
@@ -182,10 +181,10 @@ export async function initialSourceRoleIn(
       AND workspace.kind='ticket'
     JOIN kabiro.change change ON change.id=a.change_id AND change.runtime_attempt_id=a.id
       AND change.project_id=a.project_id AND change.state='starting'
-    JOIN kabiro.change_writer writer ON writer.change_id=change.id
-      AND writer.state='agent-preparing' AND writer.epoch=${epoch}::bigint
-      AND NOT writer.fence_required AND writer.fence_attempt_id=a.id
-    JOIN kabiro.agent_turn current ON current.id=writer.turn_id AND current.id=${commission.turnID}
+      AND change.writer_state='agent-preparing' AND change.writer_epoch=${epoch}::bigint
+      AND NOT change.writer_fence_required AND change.writer_fence_attempt_id=a.id
+      AND change.session_state IS NULL
+    JOIN kabiro.agent_turn current ON current.id=change.writer_turn_id AND current.id=${commission.turnID}
       AND current.change_id=change.id AND current.state='pending'
       AND current.owner_token=${commission.ownerToken}
       AND current.owner_expires_at>clock_timestamp()
@@ -237,7 +236,6 @@ export async function initialSourceRoleIn(
           AND other.binding_intent->>'projectID'=a.project_id::text
           AND other.binding_intent->>'workspaceID'=workspace.id::text
           AND other.binding_intent->>'generation'=other.generation::text) IS NOT TRUE)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session WHERE change_id=change.id)
       AND NOT EXISTS(SELECT 1 FROM kabiro.operation other
         WHERE other.kind='runtime.actor_rpc' AND other.scope_type='runtime_attempt'
           AND other.scope_id=a.id::text AND other.payload->>'action'='suspend')

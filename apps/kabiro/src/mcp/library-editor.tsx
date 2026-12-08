@@ -1,15 +1,11 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { MCPDefinition, MCPRole } from "#domain/conversation/mcp-library";
+import type { MCPDefinition } from "#domain/conversation/mcp-library";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Checkbox } from "../ui/checkbox";
 import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
-import type { MCPDraft, MCPScope } from "./library-shared";
-
-function localizedMCPRole(role: MCPRole) {
-  return role === "planning" ? t("settingsOps.rolePlanning") : t("settingsOps.roleBuild");
-}
+import { localizedMCPRole, type MCPDraft, type MCPScope } from "./library-shared";
 
 function editorHeading(draft: MCPDraft, isMonitoringDraft: boolean) {
   if (isMonitoringDraft) {

@@ -6,7 +6,6 @@ import {
   isNotNull,
   isNull,
   ne,
-  notExists,
   notInArray,
   sql as query,
 } from "drizzle-orm";
@@ -17,7 +16,6 @@ import {
   agentTurn,
   authUser,
   change,
-  changeAgentSession,
   changeCommitOperation,
   developmentWorkspace,
   operation,
@@ -119,14 +117,7 @@ export function createWorkspaceSubmission(
           isNotNull(runtimeAttempt.atespace),
           isNull(runtimeAttempt.deleteIntendedAt),
           isNull(runtimeAttempt.deletedAt),
-          notExists(
-            db
-              .select({ id: changeAgentSession.changeId })
-              .from(changeAgentSession)
-              .where(
-                and(eq(changeAgentSession.changeId, change.id), changeAgentSession.stopPending),
-              ),
-          ),
+          eq(change.sessionStopPending, false),
         ),
       );
     if (!row || !hub.connected(row.attemptID))
@@ -232,14 +223,7 @@ export function createWorkspaceSubmission(
             isNotNull(attempt.atespace),
             isNull(attempt.deleteIntendedAt),
             isNull(attempt.deletedAt),
-            notExists(
-              db
-                .select({ id: changeAgentSession.changeId })
-                .from(changeAgentSession)
-                .where(
-                  and(eq(changeAgentSession.changeId, change.id), changeAgentSession.stopPending),
-                ),
-            ),
+            eq(change.sessionStopPending, false),
             eq(
               changeCommitOperation.state,
               action === "git-push" ? "push-intended" : "commit-intended",

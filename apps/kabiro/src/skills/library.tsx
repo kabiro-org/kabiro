@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, Show } from "solid-js";
+import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import type {
   SkillLibraryEntry,
   SkillLibraryView,
@@ -8,15 +9,19 @@ import type {
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
-import { getSkillLibrary } from "../server-functions/skills";
+import {
+  checkSkillSourceUpdate,
+  getSkillLibrary,
+  saveSkillChoice,
+  saveSkillCover,
+} from "../server-functions/skills";
 import { SettingsScopeBarSkeleton } from "../ui/settings-controls";
-import { SkillGalleryDetail } from "./gallery-detail";
-import type { SkillFilters } from "./gallery-state";
-import { createSkillLibraryCommands } from "./library-commands";
-import { SkillLibraryGallery, SkillManageContextBar } from "./library-gallery";
-import { SkillLibraryHeader } from "./library-header";
+import { type ChooseSkill, SkillGalleryDetail } from "./gallery-detail";
+import { type SkillFilters, skillAvailability } from "./gallery-state";
+import { SkillImportPanel } from "./import-panel";
+import { SkillLibraryGallery, SkillLibraryHeader, SkillManageContextBar } from "./library-gallery";
 import * as state from "./library-state";
-import { SkillLibraryFeedback, SkillLibraryWorkflowScreens } from "./library-workflow";
+import { SkillRevisionEditor } from "./revision-editor";
 
 export function SkillLibrary(props: {
   projectId?: string | undefined;
@@ -106,14 +111,66 @@ export function SkillLibrary(props: {
     }
   }
 
-  const commands = createSkillLibraryCommands({
-    projectId: () => props.projectId,
-    view,
-    hasDraft: () => Boolean(draft()),
-    mutate,
-    onOpenSourceUpdate: setSurface,
-    onFocusEditor: () => focusWorkflow(".skill-editor h3"),
-  });
+  const choose: ChooseSkill = (entry, target, selectedRole, nextState, revisionId) => {
+    const current = skillAvailability(entry, view()?.choices ?? [], target, selectedRole);
+    const selectedRevision = revisionId ?? current.revision?.id;
+    const projectId = props.projectId;
+    void mutate(
+      () =>
+        serverCall(
+          saveSkillChoice({
+            data: [
+              {
+                libraryId: entry.id,
+                scope: target,
+                ...(projectId ? { projectId } : {}),
+                role: selectedRole,
+                state: nextState,
+                ...(selectedRevision ? { revisionId: selectedRevision } : {}),
+                expectedVersion: current.own?.version ?? 0,
+              },
+            ],
+          }),
+        ),
+      target === "personal"
+        ? "Choice saved for your new work in this Project"
+        : `Default saved for new ${target === "system" ? "Kabiro" : "Project"} work`,
+    );
+  };
+
+  function checkSource(entry: SkillLibraryEntry) {
+    if (draft()) return;
+    const projectId = props.projectId;
+    void mutate(async () => {
+      const revision = entry.revisions[0];
+      if (!revision) return;
+      const result = await serverCall(
+        projectId
+          ? checkSkillSourceUpdate({ data: [revision.id, projectId] })
+          : checkSkillSourceUpdate({ data: [revision.id] }),
+      );
+      if (result.current) return "The pinned source is current";
+      setSurface((current) =>
+        state.openSkillSourceUpdateEditor(
+          current,
+          entry,
+          { ...result.content, key: revision.content.key, name: revision.content.name },
+          [
+            ...result.warnings,
+            "A newer pinned source is available. Compare it with the saved version under Files, source & options. Kabiro adaptations and your edits are not merged automatically.",
+          ],
+        ),
+      );
+      focusWorkflow(".skill-editor h3");
+    }, "Source check complete");
+  }
+
+  function saveCover(libraryId: string, key: LibraryCoverKey, expectedVersion: number) {
+    return mutate(
+      () => serverCall(saveSkillCover({ data: [{ libraryId, key, expectedVersion }] })),
+      "Cover saved.",
+    );
+  }
 
   createEffect(
     () => ({ projectId: props.projectId, active: props.active }),
@@ -208,33 +265,49 @@ export function SkillLibrary(props: {
         onUpdateFilters={(patch) => setFilters((current) => ({ ...current, ...patch }))}
         onFiltersOpenChange={setFiltersOpen}
       />
-      <SkillLibraryWorkflowScreens
-        editorOpen={surface().kind === "editor"}
-        importing={surface().kind === "import"}
-        draft={draft()}
-        defaultScope={scope()}
-        projectId={props.projectId}
-        canManageProject={view()?.canManageProject ?? false}
-        canManageSystem={view()?.canManageSystem ?? false}
-        onCancelEditor={() => {
-          setSurface(state.closeSkillEditor);
-          returnFromEditor();
-        }}
-        onDiscardDraft={() => {
-          setSurface(state.discardSkillDraft);
-          returnFromEditor();
-        }}
-        onSaved={handleSaved}
-        onCancelImport={() => {
-          setSurface(state.closeSkillImport);
-          requestAnimationFrame(() => importButton?.focus({ preventScroll: true }));
-        }}
-        onImportPreview={(preview) => {
-          clearFeedback();
-          setSurface((current) => state.applySkillImportPreview(current, preview));
-          focusWorkflow(".skill-editor h3");
-        }}
-      />
+      <div
+        class="skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
+        hidden={surface().kind !== "editor"}
+      >
+        <Show keyed when={draft()}>
+          {(editor) => (
+            <SkillRevisionEditor
+              content={editor.content}
+              entry={editor.entry}
+              warnings={editor.warnings}
+              scope={editor.entry?.scope ?? scope()}
+              projectId={props.projectId}
+              canManageProject={view()?.canManageProject ?? false}
+              canManageSystem={view()?.canManageSystem ?? false}
+              onCancel={() => {
+                setSurface(state.closeSkillEditor);
+                returnFromEditor();
+              }}
+              onDiscard={() => {
+                setSurface(state.discardSkillDraft);
+                returnFromEditor();
+              }}
+              onSaved={handleSaved}
+            />
+          )}
+        </Show>
+      </div>
+      <div
+        class="skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
+        hidden={surface().kind !== "import"}
+      >
+        <SkillImportPanel
+          onCancel={() => {
+            setSurface(state.closeSkillImport);
+            requestAnimationFrame(() => importButton?.focus({ preventScroll: true }));
+          }}
+          onPreview={(preview) => {
+            clearFeedback();
+            setSurface((current) => state.applySkillImportPreview(current, preview));
+            focusWorkflow(".skill-editor h3");
+          }}
+        />
+      </div>
       <div
         class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
         hidden={surface().kind !== "browser"}
@@ -301,13 +374,11 @@ export function SkillLibrary(props: {
                     busy={busy()}
                     hasDraft={Boolean(draft())}
                     preferredRole={filters().role}
-                    onChoose={commands.choose}
+                    onChoose={choose}
                     onClose={closeSkill}
                     onEdit={edit}
-                    onCheckSource={commands.checkSource}
-                    onCover={(key, expectedVersion) =>
-                      commands.saveCover(entry().id, key, expectedVersion)
-                    }
+                    onCheckSource={checkSource}
+                    onCover={(key, expectedVersion) => saveCover(entry().id, key, expectedVersion)}
                     onHeading={(element) => {
                       detailHeading = element;
                     }}
@@ -318,21 +389,29 @@ export function SkillLibrary(props: {
           </Show>
         </div>
       </div>
-      <SkillLibraryFeedback
-        statusText={
-          activity().kind === "saving"
-            ? t("common.saving")
-            : activity().kind === "loading"
-              ? t("settingsOps.skillsLoading")
-              : activity().status
-        }
-        error={activity().error}
-        disabled={busy() || loading()}
-        onReload={() => {
-          setActivity((current) => ({ ...current, error: "" }));
-          void load(props.projectId).catch(report);
-        }}
-      />
+      <p role="status" class="skill-library-status text-ink-muted not-empty:mt-3">
+        {activity().kind === "saving"
+          ? t("common.saving")
+          : activity().kind === "loading"
+            ? t("settingsOps.skillsLoading")
+            : activity().status}
+      </p>
+      <Show when={activity().error}>
+        <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
+          <p role="alert">{activity().error}</p>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={busy() || loading()}
+            onClick={() => {
+              setActivity((current) => ({ ...current, error: "" }));
+              void load(props.projectId).catch(report);
+            }}
+          >
+            {t("settingsOps.skillsReloadLibrary")}
+          </button>
+        </div>
+      </Show>
     </div>
   );
 }

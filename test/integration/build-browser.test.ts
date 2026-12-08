@@ -42,8 +42,8 @@ async function setup() {
   const ownerToken = claimed.ownerToken;
   await owned.database.client`UPDATE kabiro.change_agent_turn_intent
     SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
-  await owned.database.client`UPDATE kabiro.change_agent_session
-    SET state = 'starting', active_turn_id = ${turn.id} WHERE change_id = ${owned.changeID}`;
+  await owned.database.client`UPDATE kabiro.change
+    SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
   expect(await turns.beginDispatch(turn.id, ownerToken)).not.toBeNull();
   const frames: Parameters<RuntimeHub["parentOperation"]>[1][] = [];
   owned.hub.parentOperation = async (_attempt, payload, beforeSend) => {
@@ -1263,8 +1263,8 @@ test.each(["Stop", "Requirements", "generation", "Session", "membership", "owner
             await owned.database.client`UPDATE kabiro.change
             SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
           if (boundary === "Session")
-            await owned.database.client`UPDATE kabiro.change_agent_session
-            SET opencode_session_id = 'ses_replaced' WHERE change_id = ${owned.changeID}`;
+            await owned.database.client`UPDATE kabiro.change
+            SET opencode_session_id = 'ses_replaced' WHERE id = ${owned.changeID}`;
           if (boundary === "membership")
             await owned.database.client`DELETE FROM kabiro.project_membership
             WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;

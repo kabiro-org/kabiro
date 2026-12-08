@@ -55,8 +55,8 @@ async function snapshot(database: Database, changeID: string, commandID: string)
       to_jsonb(attempt) AS runtime,to_jsonb(workspace) AS workspace
     FROM kabiro.agent_turn turn
     JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id
-    JOIN kabiro.change_agent_session session ON session.active_turn_id=turn.id
-      AND session.change_id=turn.change_id
+    JOIN kabiro.change session ON session.session_active_turn_id=turn.id
+      AND session.id=turn.change_id
     JOIN kabiro.runtime_attempt attempt ON attempt.id=intent.runtime_attempt_id
     JOIN kabiro.development_workspace workspace ON workspace.id=attempt.workspace_id
     WHERE turn.change_id=${changeID} AND turn.command_id=${commandID}`;
@@ -241,11 +241,11 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
     // restored owner; require this bounded round-trip to preserve live authority.
     const [authority] = await restored.client<{ otherwiseActive: boolean }[]>`
       SELECT turn.state='running' AND turn.owner_token IS NOT NULL
-        AND turn.owner_expires_at>clock_timestamp() AND session.state='working'
-        AND NOT session.stop_pending AND attempt.state='ready' AS "otherwiseActive"
+        AND turn.owner_expires_at>clock_timestamp() AND session.session_state='working'
+        AND NOT session.session_stop_pending AND attempt.state='ready' AS "otherwiseActive"
       FROM kabiro.agent_turn turn
-      JOIN kabiro.change_agent_session session ON session.active_turn_id=turn.id
-      JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
+      JOIN kabiro.change session ON session.session_active_turn_id=turn.id
+      JOIN kabiro.runtime_attempt attempt ON attempt.id=session.session_runtime_attempt_id
       WHERE turn.id=${checkpoint.turnID}`;
     expect(authority?.otherwiseActive).toBe(true);
     expect((await relay(restored, owned.attemptID)()).status).toBe(403);

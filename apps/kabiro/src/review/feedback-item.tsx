@@ -22,8 +22,213 @@ import { reviewTime } from "./playback";
 const REVIEW_TEXT_ACTION_BASE =
   "review-text-action inline-flex items-center gap-1 min-h-[var(--control-height)] p-0 border-0 rounded-xs shadow-none bg-transparent text-river-deep [font:inherit] cursor-pointer text-start hover:not-disabled:bg-transparent hover:not-disabled:underline hover:not-disabled:underline-offset-[0.2em] pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-2";
 
+const REVIEW_COMPOSER_TEXTAREA_CLASS =
+  "block w-full min-h-8 max-h-[7.5rem] m-0 px-1.5 py-1 border-0 rounded-xs bg-transparent text-ink font-sans text-sm font-normal leading-[1.4] resize-none shadow-none focus:outline-none";
+
+const REVIEW_COMPOSER_SEND_CLASS =
+  "review-composer-send flex-none min-h-[1.85rem] px-2.5 py-0 border-0 rounded-sm shadow-none bg-river-deep text-ink-inverse font-sans text-xs font-medium leading-none cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]";
+
 const REVIEW_MESSAGE_BODY_CLASS =
   "review-message-body markdown-body whitespace-normal [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_.kabiro-mention]:text-river-deep [&_.kabiro-mention]:font-medium [&_.kabiro-mention]:whitespace-normal [&_.kabiro-attachment-preview]:block [&_.kabiro-attachment-preview]:w-fit [&_.kabiro-attachment-preview]:max-w-full [&_.kabiro-attachment-preview]:text-river-deep [&_.kabiro-attachment-preview]:no-underline [&_.kabiro-attachment-preview]:rounded-control [&_.kabiro-attachment-preview:focus-visible]:outline-2 [&_.kabiro-attachment-preview:focus-visible]:outline-focus [&_.kabiro-attachment-preview:focus-visible]:outline-offset-1 [&_.kabiro-attachment-image]:block [&_.kabiro-attachment-image]:max-w-full [&_.kabiro-attachment-image]:max-h-[32rem] [&_.kabiro-attachment-image]:w-auto [&_.kabiro-attachment-image]:h-auto [&_.kabiro-attachment-image]:object-contain [&_.kabiro-attachment-preview_.kabiro-attachment-image]:my-0 [&_.attachment-image-action]:inline-flex [&_.attachment-image-action]:items-center [&_.attachment-image-action]:min-h-[var(--control-height)] [&_.attachment-image-action]:text-river-deep [&_.attachment-image-action]:font-sans [&_.attachment-image-action]:text-sm [&_.attachment-image-action]:font-medium [&_.attachment-image-action]:leading-[var(--leading-label)] [&_.attachment-image-action]:underline [&_.attachment-image-action]:underline-offset-[0.16em] [&_.kabiro-attachment-file]:inline-block [&_.kabiro-attachment-file]:max-w-full [&_.kabiro-attachment-file]:overflow-hidden [&_.kabiro-attachment-file]:text-ellipsis [&_.kabiro-attachment-file]:whitespace-nowrap [&_.kabiro-attachment-file]:align-middle [&_.kabiro-attachment-file]:p-3 [&_.kabiro-attachment-file]:text-river-deep [&_.kabiro-attachment-file]:bg-input [&_.kabiro-attachment-file]:border [&_.kabiro-attachment-file]:border-line-default [&_.kabiro-attachment-file]:rounded-control [&_.kabiro-attachment-file]:no-underline [&_.kabiro-attachment-file:hover]:bg-accent-strong [&_.kabiro-attachment-file:hover]:underline";
+
+function handleComposerKeyDown(
+  event: KeyboardEvent & { currentTarget: HTMLFormElement },
+  options: {
+    disabled: boolean;
+    hasText: boolean;
+    onEscape?: (() => void) | undefined;
+  },
+) {
+  if (options.disabled) return;
+  if (event.key === "Escape" && options.onEscape) {
+    event.preventDefault();
+    event.stopPropagation();
+    options.onEscape();
+  } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && options.hasText) {
+    event.preventDefault();
+    event.currentTarget.requestSubmit();
+  }
+}
+
+function ReviewAttachmentTextarea(props: {
+  scopeKey: string;
+  content: string;
+  disabled: boolean;
+  labelClass: string;
+  srLabel: string;
+  ariaLabel?: string | undefined;
+  placeholder: string;
+  textareaRef: (el: HTMLTextAreaElement) => void;
+  onContentChange(value: string): void;
+  onAfterInput?: (() => void) | undefined;
+}) {
+  let textarea: HTMLTextAreaElement | undefined;
+  return (
+    <TextareaAttachments
+      disabled={props.disabled}
+      scopeKey={props.scopeKey}
+      privacy="feedback"
+      content={props.content}
+      onContentChange={props.onContentChange}
+    >
+      <label class={`${props.labelClass} block w-full m-0`}>
+        <span class="sr-only">{props.srLabel}</span>
+        <Textarea
+          ref={(el) => {
+            textarea = el;
+            props.textareaRef(el);
+          }}
+          class={REVIEW_COMPOSER_TEXTAREA_CLASS}
+          rows={1}
+          aria-label={props.ariaLabel}
+          value={attachmentText(props.content)}
+          maxlength={2000}
+          disabled={props.disabled}
+          placeholder={props.placeholder}
+          onValueChange={() => {
+            if (textarea) props.onContentChange(readAttachmentContent(textarea));
+            props.onAfterInput?.();
+          }}
+        />
+      </label>
+    </TextareaAttachments>
+  );
+}
+
+export function ReviewComposer(props: {
+  attachmentScopeKey: string;
+  body: string;
+  kind: "comment" | "thread";
+  busy: boolean;
+  locked: boolean;
+  active: boolean;
+  reveal?: boolean;
+  inlineBar?: boolean;
+  placeholder?: string;
+  source?: string | undefined;
+  image?: string | undefined;
+  reconstructed?: boolean;
+  onBody(value: string): void;
+  onKind(value: "comment" | "thread"): void;
+  onSubmit(event: SubmitEvent): void;
+  onCancel(): void;
+  onDismiss(): void;
+}) {
+  let input: HTMLTextAreaElement | undefined;
+
+  const autoResize = () => {
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(120, Math.max(32, input.scrollHeight))}px`;
+  };
+
+  createEffect(
+    () => props.active && !props.locked,
+    (ready) => {
+      if (ready)
+        queueMicrotask(() => {
+          if (!input?.isConnected) return;
+          if (props.reveal) input.form?.scrollIntoView({ block: "nearest" });
+          input.focus({ preventScroll: true });
+          autoResize();
+        });
+    },
+  );
+
+  createEffect(
+    () => props.body,
+    () => {
+      queueMicrotask(autoResize);
+    },
+  );
+
+  const disabled = () => props.busy || props.locked;
+  const closeButton = () => (
+    <button
+      type="button"
+      class="bare-icon review-composer-close flex-none size-6 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]"
+      aria-label={t("workspace.reviewComposerCancelAria")}
+      title={t("common.cancel")}
+      disabled={disabled()}
+      onClick={props.onCancel}
+    >
+      <Icon name="close" />
+    </button>
+  );
+
+  return (
+    <form
+      class={`review-composer flex flex-col gap-1.5 px-2 py-1.5 border border-line-subtle rounded-md ${
+        props.inlineBar
+          ? "is-inline-bar mb-2 bg-card shadow-none"
+          : "is-popover bg-popover shadow-float"
+      }`}
+      aria-label={t("workspace.reviewComposerAria")}
+      onSubmit={props.onSubmit}
+      onKeyDown={(event) =>
+        handleComposerKeyDown(event, {
+          disabled: disabled(),
+          hasText: Boolean(props.body.trim()),
+          onEscape: props.inlineBar ? undefined : props.onDismiss,
+        })
+      }
+    >
+      <Show when={props.source && !props.inlineBar}>
+        <div class="review-composer-meta flex items-center justify-between gap-2 text-xs text-ink-muted">
+          <span class="review-composer-source text-ink-muted text-xs">{props.source}</span>
+          {closeButton()}
+        </div>
+      </Show>
+      <div class="review-composer-row flex items-center gap-1.5 min-w-0 [&>.attachment-composer]:flex-auto [&>.attachment-composer]:block [&>.attachment-composer]:min-w-0 [&_.attachment-insert]:flex [&_.attachment-insert]:flex-row [&_.attachment-insert]:items-center [&_.attachment-insert]:flex-wrap [&_.attachment-insert]:gap-1 [&_.attachment-insert]:w-full [&_.attachment-insert]:min-w-0 [&_.attachment-text-entry]:flex-[1_1_12rem] [&_.attachment-text-entry]:min-w-0 [&_.attachment-toolbar]:flex-none [&_.attachment-toolbar]:basis-auto [&_.attachment-toolbar]:m-0 [&_.attachment-toolbar]:p-0 [&_.attachment-toolbar]:border-0">
+        <ReviewAttachmentTextarea
+          scopeKey={props.attachmentScopeKey}
+          content={props.body}
+          disabled={disabled()}
+          labelClass="review-composer-field"
+          srLabel={t("workspace.reviewComposerCommentLabel")}
+          ariaLabel={t("workspace.reviewComposerCommentLabel")}
+          placeholder={
+            props.placeholder ??
+            (props.inlineBar
+              ? t("workspace.reviewComposerGeneralPlaceholder")
+              : t("workspace.reviewComposerCommentPlaceholder"))
+          }
+          textareaRef={(el) => {
+            input = el;
+          }}
+          onContentChange={props.onBody}
+          onAfterInput={autoResize}
+        />
+        <button
+          type="submit"
+          class={REVIEW_COMPOSER_SEND_CLASS}
+          aria-label={
+            props.busy
+              ? t("workspace.reviewComposerSavingAria")
+              : t("workspace.reviewComposerPostAria")
+          }
+          title={t("workspace.reviewComposerPostTitle")}
+          disabled={disabled() || !props.body.trim()}
+        >
+          {props.busy ? "…" : t("workspace.reviewComposerPost")}
+        </button>
+        <Show when={!props.inlineBar && !props.source}>{closeButton()}</Show>
+      </div>
+      <Show when={props.image && !props.inlineBar}>
+        <figure class="review-context-preview is-compact m-0 max-h-24 overflow-hidden rounded-xs [&>img]:block [&>img]:max-w-full [&>img]:max-h-20 [&>img]:object-contain [&>img]:object-left [&>img]:h-auto [&>img]:mt-1">
+          <img
+            src={props.image}
+            alt={
+              props.reconstructed
+                ? t("workspace.reviewFrameAltReconstructed")
+                : t("workspace.reviewFrameAltCaptured")
+            }
+          />
+        </figure>
+      </Show>
+    </form>
+  );
+}
 
 function authorInitials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -121,6 +326,12 @@ export function FeedbackItem(props: {
     const a = annotation();
     return a?.source === "terminal" ? a.excerpt : undefined;
   };
+  const timeSourceLabel = () => {
+    const time = reviewTime((timestamp() ?? 0) / 1000, true);
+    return annotation()?.source === "terminal"
+      ? t("workspace.feedbackTerminalTime", { time })
+      : t("workspace.feedbackVideoTime", { time });
+  };
   const status = () => feedbackThreadStatus(props.item);
   const readyForRecheck = () =>
     props.item.kind === "thread" &&
@@ -178,13 +389,7 @@ export function FeedbackItem(props: {
                 }}
               >
                 <Icon name="play" />
-                {props.item.annotation?.source === "terminal"
-                  ? t("workspace.feedbackTerminalTime", {
-                      time: reviewTime((timestamp() ?? 0) / 1000, true),
-                    })
-                  : t("workspace.feedbackVideoTime", {
-                      time: reviewTime((timestamp() ?? 0) / 1000, true),
-                    })}
+                {timeSourceLabel()}
               </button>
             </Show>
             <Popover open={contextOpen()} onOpenChange={setContextOpen}>
@@ -218,13 +423,7 @@ export function FeedbackItem(props: {
                           element: props.item.annotation.element,
                         })
                       : t("workspace.feedbackLivePreview")
-                    : props.item.annotation?.source === "terminal"
-                      ? t("workspace.feedbackTerminalTime", {
-                          time: reviewTime((timestamp() ?? 0) / 1000, true),
-                        })
-                      : t("workspace.feedbackVideoTime", {
-                          time: reviewTime((timestamp() ?? 0) / 1000, true),
-                        })}
+                    : timeSourceLabel()}
                 </Show>
                 <Show when={props.canSeek && thumbnailFailed()}>
                   <Icon name="preview" />
@@ -259,7 +458,7 @@ export function FeedbackItem(props: {
                       })}
                 </small>
                 <Show when={props.item.annotation}>
-                  {(annotation) => (
+                  {(currentAnnotation) => (
                     <>
                       <Show
                         when={annotationMediaId()}
@@ -277,7 +476,7 @@ export function FeedbackItem(props: {
                         }
                       >
                         {(mediaID) => {
-                          const current = annotation();
+                          const current = currentAnnotation();
                           const region = current.source !== "terminal" ? current.region : undefined;
                           return (
                             <div class="review-saved-frame-window max-h-none overflow-visible my-2">
@@ -293,8 +492,8 @@ export function FeedbackItem(props: {
                           );
                         }}
                       </Show>
-                      <small>{annotation().page}</small>
-                      <Show when={annotation().source === "preview"}>
+                      <small>{currentAnnotation().page}</small>
+                      <Show when={currentAnnotation().source === "preview"}>
                         <p class="review-context-note text-ink-muted text-xs">
                           {t("workspace.feedbackCapturedLivePreviewNote")}
                         </p>
@@ -383,23 +582,16 @@ export function FeedbackItem(props: {
           <Show when={replying()}>
             <form
               class="review-reply-composer flex items-end gap-1.5 mt-2 px-1.5 py-1 border border-line-subtle rounded-sm bg-card [&>.attachment-composer]:flex-auto [&>.attachment-composer]:min-w-0 [&>.attachment-composer-shell]:flex-auto [&>.attachment-composer-shell]:min-w-0"
-              onKeyDown={(event) => {
-                if (props.busy) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setReplying(false);
-                  replyToggle?.focus();
-                } else if (
-                  event.key === "Enter" &&
-                  !event.shiftKey &&
-                  !event.isComposing &&
-                  props.reply.trim()
-                ) {
-                  event.preventDefault();
-                  event.currentTarget.requestSubmit();
-                }
-              }}
+              onKeyDown={(event) =>
+                handleComposerKeyDown(event, {
+                  disabled: props.busy,
+                  hasText: Boolean(props.reply.trim()),
+                  onEscape: () => {
+                    setReplying(false);
+                    replyToggle?.focus();
+                  },
+                })
+              }
               onSubmit={async (event) => {
                 event.preventDefault();
                 const submitted = props.reply;
@@ -410,35 +602,23 @@ export function FeedbackItem(props: {
                 }
               }}
             >
-              <TextareaAttachments
-                disabled={props.busy}
+              <ReviewAttachmentTextarea
                 scopeKey={`feedback:${props.item.id}:reply`}
-                privacy="feedback"
                 content={props.reply}
+                disabled={props.busy}
+                labelClass="review-reply-field"
+                srLabel={t("workspace.feedbackReplyToAria", { author: props.item.author })}
+                placeholder={t("workspace.feedbackReplyToPlaceholder", {
+                  author: props.item.author,
+                })}
+                textareaRef={(el) => {
+                  replyInput = el;
+                }}
                 onContentChange={props.onReply}
-              >
-                <label class="review-reply-field block w-full m-0">
-                  <span class="sr-only">
-                    {t("workspace.feedbackReplyToAria", { author: props.item.author })}
-                  </span>
-                  <Textarea
-                    ref={replyInput}
-                    class="block w-full min-h-8 max-h-[7.5rem] m-0 px-1.5 py-1 border-0 rounded-xs bg-transparent text-ink font-sans text-sm font-normal leading-[1.4] resize-none shadow-none focus:outline-none"
-                    rows={1}
-                    placeholder={t("workspace.feedbackReplyToPlaceholder", {
-                      author: props.item.author,
-                    })}
-                    value={attachmentText(props.reply)}
-                    maxlength={2000}
-                    onValueChange={() =>
-                      replyInput && props.onReply(readAttachmentContent(replyInput))
-                    }
-                  />
-                </label>
-              </TextareaAttachments>
+              />
               <button
                 type="submit"
-                class="review-composer-send flex-none min-h-[1.85rem] px-2.5 py-0 border-0 rounded-sm shadow-none bg-river-deep text-ink-inverse font-sans text-xs font-medium leading-none cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]"
+                class={REVIEW_COMPOSER_SEND_CLASS}
                 disabled={props.busy || !props.reply.trim()}
               >
                 {t("workspace.feedbackReply")}

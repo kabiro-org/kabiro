@@ -14,31 +14,30 @@ import { useZeroQuery } from "#zero-solid";
 import { formatPlural, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getVisualReview } from "../server-functions/review";
+import { TicketActionBar } from "../ui/ticket-action-bar";
 import { observeKabiroRead } from "../zero/reads";
-import { reviewMediaURL } from "./media-client";
+import { ReviewComposer } from "./feedback-item";
 import { ReviewPanelBody } from "./panel-body";
 import {
   executeReviewCommand,
   focusFeedbackEntry,
   mountReviewScope,
   type PanelCommandContext,
+  reviewMediaURL,
   seekFeedbackOnStage,
   submitReviewFeedback,
 } from "./panel-commands";
 import * as machine from "./panel-machine";
 import {
-  ReviewPanelComposerPlacement,
-  ReviewPanelHeader,
-  ReviewPanelStatus,
-} from "./panel-sections";
-import {
   calculateAddFeedbackPosition,
   countOpenThreads,
   type PanelReviewCapture,
+  type PendingReviewCommand,
   reviewCommandKey,
   reviewViewKey,
 } from "./panel-state";
-import type { RecordingStageHandle } from "./recording-stage";
+import { reviewTime } from "./playback";
+import type { RecordingStageHandle } from "./player-controls";
 
 export type ReviewRevisionAction = {
   count: number;
@@ -69,6 +68,220 @@ export function ReviewThreadStatus(props: { count: number }) {
 }
 
 export type ReviewCapture = PanelReviewCapture;
+
+function localizedComposerSource(capture: PanelReviewCapture | undefined): string | undefined {
+  if (!capture) return undefined;
+  return capture.context.source === "recording"
+    ? t("workspace.feedbackVideoTime", {
+        time: reviewTime((capture.timestampMs ?? 0) / 1000, true),
+      })
+    : (capture.element ?? capture.page);
+}
+
+function ReviewPanelHeader(props: {
+  compact: boolean;
+  hasExternalActions: boolean;
+  showThreadStatus: boolean;
+  openCount: number;
+  readOnly: boolean;
+  hasView: boolean;
+  loadFailed: boolean;
+  canAddFeedback: boolean;
+  feedbackID: string | undefined;
+  revision: ReviewRevisionAction | undefined;
+  onReload(): void;
+  onOpenPreview?: (() => void) | undefined;
+  onAddFeedback(): void;
+}) {
+  const revisionActions = () => {
+    const action = props.revision;
+    return action
+      ? [
+          {
+            id: "revision",
+            label: formatPlural(
+              action.count,
+              action.sending
+                ? {
+                    one: "workspace.reviewRequestingRevisionOne",
+                    other: "workspace.reviewRequestingRevisionOther",
+                  }
+                : {
+                    one: "workspace.reviewRequestRevisionOne",
+                    other: "workspace.reviewRequestRevisionOther",
+                  },
+            ),
+            disabled: action.disabled,
+            title: formatPlural(action.count, {
+              one: "workspace.reviewReviseThreadsTitleOne",
+              other: "workspace.reviewReviseThreadsTitleOther",
+            }),
+            primary: true,
+            run: () => props.revision?.request(),
+          },
+        ]
+      : [];
+  };
+  return (
+    <header
+      class={`review-heading ${
+        props.compact
+          ? "hidden"
+          : props.hasExternalActions
+            ? "sr-only"
+            : "flex items-center justify-between flex-wrap gap-2 mb-1"
+      }`}
+    >
+      <div class="min-w-0">
+        <h3
+          class={
+            !props.compact || props.feedbackID
+              ? "sr-only"
+              : "m-0 font-sans text-lg font-medium leading-[1.4]"
+          }
+        >
+          {props.compact
+            ? props.feedbackID
+              ? t("workspace.reviewFeedbackHeading")
+              : t("workspace.reviewCommentOnPreviewHeading")
+            : t("workspace.reviewHeading")}
+        </h3>
+        <Show when={props.showThreadStatus}>
+          <ReviewThreadStatus count={props.openCount} />
+        </Show>
+      </div>
+      <Show when={!props.compact && !props.hasExternalActions}>
+        <TicketActionBar
+          actions={[
+            { id: "reload", label: t("workspace.reviewReload"), run: props.onReload },
+            ...(props.onOpenPreview
+              ? [
+                  {
+                    id: "preview",
+                    label: t("workspace.reviewOpenLivePreview"),
+                    run: props.onOpenPreview,
+                  },
+                ]
+              : []),
+            ...(!props.readOnly
+              ? [
+                  {
+                    id: "feedback",
+                    label: t("workspace.reviewAddFeedback"),
+                    disabled: !props.canAddFeedback,
+                    title: !props.hasView
+                      ? props.loadFailed
+                        ? t("workspace.reviewReloadBeforeFeedback")
+                        : t("workspace.reviewWaitBeforeFeedback")
+                      : undefined,
+                    run: props.onAddFeedback,
+                  },
+                ]
+              : []),
+            ...revisionActions(),
+          ]}
+        />
+      </Show>
+    </header>
+  );
+}
+
+function ReviewPanelStatus(props: {
+  banner: machine.ReviewBannerState;
+  commandState: machine.ReviewCommandState;
+  onRetry(command: PendingReviewCommand): void;
+}) {
+  const retry = () => machine.pendingRetryCommand(props.commandState);
+  return (
+    <>
+      <Show when={props.banner.error}>
+        <p role="alert" class="review-error m-0 text-danger">
+          {props.banner.error}{" "}
+          <Show when={retry()}>
+            {(pending) => (
+              <button
+                type="button"
+                class="text-button"
+                disabled={machine.isCommandBusy(props.commandState)}
+                onClick={() => props.onRetry(pending())}
+              >
+                {pending().action === "send"
+                  ? t("workspace.reviewRetryCorrection")
+                  : t("workspace.reviewRetrySave")}
+              </button>
+            )}
+          </Show>
+        </p>
+      </Show>
+      <Show when={props.banner.notice}>
+        <p role="status" class="m-0">
+          {props.banner.notice}
+        </p>
+      </Show>
+    </>
+  );
+}
+
+function ReviewPanelComposerPlacement(props: {
+  changeID: string;
+  compact: boolean;
+  active: boolean;
+  hasView: boolean;
+  draft: machine.ReviewDraftState;
+  composerPhase: machine.ComposerPhase;
+  commandState: machine.ReviewCommandState;
+  frameURL: string;
+  setDraft(updater: (prev: machine.ReviewDraftState) => machine.ReviewDraftState): void;
+  setComposerPhase(updater: (prev: machine.ComposerPhase) => machine.ComposerPhase): void;
+  onSubmit(event: SubmitEvent): void;
+  onCaptureCleared?: (() => void) | undefined;
+  onClose?: (() => void) | undefined;
+}) {
+  const capture = () => props.composerPhase.capture;
+  return (
+    <div
+      class={`review-composer-placement ${
+        !props.compact
+          ? "is-floating absolute left-[var(--review-composer-x)] top-[var(--review-composer-y)] z-30 w-80 max-w-[calc(100%-var(--space-6))] max-[780px]:relative max-[780px]:left-auto max-[780px]:top-auto max-[780px]:w-full max-[780px]:max-w-full max-[780px]:mt-4 [.review-discussion>&]:static [.review-discussion>&]:left-auto [.review-discussion>&]:top-auto [.review-discussion>&]:w-full [.review-discussion>&]:max-w-full [.review-discussion>&]:mb-3 [.review-discussion>&_.review-composer]:border [.review-discussion>&_.review-composer]:border-line-subtle [.review-discussion>&_.review-composer]:shadow-card"
+          : "[&_.review-composer]:shadow-none"
+      }`}
+      style={
+        !props.compact
+          ? {
+              "--review-composer-x": `${props.composerPhase.position.x}px`,
+              "--review-composer-y": `${props.composerPhase.position.y}px`,
+            }
+          : undefined
+      }
+    >
+      <ReviewComposer
+        attachmentScopeKey={`feedback:${props.changeID}:new`}
+        body={props.draft.body}
+        kind={props.draft.kind}
+        busy={machine.isCommandBusy(props.commandState)}
+        locked={Boolean(machine.pendingRetryCommand(props.commandState)) || !props.hasView}
+        source={localizedComposerSource(capture())}
+        image={capture()?.frame ? props.frameURL || undefined : undefined}
+        reconstructed={capture()?.context.source === "preview"}
+        onBody={(body) => props.setDraft((prev) => ({ ...prev, body }))}
+        onKind={(kind) => props.setDraft((prev) => ({ ...prev, kind }))}
+        active={props.active}
+        reveal={!props.compact && matchMedia("(max-width: 780px)").matches}
+        onSubmit={props.onSubmit}
+        onDismiss={() => {
+          props.setComposerPhase(machine.dismissComposer);
+          props.onClose?.();
+        }}
+        onCancel={() => {
+          props.setDraft((prev) => ({ ...prev, body: "" }));
+          props.setComposerPhase(machine.cancelComposer);
+          props.onCaptureCleared?.();
+          props.onClose?.();
+        }}
+      />
+    </div>
+  );
+}
 
 export function ReviewPanel(props: {
   changeID: string;

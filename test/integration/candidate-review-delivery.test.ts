@@ -123,7 +123,7 @@ async function setup(autofix = false) {
       async (tx) => {
         await tx`UPDATE kabiro.candidate_review SET state=${result?.verdict ?? "incomplete"},
           result=${result === null ? null : JSON.stringify(result)}::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
-        await tx`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+        await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
       },
     );
   }
@@ -173,7 +173,7 @@ async function setup(autofix = false) {
       "Owned check settled",
       async (tx) => {
         await tx`UPDATE kabiro.candidate_review SET state=result->>'verdict',completed_at=now() WHERE id=${latest.id}`;
-        await tx`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+        await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
       },
     );
     return latest.id;
@@ -449,7 +449,7 @@ test("Delivery rechecks Threads after waiting on the shared Change lock", () =>
 test("a settled Stop can resume submitted checks without repeating implementation or clearing a later Stop", () =>
   withSetup(async (f) => {
     const stopID = uid();
-    await f.sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_id=${stopID},stop_pending=false WHERE change_id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET session_state='stopped',session_stop_id=${stopID},session_stop_pending=false WHERE id=${f.changeID}`;
     await f.controller.reconcile(f.changeID);
     expect(f.reviews).toHaveLength(0);
     expect(await f.native("getDelivery", [f.changeID])).toMatchObject({ checksStopId: stopID });
@@ -474,10 +474,10 @@ test("a settled Stop can resume submitted checks without repeating implementatio
       )[0]?.state,
     ).toBe("completed");
     const laterStopID = uid();
-    await f.sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_id=${laterStopID},stop_pending=false WHERE change_id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET session_state='stopped',session_stop_id=${laterStopID},session_stop_pending=false WHERE id=${f.changeID}`;
     await f.native("resumeVerification", resumeArgs);
     const [session] = await f.sql<{ state: string; stopID: string }[]>`
-      SELECT state,stop_id AS "stopID" FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+      SELECT session_state AS state,session_stop_id AS "stopID" FROM kabiro.change WHERE id=${f.changeID}`;
     expect(session).toMatchObject({ state: "stopped", stopID: laterStopID });
     await expect(
       f.native("resumeVerification", [
@@ -498,14 +498,14 @@ test.each([
 ])("resuming checks refuses %s instead of bypassing its authority or source fence", (condition) =>
   withSetup(async (f) => {
     const stopID = uid();
-    await f.sql`UPDATE kabiro.change_agent_session SET state='stopped',
-        stop_id=${stopID},stop_pending=${condition === "unconfirmed-stop"} WHERE change_id=${f.changeID}`;
+    await f.sql`UPDATE kabiro.change SET session_state='stopped',
+        session_stop_id=${stopID},session_stop_pending=${condition === "unconfirmed-stop"} WHERE id=${f.changeID}`;
     if (condition === "human-writer") {
-      await f.sql`UPDATE kabiro.change_writer SET state='human',turn_id=NULL,
-          user_id=${f.userID},fence_required=false,fence_attempt_id=NULL WHERE change_id=${f.changeID}`;
+      await f.sql`UPDATE kabiro.change SET writer_state='human',writer_turn_id=NULL,
+          writer_user_id=${f.userID},writer_fence_required=false,writer_fence_attempt_id=NULL WHERE id=${f.changeID}`;
     }
     if (condition === "unfinished-source")
-      await f.sql`UPDATE kabiro.change_agent_session SET active_turn_id=NULL WHERE change_id=${f.changeID}`;
+      await f.sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
     if (condition === "contributor") {
       await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
     }
@@ -526,7 +526,7 @@ test.each([
       (
         await f.sql<
           { state: string }[]
-        >`SELECT state FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`
+        >`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`
       )[0]?.state,
     ).toBe("stopped");
     expect(f.reviews).toHaveLength(0);
@@ -790,7 +790,7 @@ test.each(
       const originalReview = await f.review(f.reviewID);
       await f.sql`UPDATE kabiro.change SET state=${changeState} WHERE id=${f.changeID}`;
       await f.sql`UPDATE kabiro.runtime_attempt SET state=${runtimeState} WHERE id=${f.attemptID}`;
-      await f.sql`UPDATE kabiro.change_agent_session SET state=${changeState === "failed" ? "failed" : "stopped"},stop_pending=false WHERE change_id=${f.changeID}`;
+      await f.sql`UPDATE kabiro.change SET session_state=${changeState === "failed" ? "failed" : "stopped"},session_stop_pending=false WHERE id=${f.changeID}`;
       const commandID = uid();
       if (["stopped", "failed"].includes(runtimeState)) {
         await f.controller.retryReview(f.changeID, f.userID, commandID, f.reviewID);

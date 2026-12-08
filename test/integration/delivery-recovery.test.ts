@@ -157,7 +157,7 @@ async function deliveryFixture() {
               findings: [],
               ui: "not-applicable",
             })}::jsonb,completed_at=now() WHERE id=${owned.reviewID}`;
-            await tx`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
+            await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
           },
         );
         const approval = uid();
@@ -261,7 +261,7 @@ test(
       const attemptID = await f.native.startVerification(verificationID, owned.userID);
       await sql`UPDATE kabiro.verification SET state='runner-starting' WHERE id=${verificationID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='failed',failure='no space left on device' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID},turn_id=NULL WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
       const config = {
         KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1",
         KABIRO_FORGEJO_TOKEN: "owned",
@@ -309,7 +309,7 @@ test(
       }
       expect(f.native.calls).toHaveLength(beforeReads);
       await f.native.stop(attemptID);
-      await sql`UPDATE kabiro.change_writer SET state='agent',user_id=NULL,turn_id=${owned.initial.id} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='agent',writer_user_id=NULL,writer_turn_id=${owned.initial.id} WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.verification SET state='failed',completed_at=now(),
       diagnosis=${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space left on device", jobs: [] })}::jsonb
       WHERE id=${verificationID}`;
@@ -403,7 +403,7 @@ test(
       const replacementID = await f.native.startVerification(verificationID, owned.userID);
       expect(replacementID).toBe(runtimeIdentity(verificationID, 2).attemptID);
       await sql`UPDATE kabiro.verification SET state='runner-starting' WHERE id=${verificationID}`;
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID},turn_id=NULL WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
       const afterRetry = f.native.calls.length;
       expect(await delivery.get(owned.changeID)).toMatchObject({
         verificationState: "runner-starting",
@@ -419,7 +419,7 @@ test(
       await expectWait(false);
       await sql`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity' WHERE id=${replacementID}`;
       await expectWait(false);
-      await sql`UPDATE kabiro.change_writer SET state='agent',user_id=NULL,turn_id=${owned.initial.id} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='agent',writer_user_id=NULL,writer_turn_id=${owned.initial.id} WHERE id=${owned.changeID}`;
       for (const state of ["pending", "runner-starting"] as const) {
         await sql`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state WHERE id=${verificationID}`;
         expect(await deliveryRead()).toMatchObject({
@@ -453,14 +453,14 @@ test(
       await sql`UPDATE kabiro.runtime_attempt SET ready_at=NULL WHERE id=${replacementID}`;
       await expectWait(true);
       const checksStopID = uid();
-      await sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=true,stop_id=${checksStopID} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,session_stop_id=${checksStopID} WHERE id=${owned.changeID}`;
       await expectWait(false);
-      await sql`UPDATE kabiro.change_agent_session SET stop_pending=false WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_stop_pending=false WHERE id=${owned.changeID}`;
       expect(await deliveryRead()).toMatchObject({
         verificationComputeWait: false,
         checksStopId: checksStopID,
       });
-      await sql`UPDATE kabiro.change_agent_session SET state='committed',stop_id=NULL WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='committed',session_stop_id=NULL WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${owned.changeID}`;
       await expectWait(false);
       await sql`UPDATE kabiro.change SET cancel_requested_at=NULL,state='failed' WHERE id=${owned.changeID}`;
@@ -525,10 +525,10 @@ test(
         )[0]?.["state"],
       ).toBe("stopping");
       await expectWait(false);
-      await sql`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID},turn_id=NULL WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_state='human',writer_user_id=${owned.userID},writer_turn_id=NULL WHERE id=${owned.changeID}`;
       expect(
         (
-          await sql`SELECT state,user_id FROM kabiro.change_writer WHERE change_id=${owned.changeID}`
+          await sql`SELECT writer_state AS state,writer_user_id AS user_id FROM kabiro.change WHERE id=${owned.changeID}`
         )[0],
       ).toEqual({ state: "human", user_id: owned.userID });
       expect(

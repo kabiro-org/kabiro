@@ -2,12 +2,12 @@ import type {
   DeployTargetSaveInput,
   DeployTargetVerifyDraftInput,
 } from "#domain/project/deploy-targets";
-import { recoverActivePromotions } from "./controller-execution";
 import {
   approveAndApplyPromotion,
   cancelDeployPromotion,
   planDeployPromotion,
   reconcileDeployPromotion,
+  recoverActivePromotions,
 } from "./controller-promotions";
 import {
   listTargetsAndPromotions,

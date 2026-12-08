@@ -29,7 +29,7 @@ async function forwarding(databaseConnections?: number) {
   if (!claimed?.ownerToken) throw new Error("Owned forwarding claim required");
   await store.beginDispatch(turn.id, claimed.ownerToken);
   await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${turn.id}`;
-  await sql`UPDATE kabiro.change_agent_session SET state = 'starting', active_turn_id = ${turn.id} WHERE change_id = ${owned.changeID}`;
+  await sql`UPDATE kabiro.change SET session_state = 'starting', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
   const frames: Array<{ type: string; streamId: string; method: string }> = [];
   const hub = new RuntimeHub(async () => {});
   const send204 = (streamId: string) => {
@@ -83,8 +83,8 @@ async function forwarding(databaseConnections?: number) {
 async function stopTransport(scope: Awaited<ReturnType<typeof forwarding>>) {
   await createChangeAgentStop(scope.database, scope.owned.hub).persist(scope.owned.changeID);
   const [current] = await scope.sql<Array<{ stopID: string }>>`
-    UPDATE kabiro.change_agent_session SET stop_dispatched = true
-    WHERE change_id = ${scope.owned.changeID} RETURNING stop_id AS "stopID"`;
+    UPDATE kabiro.change SET session_stop_dispatched = true
+    WHERE id = ${scope.owned.changeID} RETURNING session_stop_id AS "stopID"`;
   if (!current) throw new Error("Owned dispatched Stop required");
   return createStopTransport(scope.database, scope.hub, {
     changeID: scope.owned.changeID,
@@ -178,11 +178,11 @@ test.each([
     const transport = await stopTransport(scope);
     const { sql, owned } = scope;
     if (boundary === "Stop identity")
-      await sql`UPDATE kabiro.change_agent_session SET stop_id = ${crypto.randomUUID()} WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_stop_id = ${crypto.randomUUID()} WHERE id = ${owned.changeID}`;
     if (boundary === "confirmation")
-      await sql`UPDATE kabiro.change_agent_session SET stop_pending = false, stop_dispatched = false WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_stop_pending = false, session_stop_dispatched = false WHERE id = ${owned.changeID}`;
     if (boundary === "Session")
-      await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = 'ses_other' WHERE change_id = ${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET opencode_session_id = 'ses_other' WHERE id = ${owned.changeID}`;
     if (boundary === "current runtime")
       await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
     if (boundary === "runtime state")
@@ -270,7 +270,7 @@ test.each(["lease", "runtime", "turn"] as const)(
       if (boundary === "runtime")
         await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       if (boundary === "turn")
-        await sql`UPDATE kabiro.change_agent_session SET active_turn_id = NULL WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_active_turn_id = NULL WHERE id = ${owned.changeID}`;
       await expect(scope.transport(promptReq(), "/api/session/owned/prompt")).rejects.toThrow(
         "authority changed",
       );

@@ -14,7 +14,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
-  changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
   project,
@@ -94,26 +93,12 @@ export function createAgentCandidates(
     requireCurrentChange = false,
   ) {
     return and(
-      eq(changeAgentSession.changeId, operation.changeID),
-      eq(changeAgentSession.state, "waiting"),
-      eq(changeAgentSession.activeTurnId, operation.id),
-      eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
-      eq(changeAgentSession.stopPending, false),
-      ...(requireCurrentChange
-        ? [
-            exists(
-              db
-                .select({ id: change.id })
-                .from(change)
-                .where(
-                  and(
-                    eq(change.id, operation.changeID),
-                    eq(change.runtimeAttemptId, operation.attemptID),
-                  ),
-                ),
-            ),
-          ]
-        : []),
+      eq(change.id, operation.changeID),
+      eq(change.sessionState, "waiting"),
+      eq(change.sessionActiveTurnId, operation.id),
+      eq(change.sessionRuntimeAttemptId, operation.attemptID),
+      eq(change.sessionStopPending, false),
+      ...(requireCurrentChange ? [eq(change.runtimeAttemptId, operation.attemptID)] : []),
       exists(
         db
           .select({ id: changeAgentTurnIntent.turnId })
@@ -122,7 +107,7 @@ export function createAgentCandidates(
             and(
               eq(changeAgentTurnIntent.turnId, operation.id),
               eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
-              eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
+              eq(changeAgentTurnIntent.sessionId, change.opencodeSessionId),
             ),
           ),
       ),
@@ -176,12 +161,12 @@ export function createAgentCandidates(
         .returning({ id: changeCommitOperation.id });
       if (!recorded[0]) return;
       await db
-        .update(changeAgentSession)
+        .update(change)
         .set({
-          state: absentPreparedCommit ? "failed" : "waiting",
-          lastError: diagnostic,
-          activeInboxId: null,
-          updatedAt: query`now()`,
+          sessionState: absentPreparedCommit ? "failed" : "waiting",
+          sessionLastError: diagnostic,
+          sessionActiveInboxId: null,
+          sessionUpdatedAt: query`now()`,
         })
         .where(waitingSessionForOperation(db, operation));
     });
@@ -282,12 +267,12 @@ export function createAgentCandidates(
               .returning({ id: changeCommitOperation.id });
             if (!recorded[0] || !current) return;
             await db
-              .update(changeAgentSession)
+              .update(change)
               .set({
-                state: "committed",
-                activeInboxId: null,
-                lastError: null,
-                updatedAt: query`now()`,
+                sessionState: "committed",
+                sessionActiveInboxId: null,
+                sessionLastError: null,
+                sessionUpdatedAt: query`now()`,
               })
               .where(waitingSessionForOperation(db, operation, true));
           });
@@ -337,11 +322,11 @@ export function createAgentCandidates(
           .returning({ id: changeCommitOperation.id, state: changeCommitOperation.state });
         if (!recorded[0]) return;
         await db
-          .update(changeAgentSession)
+          .update(change)
           .set({
-            state: query`CASE WHEN ${recorded[0].state === "failed"} THEN 'failed'::kabiro.change_agent_state ELSE ${changeAgentSession.state} END`,
-            lastError: query`(${db.select({ lastError: changeCommitOperation.lastError }).from(changeCommitOperation).where(eq(changeCommitOperation.id, operation.id))})`,
-            updatedAt: query`now()`,
+            sessionState: query`CASE WHEN ${recorded[0].state === "failed"} THEN 'failed'::kabiro.change_agent_state ELSE ${change.sessionState} END`,
+            sessionLastError: query`(${db.select({ lastError: changeCommitOperation.lastError }).from(changeCommitOperation).where(eq(changeCommitOperation.id, operation.id))})`,
+            sessionUpdatedAt: query`now()`,
           })
           .where(waitingSessionForOperation(db, operation, true));
       });
@@ -408,8 +393,7 @@ export function createAgentCandidates(
       FROM kabiro.change change
       LEFT JOIN kabiro.change_commit_operation previous ON previous.change_id = change.id
       WHERE change.id = ${changeID}
-        AND EXISTS (SELECT 1 FROM kabiro.change_agent_session session
-          WHERE session.change_id = change.id AND session.state = 'waiting' AND session.active_turn_id = ${turnID})
+        AND change.session_state = 'waiting' AND change.session_active_turn_id = ${turnID}
         AND NOT EXISTS (
           SELECT 1 FROM kabiro.change_commit_operation pending
           WHERE pending.change_id = change.id AND pending.state NOT IN ('succeeded', 'failed')

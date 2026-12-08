@@ -10,8 +10,8 @@ async function savedStop(owned: Owned, dispatched: boolean) {
   const stop = createChangeAgentStop(owned.database, owned.hub);
   await stop.persist(owned.changeID);
   const [row] = await owned.database.client<Array<{ stopID: string }>>`
-    UPDATE kabiro.change_agent_session SET stop_dispatched = ${dispatched}
-    WHERE change_id = ${owned.changeID} RETURNING stop_id AS "stopID"`;
+    UPDATE kabiro.change SET session_stop_dispatched = ${dispatched}
+    WHERE id = ${owned.changeID} RETURNING session_stop_id AS "stopID"`;
   if (!row) throw new Error("Owned Stop required");
   return row.stopID;
 }
@@ -35,7 +35,7 @@ test.each(["stopped", "paused"] as const)(
         UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID}
         WHERE turn_id=${admitted.turn.id} RETURNING bootstrap`;
       expect(intent?.bootstrap).toBe(false);
-      await sql`UPDATE kabiro.change_agent_session SET native_session_confirmed_at=NULL,active_turn_id=${admitted.turn.id},state='starting' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_native_session_confirmed_at=NULL,session_active_turn_id=${admitted.turn.id},session_state='starting' WHERE id=${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
       await sql`UPDATE kabiro.runtime_attempt SET state=${runtimeState} WHERE id=${owned.attemptID}`;
@@ -55,7 +55,7 @@ test.each([false, true])(
     const connected = owned.hub.connected;
     owned.hub.connected = () => false;
     try {
-      await sql`DELETE FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_active_inbox_id=NULL,session_last_error=NULL,session_created_by=NULL,session_created_at=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_stop_pending=false,session_stop_dispatched=false,session_stop_id=NULL,session_stop_turn_id=NULL,session_native_session_confirmed_at=NULL,session_implementation_session_id=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
       const admitted = await createChangeAdmission(owned.database, buildModelID).admit(
         owned.changeID,
         owned.userID,
@@ -65,8 +65,7 @@ test.each([false, true])(
         UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID}
         WHERE turn_id=${admitted.turn.id} RETURNING session_id AS "sessionID",bootstrap`;
       if (!intent?.bootstrap) throw new Error("Expected a fresh native Session");
-      await sql`INSERT INTO kabiro.change_agent_session(change_id,runtime_attempt_id,opencode_session_id,state,created_by,active_turn_id,native_session_confirmed_at)
-        VALUES(${owned.changeID},${owned.attemptID},${intent.sessionID},'starting',${owned.userID},${admitted.turn.id},CASE WHEN ${confirmed} THEN now() ELSE NULL END)`;
+      await sql`UPDATE kabiro.change SET session_runtime_attempt_id=${owned.attemptID},opencode_session_id=${intent.sessionID},session_state='starting',session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${admitted.turn.id},session_native_session_confirmed_at=CASE WHEN ${confirmed} THEN now() ELSE NULL END WHERE id=${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
       await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
@@ -75,7 +74,7 @@ test.each([false, true])(
         (
           await sql<
             { pending: boolean }[]
-          >`SELECT stop_pending AS pending FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`
+          >`SELECT session_stop_pending AS pending FROM kabiro.change WHERE id=${owned.changeID}`
         )[0]?.pending,
       ).toBe(false);
       expect((await owned.turn(admitted.turn.commandId))?.state).toBe("stopped");
@@ -104,9 +103,9 @@ test.each([true, false])(
     try {
       const stopID = await savedStop(owned, dispatched);
       if (dispatched) {
-        await owned.database.client`UPDATE kabiro.change_agent_session
-          SET last_error='Execution outcome uncertain. Stop or resolve this turn before new Build work.'
-          WHERE change_id=${owned.changeID}`;
+        await owned.database.client`UPDATE kabiro.change
+          SET session_last_error='Execution outcome uncertain. Stop or resolve this turn before new Build work.'
+          WHERE id=${owned.changeID}`;
       }
       expect((await controller.get(owned.changeID)).stopId).toBe(stopID);
       const result = await controller.recheckStop(owned.changeID, stopID);
@@ -133,7 +132,7 @@ test("a stale explicit confirmation cannot check or overwrite a newer Stop", asy
   try {
     await savedStop(owned, true);
     await owned.database
-      .client`UPDATE kabiro.change_agent_session SET last_error = 'Owned current Stop' WHERE change_id = ${owned.changeID}`;
+      .client`UPDATE kabiro.change SET session_last_error = 'Owned current Stop' WHERE id = ${owned.changeID}`;
     await expect(controller.recheckStop(owned.changeID, uid())).rejects.toMatchObject({
       code: "conflict",
     });
@@ -170,7 +169,7 @@ test.each(["Stop", "generation"] as const)(
       await entered.promise;
       if (changed === "Stop") {
         await owned.database
-          .client`UPDATE kabiro.change_agent_session SET stop_id = ${uid()}, last_error = 'Owned newer Stop' WHERE change_id = ${owned.changeID}`;
+          .client`UPDATE kabiro.change SET session_stop_id = ${uid()}, session_last_error = 'Owned newer Stop' WHERE id = ${owned.changeID}`;
       } else {
         await owned.database
           .client`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;

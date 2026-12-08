@@ -72,19 +72,20 @@ test(
   () =>
     withOwned(async (owned) => {
       const sql = owned.database.client;
-      await sql`UPDATE kabiro.change_writer SET epoch=9007199254740993,
-      fence_required=true,fence_attempt_id=${owned.attemptID},
-      updated_at='2026-11-20 00:00:00.000123+00' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET writer_epoch=9007199254740993,
+      writer_fence_required=true,writer_fence_attempt_id=${owned.attemptID},
+      writer_updated_at='2026-11-20 00:00:00.000123+00' WHERE id=${owned.changeID}`;
       const read =
-        () => sql`SELECT state,epoch::text,turn_id,fence_required,fence_attempt_id,updated_at::text
-      FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+        () => sql`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_fence_required AS fence_required,writer_fence_attempt_id AS fence_attempt_id,writer_updated_at::text AS updated_at
+      FROM kabiro.change WHERE id=${owned.changeID}`;
       const before = await read();
       const turnID = uid();
       await expect(
         sql.begin(async (tx) => {
           await claimAgentWriterIn(tx, owned.changeID, turnID, owned.userID);
-          const [writer] = await tx`SELECT state,epoch::text,turn_id,fence_required,fence_attempt_id
-          FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+          const [writer] =
+            await tx`SELECT writer_state AS state,writer_epoch::text AS epoch,writer_turn_id AS turn_id,writer_fence_required AS fence_required,writer_fence_attempt_id AS fence_attempt_id
+          FROM kabiro.change WHERE id=${owned.changeID}`;
           expect(writer).toMatchObject({
             state: "agent-preparing",
             epoch: "9007199254740994",
@@ -163,7 +164,7 @@ test.each(["continue", "stop"] as const)(
         expect(
           await turns.failPending(first.turn.id, claimed.ownerToken, "Owned known failure"),
         ).toBe(true);
-        await sql`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id},last_error='Owned known failure' WHERE change_id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id},session_last_error='Owned known failure' WHERE id=${owned.changeID}`;
         const commandID = uid();
         await controller.prompt(
           owned.changeID,
@@ -253,7 +254,7 @@ test.each(["active", "failed"] as const)(
       expect(
         await turns.failPending(first.turn.id, claimed.ownerToken, "Owned Sandbox startup failed"),
       ).toBe(true);
-      await sql`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id},last_error='Owned Sandbox startup failed' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id},session_last_error='Owned Sandbox startup failed' WHERE id=${owned.changeID}`;
       if (changeState === "failed") {
         await sql`INSERT INTO kabiro.operation(
           id,kind,scope_type,scope_id,idempotency_key,state,payload,result,completed_at)
@@ -309,7 +310,7 @@ test(
         ),
       ).toBe(true);
       await owned.database
-        .client`UPDATE kabiro.change_agent_session SET state='failed',active_turn_id=${first.turn.id} WHERE change_id=${owned.changeID}`;
+        .client`UPDATE kabiro.change SET session_state='failed',session_active_turn_id=${first.turn.id} WHERE id=${owned.changeID}`;
       await expect(
         admission.admit(owned.changeID, owned.userID, { kind: "change-start", commandId: uid() }),
       ).rejects.toThrow();
@@ -317,7 +318,7 @@ test(
       expect(
         (
           await owned.database
-            .client`SELECT turn_id FROM kabiro.change_writer WHERE change_id=${owned.changeID}`
+            .client`SELECT writer_turn_id AS turn_id FROM kabiro.change WHERE id=${owned.changeID}`
         )[0]?.["turn_id"],
       ).toBe(first.turn.id);
     }),
@@ -560,7 +561,7 @@ test(
       });
       const sql = owned.database.client;
       await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
-      await sql`UPDATE kabiro.change_agent_session SET state='working',active_turn_id=${admitted.turn.id} WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='working',session_active_turn_id=${admitted.turn.id} WHERE id=${owned.changeID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
       expect(await controller.takeOver(owned.changeID, owned.userID, uid())).toMatchObject({
         state: "human",
@@ -583,7 +584,7 @@ test(
       const stop = createChangeAgentStop(owned.database, owned.hub);
       const events: string[] = [];
       await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${owned.attemptID}`;
-      await sql`UPDATE kabiro.change_agent_session SET state='failed',native_session_confirmed_at=NULL,implementation_session_confirmed_at=NULL WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='failed',session_native_session_confirmed_at=NULL,session_implementation_session_confirmed_at=NULL WHERE id=${owned.changeID}`;
       const writers = createChangeWriterController(
         writerOpts(owned, {
           stopDeadlineMs: undefined,
@@ -632,7 +633,7 @@ test(
         (
           await sql<
             { stop_pending: boolean }[]
-          >`SELECT stop_pending FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`
+          >`SELECT session_stop_pending AS stop_pending FROM kabiro.change WHERE id=${owned.changeID}`
         )[0]?.stop_pending,
       ).toBe(false);
     }),
@@ -656,7 +657,7 @@ test(
           get: async () => ({ state: stopped ? "stopped" : "stopping" }),
         },
         stopAgent: async () => {
-          await sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=${!stopConfirmed} WHERE change_id=${owned.changeID}`;
+          await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=${!stopConfirmed} WHERE id=${owned.changeID}`;
         },
         protect: async (_changeID, w) => {
           branches.push([...w]);
@@ -671,7 +672,7 @@ test(
       const checkWrite = () =>
         sql.begin((tx) => workspaceWriteAuthorityIn(tx, workspace.id, owned.userID));
       await expect(checkWrite()).rejects.toThrow("observation-only");
-      await sql`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
       await expect(controller.takeOver(owned.changeID, owned.userID, commandID)).rejects.toThrow(
         "confirmed Agent Stop",
       );
@@ -747,7 +748,7 @@ test.each(["source", "branch", "compute"] as const)(
           if (releasing) expect(w).toEqual([]);
         },
       });
-      await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
       const controller = createChangeWriterController(options);
       const human = await controller.takeOver(owned.changeID, owned.userID, uid());
       releasing = true;
@@ -814,7 +815,7 @@ test(
         },
       });
       try {
-        await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
         const controller = createChangeWriterController(options);
         const commandID = uid();
         const first = controller.takeOver(owned.changeID, owned.userID, commandID);

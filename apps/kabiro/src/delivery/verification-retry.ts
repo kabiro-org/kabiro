@@ -54,8 +54,6 @@ export async function retryVerificationBootstrap(
         verification.action_run_id AS "actionRunID",verification.completed_at AS "completedAt"
       FROM kabiro.verification verification
       JOIN kabiro.change change ON change.id=verification.change_id
-      LEFT JOIN kabiro.change_agent_session session ON session.change_id=change.id
-      JOIN kabiro.change_writer writer ON writer.change_id=change.id
       JOIN LATERAL (
         SELECT id,commit_sha FROM kabiro.change_commit_operation
         WHERE change_id=change.id AND state='succeeded' ORDER BY sequence DESC LIMIT 1
@@ -64,7 +62,7 @@ export async function retryVerificationBootstrap(
         AND attempt.verification_id=verification.id AND attempt.state='stopped'
       WHERE verification.id=${verificationID} AND change.id=${changeID}
         AND change.state='active'
-        AND (session.change_id IS NULL OR (session.state='committed' AND NOT session.stop_pending))
+        AND (change.session_state IS NULL OR (change.session_state='committed' AND NOT change.session_stop_pending))
         AND ${submittedCandidate(sql)}
         AND verification.state='failed' AND verification.runtime_attempt_id=${runtimeAttemptID}
         AND verification.runner_id IS NULL AND verification.action_run_id IS NOT NULL

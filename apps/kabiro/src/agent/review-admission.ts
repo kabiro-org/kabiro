@@ -3,7 +3,6 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import {
   agentTurn,
   candidateReview,
-  changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
   change as changes,
@@ -241,12 +240,12 @@ export function createReviewAdmission(
           "Review needs the current verified candidate and confirmed Verification cleanup",
         );
       const [session] = await db
-        .select({ state: changeAgentSession.state, stopPending: changeAgentSession.stopPending })
-        .from(changeAgentSession)
-        .where(eq(changeAgentSession.changeId, changeID));
+        .select({ state: changes.sessionState, stopPending: changes.sessionStopPending })
+        .from(changes)
+        .where(eq(changes.id, changeID));
       if (
         session?.stopPending ||
-        (session && !["committed", "failed", "stopped"].includes(session.state))
+        (session?.state && !["committed", "failed", "stopped"].includes(session.state))
       )
         throw new CommandError(
           "conflict",

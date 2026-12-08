@@ -16,8 +16,8 @@ async function persistDispatchedStop(owned: Owned) {
   const stop = createChangeAgentStop(owned.database, owned.hub);
   await stop.persist(owned.changeID);
   const [row] = await owned.database.client<Array<{ stopID: string }>>`
-    UPDATE kabiro.change_agent_session SET stop_dispatched = true
-    WHERE change_id = ${owned.changeID} RETURNING stop_id AS "stopID"`;
+    UPDATE kabiro.change SET session_stop_dispatched = true
+    WHERE id = ${owned.changeID} RETURNING session_stop_id AS "stopID"`;
   if (!row) throw new Error("Owned Stop target required");
   return { stop, stopID: row.stopID };
 }
@@ -179,15 +179,15 @@ test.each([
       if (prerequisite === "starting")
         await sql`UPDATE kabiro.runtime_attempt SET state = 'starting' WHERE id = ${owned.attemptID}`;
       if (prerequisite === "session-missing")
-        await sql`UPDATE kabiro.change_agent_session SET opencode_session_id = NULL, native_session_confirmed_at = NULL WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET opencode_session_id = NULL, session_native_session_confirmed_at = NULL WHERE id = ${owned.changeID}`;
       if (prerequisite === "generation-changed")
         await sql`UPDATE kabiro.change SET runtime_attempt_id = NULL WHERE id = ${owned.changeID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
       if (prerequisite === "ready")
-        await sql`UPDATE kabiro.change_agent_session SET stop_dispatched = true WHERE change_id = ${owned.changeID}`;
+        await sql`UPDATE kabiro.change SET session_stop_dispatched = true WHERE id = ${owned.changeID}`;
       const [row] = await sql<Array<{ stopID: string; sessionID: string | null }>>`
-        SELECT stop_id AS "stopID", opencode_session_id AS "sessionID" FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
+        SELECT session_stop_id AS "stopID", opencode_session_id AS "sessionID" FROM kabiro.change WHERE id = ${owned.changeID}`;
       if (!row) throw new Error("Owned Stop target required");
       await stop.recordUnconfirmed(owned.changeID, { ...row, attemptID: owned.attemptID });
       expect(await owned.controller().get(owned.changeID)).toMatchObject({
@@ -210,11 +210,11 @@ test("an exhausted old observer cannot overwrite or dispatch a newer Stop", asyn
     const stop = createChangeAgentStop(owned.database, owned.hub);
     await stop.persist(owned.changeID);
     const [row] = await owned.database.client<Array<{ stopID: string }>>`
-      SELECT stop_id AS "stopID" FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`;
+      SELECT session_stop_id AS "stopID" FROM kabiro.change WHERE id = ${owned.changeID}`;
     if (!row) throw new Error("Owned Stop target required");
     const oldTarget = { ...row, attemptID: owned.attemptID, sessionID: owned.sessionID };
     await owned.database
-      .client`UPDATE kabiro.change_agent_session SET stop_id = ${uid()}, last_error = 'Owned newer Stop detail' WHERE change_id = ${owned.changeID}`;
+      .client`UPDATE kabiro.change SET session_stop_id = ${uid()}, session_last_error = 'Owned newer Stop detail' WHERE id = ${owned.changeID}`;
     await stop.recordUnconfirmed(owned.changeID, oldTarget);
     expect(await stop.confirm(owned.changeID, oldTarget.stopID)).toBe(true);
     expect(await owned.controller().get(owned.changeID)).toMatchObject({
@@ -264,7 +264,7 @@ test("a later pending Stop gets its own observer while the previous observer sle
     );
     await owned.database.client.begin(async (tx) => {
       await tx`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${next.turn.id}`;
-      await tx`UPDATE kabiro.change_agent_session SET state='starting',active_turn_id=${next.turn.id} WHERE change_id=${owned.changeID}`;
+      await tx`UPDATE kabiro.change SET session_state='starting',session_active_turn_id=${next.turn.id} WHERE id=${owned.changeID}`;
     });
     await persistDispatchedStop(owned);
     empty = false;

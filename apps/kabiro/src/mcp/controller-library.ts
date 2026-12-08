@@ -1,6 +1,9 @@
-import { and, asc, desc, eq, max, or } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { createHash } from "node:crypto";
+import { and, asc, desc, eq, sql as expression, isNotNull, max, or } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
+  auditEvent,
   libraryChoice,
   type MCPProjectGrantRecord,
   mcpLibrary,
@@ -8,29 +11,242 @@ import {
 } from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
+  type MCPTool,
+  mcpChoiceInput,
   mcpDefinition,
   mcpLibraryView,
   mcpRevision,
   mcpSaveInput,
 } from "#domain/conversation/mcp-library";
+import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import {
   initializeLibraryCoverIn,
   libraryCoversIn,
   saveLibraryCoverIn,
 } from "../library-covers/api";
-import {
-  authorizeIn,
-  canEditIn,
-  capabilitiesIn,
-  hasScopeManagerAccess,
-  lockMCPKeyIn,
-  type MCPConnection,
-  type MCPDatabase,
-  mcpDigest,
-  mcpRevisionFields,
-  NIL_UUID,
-} from "./controller-types";
+
+export function canonicalMCPJSON(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalMCPJSON).join(",")}]`;
+  if (value !== null && typeof value === "object")
+    return `{${Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalMCPJSON(item)}`)
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
+
+export const mcpDigest = (value: unknown) =>
+  createHash("sha256").update(canonicalMCPJSON(value)).digest("hex");
+
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+export const MCP_OAUTH_FLOW_KIND = "mcp.oauth_flow";
+
+export type MCPDatabase = ReturnType<typeof createDatabase>;
+type MCPEntry = typeof mcpLibrary.$inferSelect;
+type MCPCapabilities = {
+  canManageSystem: boolean;
+  canManageProject: boolean;
+};
+
+export type MCPConnection = {
+  id: string;
+  revisionId: string;
+  state: "disconnected" | "authorizing" | "review" | "ready" | "reconnect" | "revoked";
+  version: number;
+  secretKey: string | null;
+  credentialEpoch: string;
+  tools: MCPTool[];
+  allowedTools: Array<{ name: string; digest: string }>;
+  authorizedBy: string;
+  projectGrants: Record<string, MCPProjectGrantRecord>;
+};
+
+const mcpRevisionFields = {
+  id: mcpRevisionTable.id,
+  revision: mcpRevisionTable.revision,
+  content: mcpRevisionTable.content,
+  digest: mcpRevisionTable.digest,
+};
+
+export function selectApprovedTools(
+  tools: MCPTool[],
+  allowed: Array<{ name: string; digest: string }>,
+) {
+  return tools.filter((tool) =>
+    allowed.some((approved) => approved.name === tool.name && approved.digest === tool.digest),
+  );
+}
+
+function hasScopeManagerAccess(
+  access: MCPCapabilities,
+  scope: "personal" | "project" | "system",
+  projectId?: string,
+) {
+  if (scope === "system") return access.canManageSystem;
+  if (scope === "project") return Boolean(projectId) && access.canManageProject;
+  return true;
+}
+
+export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
+  await drizzleTransaction(sql).execute(
+    expression`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`,
+  );
+}
+
+async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
+  const [admin] = await drizzleTransaction(sql)
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
+    .for("share");
+  return Boolean(admin);
+}
+
+async function capabilitiesIn(
+  sql: DatabaseTransaction,
+  userId: string,
+  projectId?: string,
+): Promise<MCPCapabilities> {
+  await requireActiveAccountIn(sql, userId);
+  return {
+    canManageSystem: await isAdministratorIn(sql, userId),
+    canManageProject: projectId ? await projectAuthorityIn(sql, userId, projectId) : false,
+  };
+}
+
+async function entryIn(sql: DatabaseTransaction, id: string): Promise<MCPEntry> {
+  const [entry] = await drizzleTransaction(sql)
+    .select()
+    .from(mcpLibrary)
+    .where(eq(mcpLibrary.id, id));
+  if (!entry) throw new CommandError("not-found", "MCP library entry not found");
+  return entry;
+}
+
+function canEditEntry(entry: MCPEntry, userId: string, access: MCPCapabilities) {
+  return entry.scope === "personal"
+    ? entry.ownerId === userId
+    : entry.scope === "system"
+      ? access.canManageSystem
+      : access.canManageProject;
+}
+
+export async function authorizeIn(sql: DatabaseTransaction, id: string, userId: string) {
+  const entry = await entryIn(sql, id);
+  const access = await capabilitiesIn(sql, userId, entry.projectId ?? undefined);
+  if (!canEditEntry(entry, userId, access))
+    throw new CommandError("forbidden", "You cannot manage this MCP connection");
+  return entry;
+}
+
+export async function connectionIn(sql: DatabaseTransaction, id: string): Promise<MCPConnection> {
+  const [connection] = await drizzleTransaction(sql)
+    .select({
+      id: mcpLibrary.id,
+      revisionId: mcpLibrary.connectionRevisionId,
+      state: mcpLibrary.connectionState,
+      version: mcpLibrary.connectionVersion,
+      secretKey: mcpLibrary.secretKey,
+      credentialEpoch: mcpLibrary.credentialEpoch,
+      tools: mcpLibrary.tools,
+      allowedTools: mcpLibrary.allowedTools,
+      authorizedBy: mcpLibrary.authorizedBy,
+      projectGrants: mcpLibrary.projectGrants,
+    })
+    .from(mcpLibrary)
+    .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)))
+    .for("share");
+  if (
+    !connection?.state ||
+    !connection.revisionId ||
+    !connection.credentialEpoch ||
+    !connection.authorizedBy
+  )
+    throw new CommandError("not-found", "MCP connection not found");
+  return {
+    id: connection.id,
+    revisionId: connection.revisionId,
+    state: connection.state,
+    version: connection.version,
+    secretKey: connection.secretKey,
+    credentialEpoch: connection.credentialEpoch,
+    tools: connection.tools as MCPTool[],
+    allowedTools: connection.allowedTools as MCPConnection["allowedTools"],
+    authorizedBy: connection.authorizedBy,
+    projectGrants: (connection.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>,
+  };
+}
+
+export async function revisionIn(sql: DatabaseTransaction, id: string) {
+  const [revision] = await drizzleTransaction(sql)
+    .select({
+      ...mcpRevisionFields,
+      libraryId: mcpRevisionTable.libraryId,
+    })
+    .from(mcpRevisionTable)
+    .where(eq(mcpRevisionTable.id, id));
+  if (!revision) throw new CommandError("not-found", "MCP revision not found");
+  return { ...mcpRevision.parse(revision), libraryId: revision.libraryId };
+}
+
+export async function usableIn(
+  sql: DatabaseTransaction,
+  connection: MCPConnection,
+  projectId: string,
+  userId: string,
+) {
+  await projectAuthorityIn(sql, userId, projectId);
+  await requireActiveAccountIn(sql, connection.authorizedBy);
+  const entry = await entryIn(sql, connection.id);
+  // Sharing a definition does not share credentials. Even system connections
+  // require an explicit grant before Project work can read external data.
+  if (entry.scope === "personal") {
+    if (entry.ownerId !== userId)
+      throw new CommandError("forbidden", "Personal MCP access is private");
+  } else if (entry.scope === "project") {
+    if (entry.projectId !== projectId)
+      throw new CommandError("forbidden", "MCP connection belongs to another Project");
+    await projectAuthorityIn(sql, connection.authorizedBy, projectId, true);
+  } else {
+    const manager = await isAdministratorIn(sql, connection.authorizedBy);
+    const grant = connection.projectGrants[projectId];
+    if (!manager || !grant || grant.credentialEpoch !== connection.credentialEpoch)
+      throw new CommandError(
+        "forbidden",
+        "This MCP connection has not been granted to the Project",
+      );
+  }
+  if (connection.state !== "ready")
+    throw new CommandError("conflict", "Reconnect or review the MCP connection before using it");
+}
+
+export async function recordAccessDecisionIn(
+  sql: DatabaseTransaction,
+  decision: {
+    connectionId: string;
+    actorId: string;
+    credentialEpoch: string;
+    projectId: string | null;
+    action: "grant" | "revoke" | "disconnect";
+  },
+) {
+  await drizzleTransaction(sql)
+    .insert(auditEvent)
+    .values({
+      id: crypto.randomUUID(),
+      kind: "mcp.access_decision",
+      scopeType: "connection",
+      scopeId: decision.connectionId,
+      actorId: decision.actorId,
+      payload: {
+        credentialEpoch: decision.credentialEpoch,
+        projectId: decision.projectId,
+        action: decision.action,
+      },
+    });
+}
 
 export async function viewMCPLibraryIn(
   sql: DatabaseTransaction,
@@ -57,7 +273,7 @@ export async function viewMCPLibraryIn(
     entries.map((entry) => entry.id),
   );
   for (const entry of entries) {
-    const editable = await canEditIn(sql, entry, userId);
+    const editable = canEditEntry(entry, userId, access);
     const revisions = await db
       .select(mcpRevisionFields)
       .from(mcpRevisionTable)
@@ -221,5 +437,103 @@ export async function saveMCPLibraryCover(database: MCPDatabase, value: unknown,
     await lockMCPKeyIn(sql, `mcp-entry:${input.libraryId}`);
     await authorizeIn(sql, input.libraryId, userId);
     return saveLibraryCoverIn(sql, "mcp", input, userId);
+  });
+}
+
+type ChoiceInput = typeof mcpChoiceInput._output;
+
+async function validateMCPChoiceTargetIn(
+  sql: DatabaseTransaction,
+  userId: string,
+  input: ChoiceInput,
+): Promise<{ contextId: string; ownerId: string }> {
+  const access = await capabilitiesIn(sql, userId, input.projectId);
+  if (!input.projectId && input.scope !== "system")
+    throw new CommandError("conflict", "Select a Project before choosing MCP connections");
+  if (
+    !hasScopeManagerAccess(access, input.scope, input.projectId) ||
+    (input.scope === "personal" && input.state === "required")
+  )
+    throw new CommandError("forbidden", "You cannot change these MCP defaults");
+  const view = await viewMCPLibraryIn(sql, userId, input.projectId);
+  const entry = view.entries.find((item) => item.id === input.libraryId);
+  const revision = entry?.revisions.find((item) => item.id === input.revisionId);
+  if (!entry || !revision) throw new CommandError("not-found", "MCP revision not found");
+  if (input.scope !== "personal" && entry.scope === "personal")
+    throw new CommandError("conflict", "Create a shared definition before setting shared defaults");
+  if (input.scope === "system" && entry.scope !== "system")
+    throw new CommandError("conflict", "Kabiro defaults require a Kabiro-owned entry");
+  if (!revision.content.roles.includes(input.role))
+    throw new CommandError("conflict", "MCP entry is unavailable for this work type");
+  if (input.state === "enable" || input.state === "required") {
+    const connection = await connectionIn(sql, input.libraryId);
+    if (connection.state !== "ready" || connection.revisionId !== input.revisionId)
+      throw new CommandError(
+        "conflict",
+        "Connect and review this exact MCP version before enabling it",
+      );
+    if (input.projectId) await usableIn(sql, connection, input.projectId, userId);
+  }
+  const contextId = input.scope === "system" ? NIL_UUID : input.projectId;
+  if (!contextId) throw new CommandError("conflict", "MCP choices require a Project context");
+  return { contextId, ownerId: input.scope === "personal" ? userId : NIL_UUID };
+}
+
+export async function chooseMCPDefault(database: MCPDatabase, value: unknown, userId: string) {
+  const input = mcpChoiceInput.parse(value);
+  return database.client.begin(async (sql) => {
+    const db = drizzleTransaction(sql);
+    const { contextId, ownerId } = await validateMCPChoiceTargetIn(sql, userId, input);
+    await lockMCPKeyIn(
+      sql,
+      `mcp-choice:${input.libraryId}:${contextId}:${ownerId}:${input.role}:${input.scope}`,
+    );
+    const [current] = await db
+      .select({ version: libraryChoice.version })
+      .from(libraryChoice)
+      .where(
+        and(
+          eq(libraryChoice.kind, "mcp"),
+          eq(libraryChoice.libraryId, input.libraryId),
+          eq(libraryChoice.scope, input.scope),
+          eq(libraryChoice.contextId, contextId),
+          eq(libraryChoice.userId, ownerId),
+          eq(libraryChoice.role, input.role),
+        ),
+      );
+    if ((current?.version ?? 0) !== input.expectedVersion)
+      throw new CommandError("conflict", "The MCP choice changed. Reload before saving");
+    await db
+      .insert(libraryChoice)
+      .values({
+        id: crypto.randomUUID(),
+        kind: "mcp",
+        libraryId: input.libraryId,
+        scope: input.scope,
+        contextId,
+        userId: ownerId,
+        role: input.role,
+        state: input.state,
+        revisionId: input.revisionId,
+        version: input.expectedVersion + 1,
+        createdBy: userId,
+      })
+      .onConflictDoUpdate({
+        target: [
+          libraryChoice.kind,
+          libraryChoice.libraryId,
+          libraryChoice.scope,
+          libraryChoice.contextId,
+          libraryChoice.userId,
+          libraryChoice.role,
+        ],
+        set: {
+          state: input.state,
+          revisionId: input.revisionId,
+          version: input.expectedVersion + 1,
+          updatedAt: expression`now()`,
+        },
+      });
+    return { saved: true };
   });
 }

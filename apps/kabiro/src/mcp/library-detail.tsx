@@ -14,35 +14,14 @@ import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
-import { cover, type MCPEntry, type MCPScope } from "./library-shared";
-
-const localizedMCPRole = (role: MCPRole) =>
-  role === "planning" ? t("settingsOps.rolePlanning") : t("settingsOps.roleBuild");
-
-function localizedMCPScope(scope: MCPScope) {
-  return scope === "personal"
-    ? t("settingsOps.scopePersonal")
-    : scope === "project"
-      ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeKabiro");
-}
-
-function localizedMCPState(state: string | undefined) {
-  switch (state ?? "disconnected") {
-    case "authorizing":
-      return t("settingsOps.mcpStateAuthorizing");
-    case "review":
-      return t("settingsOps.mcpStateReview");
-    case "ready":
-      return t("settingsOps.mcpStateReady");
-    case "reconnect":
-      return t("settingsOps.mcpStateReconnect");
-    case "revoked":
-      return t("settingsOps.mcpStateRevoked");
-    default:
-      return t("settingsOps.mcpStateDisconnected");
-  }
-}
+import {
+  cover,
+  localizedMCPRole,
+  localizedMCPScope,
+  localizedMCPState,
+  type MCPEntry,
+  type MCPScope,
+} from "./library-shared";
 
 function availabilityHeading(scope: MCPScope, projectName: string | undefined) {
   if (scope === "personal") {

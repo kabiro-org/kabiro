@@ -1,25 +1,348 @@
-import { and, desc, eq } from "drizzle-orm";
-import { deployPromotion, deployTarget, project, projectAgent, projectRelease } from "#db/schema";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { deployPromotion, deployTarget, projectAgent, projectRelease } from "#db/schema";
 import {
   canApproveDeployTarget,
+  type DeployPlanResource,
+  type DeployPromotionState,
   type DeployPromotionView,
   type DeployTargetView,
+  deployPlanDiffSchema,
   type StoredPromotionPayload,
+  storedPromotionPayloadSchema,
+  storedPromotionResultSchema,
+  summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
+import { releasePackageOwner } from "#domain/project/release";
 import { CommandError } from "../command-error";
-import { buildRunnerRequest, settleApplyOutcome, settlePlanOutcome } from "./controller-execution";
-import { createSynthesizedPreview } from "./controller-plan-preview";
 import {
+  computeDeployPlanHash,
   type DeployTargetsContext,
+  loadActiveTargetRow,
+  loadProjectMeta,
+  loadTargetCredentials,
+  mintOidcTokenIfNeeded,
   parsePromotionPayload,
   parseTargetPayload,
   repositoryNameFromURL,
   requireSystemAuthority,
   resolveCloneURL,
+  resolveProjectOtelCredentials,
+  resolveRegistryHost,
+  resolveReleaseArtifacts,
   toPromotionView,
   toTargetView,
 } from "./controller-views";
-import type { DeployRunnerRequest } from "./pulumi-runner";
+import { buildFallbackStackOutputs, collectCredentialSecrets } from "./pulumi-env";
+import type { DeployRunnerRequest, DeployRunnerResult } from "./pulumi-runner";
+
+const PROVIDER_SYNTHETIC_RESOURCE: Record<DeployTargetView["provider"], string> = {
+  kubernetes: "kubernetes:apps/v1:Deployment",
+  cloudflare: "cloudflare:index:WorkerScript",
+  aws: "aws:ecs:Service",
+  gcp: "gcp:cloudrunv2:Service",
+  azure: "azure-native:app:ContainerApp",
+  hetzner: "hcloud:index:Server",
+};
+
+async function createSynthesizedPreview(
+  ctx: DeployTargetsContext,
+  input: {
+    userID: string;
+    projectID: string;
+    projectSlug: string;
+    target: DeployTargetView;
+    releaseId: string | null;
+    releaseVersion: string;
+    commitSha: string;
+    hasPulumiProgram: boolean;
+    studioAgents: ReadonlyArray<{ slug: string; name: string }>;
+  },
+): Promise<DeployPromotionView> {
+  const action: "create" | "update" = input.target.lastReleaseVersion ? "update" : "create";
+  const providerPrefix = PROVIDER_SYNTHETIC_RESOURCE[input.target.provider];
+  const resources: DeployPlanResource[] = [
+    {
+      urn: `urn:pulumi:${input.target.stackName}::${input.projectSlug}::${providerPrefix}::app`,
+      type: providerPrefix,
+      name: input.projectSlug,
+      action,
+      detail: `${input.target.provider} (${input.target.environment}) · v${input.releaseVersion}`,
+    },
+    ...input.studioAgents.map((a) => ({
+      urn: `urn:pulumi:${input.target.stackName}::${input.projectSlug}::mastra:Agent::${a.slug}`,
+      type: "mastra:Agent",
+      name: a.name,
+      action,
+      detail: "OTLP telemetry wired via KABIRO_OTEL_ENDPOINT",
+    })),
+  ];
+
+  const plan = deployPlanDiffSchema.parse({
+    engine: "synthesized",
+    refreshed: false,
+    driftDetected: false,
+    resources,
+    summary: summarizeDeployPlan(resources),
+    outputs: buildFallbackStackOutputs(input.target, input.releaseVersion),
+    urls: [],
+  });
+
+  const planHash = computeDeployPlanHash({
+    targetId: input.target.id,
+    releaseVersion: input.releaseVersion,
+    commitSha: input.commitSha,
+    plan,
+  });
+
+  const now = new Date();
+  const payload: StoredPromotionPayload = {
+    targetId: input.target.id,
+    releaseId: input.releaseId,
+    releaseVersion: input.releaseVersion,
+    commitSha: input.commitSha,
+    executionMode: "preview",
+    planHash,
+    plan,
+    plannedBy: input.userID,
+    approvedBy: null,
+    approvedAt: null,
+    runnerHandle: null,
+  };
+
+  const [created] = await ctx.database.db
+    .insert(deployPromotion)
+    .values({
+      id: crypto.randomUUID(),
+      projectId: input.projectID,
+      targetId: input.target.id,
+      state: "plan_ready",
+      payload,
+      result: {
+        summaryMessage: input.hasPulumiProgram
+          ? `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Configure KABIRO_PULUMI_RUNNER_IMAGE on this cluster to run live deployments.`
+          : `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Commit ${input.target.workingDir}/Pulumi.yaml to the repository to enable live deployments.`,
+      },
+      createdBy: input.userID,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+  if (!created) throw new CommandError("conflict", "Failed to save deployment plan.");
+  return toPromotionView(created);
+}
+
+async function buildRunnerRequest(
+  ctx: DeployTargetsContext,
+  input: {
+    mode: "plan" | "apply";
+    promotionId: string;
+    projectID: string;
+    userID: string;
+    projectSlug: string;
+    repositoryUrl: string | null | undefined;
+    target: DeployTargetView;
+    secretRevisionId: string | null;
+    commitSha: string;
+    releaseVersion: string;
+    rawArtifacts: unknown;
+  },
+): Promise<DeployRunnerRequest> {
+  const releaseArtifacts = resolveReleaseArtifacts(ctx, input.rawArtifacts, input.projectID);
+  const hasPrivateImage = releaseArtifacts.some((a) => a.kind === "image" && a.imageRef);
+  const [credentials, otel, pullCred] = await Promise.all([
+    loadTargetCredentials(ctx, input.projectID, input.secretRevisionId),
+    resolveProjectOtelCredentials(ctx, input.projectID),
+    hasPrivateImage && ctx.resolveRegistryPullCredential
+      ? ctx.resolveRegistryPullCredential(input.projectID, input.userID).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const registryHost = resolveRegistryHost(ctx);
+  const packageOwner = releasePackageOwner(input.projectID);
+  return {
+    mode: input.mode,
+    promotionId: input.promotionId,
+    projectId: input.projectID,
+    projectSlug: input.projectSlug,
+    target: input.target,
+    commitSha: input.commitSha,
+    releaseVersion: input.releaseVersion,
+    releaseArtifacts,
+    ...(registryHost ? { registryHost, packageOwner } : {}),
+    ...(pullCred
+      ? { registryPullUsername: pullCred.username, registryPullToken: pullCred.password }
+      : {}),
+    repositoryCloneUrl: resolveCloneURL(input.repositoryUrl, ctx.forgeTransportOrigin),
+    credentials,
+    otelEndpoint: otel.endpoint,
+    otelToken: otel.token,
+    oidcToken: await mintOidcTokenIfNeeded(ctx, input.projectID, input.projectSlug, input.target),
+  };
+}
+
+async function settlePlanOutcome(
+  ctx: DeployTargetsContext,
+  promoId: string,
+  target: DeployTargetView,
+  basePayload: StoredPromotionPayload,
+  runResult: DeployRunnerResult,
+): Promise<DeployPromotionView> {
+  const finishedAt = new Date();
+  if (runResult.status !== "ok") {
+    const [failedRow] = await ctx.database.db
+      .update(deployPromotion)
+      .set({
+        state: "plan_failed",
+        error: runResult.error,
+        payload: { ...basePayload, runnerHandle: null },
+        result: { summaryMessage: runResult.error, logs: runResult.logs },
+        completedAt: finishedAt,
+        updatedAt: finishedAt,
+      })
+      .where(eq(deployPromotion.id, promoId))
+      .returning();
+    if (!failedRow) throw new CommandError("conflict", "Failed to record plan failure.");
+    return toPromotionView(failedRow);
+  }
+
+  const planHash = computeDeployPlanHash({
+    targetId: target.id,
+    releaseVersion: basePayload.releaseVersion,
+    commitSha: basePayload.commitSha,
+    plan: runResult.plan,
+  });
+
+  const driftPrefix = runResult.plan.driftDetected ? "Drift detected · " : "";
+  const [readyRow] = await ctx.database.db
+    .update(deployPromotion)
+    .set({
+      state: "plan_ready",
+      payload: {
+        ...basePayload,
+        executionMode: runResult.executionMode,
+        planHash,
+        plan: runResult.plan,
+        runnerHandle: null,
+      },
+      result: {
+        liveUrls: runResult.liveUrls,
+        logs: runResult.logs,
+        summaryMessage: `${driftPrefix}Pulumi plan ready (+${runResult.plan.summary.create} ~${runResult.plan.summary.update} -${runResult.plan.summary.delete}).`,
+      },
+      updatedAt: finishedAt,
+    })
+    .where(eq(deployPromotion.id, promoId))
+    .returning();
+  if (!readyRow) throw new CommandError("conflict", "Failed to save Pulumi plan.");
+  return toPromotionView(readyRow);
+}
+
+async function settleApplyOutcome(
+  ctx: DeployTargetsContext,
+  promoId: string,
+  targetRowId: string,
+  target: DeployTargetView,
+  approvedPayload: StoredPromotionPayload,
+  applyResult: DeployRunnerResult,
+): Promise<{ target: DeployTargetView; promotion: DeployPromotionView }> {
+  const finishedAt = new Date();
+  if (applyResult.status === "failed" || applyResult.status === "uncertain") {
+    const nextState: DeployPromotionState =
+      applyResult.status === "uncertain" ? "uncertain" : "failed";
+    const [failedPromo] = await ctx.database.db
+      .update(deployPromotion)
+      .set({
+        state: nextState,
+        error: applyResult.error,
+        payload: { ...approvedPayload, runnerHandle: null },
+        result: { summaryMessage: applyResult.error, logs: applyResult.logs },
+        completedAt: finishedAt,
+        updatedAt: finishedAt,
+      })
+      .where(eq(deployPromotion.id, promoId))
+      .returning();
+    if (!failedPromo) {
+      throw new CommandError("conflict", "Failed to record promotion status.");
+    }
+    return { target, promotion: toPromotionView(failedPromo) };
+  }
+
+  const urls =
+    applyResult.liveUrls.length > 0 ? applyResult.liveUrls : (approvedPayload.plan?.urls ?? []);
+  const [updatedPromo] = await ctx.database.db
+    .update(deployPromotion)
+    .set({
+      state: "succeeded",
+      payload: {
+        ...approvedPayload,
+        executionMode: applyResult.executionMode,
+        plan: applyResult.plan,
+        runnerHandle: null,
+      },
+      result: {
+        liveUrls: urls,
+        logs: applyResult.logs,
+        summaryMessage: `Deployed v${approvedPayload.releaseVersion} to ${target.name} (${target.provider} · ${target.environment}).`,
+      },
+      completedAt: finishedAt,
+      updatedAt: finishedAt,
+    })
+    .where(eq(deployPromotion.id, promoId))
+    .returning();
+
+  const [updatedTarget] = await ctx.database.db
+    .update(deployTarget)
+    .set({
+      result: {
+        lastReleaseVersion: approvedPayload.releaseVersion,
+        lastCommitSha: approvedPayload.commitSha,
+        lastDeployedAt: finishedAt.toISOString(),
+        liveUrls: urls,
+      },
+      updatedAt: finishedAt,
+    })
+    .where(eq(deployTarget.id, targetRowId))
+    .returning();
+
+  if (!updatedPromo || !updatedTarget) {
+    throw new CommandError("conflict", "Failed to record promotion outcome.");
+  }
+  return {
+    target: toTargetView(updatedTarget),
+    promotion: toPromotionView(updatedPromo),
+  };
+}
+
+async function runOrStartRunner<T>(
+  ctx: DeployTargetsContext,
+  promoId: string,
+  basePayload: StoredPromotionPayload,
+  fallbackRow: typeof deployPromotion.$inferSelect,
+  request: DeployRunnerRequest,
+  onStarted: (promotion: DeployPromotionView) => T,
+  onFinished: (result: DeployRunnerResult) => Promise<T>,
+): Promise<T> {
+  if (ctx.runner.start) {
+    const started = await ctx.runner.start(request);
+    if (started.status === "started") {
+      const [runningRow] = await ctx.database.db
+        .update(deployPromotion)
+        .set({
+          payload: {
+            ...basePayload,
+            executionMode: started.executionMode,
+            runnerHandle: started.handle,
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(deployPromotion.id, promoId))
+        .returning();
+      return onStarted(toPromotionView(runningRow ?? fallbackRow));
+    }
+    return onFinished(started);
+  }
+  return onFinished(await ctx.runner.execute(request));
+}
 
 async function inspectRepoForPulumi(
   ctx: DeployTargetsContext,
@@ -49,26 +372,6 @@ async function inspectRepoForPulumi(
   }
 }
 
-async function loadActiveTargetRow(ctx: DeployTargetsContext, projectID: string, targetID: string) {
-  const [targetRow] = await ctx.database.db
-    .select()
-    .from(deployTarget)
-    .where(
-      and(
-        eq(deployTarget.id, targetID),
-        eq(deployTarget.projectId, projectID),
-        eq(deployTarget.state, "active"),
-      ),
-    )
-    .limit(1);
-  if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
-  return {
-    targetRow,
-    target: toTargetView(targetRow),
-    rawTargetPayload: parseTargetPayload(targetRow.payload),
-  };
-}
-
 async function loadPromotionRow(
   ctx: DeployTargetsContext,
   projectID: string,
@@ -84,37 +387,6 @@ async function loadPromotionRow(
   return promoRow;
 }
 
-async function runOrStartPlan(
-  ctx: DeployTargetsContext,
-  promoId: string,
-  target: DeployTargetView,
-  initialPayload: StoredPromotionPayload,
-  fallbackRow: typeof deployPromotion.$inferSelect,
-  request: DeployRunnerRequest,
-): Promise<DeployPromotionView> {
-  if (ctx.runner.start) {
-    const started = await ctx.runner.start(request);
-    if (started.status === "started") {
-      const [runningRow] = await ctx.database.db
-        .update(deployPromotion)
-        .set({
-          payload: {
-            ...initialPayload,
-            executionMode: started.executionMode,
-            runnerHandle: started.handle,
-          },
-          updatedAt: new Date(),
-        })
-        .where(eq(deployPromotion.id, promoId))
-        .returning();
-      return toPromotionView(runningRow ?? fallbackRow);
-    }
-    return settlePlanOutcome(ctx, promoId, target, initialPayload, started);
-  }
-  const runResult = await ctx.runner.execute(request);
-  return settlePlanOutcome(ctx, promoId, target, initialPayload, runResult);
-}
-
 export async function planDeployPromotion(
   ctx: DeployTargetsContext,
   userID: string,
@@ -125,12 +397,8 @@ export async function planDeployPromotion(
   await requireSystemAuthority(ctx, userID, projectID);
   const { target, rawTargetPayload } = await loadActiveTargetRow(ctx, projectID, targetID);
 
-  const [[proj], releaseRows, studioAgents] = await Promise.all([
-    ctx.database.db
-      .select({ slug: project.slug, name: project.name, repositoryUrl: project.repositoryUrl })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1),
+  const [proj, releaseRows, studioAgents] = await Promise.all([
+    loadProjectMeta(ctx, projectID),
     releaseID
       ? ctx.database.db
           .select()
@@ -224,13 +492,14 @@ export async function planDeployPromotion(
     rawArtifacts: rel?.artifacts,
   });
 
-  return runOrStartPlan(
+  return runOrStartRunner(
     ctx,
     promoId,
-    target,
     initialPayload,
     insertedRow as typeof deployPromotion.$inferSelect,
     request,
+    (promotion) => promotion,
+    (result) => settlePlanOutcome(ctx, promoId, target, initialPayload, result),
   );
 }
 
@@ -310,12 +579,8 @@ export async function approveAndApplyPromotion(
     .where(eq(deployPromotion.id, promoRow.id))
     .returning();
 
-  const [[proj], relRows] = await Promise.all([
-    ctx.database.db
-      .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1),
+  const [proj, relRows] = await Promise.all([
+    loadProjectMeta(ctx, projectID),
     promoPayload.releaseId
       ? ctx.database.db
           .select({ artifacts: projectRelease.artifacts })
@@ -339,33 +604,15 @@ export async function approveAndApplyPromotion(
     rawArtifacts: relRows[0]?.artifacts,
   });
 
-  if (ctx.runner.start) {
-    const started = await ctx.runner.start(request);
-    if (started.status === "started") {
-      const [runningRow] = await ctx.database.db
-        .update(deployPromotion)
-        .set({
-          payload: {
-            ...approvedPayload,
-            executionMode: started.executionMode,
-            runnerHandle: started.handle,
-          },
-          updatedAt: new Date(),
-        })
-        .where(eq(deployPromotion.id, promoRow.id))
-        .returning();
-      return {
-        target,
-        promotion: toPromotionView(
-          runningRow ?? (applyingRow as typeof deployPromotion.$inferSelect),
-        ),
-      };
-    }
-    return settleApplyOutcome(ctx, promoRow.id, targetRow.id, target, approvedPayload, started);
-  }
-
-  const applyResult = await ctx.runner.execute(request);
-  return settleApplyOutcome(ctx, promoRow.id, targetRow.id, target, approvedPayload, applyResult);
+  return runOrStartRunner(
+    ctx,
+    promoRow.id,
+    approvedPayload,
+    applyingRow as typeof deployPromotion.$inferSelect,
+    request,
+    (promotion) => ({ target, promotion }),
+    (result) => settleApplyOutcome(ctx, promoRow.id, targetRow.id, target, approvedPayload, result),
+  );
 }
 
 export async function cancelDeployPromotion(
@@ -421,4 +668,101 @@ export async function reconcileDeployPromotion(
     payload.targetId,
     payload.releaseId ?? undefined,
   );
+}
+
+async function markStaleOrphanPromotion(
+  ctx: DeployTargetsContext,
+  row: typeof deployPromotion.$inferSelect,
+): Promise<void> {
+  if (Date.now() - row.updatedAt.getTime() < 60_000) return;
+  const nextState: DeployPromotionState = row.state === "applying" ? "uncertain" : "plan_failed";
+  const finishedAt = new Date();
+  const msg =
+    row.state === "applying"
+      ? "Deployment was interrupted before confirmation. Refresh state to verify live resources."
+      : "Deployment preview was interrupted before completing.";
+  await ctx.database.db
+    .update(deployPromotion)
+    .set({
+      state: nextState,
+      error: msg,
+      result: { summaryMessage: msg },
+      completedAt: finishedAt,
+      updatedAt: finishedAt,
+    })
+    .where(eq(deployPromotion.id, row.id));
+}
+
+export async function pollPromotionRow(
+  ctx: DeployTargetsContext,
+  row: typeof deployPromotion.$inferSelect,
+): Promise<void> {
+  if (!ctx.runner.configured || !ctx.runner.poll) return;
+  const parsed = storedPromotionPayloadSchema.safeParse(row.payload);
+  if (!parsed.success) return;
+  const promoPayload = parsed.data;
+  const handle = promoPayload.runnerHandle;
+  if (!handle) {
+    await markStaleOrphanPromotion(ctx, row);
+    return;
+  }
+
+  const [targetRow] = await ctx.database.db
+    .select()
+    .from(deployTarget)
+    .where(eq(deployTarget.id, row.targetId))
+    .limit(1);
+  if (!targetRow) return;
+  const target = toTargetView(targetRow);
+  const rawTarget = parseTargetPayload(targetRow.payload);
+  const creds = await loadTargetCredentials(ctx, row.projectId, rawTarget.secretRevisionId);
+  const secretsToScrub = collectCredentialSecrets(creds);
+
+  const poll = await ctx.runner.poll(handle, {
+    target,
+    projectId: row.projectId,
+    releaseVersion: promoPayload.releaseVersion,
+    secretsToScrub,
+  });
+  if (poll.status === "running") {
+    const prevResult = storedPromotionResultSchema.catch({}).parse(row.result ?? {});
+    const phaseLabel = poll.phase ? ` (${poll.phase})` : "";
+    const nextSummary =
+      row.state === "applying"
+        ? `Deploying v${promoPayload.releaseVersion} to ${target.name}${phaseLabel}…`
+        : `Planning v${promoPayload.releaseVersion} on ${target.name}${phaseLabel}…`;
+    if (poll.logs !== prevResult.logs || nextSummary !== prevResult.summaryMessage) {
+      await ctx.database.db
+        .update(deployPromotion)
+        .set({
+          result: {
+            ...prevResult,
+            summaryMessage: nextSummary,
+            ...(poll.logs ? { logs: poll.logs } : {}),
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(deployPromotion.id, row.id));
+    }
+    return;
+  }
+
+  if (row.state === "planning") {
+    await settlePlanOutcome(ctx, row.id, target, promoPayload, poll);
+  } else {
+    await settleApplyOutcome(ctx, row.id, targetRow.id, target, promoPayload, poll);
+  }
+}
+
+export async function recoverActivePromotions(ctx: DeployTargetsContext): Promise<void> {
+  if (!ctx.runner.configured || !ctx.runner.poll) return;
+  const activeRows = await ctx.database.db
+    .select()
+    .from(deployPromotion)
+    .where(inArray(deployPromotion.state, ["planning", "applying"]))
+    .limit(25);
+
+  for (const row of activeRows) {
+    await pollPromotionRow(ctx, row);
+  }
 }

@@ -239,7 +239,7 @@ test("private uploads, publication, exact Build snapshots and retained history u
     const owner = await claimDispatch(turns, o.writers, o.changeID, admitted.turn.id);
     await turns.settle(owner.id, owner.ownerToken, "completed", "Owned reference inspection");
     await o.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${o.changeID}`;
+      .client`UPDATE kabiro.change SET session_state='committed' WHERE id=${o.changeID}`;
     const followup = await adm.admit(o.changeID, o.userID, {
       kind: "change-prompt",
       commandId: uid(),
@@ -377,7 +377,7 @@ test("feedback files and their human meaning reach only the selected correction 
       must(corr.turnId),
       async (id) => {
         await f.database
-          .client`UPDATE kabiro.change_agent_session SET active_turn_id=${id},state='starting' WHERE change_id=${f.changeID}`;
+          .client`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
       },
     );
     const listed = await tools.call(owner.id, owner.ownerToken, {
@@ -401,7 +401,7 @@ test("feedback files and their human meaning reach only the selected correction 
       "Owned correction reference inspection",
     );
     await f.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      .client`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
 
     const followup = await adm.admit(f.changeID, f.userID, {
       kind: "change-prompt",
@@ -418,7 +418,7 @@ test("feedback files and their human meaning reach only the selected correction 
       "Owned correction follow-up completed",
     );
     await f.database
-      .client`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
+      .client`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
 
     const commit = "e".repeat(40),
       verID = uid(),

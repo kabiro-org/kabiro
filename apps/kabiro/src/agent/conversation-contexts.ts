@@ -1,7 +1,7 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change, changeAgentSession, ticketConversation } from "#db/schema";
+import { change, ticketConversation } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import { CommandError } from "../command-error";
@@ -64,10 +64,28 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           "The shared Coding or editing context changed. Keep your draft and check its current owner.",
         );
       const [settled] = await sql<{ session: unknown; nativeID: string | null }[]>`
-      SELECT to_jsonb(session) AS session,
-        COALESCE(session.implementation_session_id,session.opencode_session_id) AS "nativeID"
-      FROM kabiro.change_agent_session session
-      WHERE change_id=${changeID} AND state IN ('committed','stopped') AND NOT stop_pending
+      SELECT jsonb_build_object(
+          'change_id', session.id,
+          'runtime_attempt_id', session.session_runtime_attempt_id,
+          'opencode_session_id', session.opencode_session_id,
+          'state', session.session_state,
+          'active_inbox_id', session.session_active_inbox_id,
+          'last_error', session.session_last_error,
+          'created_by', session.session_created_by,
+          'created_at', session.session_created_at,
+          'updated_at', session.session_updated_at,
+          'active_turn_id', session.session_active_turn_id,
+          'stop_pending', session.session_stop_pending,
+          'stop_dispatched', session.session_stop_dispatched,
+          'stop_id', session.session_stop_id,
+          'stop_turn_id', session.session_stop_turn_id,
+          'native_session_confirmed_at', session.session_native_session_confirmed_at,
+          'implementation_session_id', session.session_implementation_session_id,
+          'implementation_session_confirmed_at', session.session_implementation_session_confirmed_at
+        ) AS session,
+        COALESCE(session.session_implementation_session_id,session.opencode_session_id) AS "nativeID"
+      FROM kabiro.change session
+      WHERE session.id=${changeID} AND session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending
         AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running','uncertain'))
         AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE change_id=${changeID} AND state NOT IN ('succeeded','failed'))
         AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review WHERE change_id=${changeID} AND state IN ('pending','running'))
@@ -116,22 +134,22 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
       });
       await activateCodingContextIn(sql, conversation.id, id);
       await db
-        .update(changeAgentSession)
+        .update(change)
         .set({
-          state: "stopped",
+          sessionState: "stopped",
           opencodeSessionId: nativeID,
-          nativeSessionConfirmedAt: null,
-          implementationSessionId: nativeID,
-          implementationSessionConfirmedAt: null,
-          activeTurnId: null,
-          activeInboxId: null,
-          lastError: null,
-          stopId: null,
-          stopTurnId: null,
-          stopDispatched: false,
-          updatedAt: query`now()`,
+          sessionNativeSessionConfirmedAt: null,
+          sessionImplementationSessionId: nativeID,
+          sessionImplementationSessionConfirmedAt: null,
+          sessionActiveTurnId: null,
+          sessionActiveInboxId: null,
+          sessionLastError: null,
+          sessionStopId: null,
+          sessionStopTurnId: null,
+          sessionStopDispatched: false,
+          sessionUpdatedAt: query`now()`,
         })
-        .where(eq(changeAgentSession.changeId, changeID));
+        .where(eq(change.id, changeID));
       return id;
     });
 }

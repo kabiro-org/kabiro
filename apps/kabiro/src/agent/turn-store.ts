@@ -12,7 +12,7 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, changeAgentSession } from "#db/schema";
+import { agentTurn, change } from "#db/schema";
 import {
   type AgentTurnCommand,
   agentTurnAuthorityInput,
@@ -336,12 +336,12 @@ export function createAgentTurnStore(database: Database) {
               livePending,
               notExists(
                 db
-                  .select({ id: changeAgentSession.changeId })
-                  .from(changeAgentSession)
+                  .select({ id: change.id })
+                  .from(change)
                   .where(
                     and(
-                      eq(changeAgentSession.changeId, record.command.changeId),
-                      eq(changeAgentSession.stopPending, true),
+                      eq(change.id, record.command.changeId),
+                      eq(change.sessionStopPending, true),
                     ),
                   ),
               ),
@@ -490,12 +490,11 @@ export function createAgentTurnStore(database: Database) {
             AND EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent intent
               WHERE intent.turn_id=turn.id AND intent.change_id=turn.change_id
                 AND intent.runtime_attempt_id IS NULL)
-            AND EXISTS(SELECT 1 FROM kabiro.change_writer writer
-              WHERE writer.change_id=turn.change_id AND writer.turn_id=turn.id
-                AND writer.state='agent' AND NOT writer.fence_required)
-            AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session
-              WHERE session.change_id=turn.change_id
-                AND (session.active_turn_id=turn.id OR session.stop_pending))
+            AND EXISTS(SELECT 1 FROM kabiro.change c
+              WHERE c.id=turn.change_id AND c.writer_turn_id=turn.id
+                AND c.writer_state='agent' AND NOT c.writer_fence_required
+                AND c.session_active_turn_id IS DISTINCT FROM turn.id
+                AND NOT c.session_stop_pending)
           RETURNING turn.id`;
         return failed.length === 1;
       });

@@ -12,9 +12,12 @@ import { Icon } from "../icon";
 import { createClipboardFeedback } from "../ui/client";
 import type { PanelReviewCapture } from "./panel-state";
 import { reviewTime, scenarioAt } from "./playback";
-import { ReviewPlayerControls } from "./player-controls";
-import { RecordingScenarioSummary } from "./recording-scenarios";
-import type { RecordingStageHandle } from "./recording-stage";
+import {
+  handlePlayerKeyDown,
+  RecordingScenarioSummary,
+  type RecordingStageHandle,
+  ReviewPlayerControls,
+} from "./player-controls";
 
 const ANSI_FG_CLASS: Record<string, string> = {
   black: "text-[#484f58]",
@@ -283,19 +286,14 @@ export function TerminalReplayStage(props: {
           tabindex="0"
           aria-label={t("workspace.terminalReplayTitle")}
           class="terminal-replay-viewport min-h-[10rem] max-h-[min(48vh,24rem)] group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:max-h-none overflow-auto px-4 py-3 font-mono text-[12.5px] leading-[1.55] whitespace-pre-wrap break-words focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[-2px]"
-          onKeyDown={(event) => {
-            if (event.ctrlKey || event.metaKey || event.altKey) return;
-            if (event.key === " " || event.key.toLowerCase() === "k") {
-              event.preventDefault();
-              togglePlayback();
-            } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-              event.preventDefault();
-              seekSeconds(playheadMs() / 1000 + (event.key === "ArrowRight" ? 5 : -5));
-            } else if (event.key.toLowerCase() === "f") {
-              event.preventDefault();
-              props.onRequestStageFullscreen?.();
-            }
-          }}
+          onKeyDown={(event) =>
+            handlePlayerKeyDown(event, {
+              currentSeconds: () => playheadMs() / 1000,
+              togglePlayback,
+              seek: seekSeconds,
+              toggleFullscreen: () => props.onRequestStageFullscreen?.(),
+            })
+          }
         >
           <Show
             when={loadState() === "ready"}

@@ -17,7 +17,7 @@ import {
 import { authUser } from "./auth";
 import { ticketConversation } from "./conversations";
 import { change } from "./delivery";
-import { agentTurnState, changeAgentState } from "./enums";
+import { agentTurnState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
@@ -293,84 +293,6 @@ export const changeAgentTurnIntent = kabiroSchema.table(
     check(
       "change_agent_turn_intent_session_title_check",
       sql`(length(${table.sessionTitle}) >= 1) AND (length(${table.sessionTitle}) <= 200)`,
-    ),
-  ],
-);
-
-export const changeAgentSession = kabiroSchema.table(
-  "change_agent_session",
-  {
-    changeId: uuid("change_id").primaryKey().notNull(),
-    runtimeAttemptId: uuid("runtime_attempt_id").notNull(),
-    opencodeSessionId: text("opencode_session_id"),
-    state: changeAgentState("state").notNull(),
-    activeInboxId: text("active_inbox_id"),
-    lastError: text("last_error"),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    activeTurnId: uuid("active_turn_id"),
-    stopPending: boolean("stop_pending").default(false).notNull(),
-    stopDispatched: boolean("stop_dispatched").default(false).notNull(),
-    stopId: uuid("stop_id"),
-    stopTurnId: uuid("stop_turn_id"),
-    nativeSessionConfirmedAt: timestamp("native_session_confirmed_at", { withTimezone: true }),
-    implementationSessionId: text("implementation_session_id"),
-    implementationSessionConfirmedAt: timestamp("implementation_session_confirmed_at", {
-      withTimezone: true,
-    }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("change_agent_opencode_session_uidx")
-      .using("btree", table.opencodeSessionId.asc().nullsLast())
-      .where(sql`(${table.opencodeSessionId} IS NOT NULL)`),
-    foreignKey({
-      columns: [table.activeTurnId],
-      foreignColumns: [agentTurn.id],
-      name: "change_agent_session_active_turn_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "change_agent_session_change_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "change_agent_session_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.runtimeAttemptId, table.changeId],
-      foreignColumns: [runtimeAttempt.id, runtimeAttempt.changeId],
-      name: "change_agent_session_runtime_change_fk",
-    }),
-    check(
-      "change_agent_implementation_confirmation",
-      sql`(${table.implementationSessionConfirmedAt} IS NULL) OR (${table.implementationSessionId} IS NOT NULL)`,
-    ),
-    check(
-      "change_agent_native_session_confirmation",
-      sql`(${table.nativeSessionConfirmedAt} IS NULL) OR (${table.opencodeSessionId} IS NOT NULL)`,
-    ),
-    check(
-      "change_agent_session_active_inbox_id_check",
-      sql`length(COALESCE(${table.activeInboxId}, ''::text)) <= 200`,
-    ),
-    check(
-      "change_agent_session_check",
-      sql`(${table.state} <> 'starting'::change_agent_state) OR (${table.opencodeSessionId} IS NULL) OR (length(${table.opencodeSessionId}) > 0)`,
-    ),
-    check(
-      "change_agent_session_opencode_session_id_check",
-      sql`length(COALESCE(${table.opencodeSessionId}, ''::text)) <= 200`,
-    ),
-    check(
-      "change_agent_stop_dispatch_state",
-      sql`(NOT ${table.stopDispatched}) OR ${table.stopPending}`,
-    ),
-    check(
-      "change_agent_stop_pending_state",
-      sql`(NOT ${table.stopPending}) OR (${table.state} = 'stopped'::change_agent_state)`,
     ),
   ],
 );

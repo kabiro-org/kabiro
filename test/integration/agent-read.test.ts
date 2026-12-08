@@ -139,7 +139,7 @@ run(
         (
           await sql<
             Array<{ attemptID: string }>
-          >`SELECT runtime_attempt_id AS "attemptID" FROM kabiro.change_agent_session WHERE change_id = ${owned.changeID}`
+          >`SELECT session_runtime_attempt_id AS "attemptID" FROM kabiro.change WHERE id = ${owned.changeID}`
         )[0]?.attemptID,
       ).toBe(owned.attemptID);
       expect(owned.requests()).toBe(0);
@@ -193,7 +193,7 @@ test.each(["uncertain", "failed"] as const)(
       const { turn } = await admitPrompt(owned, "Owned terminal projection");
       await claimAndSettle(owned, turn.id, state, "Owned lost outcome", async () => {
         await owned.database
-          .client`UPDATE kabiro.change_agent_session SET state = 'working', active_turn_id = ${turn.id} WHERE change_id = ${owned.changeID}`;
+          .client`UPDATE kabiro.change SET session_state = 'working', session_active_turn_id = ${turn.id} WHERE id = ${owned.changeID}`;
       });
       expect(await owned.controller().get(owned.changeID)).toMatchObject({
         state: "failed",
@@ -201,7 +201,7 @@ test.each(["uncertain", "failed"] as const)(
         turn: { id: turn.id, state },
       });
       await owned.database
-        .client`UPDATE kabiro.change_agent_session SET state = 'stopped' WHERE change_id = ${owned.changeID}`;
+        .client`UPDATE kabiro.change SET session_state = 'stopped' WHERE id = ${owned.changeID}`;
       expect((await owned.controller().get(owned.changeID)).state).toBe("stopped");
     }),
 );
@@ -280,7 +280,7 @@ test.each(readCases)(
           await owned.database
             .client`UPDATE kabiro.agent_turn SET state = 'stopped' WHERE id = ${turn.id}`;
           await owned.database
-            .client`UPDATE kabiro.change_agent_session SET state = 'stopped' WHERE change_id = ${owned.changeID}`;
+            .client`UPDATE kabiro.change SET session_state = 'stopped' WHERE id = ${owned.changeID}`;
         } else {
           await claimAndSettle(owned, turn.id, "completed", "Owned read fixture");
         }
@@ -348,13 +348,13 @@ test.each([true, false])(
       const store = await claimAndSettle(owned, turn.id, "failed", "Prüfe 界 retained failure");
       await owned.database
         .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
-      await owned.database.client`UPDATE kabiro.change_agent_session SET state='working',
-        active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
-        active_inbox_id=${matches ? intent.promptID : "msg_other"},last_error=NULL
-        WHERE change_id=${owned.changeID}`;
+      await owned.database.client`UPDATE kabiro.change SET session_state='working',
+        session_active_turn_id=${turn.id},opencode_session_id=${intent.sessionID},
+        session_active_inbox_id=${matches ? intent.promptID : "msg_other"},session_last_error=NULL
+        WHERE id=${owned.changeID}`;
       await owned.controller().recover();
       const [session] = await owned.database.client<{ state: string; error: string | null }[]>`
-        SELECT state,last_error AS error FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
+        SELECT session_state AS state,session_last_error AS error FROM kabiro.change WHERE id=${owned.changeID}`;
       expect(session).toEqual({
         state: matches ? "failed" : "working",
         error: matches ? "Prüfe 界 retained failure" : null,

@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, notExists } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { agentTurn, change, changeWriter, projectMembership, accountAccess } from "#db/schema";
+import { accountAccess, agentTurn, change, projectMembership } from "#db/schema";
 
 export function createAccountRevocation(options: {
   database: ReturnType<typeof createDatabase>;
@@ -24,11 +24,10 @@ export function createAccountRevocation(options: {
       .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)));
     const humanWork = await db
       .select({ attemptID: change.runtimeAttemptId })
-      .from(changeWriter)
-      .innerJoin(change, eq(change.id, changeWriter.changeId))
+      .from(change)
       .where(
         and(
-          eq(changeWriter.userId, userID),
+          eq(change.writerUserId, userID),
           isNotNull(change.runtimeAttemptId),
           disabled
             ? undefined

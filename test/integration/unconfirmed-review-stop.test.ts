@@ -26,9 +26,9 @@ async function waitingReview(bind = true, failedReview?: "pending" | "incomplete
       if (bind)
         await sql`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID}
           WHERE turn_id=${turn.id}`;
-      await sql`UPDATE kabiro.change_agent_session SET active_turn_id=${turn.id},
-        opencode_session_id=${intent.sessionID},native_session_confirmed_at=NULL,state='starting'
-        WHERE change_id=${f.changeID}`;
+      await sql`UPDATE kabiro.change SET session_active_turn_id=${turn.id},
+        opencode_session_id=${intent.sessionID},session_native_session_confirmed_at=NULL,session_state='starting'
+        WHERE id=${f.changeID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
     });
     if (failedReview) {
@@ -53,10 +53,10 @@ async function waitingReview(bind = true, failedReview?: "pending" | "incomplete
           implementationSessionID: string;
           implementationConfirmed: boolean;
         }[]
-      >`SELECT stop_pending AS pending,stop_id AS id,stop_turn_id AS "turnID",
-        opencode_session_id AS "sessionID",implementation_session_id AS "implementationSessionID",
-        implementation_session_confirmed_at IS NOT NULL AS "implementationConfirmed"
-        FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+      >`SELECT session_stop_pending AS pending,session_stop_id AS id,session_stop_turn_id AS "turnID",
+        opencode_session_id AS "sessionID",session_implementation_session_id AS "implementationSessionID",
+        session_implementation_session_confirmed_at IS NOT NULL AS "implementationConfirmed"
+        FROM kabiro.change WHERE id=${f.changeID}`;
       if (!row) throw new Error("Missing stopped review Session");
       return row;
     };
@@ -88,8 +88,7 @@ test("review startup failure before OpenCode readiness settles the review and or
     if (!turn) throw new Error("Missing failed review Turn");
     await observe(
       () =>
-        f.database
-          .client`SELECT state FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`,
+        f.database.client`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`,
       (rows) => rows[0]?.["state"] === "failed",
     );
     expect(await f.review()).toMatchObject({ state: "incomplete", result: null, turnID: turn.id });
@@ -98,16 +97,17 @@ test("review startup failure before OpenCode readiness settles the review and or
     const [session] = await f.database.client<
       { id: string; confirmed: boolean; implementation: boolean }[]
     >`
-      SELECT stop_id AS id,native_session_confirmed_at IS NOT NULL AS confirmed,
-        implementation_session_confirmed_at IS NOT NULL AS implementation
-      FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+      SELECT session_stop_id AS id,session_native_session_confirmed_at IS NOT NULL AS confirmed,
+        session_implementation_session_confirmed_at IS NOT NULL AS implementation
+      FROM kabiro.change WHERE id=${f.changeID}`;
     if (!session) throw new Error("Missing captured review Stop");
     expect(session).toMatchObject({ confirmed: false, implementation: true });
     expect(await stop.confirm(f.changeID, session.id, "observe")).toBe(true);
     expect(await f.turn(f.reviewID)).toEqual(turn);
     expect(await f.review()).toMatchObject({ state: "incomplete", result: null });
-    const [stopped] = await f.database.client`SELECT state,stop_pending,stop_dispatched
-      FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+    const [stopped] = await f.database
+      .client`SELECT session_state AS state,session_stop_pending AS stop_pending,session_stop_dispatched AS stop_dispatched
+      FROM kabiro.change WHERE id=${f.changeID}`;
     expect(stopped).toEqual({ state: "stopped", stop_pending: false, stop_dispatched: false });
     expect(starts).toBe(1);
     expect(f.requests()).toBe(0);
@@ -173,7 +173,7 @@ test.each(["completed", "superseded", "cancelled"] as const)(
       await observe(
         () =>
           f.database
-            .client`SELECT state FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`,
+            .client`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`,
         (rows) => rows[0]?.["state"] === "failed",
       );
       expect((await f.turn(f.reviewID))?.state).toBe("failed");
@@ -229,13 +229,12 @@ for (const unsafe of ["confirmed", "reused", "different-intent"] as const) {
       const f = await waitingReview(unsafe !== "different-intent", failedReview);
       try {
         if (unsafe === "confirmed")
-          await f.database
-            .client`UPDATE kabiro.change_agent_session SET native_session_confirmed_at=now()
-          WHERE change_id=${f.changeID}`;
+          await f.database.client`UPDATE kabiro.change SET session_native_session_confirmed_at=now()
+          WHERE id=${f.changeID}`;
         if (unsafe === "reused")
           await f.database
-            .client`UPDATE kabiro.change_agent_session SET implementation_session_id=opencode_session_id
-          WHERE change_id=${f.changeID}`;
+            .client`UPDATE kabiro.change SET session_implementation_session_id=opencode_session_id
+          WHERE id=${f.changeID}`;
         const before = await f.session();
         expect(await f.stop.confirm(f.changeID, before.id, "observe")).toBe(false);
         await expect(beginInstallationMaintenance(f.database)).rejects.toThrow(

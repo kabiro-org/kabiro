@@ -473,11 +473,11 @@ if (process.argv.includes("--serve")) {
                 epoch: number;
                 state: string;
               }[]
-            >`SELECT attempt.id AS "attemptID",writer.epoch::float8 AS epoch,writer.state
+            >`SELECT attempt.id AS "attemptID",writer.writer_epoch::float8 AS epoch,writer.writer_state AS state
           FROM kabiro.substrate_source source JOIN kabiro.runtime_attempt attempt
             ON attempt.workspace_id=source.workspace_id AND attempt.actor_uid=source.actor_uid
           JOIN kabiro.development_workspace workspace ON workspace.id=source.workspace_id
-          JOIN kabiro.change_writer writer ON writer.change_id=workspace.change_id
+          JOIN kabiro.change writer ON writer.id=workspace.change_id
           WHERE source.workspace_id=${path[1] ?? ""} AND source.owner='actor' AND source.writable
             AND attempt.id=${connection.attemptID}
             AND attempt.state='ready' AND attempt.stop_intended_at IS NULL

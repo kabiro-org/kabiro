@@ -349,7 +349,7 @@ test.each(["Build", "Staging"] as const)(
         );
         expect(promptCalls).toBe(1);
         const [writer] = await database.client<{ epoch: number }[]>`
-          SELECT epoch::float8 AS epoch FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
+          SELECT writer_epoch::float8 AS epoch FROM kabiro.change WHERE id=${owned.changeID}`;
         if (!writer) throw Error("Owned reconnect Source writer is missing");
         const fence = {
           attemptID,

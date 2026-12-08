@@ -10,12 +10,7 @@ import {
   not,
   or,
 } from "drizzle-orm";
-import {
-  agentTurn,
-  changeAgentSession,
-  changeAgentTurnIntent,
-  change as changeTable,
-} from "#db/schema";
+import { agentTurn, changeAgentTurnIntent, change as changeTable } from "#db/schema";
 import type { RuntimeHub } from "../runtime/api";
 import {
   type AgentActivity,
@@ -126,42 +121,40 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
   // independently. Restore only the exact failed Turn's diagnostic state;
   // this neither executes work nor resolves uncertain external outcomes.
   await database.db
-    .update(changeAgentSession)
+    .update(changeTable)
     .set({
-      state: "failed",
-      lastError: agentTurn.outcomeSummary,
-      updatedAt: expression`now()`,
+      sessionState: "failed",
+      sessionLastError: agentTurn.outcomeSummary,
+      sessionUpdatedAt: expression`now()`,
     })
     .from(agentTurn)
     .where(
       and(
-        eq(changeAgentSession.activeTurnId, agentTurn.id),
+        eq(changeTable.sessionActiveTurnId, agentTurn.id),
         eq(agentTurn.state, "failed"),
-        inArray(changeAgentSession.state, ["starting", "working"]),
-        not(changeAgentSession.stopPending),
-        eq(agentTurn.changeId, changeAgentSession.changeId),
+        inArray(changeTable.state, ["starting", "active"]),
+        inArray(changeTable.sessionState, ["starting", "working"]),
+        not(changeTable.sessionStopPending),
+        eq(agentTurn.changeId, changeTable.id),
+        eq(changeTable.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
         exists(
           database.db
             .select({ id: changeAgentTurnIntent.turnId })
             .from(changeAgentTurnIntent)
-            .innerJoin(changeTable, eq(changeTable.id, changeAgentTurnIntent.changeId))
             .where(
               and(
-                eq(changeTable.id, changeAgentSession.changeId),
-                inArray(changeTable.state, ["starting", "active"]),
                 eq(changeAgentTurnIntent.turnId, agentTurn.id),
-                eq(changeAgentTurnIntent.changeId, changeAgentSession.changeId),
-                eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
-                eq(changeAgentTurnIntent.runtimeAttemptId, changeAgentSession.runtimeAttemptId),
-                eq(changeTable.runtimeAttemptId, changeAgentSession.runtimeAttemptId),
+                eq(changeAgentTurnIntent.changeId, changeTable.id),
+                eq(changeAgentTurnIntent.sessionId, changeTable.opencodeSessionId),
+                eq(changeAgentTurnIntent.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
                 or(
                   and(
-                    eq(changeAgentSession.state, "starting"),
-                    isNull(changeAgentSession.activeInboxId),
+                    eq(changeTable.sessionState, "starting"),
+                    isNull(changeTable.sessionActiveInboxId),
                   ),
                   and(
-                    eq(changeAgentSession.state, "working"),
-                    eq(changeAgentSession.activeInboxId, changeAgentTurnIntent.promptId),
+                    eq(changeTable.sessionState, "working"),
+                    eq(changeTable.sessionActiveInboxId, changeAgentTurnIntent.promptId),
                   ),
                 ),
               ),
@@ -194,9 +187,9 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
       activity.run(recoverExternal(turn.id));
     for (const turn of await listTurnsByState(["pending"])) activity.run(execute(turn.id));
     const stopped = await database.db
-      .select({ changeID: changeAgentSession.changeId })
-      .from(changeAgentSession)
-      .where(eq(changeAgentSession.stopPending, true));
+      .select({ changeID: changeTable.id })
+      .from(changeTable)
+      .where(eq(changeTable.sessionStopPending, true));
     for (const session of stopped) activity.run(reconcileStop(session.changeID));
   }
 
@@ -208,12 +201,12 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
       candidates.recoverRuntime(attemptID),
       (async () => {
         const stopped = await database.db
-          .select({ changeID: changeAgentSession.changeId })
-          .from(changeAgentSession)
+          .select({ changeID: changeTable.id })
+          .from(changeTable)
           .where(
             and(
-              eq(changeAgentSession.runtimeAttemptId, attemptID),
-              eq(changeAgentSession.stopPending, true),
+              eq(changeTable.sessionRuntimeAttemptId, attemptID),
+              eq(changeTable.sessionStopPending, true),
             ),
           );
         await Promise.all(stopped.map((session) => reconcileStop(session.changeID, true)));
@@ -237,9 +230,9 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
   async function recoverRetainedStops() {
     if (activity.isClosed()) return;
     const stopped = await database.client<{ changeID: string }[]>`
-      SELECT session.change_id AS "changeID" FROM kabiro.change_agent_session session
-      JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
-      WHERE session.stop_pending AND attempt.state IN ('failed','cleanup-failed','stopped','paused')`;
+      SELECT session.id AS "changeID" FROM kabiro.change session
+      JOIN kabiro.runtime_attempt attempt ON attempt.id=session.session_runtime_attempt_id
+      WHERE session.session_stop_pending AND attempt.state IN ('failed','cleanup-failed','stopped','paused')`;
     for (const session of stopped) activity.run(reconcileStop(session.changeID));
   }
 
@@ -253,18 +246,17 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
       WHERE turn.state='pending' AND (
         attempt.state='ready'
         OR (intent.runtime_attempt_id IS NULL AND EXISTS(
-          SELECT 1 FROM kabiro.change_writer writer
-          JOIN kabiro.change change ON change.id=writer.change_id
+          SELECT 1 FROM kabiro.change change
           JOIN kabiro.runtime_attempt prepared ON prepared.id=change.runtime_attempt_id
             AND prepared.change_id=change.id AND prepared.project_id=change.project_id
-          WHERE writer.change_id=turn.change_id AND writer.turn_id=turn.id
-            AND writer.state='agent' AND NOT writer.fence_required AND prepared.state='ready'
+          WHERE change.id=turn.change_id AND change.writer_turn_id=turn.id
+            AND change.writer_state='agent' AND NOT change.writer_fence_required AND prepared.state='ready'
         ))
         OR (intent.runtime_attempt_id IS NULL AND EXISTS(
-          SELECT 1 FROM kabiro.change_writer writer
-          JOIN kabiro.runtime_attempt previous ON previous.id=writer.fence_attempt_id
-          WHERE writer.change_id=turn.change_id AND writer.turn_id=turn.id
-            AND writer.state='agent-preparing' AND writer.fence_required
+          SELECT 1 FROM kabiro.change change
+          JOIN kabiro.runtime_attempt previous ON previous.id=change.writer_fence_attempt_id
+          WHERE change.id=turn.change_id AND change.writer_turn_id=turn.id
+            AND change.writer_state='agent-preparing' AND change.writer_fence_required
             AND (previous.state='stopped' OR (previous.state='paused'))
         )))
         AND (turn.owner_token IS NULL OR turn.owner_expires_at<=clock_timestamp())

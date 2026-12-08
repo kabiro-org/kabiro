@@ -8,14 +8,15 @@ import { and, eq, sql as expression, inArray, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
 import { CommandError } from "../command-error";
+import { createRemoteMCP } from "./remote";
 import {
   assertConnectionActive,
   completeOperation,
   type MCPConnectionContext,
   markConnectionReconnect,
-} from "./connection-state";
-import { createRemoteMCP } from "./remote";
-import { persistMaterial, readMaterial } from "./secret-store";
+  persistMaterial,
+  readMaterial,
+} from "./secret-store";
 
 async function startTokenRefresh(ctx: MCPConnectionContext, id: string, epoch: string) {
   const candidateId = crypto.randomUUID();

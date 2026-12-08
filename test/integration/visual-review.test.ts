@@ -56,7 +56,7 @@ async function startRevisionTurn(f: ReviewFixture, turnId: string | null | undef
   await f.database
     .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${f.attemptID} WHERE turn_id=${owner.id}`;
   await f.database
-    .client`UPDATE kabiro.change_agent_session SET active_turn_id=${owner.id},state='starting' WHERE change_id=${f.changeID}`;
+    .client`UPDATE kabiro.change SET session_active_turn_id=${owner.id},session_state='starting' WHERE id=${f.changeID}`;
   await f.turns.beginDispatch(owner.id, owner.ownerToken);
   return { id: owner.id, ownerToken: owner.ownerToken };
 }

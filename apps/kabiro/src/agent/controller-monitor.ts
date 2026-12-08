@@ -1,6 +1,6 @@
 import { and, eq, exists, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { agentTurn, candidateReview, changeAgentSession } from "#db/schema";
+import { agentTurn, candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
@@ -156,10 +156,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
 
   const workingSessionWhere = (changeID: string, turnID: string, activeInboxID: string | null) =>
     and(
-      eq(changeAgentSession.changeId, changeID),
-      eq(changeAgentSession.state, "working"),
-      eq(changeAgentSession.activeTurnId, turnID),
-      expression`${changeAgentSession.activeInboxId} = ${activeInboxID}::text`,
+      eq(change.id, changeID),
+      eq(change.sessionState, "working"),
+      eq(change.sessionActiveTurnId, turnID),
+      expression`${change.sessionActiveInboxId} = ${activeInboxID}::text`,
     );
 
   type StepContext = {
@@ -184,8 +184,12 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     const summary = bounded(readableError(error), 2_000);
     await turns.settle(turnID, ownerToken, "failed", summary);
     await database.db
-      .update(changeAgentSession)
-      .set({ state: "failed", lastError: summary, updatedAt: expression`now()` })
+      .update(change)
+      .set({
+        sessionState: "failed",
+        sessionLastError: summary,
+        sessionUpdatedAt: expression`now()`,
+      })
       .where(
         and(
           workingSessionWhere(changeID, turnID, activeInboxID),
@@ -240,12 +244,12 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
               ),
             );
           await db
-            .update(changeAgentSession)
+            .update(change)
             .set({
-              state: "committed",
-              activeInboxId: null,
-              lastError: null,
-              updatedAt: expression`now()`,
+              sessionState: "committed",
+              sessionActiveInboxId: null,
+              sessionLastError: null,
+              sessionUpdatedAt: expression`now()`,
             })
             .where(workingSessionWhere(changeID, turnID, session.activeInboxID));
         },
@@ -265,10 +269,14 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         : "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
       async (sql) => {
         const accepted = await drizzleTransaction(sql)
-          .update(changeAgentSession)
-          .set({ state: "waiting", activeInboxId: null, updatedAt: expression`now()` })
+          .update(change)
+          .set({
+            sessionState: "waiting",
+            sessionActiveInboxId: null,
+            sessionUpdatedAt: expression`now()`,
+          })
           .where(workingSessionWhere(changeID, turnID, session.activeInboxID))
-          .returning({ id: changeAgentSession.changeId });
+          .returning({ id: change.id });
         if (!accepted[0])
           throw new CommandError("conflict", "Build outcome no longer owns this session");
         await candidates.record(sql, session, userID, turnID);

@@ -16,7 +16,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentSession,
   changeAgentTurnIntent,
   change as changeTable,
   runtimeAttempt,
@@ -106,28 +105,28 @@ export function pendingStopSessionPredicate(
   } = {},
 ) {
   return and(
-    eq(changeAgentSession.changeId, changeID),
-    eq(changeAgentSession.state, "stopped"),
-    eq(changeAgentSession.stopPending, true),
+    eq(changeTable.id, changeID),
+    eq(changeTable.sessionState, "stopped"),
+    eq(changeTable.sessionStopPending, true),
     filters.dispatched === undefined
       ? undefined
-      : eq(changeAgentSession.stopDispatched, filters.dispatched),
+      : eq(changeTable.sessionStopDispatched, filters.dispatched),
     filters.matchNullStopID
-      ? query`${changeAgentSession.stopId} IS NOT DISTINCT FROM ${filters.stopID ?? null}`
+      ? query`${changeTable.sessionStopId} IS NOT DISTINCT FROM ${filters.stopID ?? null}`
       : filters.stopID !== undefined && filters.stopID !== null
-        ? eq(changeAgentSession.stopId, filters.stopID)
+        ? eq(changeTable.sessionStopId, filters.stopID)
         : undefined,
     filters.attemptID === undefined
       ? undefined
-      : eq(changeAgentSession.runtimeAttemptId, filters.attemptID),
+      : eq(changeTable.sessionRuntimeAttemptId, filters.attemptID),
     filters.matchSessionID
-      ? query`${changeAgentSession.opencodeSessionId} IS NOT DISTINCT FROM ${filters.sessionID ?? null}`
+      ? query`${changeTable.opencodeSessionId} IS NOT DISTINCT FROM ${filters.sessionID ?? null}`
       : undefined,
     filters.requireUnconfirmedNative
-      ? isNull(changeAgentSession.nativeSessionConfirmedAt)
+      ? isNull(changeTable.sessionNativeSessionConfirmedAt)
       : undefined,
     filters.requireUnconfirmedImplementation
-      ? isNull(changeAgentSession.implementationSessionConfirmedAt)
+      ? isNull(changeTable.sessionImplementationSessionConfirmedAt)
       : undefined,
   );
 }
@@ -143,7 +142,7 @@ function noOtherActiveTurnPredicate(
       .from(other)
       .where(
         and(
-          eq(other.changeId, changeAgentSession.changeId),
+          eq(other.changeId, changeTable.id),
           ne(other.id, excludeTurnId),
           inArray(other.state, [...ACTIVE_TURN_STATES]),
         ),
@@ -211,15 +210,15 @@ async function tryCancelUnboundPendingTurnIn(
 ): Promise<boolean> {
   const db = drizzleTransaction(sql);
   const stoppedBase = (turnRef: string | typeof agentTurn.id) => [
-    eq(changeAgentSession.changeId, changeID),
-    eq(changeAgentSession.state, "stopped"),
-    eq(changeAgentSession.stopPending, false),
-    query`${changeAgentSession.activeTurnId} IS DISTINCT FROM ${turnRef}::uuid`,
+    eq(changeTable.id, changeID),
+    eq(changeTable.sessionState, "stopped"),
+    eq(changeTable.sessionStopPending, false),
+    query`${changeTable.sessionActiveTurnId} IS DISTINCT FROM ${turnRef}::uuid`,
     noOtherActiveTurnPredicate(db, turnRef),
   ];
   const [settled] = await db
-    .select({ changeId: changeAgentSession.changeId })
-    .from(changeAgentSession)
+    .select({ changeId: changeTable.id })
+    .from(changeTable)
     .where(and(...stoppedBase(pendingTurnID)));
   if (!settled) return false;
   // Never wait on Turn while holding Change. If execute already owns it, publish
@@ -236,13 +235,13 @@ async function tryCancelUnboundPendingTurnIn(
   // updating Turn itself. Recheck both records in a fresh statement, now that
   // the Turn lock excludes it.
   const [cancellable] = await db
-    .select({ changeId: changeAgentSession.changeId })
-    .from(changeAgentSession)
+    .select({ changeId: changeTable.id })
+    .from(changeTable)
     .innerJoin(
       changeAgentTurnIntent,
       and(
         eq(changeAgentTurnIntent.turnId, pendingTurnID),
-        eq(changeAgentTurnIntent.changeId, changeAgentSession.changeId),
+        eq(changeAgentTurnIntent.changeId, changeTable.id),
       ),
     )
     .innerJoin(
@@ -318,42 +317,43 @@ export async function publishStopBarrierIn(
     return { stopID: null, turnID: pending.id, pendingTurnID: null };
   }
   const [row] = await db
-    .update(changeAgentSession)
+    .update(changeTable)
     .set({
-      state: "stopped",
-      stopId: query`CASE WHEN ${changeAgentSession.stopPending} THEN ${changeAgentSession.stopId} ELSE ${stopID}::uuid END`,
-      stopTurnId: query`CASE WHEN ${changeAgentSession.stopPending} THEN ${changeAgentSession.stopTurnId} ELSE COALESCE(
+      sessionState: "stopped",
+      sessionStopId: query`CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.sessionStopId} ELSE ${stopID}::uuid END`,
+      sessionStopTurnId: query`CASE WHEN ${changeTable.sessionStopPending} THEN ${changeTable.sessionStopTurnId} ELSE COALESCE(
             ${pending?.id ?? null}::uuid,
             ${db
               .select({ turnId: changeAgentTurnIntent.turnId })
               .from(changeAgentTurnIntent)
               .where(
                 and(
-                  eq(changeAgentTurnIntent.turnId, changeAgentSession.activeTurnId),
-                  eq(changeAgentTurnIntent.changeId, changeAgentSession.changeId),
-                  eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
+                  eq(changeAgentTurnIntent.turnId, changeTable.sessionActiveTurnId),
+                  eq(changeAgentTurnIntent.changeId, changeTable.id),
+                  eq(changeAgentTurnIntent.sessionId, changeTable.opencodeSessionId),
                   or(
                     isNull(changeAgentTurnIntent.runtimeAttemptId),
-                    eq(changeAgentTurnIntent.runtimeAttemptId, changeAgentSession.runtimeAttemptId),
+                    eq(changeAgentTurnIntent.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
                   ),
                 ),
               )}
           ) END`,
-      stopPending: true,
-      activeInboxId: null,
-      updatedAt: query`now()`,
+      sessionStopPending: true,
+      sessionActiveInboxId: null,
+      sessionUpdatedAt: query`now()`,
     })
     .where(
       and(
-        eq(changeAgentSession.changeId, changeID),
+        eq(changeTable.id, changeID),
+        isNotNull(changeTable.sessionState),
         or(
-          eq(changeAgentSession.stopPending, true),
-          ne(changeAgentSession.state, "stopped"),
+          eq(changeTable.sessionStopPending, true),
+          ne(changeTable.sessionState, "stopped"),
           query`${pending?.id ?? null}::uuid IS NOT NULL`,
         ),
       ),
     )
-    .returning({ stopID: changeAgentSession.stopId, turnID: changeAgentSession.stopTurnId });
+    .returning({ stopID: changeTable.sessionStopId, turnID: changeTable.sessionStopTurnId });
   return {
     ...(row ?? { stopID: null, turnID: pending?.id ?? null }),
     pendingTurnID: handoff ? null : (pending?.id ?? null),
@@ -372,39 +372,33 @@ export async function confirmUndispatchedReviewStopsIn(
   const db = drizzleTransaction(sql);
   const candidates = await db
     .select({
-      changeID: changeAgentSession.changeId,
-      stopID: query<string>`${changeAgentSession.stopId}`,
+      changeID: changeTable.id,
+      stopID: query<string>`${changeTable.sessionStopId}`,
       workspaceID: query<string>`${runtimeAttempt.workspaceId}`,
     })
-    .from(changeAgentSession)
-    .innerJoin(
-      changeTable,
-      and(
-        eq(changeTable.id, changeAgentSession.changeId),
-        eq(changeTable.runtimeAttemptId, changeAgentSession.runtimeAttemptId),
-      ),
-    )
+    .from(changeTable)
     .innerJoin(
       runtimeAttempt,
       and(
-        eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId),
+        eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId),
+        eq(changeTable.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
         isNotNull(runtimeAttempt.workspaceId),
       ),
     )
-    .innerJoin(agentTurn, eq(agentTurn.id, changeAgentSession.stopTurnId))
+    .innerJoin(agentTurn, eq(agentTurn.id, changeTable.sessionStopTurnId))
     .where(
       and(
-        eq(changeAgentSession.state, "stopped"),
-        eq(changeAgentSession.stopPending, true),
-        isNotNull(changeAgentSession.stopId),
-        isNull(changeAgentSession.nativeSessionConfirmedAt),
+        eq(changeTable.sessionState, "stopped"),
+        eq(changeTable.sessionStopPending, true),
+        isNotNull(changeTable.sessionStopId),
+        isNull(changeTable.sessionNativeSessionConfirmedAt),
         inArray(agentTurn.state, ["stopped", "failed"]),
         query`${agentTurn.input}->>'kind'='change-review'`,
         target ? eq(changeTable.id, target.changeID) : undefined,
-        target ? eq(changeAgentSession.stopId, target.stopID) : undefined,
+        target ? eq(changeTable.sessionStopId, target.stopID) : undefined,
       ),
     )
-    .orderBy(asc(runtimeAttempt.workspaceId), asc(changeAgentSession.changeId));
+    .orderBy(asc(runtimeAttempt.workspaceId), asc(changeTable.id));
   let count = 0;
   for (const candidate of candidates) {
     // Native metadata-worker admission uses this same Workspace lock. Never
@@ -414,27 +408,27 @@ export async function confirmUndispatchedReviewStopsIn(
       SELECT pg_try_advisory_xact_lock(hashtextextended(${`runtime:${candidate.workspaceID}`}, 0)) AS acquired`;
     if (!lock?.acquired) continue;
     const confirmed = await sql<{ changeID: string }[]>`
-    UPDATE kabiro.change_agent_session session SET stop_pending=false,
-      stop_dispatched=false,last_error=NULL,updated_at=now()
-    FROM kabiro.change change, kabiro.runtime_attempt attempt,
+    UPDATE kabiro.change change SET session_stop_pending=false,
+      session_stop_dispatched=false,session_last_error=NULL,session_updated_at=now()
+    FROM kabiro.runtime_attempt attempt,
       kabiro.agent_turn turn, kabiro.change_agent_turn_intent intent,
       kabiro.candidate_review review
-    WHERE session.change_id=change.id AND change.runtime_attempt_id=attempt.id
-      AND attempt.id=session.runtime_attempt_id AND attempt.change_id=change.id
+    WHERE change.runtime_attempt_id=attempt.id
+      AND attempt.id=change.session_runtime_attempt_id AND attempt.change_id=change.id
       AND attempt.project_id=change.project_id
-      AND change.id=${candidate.changeID} AND session.stop_id=${candidate.stopID}
+      AND change.id=${candidate.changeID} AND change.session_stop_id=${candidate.stopID}
       AND attempt.workspace_id=${candidate.workspaceID}
-      AND session.state='stopped' AND session.stop_pending AND NOT session.stop_dispatched
-      AND session.stop_id IS NOT NULL AND session.active_turn_id=session.stop_turn_id
-      AND session.native_session_confirmed_at IS NULL
-      AND session.implementation_session_confirmed_at IS NOT NULL
-      AND session.implementation_session_id IS NOT NULL
-      AND session.implementation_session_id<>session.opencode_session_id
-      AND turn.id=session.stop_turn_id AND turn.change_id=change.id AND turn.state IN ('stopped','failed')
+      AND change.session_state='stopped' AND change.session_stop_pending AND NOT change.session_stop_dispatched
+      AND change.session_stop_id IS NOT NULL AND change.session_active_turn_id=change.session_stop_turn_id
+      AND change.session_native_session_confirmed_at IS NULL
+      AND change.session_implementation_session_confirmed_at IS NOT NULL
+      AND change.session_implementation_session_id IS NOT NULL
+      AND change.session_implementation_session_id<>change.opencode_session_id
+      AND turn.id=change.session_stop_turn_id AND turn.change_id=change.id AND turn.state IN ('stopped','failed')
       AND turn.project_id=change.project_id AND turn.ticket_id=change.ticket_id
       AND turn.input->>'kind'='change-review'
       AND intent.turn_id=turn.id AND intent.change_id=change.id AND intent.bootstrap
-      AND intent.runtime_attempt_id=attempt.id AND intent.session_id=session.opencode_session_id
+      AND intent.runtime_attempt_id=attempt.id AND intent.session_id=change.opencode_session_id
       AND review.id=turn.command_id AND review.turn_id=turn.id AND review.change_id=change.id
       AND (
         (turn.state='stopped' AND review.state='pending')
@@ -449,10 +443,10 @@ export async function confirmUndispatchedReviewStopsIn(
       )
       AND turn.input->>'reviewId'=review.id::text
       AND turn.authority->'review'->>'reviewId'=review.id::text
-      AND session.opencode_session_id='ses_kabiro_review_'||replace(review.id::text,'-','')
+      AND change.opencode_session_id='ses_kabiro_review_'||replace(review.id::text,'-','')
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=change.id
         AND other.id<>turn.id AND other.state IN ('pending','dispatching','running','uncertain'))
-    RETURNING session.change_id AS "changeID"`;
+    RETURNING change.id AS "changeID"`;
     count += confirmed.length;
   }
   return count;
@@ -476,16 +470,15 @@ export async function requirePendingWriterHandoffIn(
       AND ticket.project_id=change.project_id
     JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
       AND approval.ticket_id=ticket.id
-    JOIN kabiro.change_writer writer ON writer.change_id=change.id
-    JOIN kabiro.agent_turn turn ON turn.id=writer.turn_id AND turn.change_id=change.id
+    JOIN kabiro.agent_turn turn ON turn.id=change.writer_turn_id AND turn.change_id=change.id
       AND turn.project_id=change.project_id AND turn.ticket_id=ticket.id
     JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=turn.id AND intent.change_id=change.id
     WHERE attempt.id=${attemptID}
       AND change.state IN ('starting','active','failed') AND change.cancel_requested_at IS NULL
       AND ticket.trashed_at IS NULL
-      AND writer.state='agent-preparing' AND writer.turn_id=${handoff.turnID}
-      AND writer.epoch=${handoff.epoch}::bigint AND writer.fence_required
-      AND writer.fence_attempt_id=attempt.id
+      AND change.writer_state='agent-preparing' AND change.writer_turn_id=${handoff.turnID}
+      AND change.writer_epoch=${handoff.epoch}::bigint AND change.writer_fence_required
+      AND change.writer_fence_attempt_id=attempt.id
       AND turn.state='pending' AND turn.owner_token IS NOT NULL
       AND turn.owner_expires_at>clock_timestamp() AND turn.authority->>'mode'='build'
       AND turn.authority->>'requirementRevisionId'=approval.requirement_revision_id::text
@@ -519,15 +512,16 @@ export async function requireStoppedAgentInputsIn(
       EXISTS(SELECT 1 FROM kabiro.agent_turn turn
         WHERE turn.change_id=attempt.change_id AND turn.state IN ('pending','dispatching','running','uncertain')
           AND turn.id IS DISTINCT FROM ${handoff?.turnID ?? null}::uuid)
-      OR EXISTS(SELECT 1 FROM kabiro.change_agent_session session
-        LEFT JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=session.stop_turn_id
-        LEFT JOIN kabiro.agent_turn stopped ON stopped.id=session.stop_turn_id
-        WHERE session.change_id=attempt.change_id AND session.runtime_attempt_id=attempt.id
+      OR EXISTS(SELECT 1 FROM kabiro.change session
+        LEFT JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=session.session_stop_turn_id
+        LEFT JOIN kabiro.agent_turn stopped ON stopped.id=session.session_stop_turn_id
+        WHERE session.id=attempt.change_id AND session.session_runtime_attempt_id=attempt.id
+          AND session.session_state IS NOT NULL
           AND NOT COALESCE((
-            (session.state IN ('committed','stopped') AND NOT session.stop_pending)
-            OR (session.state='stopped' AND session.stop_pending
-              AND session.native_session_confirmed_at IS NULL
-              AND session.implementation_session_confirmed_at IS NULL
+            (session.session_state IN ('committed','stopped') AND NOT session.session_stop_pending)
+            OR (session.session_state='stopped' AND session.session_stop_pending
+              AND session.session_native_session_confirmed_at IS NULL
+              AND session.session_implementation_session_confirmed_at IS NULL
               AND intent.bootstrap AND intent.runtime_attempt_id=attempt.id
               AND intent.session_id=session.opencode_session_id AND stopped.state IN ('stopped','failed','completed'))
           ),false))

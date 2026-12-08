@@ -169,22 +169,21 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           await turns.failPending(previous.id, claimed.ownerToken, "Owned startup failure"),
         ).toBe(true);
       }
-      await db`INSERT INTO kabiro.change_agent_session(change_id,runtime_attempt_id,opencode_session_id,state,created_by,active_turn_id)
-        VALUES(${f.changeID},${f.attemptID},${sessionID},${action === "committed-stopped" ? "committed" : "failed"},${f.userID},${previous.id})`;
+      await db`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state=${action === "committed-stopped" ? "committed" : "failed"},session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${previous.id} WHERE id=${f.changeID}`;
       if (action === "committed-stopped") {
-        await db`UPDATE kabiro.change_agent_session SET native_session_confirmed_at=now() WHERE change_id=${f.changeID}`;
+        await db`UPDATE kabiro.change SET session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
         expect((await runtime.stop(f.attemptID))?.state).toBe("stopped");
-        await db`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},turn_id=NULL,epoch=epoch+1 WHERE change_id=${f.changeID}`;
+        await db`UPDATE kabiro.change SET writer_state='human',writer_user_id=${f.userID},writer_turn_id=NULL,writer_epoch=writer_epoch+1 WHERE id=${f.changeID}`;
       }
       const retry = await admit(false);
       let pending = await turns.claimPending(retry.id);
       if (!pending?.ownerToken) throw Error("Owned retry lease missing");
       const [writer] = await db<
         { epoch: string }[]
-      >`SELECT epoch::text AS epoch FROM kabiro.change_writer WHERE change_id=${f.changeID}`;
+      >`SELECT writer_epoch::text AS epoch FROM kabiro.change WHERE id=${f.changeID}`;
       if (!writer) throw Error("Owned pending writer missing");
       const readSession = () =>
-        db`SELECT state,stop_pending,stop_id,active_turn_id,opencode_session_id,native_session_confirmed_at FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+        db`SELECT session_state AS state,session_stop_pending AS stop_pending,session_stop_id AS stop_id,session_active_turn_id AS active_turn_id,opencode_session_id,session_native_session_confirmed_at AS native_session_confirmed_at FROM kabiro.change WHERE id=${f.changeID}`;
       if (action === "committed-stopped") {
         const before = await readSession();
         const priorEffects = [...effects];
@@ -218,7 +217,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
         expect((await turns.get(retry.id))?.state).toBe("pending");
         const readStop = () =>
           db<{ id: string; turnID: string; pending: boolean }[]>`
-            SELECT stop_id AS id,stop_turn_id AS "turnID",stop_pending AS pending FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+            SELECT session_stop_id AS id,session_stop_turn_id AS "turnID",session_stop_pending AS pending FROM kabiro.change WHERE id=${f.changeID}`;
         const [before] = await readStop();
         expect(before).toMatchObject({ turnID: previous.id, pending: true });
         expect(await turns.renew(retry.id, pending.ownerToken)).toBe(true);
@@ -248,7 +247,7 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
       expect((await turns.get(previous.id))?.state).toBe("failed");
       const [session] = await db<
         { turnID: string }[]
-      >`SELECT stop_turn_id AS "turnID" FROM kabiro.change_agent_session WHERE change_id=${f.changeID}`;
+      >`SELECT session_stop_turn_id AS "turnID" FROM kabiro.change WHERE id=${f.changeID}`;
       expect(session?.turnID).toBe(previous.id);
       expect(effects.filter((e) => e === "DeleteActor")).toHaveLength(1);
       expect(effects).toContain("independent-source");

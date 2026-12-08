@@ -1,6 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, type drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { auditEvent, change, changeWriter, developmentWorkspace } from "#db/schema";
+import { auditEvent, change, developmentWorkspace } from "#db/schema";
 import type { SourceRoleFence, WriterActivity } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
@@ -126,18 +126,18 @@ export async function beginWriterHandoff(
   commandID: string,
 ) {
   await db
-    .update(changeWriter)
+    .update(change)
     .set({
-      state: "handoff",
-      handoffKind,
-      epoch: query`${changeWriter.epoch}+1`,
-      userId: null,
-      turnId: null,
-      requestedBy: userID,
-      requestId: commandID,
-      fenceRequired: true,
-      fenceAttemptId: query`(${db.select({ id: change.runtimeAttemptId }).from(change).where(eq(change.id, changeID))})`,
-      updatedAt: query`now()`,
+      writerState: "handoff",
+      writerHandoffKind: handoffKind,
+      writerEpoch: query`${change.writerEpoch}+1`,
+      writerUserId: null,
+      writerTurnId: null,
+      writerRequestedBy: userID,
+      writerRequestId: commandID,
+      writerFenceRequired: true,
+      writerFenceAttemptId: query`${change.runtimeAttemptId}`,
+      writerUpdatedAt: query`now()`,
     })
-    .where(eq(changeWriter.changeId, changeID));
+    .where(eq(change.id, changeID));
 }

@@ -1,6 +1,6 @@
 import { and, eq, exists, sql as expression, gt, ne, not } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { agentTurn, changeAgentSession } from "#db/schema";
+import { agentTurn, change } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
@@ -108,30 +108,30 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     terminal: boolean,
   ): Promise<boolean> {
     const rows = await db
-      .update(changeAgentSession)
+      .update(change)
       .set({
-        state: "working",
-        ...(terminal ? {} : { activeInboxId: ctx.intent.promptID }),
-        lastError: null,
-        updatedAt: expression`now()`,
+        sessionState: "working",
+        ...(terminal ? {} : { sessionActiveInboxId: ctx.intent.promptID }),
+        sessionLastError: null,
+        sessionUpdatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(changeAgentSession.changeId, ctx.changeID),
-          eq(changeAgentSession.activeTurnId, ctx.turnID),
-          ne(changeAgentSession.state, "stopped"),
-          eq(changeAgentSession.opencodeSessionId, ctx.intent.sessionID),
+          eq(change.id, ctx.changeID),
+          eq(change.sessionActiveTurnId, ctx.turnID),
+          ne(change.sessionState, "stopped"),
+          eq(change.opencodeSessionId, ctx.intent.sessionID),
           ...(terminal
             ? [
-                eq(changeAgentSession.activeInboxId, ctx.intent.promptID),
-                not(changeAgentSession.stopPending),
-                expression`${changeAgentSession.runtimeAttemptId} = ${ctx.attemptID}::uuid`,
+                eq(change.sessionActiveInboxId, ctx.intent.promptID),
+                not(change.sessionStopPending),
+                expression`${change.sessionRuntimeAttemptId} = ${ctx.attemptID}::uuid`,
               ]
-            : [eq(changeAgentSession.runtimeAttemptId, ctx.attemptID)]),
+            : [eq(change.sessionRuntimeAttemptId, ctx.attemptID)]),
           liveRunningTurnExists(db, ctx.turnID, ctx.ownerToken),
         ),
       )
-      .returning({ id: changeAgentSession.changeId });
+      .returning({ id: change.id });
     return rows.length === 1;
   }
 
@@ -395,13 +395,17 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         const summary = bounded(readableError(cause), 2_000);
         if (await turns.settle(turnID, owned.ownerToken, "uncertain", summary)) {
           await database.db
-            .update(changeAgentSession)
-            .set({ state: "failed", lastError: summary, updatedAt: expression`now()` })
+            .update(change)
+            .set({
+              sessionState: "failed",
+              sessionLastError: summary,
+              sessionUpdatedAt: expression`now()`,
+            })
             .where(
               and(
-                eq(changeAgentSession.changeId, owned.command.changeId),
-                eq(changeAgentSession.activeTurnId, turnID),
-                ne(changeAgentSession.state, "stopped"),
+                eq(change.id, owned.command.changeId),
+                eq(change.sessionActiveTurnId, turnID),
+                ne(change.sessionState, "stopped"),
                 exists(
                   database.db
                     .select({ id: agentTurn.id })

@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  For,
   lazy,
   Match,
   onCleanup,
@@ -12,13 +13,17 @@ import {
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
-import { ReviewComposer } from "./composer";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { FeedbackItem, ReviewComposer } from "./feedback-item";
 import { executeReviewCommand, type PanelCommandContext } from "./panel-commands";
 import * as machine from "./panel-machine";
-import { ReviewFeedbackList } from "./panel-sections";
-import { calculateComposerPosition, type PanelReviewCapture } from "./panel-state";
-import { RecordingScenarioSummary } from "./recording-scenarios";
-import { RecordingStage, type RecordingStageHandle } from "./recording-stage";
+import {
+  calculateComposerPosition,
+  isFeedbackSeekable,
+  type PanelReviewCapture,
+} from "./panel-state";
+import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-controls";
+import { RecordingStage } from "./recording-stage";
 import { defaultReviewStageTab, resolveReviewStagePresentation } from "./stage-mode";
 import { TerminalReplayStage } from "./terminal-replay-stage";
 
@@ -243,6 +248,89 @@ function ReviewStageContent(props: {
         />
       </Match>
     </Switch>
+  );
+}
+
+function ReviewFeedbackList(props: {
+  view: VisualReview;
+  visibleFeedback: ReviewFeedback[];
+  compact: boolean;
+  feedbackID: string | undefined;
+  userID: string;
+  canDevelop: boolean;
+  readOnly: boolean;
+  commandState: machine.ReviewCommandState;
+  replies: Record<string, string>;
+  resolvedOpen: boolean;
+  mediaURL(id: string): string;
+  onResolvedOpen(open: boolean): void;
+  onReply(feedbackID: string, value: string): void;
+  onSeek(item: ReviewFeedback): void;
+  onAction(item: ReviewFeedback, action: string, reply?: string): Promise<boolean>;
+}) {
+  const feedbackRow = (item: () => ReviewFeedback) => (
+    <FeedbackItem
+      item={item()}
+      mediaURL={props.mediaURL}
+      readOnly={props.readOnly}
+      canResolve={props.canDevelop || props.userID === item().authorId}
+      busy={machine.isCommandLocked(props.commandState)}
+      previous={Boolean(
+        props.view.currentCommitSha && item().commitSha !== props.view.currentCommitSha,
+      )}
+      pinLabel={String(props.view.feedback.findIndex((entry) => entry.id === item().id) + 1)}
+      reply={props.replies[item().id] ?? ""}
+      onReply={(value) => props.onReply(item().id, value)}
+      canSeek={isFeedbackSeekable(item(), props.view)}
+      onSeek={() => props.onSeek(item())}
+      onAction={(action, reply) => props.onAction(item(), action, reply)}
+    />
+  );
+
+  const openItems = () => props.visibleFeedback.filter((item) => item.state !== "resolved");
+  const resolvedItems = () => props.visibleFeedback.filter((item) => item.state === "resolved");
+
+  return (
+    <div
+      class={`review-feedback-list [&>.review-feedback:first-child]:pt-1${props.compact ? " empty:hidden" : ""}`}
+    >
+      <Show
+        when={props.visibleFeedback.length}
+        fallback={
+          <Show when={!props.compact || props.feedbackID}>
+            <p class="review-empty m-0 text-ink-muted">
+              {props.compact
+                ? t("workspace.reviewFeedbackUnavailable")
+                : t("workspace.reviewNoFeedbackYet")}
+            </p>
+          </Show>
+        }
+      >
+        <For each={openItems()} keyed={(item) => item.id}>
+          {feedbackRow}
+        </For>
+        <Show when={resolvedItems().length > 0}>
+          <Collapsible
+            class="review-resolved mt-3"
+            open={
+              props.resolvedOpen ||
+              props.compact ||
+              resolvedItems().some((item) => item.id === props.feedbackID)
+            }
+            onOpenChange={(next) => props.onResolvedOpen(next)}
+          >
+            <CollapsibleTrigger class="cursor-pointer [overflow-wrap:anywhere] text-xs pointer-coarse:box-border pointer-coarse:min-h-11 pointer-coarse:py-3">
+              {t("workspace.reviewResolvedCount", { count: resolvedItems().length })}
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <For each={resolvedItems()} keyed={(item) => item.id}>
+                {feedbackRow}
+              </For>
+            </CollapsiblePanel>
+          </Collapsible>
+        </Show>
+      </Show>
+    </div>
   );
 }
 

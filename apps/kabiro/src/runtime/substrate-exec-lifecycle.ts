@@ -16,7 +16,6 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
   changeCommitOperation,
-  changeWriter,
   operation as operationTable,
   project,
   runtimeAttempt,
@@ -626,9 +625,9 @@ async function assertFreshPauseAllowed(ctx: SubstrateExecContext, sql: Database[
     SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${ctx.attemptID}
     AND (EXISTS(SELECT 1 FROM kabiro.agent_turn turn
       WHERE turn.change_id=a.change_id AND turn.state IN ('pending','dispatching','running','uncertain'))
-      OR EXISTS(SELECT 1 FROM kabiro.change_agent_session session
-        WHERE session.runtime_attempt_id=a.id
-          AND (session.stop_pending OR session.state IN ('starting','working'))))`;
+      OR EXISTS(SELECT 1 FROM kabiro.change session
+        WHERE session.session_runtime_attempt_id=a.id
+          AND (session.session_stop_pending OR session.session_state IN ('starting','working'))))`;
   if (active)
     throw new CommandError(
       "conflict",
@@ -725,18 +724,18 @@ export async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["cl
   // Recover only the already commissioned handoff, never grant a new writer.
   const [pending] = await drizzleTransaction(sql)
     .select({
-      turnID: changeWriter.turnId,
-      epoch: expression<string>`${changeWriter.epoch}::text`,
+      turnID: change.writerTurnId,
+      epoch: expression<string>`${change.writerEpoch}::text`,
     })
-    .from(changeWriter)
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.changeId, changeWriter.changeId))
+    .from(change)
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.changeId, change.id))
     .where(
       and(
         eq(runtimeAttempt.id, ctx.attemptID),
         isNotNull(runtimeAttempt.stopIntendedAt),
-        eq(changeWriter.state, "agent-preparing"),
-        eq(changeWriter.fenceAttemptId, ctx.attemptID),
-        eq(changeWriter.fenceRequired, true),
+        eq(change.writerState, "agent-preparing"),
+        eq(change.writerFenceAttemptId, ctx.attemptID),
+        eq(change.writerFenceRequired, true),
       ),
     );
   return pending?.turnID ? { turnID: pending.turnID, epoch: pending.epoch } : undefined;

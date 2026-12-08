@@ -277,7 +277,7 @@ test("native transcript checkpoint retains pinned recovery references without co
     const conversationID = await f.database.client.begin(async (sql) => {
       const conversation = await ensureConversationIn(sql, f.projectID, f.ticketID, f.userID);
       await sql`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conversation.id}`;
-      await sql`INSERT INTO kabiro.change_agent_session(change_id,runtime_attempt_id,opencode_session_id,state,created_by,active_turn_id,native_session_confirmed_at) VALUES(${f.changeID},${f.attemptID},${sessionID},'committed',${f.userID},${turn.id},now())`;
+      await sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_created_at=now(),session_updated_at=now(),session_active_turn_id=${turn.id},session_native_session_confirmed_at=now() WHERE id=${f.changeID}`;
       return conversation.id;
     });
     const current = {
