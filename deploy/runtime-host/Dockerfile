@@ -72,7 +72,7 @@ ENV XDG_CONFIG_HOME=/home/node/.kabiro-theia
 ENV THEIA_CONFIG_DIR=/home/node/.kabiro-theia
 ENTRYPOINT ["node", "/opt/kabiro/theia/lib/backend/main.js", "--hostname", "0.0.0.0", "--port", "4400", "--session-preference", "security.workspace.trust.enabled=false"]
 
-FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime-host-base
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime-host-base
 
 COPY --from=connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
 RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
