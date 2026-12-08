@@ -6,40 +6,30 @@ import {
 } from "#domain/conversation/verification";
 import type { ForgeRepository } from "./contracts";
 import { readVerificationDiagnostic, sanitizeVerificationOutput } from "./diagnostic-output";
-import { readBoundedResponseBytes } from "./forge-http";
+import {
+  boundedJson,
+  excerptBytes,
+  nonNegInt,
+  posInt,
+  readBoundedResponseBytes,
+} from "./forge-http";
 
 const runInput = z.object({
-  id: z.number().int().positive(),
+  id: posInt,
   commit_sha: z.string(),
   workflow_id: z.string(),
   event: z.string(),
   status: z.string(),
 });
 const jobInput = z.object({
-  id: z.number().int().positive(),
-  run_id: z.number().int().positive(),
-  attempt: z.number().int().positive(),
+  id: posInt,
+  run_id: posInt,
+  attempt: posInt,
   name: z.string().max(200),
   status: z.string(),
-  steps: z
-    .array(
-      z.object({
-        number: z.number().int().nonnegative(),
-        name: z.string(),
-        status: z.string(),
-      }),
-    )
-    .optional(),
+  steps: z.array(z.object({ number: nonNegInt, name: z.string(), status: z.string() })).optional(),
 });
 const terminal = new Set(["success", "failure", "cancelled", "skipped"]);
-const excerpt = (text: string, bytes: number) =>
-  Buffer.from(text).subarray(0, bytes).toString("utf8");
-
-async function boundedBody(response: Response, limit: number) {
-  return readBoundedResponseBytes(response, limit, "Forge diagnosis response", {
-    allowEmpty: true,
-  });
-}
 
 function parseVerifiedContentRange(response: Response, offset: number | undefined) {
   const contentRange = response.headers.get("content-range")?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
@@ -52,24 +42,26 @@ function parseVerifiedContentRange(response: Response, offset: number | undefine
   return contentRange ? { end: Number(contentRange[2]) + 1, total: Number(contentRange[3]) } : null;
 }
 
-type FailedJobDiagnosis =
-  | { status: "pending" }
-  | {
-      status: "execution-failed" | "check-failed";
-      entry: VerificationDiagnosis["jobs"][number];
-    };
+const mapStatus = (value: string): VerificationReceipt["status"] =>
+  terminal.has(value)
+    ? (value as VerificationReceipt["status"])
+    : ["running", "waiting", "blocked"].includes(value)
+      ? "pending"
+      : "unknown";
 
 export function createForgejoDiagnostics(
   send: (path: string, init?: RequestInit) => Promise<Response>,
   credential: string,
 ) {
-  const path = (repo: ForgeRepository) =>
+  const actionsPath = (repo: ForgeRepository) =>
     `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/actions`;
-  async function json(route: string) {
-    return JSON.parse(Buffer.from(await boundedBody(await send(route), 256 * 1024)).toString());
-  }
+  const readJson = async (route: string) =>
+    boundedJson(await send(route), 256 * 1024, "Forge diagnosis response", { allowEmpty: true });
+  const sanitizeName = (name: string, maxBytes: number) =>
+    excerptBytes(sanitizeVerificationOutput(name, credential), maxBytes);
+
   async function run(repo: ForgeRepository, id: number, commit: string) {
-    const value = runInput.parse(await json(`${path(repo)}/runs/${id}`));
+    const value = runInput.parse(await readJson(`${actionsPath(repo)}/runs/${id}`));
     if (
       value.id !== id ||
       value.commit_sha !== commit ||
@@ -79,17 +71,21 @@ export function createForgejoDiagnostics(
       throw new Error("Verification run does not match its admitted candidate");
     return value;
   }
+
   async function job(repo: ForgeRepository, runID: number, id: number, attempt: number) {
-    const value = jobInput.parse(await json(`${path(repo)}/jobs/${id}`));
+    const value = jobInput.parse(await readJson(`${actionsPath(repo)}/jobs/${id}`));
     if (value.id !== id || value.run_id !== runID || value.attempt !== attempt)
       throw new Error("Verification job or attempt changed");
     return value;
   }
+
   async function observedJobs(repo: ForgeRepository, runID: number) {
-    const response = await send(`${path(repo)}/runs/${runID}/jobs?limit=9&page=1`);
+    const response = await send(`${actionsPath(repo)}/runs/${runID}/jobs?limit=9&page=1`);
     const items = z
       .array(jobInput)
-      .parse(JSON.parse(Buffer.from(await boundedBody(response, 256 * 1024)).toString()));
+      .parse(
+        await boundedJson(response, 256 * 1024, "Forge diagnosis response", { allowEmpty: true }),
+      );
     const total = response.headers.get("x-total-count");
     if (
       !items.length ||
@@ -102,31 +98,15 @@ export function createForgejoDiagnostics(
       throw new Error("Verification job observations are incomplete");
     return items;
   }
-  async function output(
-    repo: ForgeRepository,
-    id: number,
-    attempt: number,
-    step: number,
-    offset?: number,
-  ) {
-    const range = offset === undefined ? "bytes=-8192" : `bytes=${offset}-${offset + 4095}`;
-    const response = await send(`${path(repo)}/jobs/${id}/logs?attempt=${attempt}&step=${step}`, {
-      headers: { accept: "text/plain", range },
-    });
-    const parsedRange = parseVerifiedContentRange(response, offset);
-    const bytes = await boundedBody(response, offset === undefined ? 8192 : 4096);
-    const text = sanitizeVerificationOutput(Buffer.from(bytes).toString("utf8"), credential);
-    const end = parsedRange ? parsedRange.end : bytes.length;
-    return {
-      output: text,
-      nextOffset: parsedRange && end < parsedRange.total ? end : null,
-    };
-  }
+
   async function diagnoseFailedJob(
     repo: ForgeRepository,
     runID: number,
     item: z.infer<typeof jobInput>,
-  ): Promise<FailedJobDiagnosis> {
+  ): Promise<
+    | { status: "pending" }
+    | { status: "execution-failed" | "check-failed"; entry: VerificationDiagnosis["jobs"][number] }
+  > {
     const detail = await job(repo, runID, item.id, item.attempt);
     if (detail.status !== "failure") return { status: "pending" };
     const steps = detail.steps ?? [];
@@ -134,16 +114,13 @@ export function createForgejoDiagnostics(
     const failure = steps.find(
       (step) => step.status === "failure" && step.number > 0 && step.number < last,
     );
-    const sanitizedName = excerpt(sanitizeVerificationOutput(item.name, credential), 200);
+    const name = sanitizeName(item.name, 200);
     if (!failure) {
-      return {
-        status: "execution-failed",
-        entry: { id: item.id, attempt: item.attempt, name: sanitizedName },
-      };
+      return { status: "execution-failed", entry: { id: item.id, attempt: item.attempt, name } };
     }
     const diagnostic = await readVerificationDiagnostic(
       await send(
-        `${path(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`,
+        `${actionsPath(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`,
         { headers: { accept: "text/plain", range: "bytes=0-" } },
       ),
       credential,
@@ -154,18 +131,40 @@ export function createForgejoDiagnostics(
       entry: {
         id: item.id,
         attempt: item.attempt,
-        name: sanitizedName,
+        name,
         step: failure.number,
-        stepName: excerpt(sanitizeVerificationOutput(failure.name, credential), 200),
+        stepName: sanitizeName(failure.name, 200),
         output: diagnostic,
       },
     };
   }
-  async function collectFailedJobDiagnoses(
+
+  async function diagnoseVerificationInner(
     repo: ForgeRepository,
     runID: number,
-    failed: readonly z.infer<typeof jobInput>[],
+    commit: string,
   ): Promise<VerificationDiagnosis> {
+    const current = await run(repo, runID, commit);
+    if (current.status === "cancelled" || current.status === "skipped")
+      return {
+        kind: current.status,
+        summary: `Verification was ${current.status}. No application defect was established.`,
+        jobs: [],
+      };
+    const listed = z
+      .array(jobInput)
+      .parse(await readJson(`${actionsPath(repo)}/runs/${runID}/jobs`));
+    if (!listed.length || listed.some((item) => item.run_id !== runID))
+      throw new Error("Verification jobs are unavailable or mismatched");
+    if (!terminal.has(current.status) || listed.some((item) => !terminal.has(item.status)))
+      return {
+        kind: "pending",
+        summary: "Waiting for the exact Verification jobs to finish.",
+        jobs: [],
+      };
+    const failed = listed.filter((item) => item.status === "failure");
+    if (current.status !== "failure" || !failed.length || failed.length > 8)
+      throw new Error("No bounded failed workflow step was established");
     const jobs: VerificationDiagnosis["jobs"] = [];
     let executionFailed = false;
     for (const item of failed) {
@@ -183,36 +182,11 @@ export function createForgejoDiagnostics(
       kind: executionFailed ? "execution-failed" : "check-failed",
       summary: executionFailed
         ? "Verification could not execute its checks successfully. Inspect the runner or job setup; no automatic code correction was started."
-        : `Verification failed in ${excerpt(jobs.map((item) => `${item.name}: ${item.stepName}`).join("; "), 850)}.`,
+        : `Verification failed in ${excerptBytes(jobs.map((item) => `${item.name}: ${item.stepName}`).join("; "), 850)}.`,
       jobs,
     };
   }
-  async function diagnoseVerificationInner(
-    repo: ForgeRepository,
-    runID: number,
-    commit: string,
-  ): Promise<VerificationDiagnosis> {
-    const current = await run(repo, runID, commit);
-    if (current.status === "cancelled" || current.status === "skipped")
-      return {
-        kind: current.status,
-        summary: `Verification was ${current.status}. No application defect was established.`,
-        jobs: [],
-      };
-    const listed = z.array(jobInput).parse(await json(`${path(repo)}/runs/${runID}/jobs`));
-    if (!listed.length || listed.some((item) => item.run_id !== runID))
-      throw new Error("Verification jobs are unavailable or mismatched");
-    if (!terminal.has(current.status) || listed.some((item) => !terminal.has(item.status)))
-      return {
-        kind: "pending",
-        summary: "Waiting for the exact Verification jobs to finish.",
-        jobs: [],
-      };
-    const failed = listed.filter((item) => item.status === "failure");
-    if (current.status !== "failure" || !failed.length || failed.length > 8)
-      throw new Error("No bounded failed workflow step was established");
-    return collectFailedJobDiagnoses(repo, runID, failed);
-  }
+
   return {
     async observeVerification(
       repo: ForgeRepository,
@@ -228,15 +202,9 @@ export function createForgejoDiagnostics(
         jobs: [],
         changes: null,
       };
-      const status = (value: string): VerificationReceipt["status"] =>
-        terminal.has(value)
-          ? (value as VerificationReceipt["status"])
-          : ["running", "waiting", "blocked"].includes(value)
-            ? "pending"
-            : "unknown";
       try {
         const current = await run(repo, runID, commit);
-        receipt.status = status(current.status);
+        receipt.status = mapStatus(current.status);
         // A bounded first page is evidence only when the server confirms no next page.
         const listed = await observedJobs(repo, runID);
         let complete = terminal.has(current.status);
@@ -258,12 +226,12 @@ export function createForgejoDiagnostics(
           receipt.jobs.push({
             id: detail.id,
             attempt: detail.attempt,
-            name: excerpt(sanitizeVerificationOutput(detail.name, credential), 120),
-            status: status(detail.status),
+            name: sanitizeName(detail.name, 120),
+            status: mapStatus(detail.status),
             steps: steps.slice(0, 16).map((step) => ({
               number: step.number,
-              name: excerpt(sanitizeVerificationOutput(step.name, credential), 120),
-              status: status(step.status),
+              name: sanitizeName(step.name, 120),
+              status: mapStatus(step.status),
             })),
           });
         }
@@ -274,7 +242,7 @@ export function createForgejoDiagnostics(
             .sort()
             .join(",");
         const confirmed = await run(repo, runID, commit);
-        receipt.status = status(confirmed.status);
+        receipt.status = mapStatus(confirmed.status);
         receipt.complete =
           complete &&
           confirmed.status === current.status &&
@@ -316,7 +284,24 @@ export function createForgejoDiagnostics(
       const detail = await job(repo, input.runID, input.jobID, input.attempt);
       if (!detail.steps?.some((step) => step.number === input.step && step.status === "failure"))
         throw new Error("This is not the recorded failed step");
-      return output(repo, input.jobID, input.attempt, input.step, input.offset);
+      const range =
+        input.offset === undefined ? "bytes=-8192" : `bytes=${input.offset}-${input.offset + 4095}`;
+      const response = await send(
+        `${actionsPath(repo)}/jobs/${input.jobID}/logs?attempt=${input.attempt}&step=${input.step}`,
+        { headers: { accept: "text/plain", range } },
+      );
+      const parsedRange = parseVerifiedContentRange(response, input.offset);
+      const bytes = await readBoundedResponseBytes(
+        response,
+        input.offset === undefined ? 8192 : 4096,
+        "Forge diagnosis response",
+        { allowEmpty: true },
+      );
+      const end = parsedRange ? parsedRange.end : bytes.length;
+      return {
+        output: sanitizeVerificationOutput(Buffer.from(bytes).toString("utf8"), credential),
+        nextOffset: parsedRange && end < parsedRange.total ? end : null,
+      };
     },
   };
 }

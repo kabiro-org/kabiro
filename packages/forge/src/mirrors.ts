@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { RepositoryMirror } from "#domain/project/repository-mirror";
 import type { ForgeRepository } from "./contracts";
-import { readBoundedResponseBytes } from "./forge-http";
+import { boundedJson, collectPages } from "./forge-http";
 
-const mirror = z.object({
+const mirrorSchema = z.object({
   remote_name: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
   remote_address: z.string().max(4096),
   sync_on_commit: z.boolean(),
@@ -23,14 +23,11 @@ export class ForgeMirrorWriteError extends Error {
   }
 }
 
-function metadata(value: z.output<typeof mirror>): RepositoryMirror {
+function metadata(value: z.output<typeof mirrorSchema>): RepositoryMirror {
   // Forgejo stores the native remote's credentials. Never forward userinfo,
   // URL parameters or native Git errors to a browser.
   const url = new URL(value.remote_address);
-  url.username = "";
-  url.password = "";
-  url.search = "";
-  url.hash = "";
+  url.username = url.password = url.search = url.hash = "";
   const timestamp = Date.parse(value.last_update);
   return {
     remoteName: value.remote_name,
@@ -44,23 +41,18 @@ function metadata(value: z.output<typeof mirror>): RepositoryMirror {
   };
 }
 
-async function body(response: Response) {
-  const bytes = await readBoundedResponseBytes(response, 262_144, "Mirror metadata");
-  return JSON.parse(bytes.toString("utf8")) as unknown;
-}
+const parseBody = (response: Response) => boundedJson(response, 262_144, "Mirror metadata");
 
 export function createForgejoPushMirrors(
   send: (path: string, init?: RequestInit) => Promise<Response>,
 ) {
   const path = (repo: ForgeRepository) =>
     `repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/push_mirrors`;
+
   async function write(route: string, init: RequestInit, missingOK = false) {
     let response: Response;
     try {
-      response = await send(route, {
-        ...init,
-        signal: AbortSignal.timeout(180_000),
-      });
+      response = await send(route, { ...init, signal: AbortSignal.timeout(180_000) });
     } catch {
       throw new ForgeMirrorWriteError(true);
     }
@@ -72,21 +64,23 @@ export function createForgejoPushMirrors(
     }
     return response;
   }
+
   return {
-    async list(repo: ForgeRepository): Promise<RepositoryMirror[]> {
-      const result: RepositoryMirror[] = [];
-      for (let page = 1; page <= 100; page++) {
-        const response = await send(`${path(repo)}?limit=50&page=${page}`);
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw new Error("Forgejo mirror status is unavailable");
-        }
-        const entries = z.array(mirror).parse(await body(response));
-        result.push(...entries.map(metadata));
-        if (entries.length < 50) return result;
-      }
-      throw new Error("Forgejo mirror listing is incomplete");
-    },
+    list: (repo: ForgeRepository): Promise<RepositoryMirror[]> =>
+      collectPages({
+        overflowMessage: "Forgejo mirror listing is incomplete",
+        async fetchPage(page) {
+          const response = await send(`${path(repo)}?limit=50&page=${page}`);
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error("Forgejo mirror status is unavailable");
+          }
+          return z
+            .array(mirrorSchema)
+            .parse(await parseBody(response))
+            .map(metadata);
+        },
+      }),
     async create(
       repo: ForgeRepository,
       input: { targetURL: string; username: string; token: string },
@@ -104,7 +98,7 @@ export function createForgejoPushMirrors(
         }),
       });
       try {
-        return metadata(mirror.parse(await body(response)));
+        return metadata(mirrorSchema.parse(await parseBody(response)));
       } catch {
         throw new ForgeMirrorWriteError(true);
       }
@@ -113,9 +107,7 @@ export function createForgejoPushMirrors(
       if (!/^[a-zA-Z0-9_-]{1,200}$/.test(name)) throw new Error("Invalid mirror identity");
       const response = await write(
         `${path(repo)}/${encodeURIComponent(name)}`,
-        {
-          method: "DELETE",
-        },
+        { method: "DELETE" },
         true,
       );
       await response.body?.cancel();

@@ -1,7 +1,22 @@
 import { z } from "zod";
+import { nonNegInt } from "../schema-primitives";
 
 export const projectEnvironment = z.enum(["development", "main-preview"]);
 export type ProjectEnvironment = z.output<typeof projectEnvironment>;
+
+const RESERVED_ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "NODE_OPTIONS",
+  "BASH_ENV",
+  "ENV",
+  "SHELL",
+  "IFS",
+  "CDPATH",
+  "ENV_SUPATH",
+]);
 
 const variableName = z
   .string()
@@ -9,53 +24,32 @@ const variableName = z
   .refine(
     (name) =>
       !/^(KABIRO_|CODER_|KUBERNETES_|DOCKER_|BAO_|VAULT_)/.test(name) &&
-      ![
-        "PATH",
-        "HOME",
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "NODE_OPTIONS",
-        "BASH_ENV",
-        "ENV",
-        "SHELL",
-        "IFS",
-        "CDPATH",
-        "ENV_SUPATH",
-      ].includes(name),
+      !RESERVED_ENV_NAMES.has(name),
     { message: "This variable is reserved for infrastructure" },
   );
 const secretValue = z
   .string()
   .max(65_536)
   .refine((value) => !value.includes("\0"));
-const grants = z
-  .object({
-    runtime: z.boolean(),
-    verification: z.boolean(),
-  })
-  .strict();
-const variableMetadata = grants.extend({ name: variableName }).strict();
+const variableMetadata = z.strictObject({
+  runtime: z.boolean(),
+  verification: z.boolean(),
+  name: variableName,
+});
 
-export const environmentManifest = z
-  .object({
-    variables: z.array(variableMetadata).max(128),
-  })
-  .strict();
+export const environmentManifest = z.strictObject({
+  variables: z.array(variableMetadata).max(128),
+});
 export type EnvironmentManifest = z.output<typeof environmentManifest>;
 
 export const environmentWrite = z
-  .object({
+  .strictObject({
     commandID: z.uuid(),
-    version: z
-      .number()
-      .int()
-      .nonnegative()
-      .max(Number.MAX_SAFE_INTEGER - 1),
+    version: nonNegInt.max(Number.MAX_SAFE_INTEGER - 1),
     variables: z
       .array(variableMetadata.extend({ value: secretValue.optional() }).strict())
       .max(128),
   })
-  .strict()
   .superRefine((input, context) => {
     const names = input.variables.map((item) => item.name);
     if (new Set(names).size !== names.length)
@@ -64,17 +58,13 @@ export const environmentWrite = z
 export type EnvironmentWrite = z.output<typeof environmentWrite>;
 export type EnvironmentWriteInput = z.input<typeof environmentWrite>;
 
-export const environmentBundle = z
-  .object({
-    variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(128),
-  })
-  .strict();
+export const environmentBundle = z.strictObject({
+  variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(128),
+});
 export type EnvironmentBundle = z.output<typeof environmentBundle>;
 
 export function environmentMetadata(bundle: EnvironmentBundle): EnvironmentManifest {
-  return {
-    variables: bundle.variables.map(({ value: _value, ...metadata }) => metadata),
-  };
+  return { variables: bundle.variables.map(({ value: _value, ...metadata }) => metadata) };
 }
 
 export function replaceEnvironment(
@@ -94,7 +84,7 @@ export function replaceEnvironment(
 export const environmentSettingsView = environmentManifest
   .extend({
     environment: projectEnvironment,
-    version: z.number().int().nonnegative(),
+    version: nonNegInt,
     canManage: z.boolean(),
     storeConfigured: z.boolean(),
     pending: z.boolean(),

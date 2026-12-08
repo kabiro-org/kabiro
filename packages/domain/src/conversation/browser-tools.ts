@@ -1,22 +1,29 @@
 import { z } from "zod";
+import {
+  buildToolCatalogue,
+  isoTimestamp,
+  nonEmpty,
+  nonNegInt,
+  safeNonNegInt,
+  safePosInt,
+  sha1Hex,
+} from "../schema-primitives";
 
 const uid = z.string().regex(/^[0-9]{1,12}_[0-9]{1,12}$/);
+const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const emptyArgs = z.strictObject({});
+
 export const buildBrowserCallInput = z.discriminatedUnion("name", [
   z.strictObject({
     name: z.literal("browser_open"),
-    arguments: z.strictObject({
-      app: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
-      path: z.string().max(2_048).optional(),
-    }),
+    arguments: z.strictObject({ app: appName, path: z.string().max(2_048).optional() }),
   }),
-  z.strictObject({ name: z.literal("browser_snapshot"), arguments: z.strictObject({}) }),
-  z.strictObject({ name: z.literal("browser_console"), arguments: z.strictObject({}) }),
-  z.strictObject({ name: z.literal("browser_screenshot"), arguments: z.strictObject({}) }),
+  z.strictObject({ name: z.literal("browser_snapshot"), arguments: emptyArgs }),
+  z.strictObject({ name: z.literal("browser_console"), arguments: emptyArgs }),
+  z.strictObject({ name: z.literal("browser_screenshot"), arguments: emptyArgs }),
   z.strictObject({
     name: z.literal("browser_http_observations"),
-    arguments: z.strictObject({
-      after: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-    }),
+    arguments: z.strictObject({ after: safeNonNegInt.optional() }),
   }),
   z.strictObject({ name: z.literal("browser_click"), arguments: z.strictObject({ uid }) }),
   z.strictObject({
@@ -25,13 +32,13 @@ export const buildBrowserCallInput = z.discriminatedUnion("name", [
   }),
   z.strictObject({
     name: z.literal("browser_wait"),
-    arguments: z.strictObject({ text: z.string().min(1).max(256) }),
+    arguments: z.strictObject({ text: nonEmpty(256) }),
   }),
   z.strictObject({
     name: z.literal("browser_resize"),
     arguments: z.strictObject({
-      width: z.number().int().min(320).max(1280),
-      height: z.number().int().min(240).max(720),
+      width: z.int().min(320).max(1280),
+      height: z.int().min(240).max(720),
     }),
   }),
   z.strictObject({
@@ -53,7 +60,6 @@ export const buildBrowserCallInput = z.discriminatedUnion("name", [
     }),
   }),
 ]);
-
 export type BuildBrowserCall = z.infer<typeof buildBrowserCallInput>;
 
 export function buildBrowserInstructions(turnID: string) {
@@ -84,14 +90,14 @@ export const buildBrowserResultInput = z.strictObject({
       turnId: z.uuid(),
       changeId: z.uuid().optional(),
       runtimeAttemptId: z.uuid(),
-      generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-      app: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
-      headCommit: z.string().regex(/^[a-f0-9]{40}$/),
+      generation: safePosInt,
+      app: appName,
+      headCommit: sha1Hex,
       workingTreeModified: z.boolean(),
-      observedAt: z.iso.datetime(),
+      observedAt: isoTimestamp,
       // Stable position in the published recording's presentation timeline, not elapsed wall time.
-      recordingTimeMs: z.number().int().nonnegative().optional(),
-      page: z.string().min(1).max(2_048).optional(),
+      recordingTimeMs: nonNegInt.optional(),
+      page: nonEmpty(2_048).optional(),
     })
     .optional(),
   content: z
@@ -107,25 +113,20 @@ export const buildBrowserResultInput = z.strictObject({
     )
     .max(16),
 });
-
 export type BuildBrowserResult = z.infer<typeof buildBrowserResultInput>;
 
 // The facade's names and schemas are fixed Kabiro authority, never an MCP
 // registry supplied by a Project, developer, Skill or agent.
-export const buildBrowserToolCatalogue = buildBrowserCallInput.options.map((option) => ({
-  name: option.shape.name.value,
-  description: {
-    browser_open: "Open a declared development App by name and relative path. No arbitrary URLs.",
-    browser_snapshot: "Read bounded DOM text and element UIDs from the current declared App.",
-    browser_console: "Read bounded ephemeral console observations from the current declared App.",
-    browser_screenshot: "Capture a bounded JPEG of the current declared App, up to 1280x720.",
-    browser_http_observations:
-      "Read sanitized attributes of already observed HTTP responses for the current App. No requests, cookie values, credentials or bodies.",
-    browser_click: "Click a DOM UID from the current App snapshot.",
-    browser_fill: "Fill a DOM UID from the current App snapshot with bounded text.",
-    browser_wait: "Wait up to five seconds for bounded text in the current declared App.",
-    browser_resize: "Resize the current App viewport within 320–1280 by 240–720 pixels.",
-    browser_press_key: "Press one allowed navigation or activation key in the current App.",
-  }[option.shape.name.value],
-  inputSchema: z.toJSONSchema(option.shape.arguments, { target: "draft-7" }),
-}));
+export const buildBrowserToolCatalogue = buildToolCatalogue(buildBrowserCallInput, {
+  browser_open: "Open a declared development App by name and relative path. No arbitrary URLs.",
+  browser_snapshot: "Read bounded DOM text and element UIDs from the current declared App.",
+  browser_console: "Read bounded ephemeral console observations from the current declared App.",
+  browser_screenshot: "Capture a bounded JPEG of the current declared App, up to 1280x720.",
+  browser_http_observations:
+    "Read sanitized attributes of already observed HTTP responses for the current App. No requests, cookie values, credentials or bodies.",
+  browser_click: "Click a DOM UID from the current App snapshot.",
+  browser_fill: "Fill a DOM UID from the current App snapshot with bounded text.",
+  browser_wait: "Wait up to five seconds for bounded text in the current declared App.",
+  browser_resize: "Resize the current App viewport within 320–1280 by 240–720 pixels.",
+  browser_press_key: "Press one allowed navigation or activation key in the current App.",
+});

@@ -1,34 +1,31 @@
 import { z } from "zod";
+import { nonNegInt, posInt, trimmed } from "../schema-primitives";
 import type { MCPLibraryView } from "./mcp-library";
 
 export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
 export const defaultAutofixInstructions =
   "Investigate incoming application errors. Verify the reported incident against the connected sources and application code, then prepare a minimal regression fix. Do not turn operational alerts into code changes.";
-export const inputInstructions = z.string().trim().min(1).max(6000);
+export const inputInstructions = trimmed(6000);
 export const inputDelegation = z.enum(["prepare-ticket", "application-fix-and-delivery"]);
 
-export const monitoringSave = z
-  .object({
-    commandId: z.uuid(),
-    id: z.uuid(),
-    expectedVersion: z.number().int().nonnegative(),
-    name: z.string().trim().min(1).max(100),
-    instructions: inputInstructions.default(defaultInputInstructions),
-    connectionIds: z
-      .array(z.uuid())
-      .max(12)
-      .default([])
-      .refine((ids) => new Set(ids).size === ids.length),
-    enabled: z.boolean(),
-    captureOtelPayloads: z.boolean().default(false),
-    delegation: inputDelegation.default("prepare-ticket"),
-  })
-  .strict();
+export const monitoringSave = z.strictObject({
+  commandId: z.uuid(),
+  id: z.uuid(),
+  expectedVersion: nonNegInt,
+  name: trimmed(100),
+  instructions: inputInstructions.default(defaultInputInstructions),
+  connectionIds: z
+    .array(z.uuid())
+    .max(12)
+    .default([])
+    .refine((ids) => new Set(ids).size === ids.length),
+  enabled: z.boolean(),
+  captureOtelPayloads: z.boolean().default(false),
+  delegation: inputDelegation.default("prepare-ticket"),
+});
 
-export const monitoringChange = z
-  .object({ commandId: z.uuid(), expectedVersion: z.number().int().positive() })
-  .strict();
+export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
 
 const monitoringIncidentState = z.enum([
   "queued",
@@ -46,7 +43,7 @@ export const monitoringView = z.object({
   canManage: z.boolean(),
   canDelegate: z.boolean(),
   canDisable: z.boolean(),
-  prodTraceCount: z.number().int().nonnegative().default(0),
+  prodTraceCount: nonNegInt.default(0),
   hooks: z.array(
     z.object({
       id: z.uuid(),
@@ -83,7 +80,7 @@ export function monitoringSourceAvailable(
   entry: MCPLibraryView["entries"][number],
   projectId: string,
 ) {
-  const connection = entry.connection;
+  const { connection } = entry;
   const revision = entry.revisions.find((item) => item.id === connection?.revisionId);
   return (
     entry.scope !== "personal" &&

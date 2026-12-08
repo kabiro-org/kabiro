@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { isoTimestamp, nonEmpty, safeNonNegInt } from "../schema-primitives";
 
-const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const price = z.number().finite().nonnegative().max(1_000_000).nullable();
 export const usagePurpose = z.enum([
   "coding",
@@ -14,24 +14,26 @@ export const usagePurpose = z.enum([
 export type UsagePurpose = z.infer<typeof usagePurpose>;
 
 // Billing buckets are disjoint. Reasoning is a detail of output, not another charge.
+const nullableCount = safeNonNegInt.nullable();
 export const usageCounters = z.object({
-  input: count.nullable(),
-  output: count.nullable(),
-  cacheRead: count.nullable(),
-  cacheWrite: count.nullable(),
-  reasoning: count.nullable(),
+  input: nullableCount,
+  output: nullableCount,
+  cacheRead: nullableCount,
+  cacheWrite: nullableCount,
+  reasoning: nullableCount,
 });
 export type UsageCounters = z.infer<typeof usageCounters>;
+
 export const usageRate = z
   .object({
-    provider: z.string().min(1).max(100),
-    model: z.string().min(1).max(200),
+    provider: nonEmpty(100),
+    model: nonEmpty(200),
     source: z.enum(["catalogue", "contract"]),
-    fetchedAt: z.iso.datetime(),
+    fetchedAt: isoTimestamp,
     tiers: z
       .array(
         z.object({
-          above: count,
+          above: safeNonNegInt,
           input: price,
           output: price,
           cacheRead: price,
@@ -44,9 +46,7 @@ export const usageRate = z
   .superRefine((value, context) => {
     if (
       value.tiers[0]?.above !== 0 ||
-      value.tiers.some(
-        (tier, index) => index > 0 && tier.above <= (value.tiers[index - 1]?.above ?? 0),
-      )
+      value.tiers.some((tier, i) => i > 0 && tier.above <= (value.tiers[i - 1]?.above ?? 0))
     )
       context.addIssue({
         code: "custom",
@@ -65,10 +65,9 @@ export const unknownCounters = (): UsageCounters => ({
 export function estimateUsage(counters: UsageCounters, rate: UsageRate | null) {
   const fields = ["input", "output", "cacheRead", "cacheWrite"] as const;
   const context = [counters.input, counters.cacheRead, counters.cacheWrite];
-  const contextKnown = context.every((value) => value !== null);
   const contextSize = context.reduce<number>((sum, value) => sum + (value ?? 0), 0);
-  const tier = rate?.tiers.findLast((tier) => contextSize > tier.above || tier.above === 0);
-  if (!tier || (rate && rate.tiers.length > 1 && !contextKnown))
+  const tier = rate?.tiers.findLast((t) => contextSize > t.above || t.above === 0);
+  if (!tier || (rate && rate.tiers.length > 1 && context.some((v) => v === null)))
     return { nanoUSD: null, knownNanoUSD: "0", complete: false };
   let known = 0n;
   let complete = true;

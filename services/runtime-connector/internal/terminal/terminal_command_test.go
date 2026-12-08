@@ -10,80 +10,74 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
-	manager := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil })
-	t.Cleanup(func() { cancel(); manager.CloseAll() })
+	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil })
+	t.Cleanup(func() { cancel(); mgr.CloseAll() })
 	id := "20000000-0000-4000-8000-000000000001"
-	input := protocol.CommandRequest{ID: id, Digest: strings.Repeat("a", 64)}
-	opened, err := manager.OpenCommand(input)
+	in := protocol.CommandRequest{ID: id, Digest: strings.Repeat("a", 64)}
+	opened, err := mgr.OpenCommand(in)
 	if err != nil || opened.State != "running" || opened.PID <= 0 {
 		t.Fatal("PTY did not open", err)
 	}
-	manager.Attach(protocol.Message{StreamID: "owned-browser", Path: "/" + id})
-	if _, err := manager.InputCommand(CommandInput{ID: id, Input: []byte("V=retained; printf '__begin__%s__end__\\n' \"$V\"\n")}, false); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	var observed protocol.CommandView
-	for time.Now().Before(deadline) {
-		observed, err = manager.ReadCommand(protocol.CommandRead{ID: id})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(observed.Stdout), "__begin__retained__end__") {
+	mgr.Attach(protocol.Message{StreamID: "owned-browser", Path: "/" + id})
+	_, err = mgr.InputCommand(CommandInput{ID: id, Input: []byte("V=retained; printf '__begin__%s__end__\\n' \"$V\"\n")}, false)
+	must(t, err)
+	var obs protocol.CommandView
+	for d := time.Now().Add(5 * time.Second); time.Now().Before(d); time.Sleep(10 * time.Millisecond) {
+		obs, err = mgr.ReadCommand(protocol.CommandRead{ID: id})
+		must(t, err)
+		if strings.Contains(string(obs.Stdout), "__begin__retained__end__") {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(string(observed.Stdout), "__begin__retained__end__") {
+	if !strings.Contains(string(obs.Stdout), "__begin__retained__end__") {
 		t.Fatal("same PTY shell state was not observed")
 	}
-	manager.mutex.Lock()
-	attachment := manager.sessions[id].attachment
-	manager.mutex.Unlock()
-	if attachment != "owned-browser" {
+	mgr.mutex.Lock()
+	att := mgr.sessions[id].attachment
+	mgr.mutex.Unlock()
+	if att != "owned-browser" {
 		t.Fatal("MCP reading stole the browser attachment")
 	}
-	if _, err := manager.InputCommand(CommandInput{ID: id, Columns: 90, Rows: 25}, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := manager.InputCommand(CommandInput{ID: id, Columns: 1, Rows: 25}, true); err == nil {
+	_, err = mgr.InputCommand(CommandInput{ID: id, Columns: 90, Rows: 25}, true)
+	must(t, err)
+	if _, err := mgr.InputCommand(CommandInput{ID: id, Columns: 1, Rows: 25}, true); err == nil {
 		t.Fatal("invalid PTY size was accepted")
 	}
-	closed, err := manager.CloseCommand(protocol.CommandRead{ID: id})
-	if err != nil || closed.State != "cancelled" || closed.PID != opened.PID {
+	if closed, err := mgr.CloseCommand(protocol.CommandRead{ID: id}); err != nil || closed.State != "cancelled" || closed.PID != opened.PID {
 		t.Fatal("wrong PTY close", err)
 	}
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		observed, err = manager.ReadCommand(protocol.CommandRead{ID: id})
-		if err == nil && observed.State == "cancelled" {
+	for d := time.Now().Add(5 * time.Second); time.Now().Before(d); time.Sleep(10 * time.Millisecond) {
+		if obs, err = mgr.ReadCommand(protocol.CommandRead{ID: id}); err == nil && obs.State == "cancelled" {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	if err != nil || observed.State != "cancelled" {
+	if err != nil || obs.State != "cancelled" {
 		t.Fatal("closed PTY outcome was not retained", err)
 	}
-	repeated, err := manager.OpenCommand(input)
-	if err != nil || repeated.State != "cancelled" || repeated.PID != opened.PID {
+	if rep, err := mgr.OpenCommand(in); err != nil || rep.State != "cancelled" || rep.PID != opened.PID {
 		t.Fatal("repeated open replaced an exited PTY", err)
 	}
 }
 
 func TestTerminalCommandScrollbackPagesReportMissingHistory(t *testing.T) {
-	manager := NewManager(context.Background(), protocol.Assignment{}, func(protocol.Message) error { return nil })
+	mgr := NewManager(context.Background(), protocol.Assignment{}, func(protocol.Message) error { return nil })
 	id := "20000000-0000-4000-8000-000000000002"
-	manager.completed[id] = protocol.CommandView{ID: id, Digest: strings.Repeat("b", 64), State: "exited",
-		Stdout: []byte(strings.Repeat("x", maxTerminalScrollback)), StdoutFrom: 100, StdoutNext: 100 + maxTerminalScrollback}
-	first, err := manager.ReadCommand(protocol.CommandRead{ID: id})
+	mgr.completed[id] = protocol.CommandView{ID: id, Digest: strings.Repeat("b", 64), State: "exited", Stdout: []byte(strings.Repeat("x", maxTerminalScrollback)), StdoutFrom: 100, StdoutNext: 100 + maxTerminalScrollback}
+	first, err := mgr.ReadCommand(protocol.CommandRead{ID: id})
 	if err != nil || !first.OutputLost || first.StdoutFrom != 100 || len(first.Stdout) != 16384 {
 		t.Fatal("terminal page lost its bounds", err)
 	}
-	next, err := manager.ReadCommand(protocol.CommandRead{ID: id, Stdout: first.StdoutNext})
-	if err != nil || next.OutputLost || next.StdoutFrom != first.StdoutNext || len(next.Stdout) != 16384 {
+	if next, err := mgr.ReadCommand(protocol.CommandRead{ID: id, Stdout: first.StdoutNext}); err != nil || next.OutputLost || next.StdoutFrom != first.StdoutNext || len(next.Stdout) != 16384 {
 		t.Fatal("terminal cursor replayed output", err)
 	}
 }
@@ -91,39 +85,35 @@ func TestTerminalCommandScrollbackPagesReportMissingHistory(t *testing.T) {
 func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
-	inCloseSend := make(chan struct{})
-	releaseCloseSend := make(chan struct{})
-	manager := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(message protocol.Message) error {
-		if message.Type == "stream-close" && message.StreamID == "stream-1" {
-			close(inCloseSend)
-			<-releaseCloseSend
+	inClose, release := make(chan struct{}), make(chan struct{})
+	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(m protocol.Message) error {
+		if m.Type == "stream-close" && m.StreamID == "stream-1" {
+			close(inClose)
+			<-release
 		}
 		return nil
 	})
-	t.Cleanup(func() { cancel(); manager.CloseAll() })
-	manager.Attach(protocol.Message{StreamID: "stream-1", Path: "/terminal-replace"})
+	t.Cleanup(func() { cancel(); mgr.CloseAll() })
+	mgr.Attach(protocol.Message{StreamID: "stream-1", Path: "/terminal-replace"})
 	attachDone := make(chan struct{})
-	go func() {
-		defer close(attachDone)
-		manager.Attach(protocol.Message{StreamID: "stream-2", Path: "/terminal-replace"})
-	}()
+	go func() { defer close(attachDone); mgr.Attach(protocol.Message{StreamID: "stream-2", Path: "/terminal-replace"}) }()
 	select {
-	case <-inCloseSend:
+	case <-inClose:
 	case <-time.After(3 * time.Second):
 		t.Fatal("replacement Attach did not send stream-close for replaced stream")
 	}
 	countDone := make(chan int, 1)
-	go func() { countDone <- manager.SessionCount() }()
+	go func() { countDone <- mgr.SessionCount() }()
 	select {
-	case count := <-countDone:
-		if count != 1 {
-			t.Fatalf("expected 1 terminal session, got %d", count)
+	case c := <-countDone:
+		if c != 1 {
+			t.Fatalf("expected 1 terminal session, got %d", c)
 		}
 	case <-time.After(time.Second):
-		close(releaseCloseSend)
+		close(release)
 		t.Fatal("Attach held manager.mutex across stream-close control write")
 	}
-	close(releaseCloseSend)
+	close(release)
 	select {
 	case <-attachDone:
 	case <-time.After(3 * time.Second):
@@ -135,49 +125,31 @@ func TestTerminalStartReleasesMutexDuringStartNativeWriter(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
 	gate := writergate.NewGate(nil)
-	assignment := protocol.Assignment{WorkspaceFolder: t.TempDir()}
-	assignment.SetNativeWriters(gate)
-	manager := NewManager(ctx, assignment, func(protocol.Message) error { return nil })
-	t.Cleanup(func() { cancel(); manager.CloseAll() })
-
-	held := make(chan struct{})
-	release := make(chan struct{})
-	gateDone := make(chan struct{})
-	go func() {
-		defer close(gateDone)
-		_ = gate.Start(func() error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
+	a := protocol.Assignment{WorkspaceFolder: t.TempDir()}
+	a.SetNativeWriters(gate)
+	mgr := NewManager(ctx, a, func(protocol.Message) error { return nil })
+	t.Cleanup(func() { cancel(); mgr.CloseAll() })
+	held, release, gateDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() { defer close(gateDone); _ = gate.Start(func() error { close(held); <-release; return nil }) }()
 	<-held
-
 	id := "20000000-0000-4000-8000-000000000099"
 	openDone := make(chan error, 1)
-	go func() {
-		_, err := manager.OpenCommand(protocol.CommandRequest{ID: id, Digest: strings.Repeat("f", 64)})
-		openDone <- err
-	}()
-
-	// Wait until OpenCommand registers the starting slot and releases manager.mutex.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		manager.mutex.Lock()
-		_, isStarting := manager.starting[id]
-		manager.mutex.Unlock()
-		if isStarting {
+	go func() { _, err := mgr.OpenCommand(protocol.CommandRequest{ID: id, Digest: strings.Repeat("f", 64)}); openDone <- err }()
+	for d := time.Now().Add(3 * time.Second); time.Now().Before(d); time.Sleep(5 * time.Millisecond) {
+		mgr.mutex.Lock()
+		_, ok := mgr.starting[id]
+		mgr.mutex.Unlock()
+		if ok {
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	countDone := make(chan int, 1)
-	go func() { countDone <- manager.SessionCount() }()
+	go func() { countDone <- mgr.SessionCount() }()
 	select {
-	case count := <-countDone:
-		if count != 0 {
+	case c := <-countDone:
+		if c != 0 {
 			close(release)
-			t.Fatalf("expected 0 started sessions while blocked in StartNativeWriter, got %d", count)
+			t.Fatalf("expected 0 started sessions while blocked in StartNativeWriter, got %d", c)
 		}
 	case <-time.After(time.Second):
 		close(release)
@@ -185,7 +157,5 @@ func TestTerminalStartReleasesMutexDuringStartNativeWriter(t *testing.T) {
 	}
 	close(release)
 	<-gateDone
-	if err := <-openDone; err != nil {
-		t.Fatalf("OpenCommand failed after writer gate released: %v", err)
-	}
+	must(t, <-openDone)
 }

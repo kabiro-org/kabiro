@@ -1,56 +1,53 @@
 import { z } from "zod";
+import {
+  buildToolCatalogue,
+  nonEmpty,
+  nonNegInt,
+  posInt,
+  sha1Hex,
+  trimmed,
+} from "../schema-primitives";
 
 export const candidateReviewRetryInput = z.strictObject({
   commandId: z.uuid(),
   reviewId: z.uuid(),
 });
 export const verificationResumeInput = z.union([
-  z.strictObject({
-    commandId: z.uuid(),
-    verificationId: z.uuid(),
-    stopId: z.uuid(),
-  }),
-  z.strictObject({
-    commandId: z.uuid(),
-    verificationId: z.uuid(),
-    runtimeAttemptId: z.uuid(),
-  }),
+  z.strictObject({ commandId: z.uuid(), verificationId: z.uuid(), stopId: z.uuid() }),
+  z.strictObject({ commandId: z.uuid(), verificationId: z.uuid(), runtimeAttemptId: z.uuid() }),
 ]);
-const reviewPath = z
-  .string()
-  .min(1)
-  .max(1_024)
-  .refine(
-    (path) =>
-      !path.includes("\\") &&
-      [...path].every((character) => character.charCodeAt(0) >= 32) &&
-      path.split("/").every((part) => part && part !== "." && part !== ".."),
-    "Use a repository-relative file path",
-  );
-const evidence = z.string().trim().min(1).max(2_000);
+
+const reviewPath = nonEmpty(1_024).refine(
+  (path) =>
+    !path.includes("\\") &&
+    [...path].every((character) => character.charCodeAt(0) >= 32) &&
+    path.split("/").every((part) => part && part !== "." && part !== ".."),
+  "Use a repository-relative file path",
+);
+const evidence = trimmed(2_000);
+const criterionStatus = z.enum(["passed", "failed", "unverified"]);
+const scenarioId = z.string().regex(/^[a-z0-9-]{1,64}$/);
+const evidenceReferences = z.array(nonEmpty(200)).max(32);
+const reviewRevision = z.union([z.enum(["candidate", "base", "previous"]), sha1Hex]);
+const reviewComparison = z.union([z.enum(["base", "previous"]), sha1Hex]);
+
 export const candidateReviewResultInput = z
   .strictObject({
     verdict: z.enum(["passed", "changes-requested", "incomplete"]),
     delivery: z.enum(["ordinary", "human-required", "unverified"]).optional(),
     summary: evidence,
     criteria: z
-      .array(
-        z.strictObject({
-          criterion: z.number().int().positive(),
-          status: z.enum(["passed", "failed", "unverified"]),
-          evidence,
-        }),
-      )
+      .array(z.strictObject({ criterion: posInt, status: criterionStatus, evidence }))
       .min(1)
       .max(64),
     findings: z
       .array(
         z.strictObject({
           severity: z.enum(["blocking", "advisory"]),
-          title: z.string().trim().min(1).max(200),
+          title: trimmed(200),
           explanation: evidence,
           path: reviewPath.optional(),
-          line: z.number().int().positive().optional(),
+          line: posInt.optional(),
           reproduction: evidence,
         }),
       )
@@ -58,20 +55,17 @@ export const candidateReviewResultInput = z
     ui: z.enum(["checked", "not-applicable", "unverified"]),
   })
   .superRefine((result, context) => {
-    const criteria = result.criteria.map((item) => item.criterion);
-    if (new Set(criteria).size !== criteria.length)
+    if (new Set(result.criteria.map((i) => i.criterion)).size !== result.criteria.length)
       context.addIssue({ code: "custom", message: "Each criterion appears once" });
+    const hasBlocking = result.findings.some((f) => f.severity === "blocking");
     if (
       result.verdict === "passed" &&
-      (result.criteria.some((item) => item.status !== "passed") ||
-        result.findings.some((finding) => finding.severity === "blocking") ||
+      (result.criteria.some((i) => i.status !== "passed") ||
+        hasBlocking ||
         result.ui === "unverified")
     )
       context.addIssue({ code: "custom", message: "Unverified or blocking work cannot pass" });
-    if (
-      result.verdict === "changes-requested" &&
-      !result.findings.some((finding) => finding.severity === "blocking")
-    )
+    if (result.verdict === "changes-requested" && !hasBlocking)
       context.addIssue({
         code: "custom",
         message: "Corrections need a reproducible blocking finding",
@@ -79,16 +73,12 @@ export const candidateReviewResultInput = z
   });
 export type CandidateReviewResult = z.infer<typeof candidateReviewResultInput>;
 
-const evidenceReferences = z.array(z.string().min(1).max(200)).max(32);
-const immutableReviewCommit = z.string().regex(/^[a-f0-9]{40}$/);
-const reviewRevision = z.union([z.enum(["candidate", "base", "previous"]), immutableReviewCommit]);
-const reviewComparison = z.union([z.enum(["base", "previous"]), immutableReviewCommit]);
 export const findingCheckResultInput = z.strictObject({
   summary: evidence,
   checks: z
     .array(
       z.strictObject({
-        finding: z.number().int().positive(),
+        finding: posInt,
         status: z.enum(["confirmed", "dismissed", "unresolved"]),
         evidence,
         evidenceIds: evidenceReferences,
@@ -99,8 +89,8 @@ export const findingCheckResultInput = z.strictObject({
   criteria: z
     .array(
       z.strictObject({
-        criterion: z.number().int().positive(),
-        status: z.enum(["passed", "failed", "unverified"]),
+        criterion: posInt,
+        status: criterionStatus,
         evidence,
         evidenceIds: evidenceReferences,
       }),
@@ -116,9 +106,7 @@ export function checkedReviewResult(
   proposal: CandidateReviewResult,
   check: FindingCheckResult,
 ): CandidateReviewResult {
-  const blockers = proposal.findings.flatMap((finding, index) =>
-    finding.severity === "blocking" ? [index + 1] : [],
-  );
+  const blockers = proposal.findings.flatMap((f, i) => (f.severity === "blocking" ? [i + 1] : []));
   if (
     !blockers.length ||
     check.checks.length !== blockers.length ||
@@ -130,12 +118,11 @@ export function checkedReviewResult(
     new Set(check.criteria.map((item) => item.criterion)).size !== check.criteria.length ||
     check.criteria.some(
       (item) =>
-        !proposal.criteria.some(
-          (criterion) => criterion.criterion === item.criterion && criterion.status !== "passed",
-        ),
+        !proposal.criteria.some((c) => c.criterion === item.criterion && c.status !== "passed"),
     )
   )
     throw new Error("Only recheck the original failed or unverified criteria, once each");
+
   const criteria = proposal.criteria.map((criterion) => {
     const updated = check.criteria.find((item) => item.criterion === criterion.criterion);
     return updated
@@ -169,8 +156,7 @@ export function checkedReviewResult(
       ? "incomplete"
       : blocking
         ? "changes-requested"
-        : criteria.every((criterion) => criterion.status === "passed") &&
-            proposal.ui !== "unverified"
+        : criteria.every((c) => c.status === "passed") && proposal.ui !== "unverified"
           ? "passed"
           : "incomplete",
   });
@@ -179,11 +165,11 @@ export function checkedReviewResult(
 export const reviewExecutionArgumentsInput = z
   .strictObject({
     section: z.enum(["receipts", "inventory", "actions"]).default("receipts"),
-    session: z.number().int().nonnegative().max(999).default(0),
-    cursor: z.string().min(1).max(4_096).optional(),
-    offset: z.number().int().nonnegative().max(100_000).default(0),
-    action: z.number().int().nonnegative().max(100_000).optional(),
-    inputOffset: z.number().int().nonnegative().max(4_000_000).default(0),
+    session: nonNegInt.max(999).default(0),
+    cursor: nonEmpty(4_096).optional(),
+    offset: nonNegInt.max(100_000).default(0),
+    action: nonNegInt.max(100_000).optional(),
+    inputOffset: nonNegInt.max(4_000_000).default(0),
   })
   .refine(
     (input) =>
@@ -197,34 +183,27 @@ export const reviewExecutionArgumentsInput = z
   );
 
 export const candidateReviewCallInput = z.discriminatedUnion("name", [
-  z.strictObject({
-    name: z.literal("review_execution"),
-    arguments: reviewExecutionArgumentsInput,
-  }),
+  z.strictObject({ name: z.literal("review_execution"), arguments: reviewExecutionArgumentsInput }),
   z.strictObject({
     name: z.literal("review_scenario"),
     arguments: z.strictObject({
-      id: z.string().regex(/^[a-z0-9-]{1,64}$/),
-      title: z.string().trim().min(1).max(200),
+      id: scenarioId,
+      title: trimmed(200),
       category: z.enum(["normal", "error", "boundary"]),
       observationKind: z.enum(["app", "source"]).default("app"),
-      criterion: z.number().int().positive(),
-      expected: z.string().trim().min(1).max(1_000),
+      criterion: posInt,
+      expected: trimmed(1_000),
     }),
   }),
   z.strictObject({
     name: z.literal("review_scenario_result"),
-    arguments: z.strictObject({
-      id: z.string().regex(/^[a-z0-9-]{1,64}$/),
-      status: z.enum(["passed", "failed", "unverified"]),
-      observed: evidence,
-    }),
+    arguments: z.strictObject({ id: scenarioId, status: criterionStatus, observed: evidence }),
   }),
   z.strictObject({
     name: z.literal("review_files"),
     arguments: z.strictObject({
       changedOnly: z.boolean().default(true),
-      offset: z.number().int().nonnegative().max(100_000).default(0),
+      offset: nonNegInt.max(100_000).default(0),
       comparison: reviewComparison.default("base"),
     }),
   }),
@@ -233,40 +212,31 @@ export const candidateReviewCallInput = z.discriminatedUnion("name", [
     arguments: z.strictObject({
       path: reviewPath,
       revision: reviewRevision.default("candidate"),
-      startLine: z.number().int().positive().default(1),
-      lines: z.number().int().positive().max(200).default(120),
+      startLine: posInt.default(1),
+      lines: posInt.max(200).default(120),
     }),
   }),
   z.strictObject({
     name: z.literal("review_diff"),
-    arguments: z.strictObject({
-      path: reviewPath,
-      comparison: reviewComparison.default("base"),
-    }),
+    arguments: z.strictObject({ path: reviewPath, comparison: reviewComparison.default("base") }),
   }),
   z.strictObject({
     name: z.literal("review_search"),
     arguments: z.strictObject({
-      query: z.string().trim().min(1).max(200),
+      query: trimmed(200),
       revision: reviewRevision.default("candidate"),
       pathPrefix: z.string().max(1_024).default(""),
-      offset: z.number().int().nonnegative().default(0),
-      startLine: z.number().int().positive().default(1),
+      offset: nonNegInt.default(0),
+      startLine: posInt.default(1),
     }),
   }),
-  z.strictObject({
-    name: z.literal("review_finding_report"),
-    arguments: findingCheckResultInput,
-  }),
-  z.strictObject({
-    name: z.literal("review_report"),
-    arguments: candidateReviewResultInput,
-  }),
+  z.strictObject({ name: z.literal("review_finding_report"), arguments: findingCheckResultInput }),
+  z.strictObject({ name: z.literal("review_report"), arguments: candidateReviewResultInput }),
 ]);
 
-export const candidateReviewToolCatalogue = candidateReviewCallInput.options.map((option) => ({
-  name: option.shape.name.value,
-  description: {
+export const candidateReviewToolCatalogue = buildToolCatalogue(
+  candidateReviewCallInput,
+  {
     review_execution:
       "Read exact candidate Kabiro commit receipts or paginated implementation tool actions. No prompts, reasoning, native outputs, raw secrets, execution or new authority. Follow nextOffset before nextCursor and inspect every Session. Use action and inputOffset for a longer redacted input. Missing, redacted, unclassified or unread material is unknown; receipts/actions cannot replace source or App checks.",
     review_scenario:
@@ -284,23 +254,21 @@ export const candidateReviewToolCatalogue = candidateReviewCallInput.options.map
     review_finding_report:
       "Record the targeted independent check of every proposed blocker, by its original one-based finding number. Cite your own candidate source reads/searches/diffs, permitted App observations or exact-candidate execution evidence. Do not cite review_files inventory IDs, historical-only reads or another review's IDs. Any ineligible reference rejects the report, even beside valid references; remove or replace the identified reference without repeating observed App actions. Do not repeat the full review.",
     review_report: "Record the independent review. This does not approve Delivery or modify code.",
-  }[option.shape.name.value],
-  inputSchema: z.toJSONSchema(option.shape.arguments, { target: "draft-7", io: "input" }),
-}));
+  },
+  "input",
+);
 
 // Session rules come after agent defaults in pinned OpenCode. Deny by default
 // here, not just in an agent profile that a later wildcard allow could override.
 export const candidateReviewPermissions = [
   { action: "*", resource: "*", effect: "deny" as const },
-  ...candidateReviewToolCatalogue.map((tool) => ({
-    action: `kabiro_browser_${tool.name}`,
-    resource: "*",
-    effect: "allow" as const,
-  })),
-  { action: "kabiro_browser_browser_*", resource: "*", effect: "allow" as const },
-  { action: "kabiro_browser_desktop_*", resource: "*", effect: "allow" as const },
-  { action: "kabiro_browser_attachment_list", resource: "*", effect: "allow" as const },
-  { action: "kabiro_browser_attachment_read", resource: "*", effect: "allow" as const },
+  ...[
+    ...candidateReviewToolCatalogue.map((tool) => `kabiro_browser_${tool.name}`),
+    "kabiro_browser_browser_*",
+    "kabiro_browser_desktop_*",
+    "kabiro_browser_attachment_list",
+    "kabiro_browser_attachment_read",
+  ].map((action) => ({ action, resource: "*", effect: "allow" as const })),
 ];
 
 export function reviewNeedsBrowser(paths: readonly string[]) {

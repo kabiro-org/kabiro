@@ -4,65 +4,75 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
+func readHTTPStream(conn *websocket.Conn, streamID string) (status int, headers map[string]string, body string, err error) {
+	var buf strings.Builder
+	for {
+		var msg Message
+		if err = conn.ReadJSON(&msg); err != nil {
+			return 0, nil, "", err
+		}
+		if msg.StreamID != streamID {
+			continue
+		}
+		switch msg.Type {
+		case "http-response":
+			status, headers = msg.Status, msg.Headers
+		case "stream-data":
+			b, decErr := base64.StdEncoding.DecodeString(msg.Data)
+			if decErr != nil {
+				return 0, nil, "", decErr
+			}
+			buf.Write(b)
+		case "stream-end":
+			return status, headers, buf.String(), nil
+		case "stream-error":
+			return status, headers, buf.String(), errors.New(msg.Error)
+		default:
+			return 0, nil, "", fmt.Errorf("unexpected message: %#v", msg)
+		}
+	}
+}
+
 func TestChildSourceResumeCannotRefreshOrThawFencedWriter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var refreshes atomic.Int32
-	gate := writergate.NewGate(func(context.Context) error {
-		refreshes.Add(1)
-		return fmt.Errorf("explicit Source resume must not refresh reconnect authority")
-	})
+	gate := writergate.NewGate(func(context.Context) error { refreshes.Add(1); return fmt.Errorf("must not refresh") })
 	gate.SetFrozen(true)
 	peers := make(chan *websocket.Conn, 1)
-	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer owned-fenced-child" ||
-			r.Header.Get("X-Kabiro-Connector-Role") != "child" {
-			w.WriteHeader(http.StatusForbidden)
+	srv := startWSServer(t, true, func(peer *websocket.Conn, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer owned-fenced-child" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			return
 		}
-		peer, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer peer.Close()
 		peers <- peer
 		<-ctx.Done()
-	}))
-	assignment := validAssignment()
-	assignment.WorkspaceFolder, assignment.Channels = t.TempDir(), nil
-	assignment.ControlURL = "ws" + strings.TrimPrefix(server.URL, "http")
-	assignment.SetNativeWriters(gate)
-	done := make(chan error, 1)
-	go func() { done <- RunChild(ctx, assignment, "owned-fenced-child") }()
-	t.Cleanup(func() {
-		cancel()
-		server.Close()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Error("owned Child did not stop cleanly:", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Error("owned Child did not join")
-		}
 	})
+	a := validAssignment()
+	a.WorkspaceFolder, a.Channels, a.ControlURL = t.TempDir(), nil, wsURL(srv)
+	a.SetNativeWriters(gate)
+	done := startChild(t, ctx, a, "owned-fenced-child")
+	t.Cleanup(func() { cancel(); srv.Close(); awaitErr(t, done, 2*time.Second, "owned Child did not join") })
 	var peer *websocket.Conn
 	select {
 	case peer = <-peers:
@@ -73,897 +83,541 @@ func TestChildSourceResumeCannotRefreshOrThawFencedWriter(t *testing.T) {
 	peer.SetReadDeadline(deadline)
 	peer.SetWriteDeadline(deadline)
 	var hello Message
-	if err := peer.ReadJSON(&hello); err != nil || hello.Type != "hello" || hello.Role != "child" {
-		t.Fatal("fenced Child did not announce its original connection:", err)
-	}
+	check(t, peer.ReadJSON(&hello) == nil && hello.Type == "hello" && hello.Role == "child", "fenced Child did not announce connection")
 	for _, action := range []string{"source-resume", "source-resume", "command-start"} {
-		request := Message{Type: "operation-request", Action: action, OperationID: "arbitrary-operation", Data: "{}"}
-		if err := peer.WriteJSON(request); err != nil {
-			t.Fatal(err)
-		}
+		req := Message{Type: "operation-request", Action: action, OperationID: "arbitrary-operation", Data: "{}"}
+		must(t, peer.WriteJSON(req))
 		var reply Message
-		if err := peer.ReadJSON(&reply); err != nil || reply.Type != "operation-response" ||
-			reply.OperationID != request.OperationID || reply.Action != action || reply.Error != "native Source writers are fenced" {
-			t.Fatalf("retired operation bypassed the Child fence: %+v %v", reply, err)
-		}
+		checkf(t, peer.ReadJSON(&reply) == nil && reply.Type == "operation-response" && reply.OperationID == req.OperationID && reply.Action == action && reply.Error == "native Source writers are fenced", "bypassed Child fence: %+v", reply)
 	}
 	started := false
-	if refreshes.Load() != 0 || !gate.Frozen() ||
-		gate.Start(func() error { started = true; return nil }) == nil || started {
-		t.Fatal("arbitrary Source resume refreshed authority or admitted a writer")
-	}
+	check(t, refreshes.Load() == 0 && gate.Frozen() && gate.Start(func() error { started = true; return nil }) != nil && !started, "Source resume refreshed or admitted writer")
 }
 
 func TestManagedAppReceivesGracefulStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	directory := t.TempDir()
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = directory
-	assignment.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "trap 'touch terminated; exit 0' TERM INT; touch ready; while :; do sleep 0.1; done"}}}
-	manager := newProcessManager(ctx, assignment, io.Discard)
-	defer manager.StopAll()
-	if err := manager.Start("app"); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(directory, "ready")); err == nil {
+	dir := t.TempDir()
+	a := validAssignment()
+	a.WorkspaceFolder = dir
+	a.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "trap 'touch terminated; exit 0' TERM INT; touch ready; while :; do sleep 0.1; done"}}}
+	mgr := newProcessManager(ctx, a, io.Discard)
+	defer mgr.StopAll()
+	must(t, mgr.Start("app"))
+	for d := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("process never became ready")
-		}
-		time.Sleep(10 * time.Millisecond)
+		check(t, !time.Now().After(d), "process never became ready")
 	}
-	if err := manager.Stop("app"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(directory, "terminated")); err != nil {
-		t.Fatal("process did not receive graceful termination")
-	}
+	must(t, mgr.Stop("app"))
+	_, err := os.Stat(filepath.Join(dir, "terminated"))
+	must(t, err)
 }
 
 func TestDevelopmentAppHealthDoesNotBlockIDE(t *testing.T) {
 	ide := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
 	defer ide.Close()
-	assignment := validAssignment()
-	assignment.Channels = []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1", HealthPath: "/"}, {Name: "ide", Kind: "ide", Target: ide.URL, HealthPath: "/"}}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if err := waitForChannels(ctx, assignment, nil); err != nil {
-		t.Fatalf("healthy IDE blocked by development App: %v", err)
+	for _, blocked := range []Channel{
+		{Name: "app", Kind: "app", Target: "http://127.0.0.1:1", HealthPath: "/"},
+		{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"},
+	} {
+		a := validAssignment()
+		a.Channels = []Channel{blocked, {Name: "ide", Kind: "ide", Target: ide.URL, HealthPath: "/"}}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		err := waitForChannels(ctx, a, nil)
+		cancel()
+		must(t, err)
 	}
 }
 
 func TestOpenCodePasswordIsLimitedToDeclaredAgentChannel(t *testing.T) {
-	assignment := validAssignment()
-	assignment.Processes = []Process{{Name: "agent", Env: map[string]string{"OPENCODE_PASSWORD": "owned-generation-password"}}}
+	a := validAssignment()
+	a.Processes = []Process{{Name: "agent", Env: map[string]string{"OPENCODE_PASSWORD": "owned-generation-password"}}}
 	for _, kind := range []string{"agent", "app", "ide"} {
-		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4096/api/info", nil)
-		request.Header.Set("Authorization", "Bearer browser-input")
-		authorizeAgentRequest(request, Channel{Name: "agent", Kind: kind}, assignment)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4096/api/info", nil)
+		req.Header.Set("Authorization", "Bearer browser-input")
+		authorizeAgentRequest(req, Channel{Name: "agent", Kind: kind}, a)
 		if kind == "agent" {
-			user, password, ok := request.BasicAuth()
-			if !ok || user != "opencode" || password != "owned-generation-password" {
-				t.Fatal("declared Agent did not receive exact server credential")
-			}
-		} else if request.Header.Get("Authorization") != "Bearer browser-input" {
-			t.Fatal("Agent credential escaped into another channel")
+			u, p, ok := req.BasicAuth()
+			check(t, ok && u == "opencode" && p == "owned-generation-password", "declared Agent missing credential")
+		} else {
+			check(t, req.Header.Get("Authorization") == "Bearer browser-input", "Agent credential escaped")
 		}
 	}
 }
 
 func TestDevelopmentReadinessNeedsNoRuntimeEditor(t *testing.T) {
-	assignment := validAssignment()
-	assignment.Channels = []Channel{{Name: "ide", Kind: "ide"}, {Name: "app", Kind: "app", Target: "http://127.0.0.1:1", HealthPath: "/"}}
-	if err := assignment.Validate(); err != nil {
-		t.Fatalf("interactive capability still requires a runtime editor: %v", err)
-	}
+	a := validAssignment()
+	a.Channels = []Channel{{Name: "ide", Kind: "ide"}, {Name: "app", Kind: "app", Target: "http://127.0.0.1:1", HealthPath: "/"}}
+	must(t, a.Validate())
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := waitForChannels(ctx, assignment, nil); err != nil {
-		t.Fatalf("connected PTY still waits for an editor or App: %v", err)
-	}
-}
-
-func TestDevelopmentAgentHealthDoesNotBlockIDE(t *testing.T) {
-	ide := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
-	defer ide.Close()
-	assignment := validAssignment()
-	assignment.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"}, {Name: "ide", Kind: "ide", Target: ide.URL, HealthPath: "/"}}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if err := waitForChannels(ctx, assignment, nil); err != nil {
-		t.Fatalf("healthy IDE blocked by development Agent: %v", err)
-	}
+	must(t, waitForChannels(ctx, a, nil))
 }
 
 func TestDevelopmentChildServesAgentWhilePreviewIsUnhealthy(t *testing.T) {
-	// Exercise actual Child admission and HTTP forwarding, not a readiness flag
-	// or PID. The controlled Agent endpoint is not real model acceptance.
 	checkout := t.TempDir()
-	workspace := filepath.Join(checkout, "services", "api")
-	if err := os.MkdirAll(workspace, 0700); err != nil {
-		t.Fatal(err)
-	}
-	preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
+	ws := filepath.Join(checkout, "services", "api")
+	must(t, os.MkdirAll(ws, 0700))
+	preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer preview.Close()
-	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		user, password, ok := request.BasicAuth()
-		if !ok || user != "opencode" || password != "owned-agent-readiness-password" {
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); !ok || u != "opencode" || p != "owned-agent-readiness-password" {
 			http.Error(w, "wrong Agent authority", http.StatusUnauthorized)
 			return
 		}
-		if request.URL.Path != "/api/info" {
-			http.NotFound(w, request)
+		if r.URL.Path != "/api/info" {
+			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"version":"2.3.2"}`)
+		io.WriteString(w, `{"version":"2.3.2"}`)
 	}))
 	defer agent.Close()
 	completed := make(chan error, 1)
-	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
-	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Authorization") != "Bearer owned-agent-before-preview" ||
-			request.Header.Get("X-Kabiro-Connector-Role") != "child" {
-			http.Error(w, "wrong Child authority", http.StatusUnauthorized)
+	control := startWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer owned-agent-before-preview" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
+			completed <- errors.New("wrong Child authority")
 			return
 		}
-		connection, err := upgrader.Upgrade(w, request, nil)
-		if err != nil {
-			completed <- err
-			return
-		}
-		defer connection.Close()
-		connection.SetReadDeadline(time.Now().Add(3 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 		var hello Message
-		if err := connection.ReadJSON(&hello); err != nil {
-			completed <- fmt.Errorf("Preview prevented Child admission: %w", err)
+		if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" || hello.Role != "child" || len(hello.Channels) != 3 {
+			completed <- fmt.Errorf("unexpected Child admission: %#v %v", hello, err)
 			return
 		}
-		if hello.Type != "hello" || hello.Role != "child" || len(hello.Channels) != 3 {
-			completed <- fmt.Errorf("unexpected Child admission: %#v", hello)
-			return
-		}
-		if err := connection.WriteJSON(Message{Type: "operation-request", OperationID: "observed-context",
-			Action: "file-context", Data: "{}"}); err != nil {
+		if err := conn.WriteJSON(Message{Type: "operation-request", OperationID: "observed-context", Action: "file-context", Data: "{}"}); err != nil {
 			completed <- err
 			return
 		}
 		for {
-			var message Message
-			if err := connection.ReadJSON(&message); err != nil {
-				completed <- fmt.Errorf("observed Child context unavailable: %w", err)
+			var msg Message
+			if err := conn.ReadJSON(&msg); err != nil {
+				completed <- err
 				return
 			}
-			if message.OperationID != "observed-context" {
+			if msg.OperationID != "observed-context" {
 				continue
 			}
-			var observed struct {
-				WorkspaceFolder string `json:"workspaceFolder"`
-				CheckoutFolder  string `json:"checkoutFolder"`
-				UserID          int    `json:"userID"`
+			var obs struct {
+				WorkspaceFolder, CheckoutFolder string
+				UserID                          int
 			}
-			if message.Type != "operation-response" || message.Action != "file-context" || message.Error != "" ||
-				json.Unmarshal([]byte(message.Data), &observed) != nil ||
-				observed.WorkspaceFolder != workspace || observed.CheckoutFolder != checkout || observed.UserID != os.Geteuid() {
-				completed <- fmt.Errorf("Child context lost its effective directory or user: %#v", message)
+			if msg.Type != "operation-response" || msg.Action != "file-context" || msg.Error != "" || json.Unmarshal([]byte(msg.Data), &obs) != nil || obs.WorkspaceFolder != ws || obs.CheckoutFolder != checkout || obs.UserID != os.Geteuid() {
+				completed <- fmt.Errorf("Child context mismatch: %#v", msg)
 				return
 			}
 			break
 		}
-		if err := connection.WriteJSON(Message{Type: "http-request", StreamID: "agent-info",
-			Channel: "agent", Method: http.MethodGet, Path: "/api/info"}); err != nil {
+		if err := conn.WriteJSON(Message{Type: "http-request", StreamID: "agent-info", Channel: "agent", Method: http.MethodGet, Path: "/api/info"}); err != nil {
 			completed <- err
 			return
 		}
-		headers := false
-		var body strings.Builder
-		for {
-			var message Message
-			if err := connection.ReadJSON(&message); err != nil {
-				completed <- fmt.Errorf("Preview blocked an actual Agent request: %w", err)
-				return
-			}
-			if message.StreamID != "agent-info" {
-				continue
-			}
-			switch message.Type {
-			case "http-response":
-				headers = message.Status == http.StatusOK
-			case "stream-data":
-				data, err := base64.StdEncoding.DecodeString(message.Data)
-				if err != nil {
-					completed <- err
-					return
-				}
-				body.Write(data)
-			case "stream-end":
-				if !headers || body.String() != `{"version":"2.3.2"}` {
-					completed <- fmt.Errorf("Agent response unavailable before Preview: headers=%v body=%q", headers, body.String())
-				} else {
-					completed <- nil
-				}
-				return
-			case "stream-error":
-				completed <- fmt.Errorf("Agent forwarding failed: %s", message.Error)
-				return
-			}
+		status, _, body, err := readHTTPStream(conn, "agent-info")
+		if err != nil || status != http.StatusOK || body != `{"version":"2.3.2"}` {
+			completed <- fmt.Errorf("Agent response failed: status=%d body=%q err=%v", status, body, err)
+			return
 		}
-	}))
-	defer control.Close()
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = workspace
-	assignment.RemoteWorkspaceFolder = workspace
-	assignment.CheckoutFolder = checkout
-	assignment.ControlURL = "ws" + strings.TrimPrefix(control.URL, "http")
-	assignment.Channels = []Channel{
-		{Name: "app", Kind: "app", Target: preview.URL, HealthPath: "/"},
-		{Name: "agent", Kind: "agent", Target: agent.URL, HealthPath: "/api/info"},
-		{Name: "ide", Kind: "ide"},
-	}
-	assignment.Processes = []Process{{
-		Name: "agent", Command: []string{"sh", "-c", "exec sleep 30"},
-		Env: map[string]string{"OPENCODE_PASSWORD": "owned-agent-readiness-password"},
-	}}
+		completed <- nil
+	})
+	a := validAssignment()
+	a.WorkspaceFolder, a.RemoteWorkspaceFolder, a.CheckoutFolder, a.ControlURL = ws, ws, checkout, wsURL(control)
+	a.Channels = []Channel{{Name: "app", Kind: "app", Target: preview.URL, HealthPath: "/"}, {Name: "agent", Kind: "agent", Target: agent.URL, HealthPath: "/api/info"}, {Name: "ide", Kind: "ide"}}
+	a.Processes = []Process{{Name: "agent", Command: []string{"sh", "-c", "exec sleep 30"}, Env: map[string]string{"OPENCODE_PASSWORD": "owned-agent-readiness-password"}}}
 	ctx, cancel := context.WithCancel(context.Background())
-	result := make(chan error, 1)
-	go func() { result <- RunChild(ctx, assignment, "owned-agent-before-preview") }()
-	defer func() {
-		cancel()
-		select {
-		case err := <-result:
-			if err != nil {
-				t.Errorf("Child cleanup failed: %v", err)
-			}
-		case <-time.After(3 * time.Second):
-			t.Error("Child or its owned process survived cancellation")
-		}
-	}()
-	select {
-	case err := <-completed:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("Agent could not respond while Preview remained unhealthy")
-	}
+	res := startChild(t, ctx, a, "owned-agent-before-preview")
+	defer func() { cancel(); awaitErr(t, res, 3*time.Second, "Child survived cancellation") }()
+	awaitErr(t, completed, 4*time.Second, "Agent blocked while Preview unhealthy")
 }
 
 func TestFailedDevelopmentCommandDoesNotBlockOtherProcesses(t *testing.T) {
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	assignment.Processes = []Process{{Name: "app", Command: []string{"/kabiro-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	manager := newProcessManager(ctx, assignment, io.Discard)
-	defer manager.StopAll()
-	if err := manager.StartAll(); err != nil {
-		t.Fatalf("App failure blocked IDE process: %v", err)
-	}
-	ideState, _, _ := manager.State("ide")
-	appState, _, _ := manager.State("app")
-	if ideState != "running" || appState != "failed" {
-		t.Fatal("independent process states were not retained")
-	}
-}
-
-func TestFailedDevelopmentAgentDoesNotEndIDE(t *testing.T) {
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	assignment.Channels = []Channel{{Name: "ide", Kind: "ide"}}
-	assignment.Processes = []Process{{Name: "agent", Command: []string{"/kabiro-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	manager := newProcessManager(ctx, assignment, io.Discard)
-	defer manager.StopAll()
-	if err := manager.StartAll(); err != nil {
-		t.Fatalf("Agent failure blocked IDE: %v", err)
-	}
-	ideState, _, _ := manager.State("ide")
-	agentState, _, _ := manager.State("agent")
-	if ideState != "running" || agentState != "failed" {
-		t.Fatal("independent process states were not retained")
+	for _, failing := range []string{"app", "agent"} {
+		t.Run(failing, func(t *testing.T) {
+			a := validAssignment()
+			a.WorkspaceFolder = t.TempDir()
+			if failing == "agent" {
+				a.Channels = []Channel{{Name: "ide", Kind: "ide"}}
+			}
+			a.Processes = []Process{{Name: failing, Command: []string{"/kabiro-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			mgr := newProcessManager(ctx, a, io.Discard)
+			defer mgr.StopAll()
+			must(t, mgr.StartAll())
+			ideState, _, _ := mgr.State("ide")
+			otherState, _, _ := mgr.State(failing)
+			check(t, ideState == "running" && otherState == "failed", "independent process states were not retained")
+		})
 	}
 }
 
 func TestVerificationStillRequiresDeclaredChannels(t *testing.T) {
-	assignment := validAssignment()
-	assignment.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"}}
+	a := validAssignment()
+	a.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"}}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := waitForChannels(ctx, assignment, nil); err == nil {
-		t.Fatal("non-development readiness ignored a required channel")
-	}
+	check(t, waitForChannels(ctx, a, nil) != nil, "non-development readiness ignored a required channel")
 }
 
 func TestDevelopmentChildAcceptsTerminalBeforeAgentReady(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	completed := make(chan error, 1)
-	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
-	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	control := startWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer owned-terminal-token" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			completed <- errors.New("unauthorized")
 			return
 		}
-		connection, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			completed <- err
-			return
-		}
-		defer connection.Close()
-		connection.SetReadDeadline(time.Now().Add(3 * time.Second))
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 		var hello Message
-		if err := connection.ReadJSON(&hello); err != nil {
+		if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" || hello.Role != "child" || hello.Generation != 1 || len(hello.Channels) != 2 {
+			completed <- fmt.Errorf("unexpected development hello: %#v %v", hello, err)
+			return
+		}
+		if err := conn.WriteJSON(Message{Type: "websocket-open", Channel: "terminal", StreamID: "owned-pty", Path: "/owned-terminal"}); err != nil {
 			completed <- err
 			return
 		}
-		if hello.Type != "hello" || hello.Role != "child" || hello.Generation != 1 || len(hello.Channels) != 2 {
-			completed <- fmt.Errorf("unexpected development hello: %#v", hello)
-			return
-		}
-		if err := connection.WriteJSON(Message{Type: "websocket-open", Channel: "terminal", StreamID: "owned-pty", Path: "/owned-terminal"}); err != nil {
-			completed <- err
-			return
-		}
-		var output strings.Builder
+		var out strings.Builder
 		for {
-			var message Message
-			if err := connection.ReadJSON(&message); err != nil {
-				completed <- fmt.Errorf("Terminal blocked while Agent is unavailable: %w", err)
+			var msg Message
+			if err := conn.ReadJSON(&msg); err != nil {
+				completed <- err
 				return
 			}
-			if message.StreamID != "owned-pty" {
+			if msg.StreamID != "owned-pty" {
 				continue
 			}
-			switch message.Type {
+			switch msg.Type {
 			case "websocket-ready":
-				err := connection.WriteJSON(Message{Type: "websocket-message", StreamID: "owned-pty", MessageType: websocket.BinaryMessage,
-					Data: base64.StdEncoding.EncodeToString([]byte("printf 'child-pty-%s\\n' ready\n"))})
-				if err != nil {
+				if err := conn.WriteJSON(Message{Type: "websocket-message", StreamID: "owned-pty", MessageType: websocket.BinaryMessage, Data: base64.StdEncoding.EncodeToString([]byte("printf 'child-pty-%s\\n' ready\n"))}); err != nil {
 					completed <- err
 					return
 				}
 			case "websocket-message":
-				data, err := base64.StdEncoding.DecodeString(message.Data)
+				b, err := base64.StdEncoding.DecodeString(msg.Data)
 				if err != nil {
 					completed <- err
 					return
 				}
-				output.Write(data)
-				if strings.Contains(output.String(), "child-pty-ready") {
+				out.Write(b)
+				if strings.Contains(out.String(), "child-pty-ready") {
 					completed <- nil
 					return
 				}
 			case "stream-error":
-				completed <- fmt.Errorf("Terminal failed: %s", message.Error)
+				completed <- fmt.Errorf("Terminal failed: %s", msg.Error)
 				return
 			}
 		}
-	}))
-	defer control.Close()
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	assignment.ControlURL = "ws" + strings.TrimPrefix(control.URL, "http")
-	assignment.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"}, {Name: "ide", Kind: "ide"}}
-	assignment.Processes = []Process{{Name: "agent", Command: []string{"/kabiro-missing-command"}}}
+	})
+	a := validAssignment()
+	a.WorkspaceFolder, a.ControlURL = t.TempDir(), wsURL(control)
+	a.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"}, {Name: "ide", Kind: "ide"}}
+	a.Processes = []Process{{Name: "agent", Command: []string{"/kabiro-missing-command"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	runResult := make(chan error, 1)
-	go func() { runResult <- RunChild(ctx, assignment, "owned-terminal-token") }()
-	select {
-	case err := <-completed:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("development Terminal did not become usable independently of OpenCode")
-	}
+	runRes := startChild(t, ctx, a, "owned-terminal-token")
+	awaitErr(t, completed, 5*time.Second, "Terminal blocked behind OpenCode")
 	cancel()
-	select {
-	case err := <-runResult:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("development child did not stop")
-	}
+	awaitErr(t, runRes, 3*time.Second, "development child did not stop")
 }
 
 func TestTheiaConnectionTokenValidation(t *testing.T) {
-	for _, token := range []string{"token", "token-123_A.b~c"} {
-		if !validTheiaConnectionToken(token) {
-			t.Fatalf("expected token %q to be valid", token)
-		}
+	for _, tok := range []string{"token", "token-123_A.b~c"} {
+		checkf(t, validTheiaConnectionToken(tok), "expected token %q valid", tok)
 	}
-	for _, token := range []string{"", "bad token", "bad;cookie", strings.Repeat("x", 257)} {
-		if validTheiaConnectionToken(token) {
-			t.Fatalf("expected token %q to be invalid", token)
-		}
+	for _, tok := range []string{"", "bad token", "bad;cookie", strings.Repeat("x", 257)} {
+		checkf(t, !validTheiaConnectionToken(tok), "expected token %q invalid", tok)
 	}
 }
 
 func TestTerminalSessionSurvivesBrowserDetach(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	messages := make(chan Message, 32)
-	manager := newTerminalManager(ctx, assignment, func(message Message) error {
-		messages <- message
-		return nil
-	})
-	defer manager.CloseAll()
-
-	manager.Attach(Message{StreamID: "stream-1", Path: "/terminal-a"})
-	first := manager.Observation()
-	if first.TerminalCount == nil || *first.TerminalCount != 1 || first.TerminalRevision == nil {
-		t.Fatal("created PTY has no bounded activity observation")
+	a := validAssignment()
+	a.WorkspaceFolder = t.TempDir()
+	msgs := make(chan Message, 32)
+	mgr := newTerminalManager(ctx, a, func(m Message) error { msgs <- m; return nil })
+	defer mgr.CloseAll()
+	mgr.Attach(Message{StreamID: "stream-1", Path: "/terminal-a"})
+	first := mgr.Observation()
+	check(t, first.TerminalCount != nil && *first.TerminalCount == 1 && first.TerminalRevision != nil, "created PTY has no observation")
+	waitForMessage(t, msgs, func(m Message) bool { return m.Type == "websocket-ready" && m.StreamID == "stream-1" })
+	writeTerm := func(stream, cmd string) {
+		t.Helper()
+		handled, err := mgr.Write(Message{StreamID: stream, MessageType: websocket.BinaryMessage, Data: base64.StdEncoding.EncodeToString([]byte(cmd))})
+		checkf(t, err == nil && handled, "write terminal: handled=%v err=%v", handled, err)
 	}
-	waitForMessage(t, messages, func(message Message) bool {
-		return message.Type == "websocket-ready" && message.StreamID == "stream-1"
-	})
-	command := base64.StdEncoding.EncodeToString([]byte("export KABIRO_REATTACH_PROOF=original; printf 'terminal-replay-%s\\n' ok\n"))
-	handled, err := manager.Write(Message{
-		StreamID:    "stream-1",
-		MessageType: websocket.BinaryMessage,
-		Data:        command,
-	})
-	if err != nil || !handled {
-		t.Fatalf("write terminal command: handled=%v error=%v", handled, err)
+	waitTerm := func(stream, sub string) {
+		t.Helper()
+		waitForMessage(t, msgs, func(m Message) bool {
+			c, _ := base64.StdEncoding.DecodeString(m.Data)
+			return m.StreamID == stream && strings.Contains(string(c), sub)
+		})
 	}
-	waitForMessage(t, messages, func(message Message) bool {
-		content, _ := base64.StdEncoding.DecodeString(message.Data)
-		return message.StreamID == "stream-1" && strings.Contains(string(content), "terminal-replay-ok")
-	})
-	if !manager.Detach("stream-1") {
-		t.Fatal("expected terminal stream to detach")
-	}
-	detached := manager.Observation()
-	if detached.TerminalCount == nil || *detached.TerminalCount != 1 {
-		t.Fatal("detaching a browser incorrectly reports an idle PTY")
-	}
-
-	manager.Attach(Message{StreamID: "stream-2", Path: "/terminal-a"})
-	waitForMessage(t, messages, func(message Message) bool {
-		return message.Type == "websocket-ready" && message.StreamID == "stream-2"
-	})
-	waitForMessage(t, messages, func(message Message) bool {
-		content, _ := base64.StdEncoding.DecodeString(message.Data)
-		return message.StreamID == "stream-2" && strings.Contains(string(content), "terminal-replay-ok")
-	})
-	handled, err = manager.Write(Message{
-		StreamID: "stream-2", MessageType: websocket.BinaryMessage,
-		Data: base64.StdEncoding.EncodeToString([]byte("printf 'after-reattach=%s\\n' \"$KABIRO_REATTACH_PROOF\"\n")),
-	})
-	if err != nil || !handled {
-		t.Fatalf("write retained terminal: handled=%v error=%v", handled, err)
-	}
-	waitForMessage(t, messages, func(message Message) bool {
-		content, _ := base64.StdEncoding.DecodeString(message.Data)
-		return message.StreamID == "stream-2" && strings.Contains(string(content), "after-reattach=original")
-	})
-	if err := manager.Close("terminal-a"); err != nil {
-		t.Fatalf("close terminal session: %v", err)
-	}
-	if remaining := manager.SessionCount(); remaining != 0 {
-		t.Fatalf("expected terminal session to close, got %d", remaining)
-	}
-	closed := manager.Observation()
-	if closed.TerminalCount == nil || *closed.TerminalCount != 0 || closed.TerminalRevision == nil || *closed.TerminalRevision <= *first.TerminalRevision {
-		t.Fatal("PTY close did not advance its activity observation")
-	}
-
-	manager.Attach(Message{StreamID: "stream-3", Path: "/terminal-b"})
-	waitForMessage(t, messages, func(message Message) bool {
-		return message.Type == "websocket-ready" && message.StreamID == "stream-3"
-	})
-	manager.CloseAll()
-	if remaining := manager.SessionCount(); remaining != 0 {
-		t.Fatalf("expected workspace stop to close every terminal, got %d", remaining)
-	}
+	writeTerm("stream-1", "export KABIRO_REATTACH_PROOF=original; printf 'terminal-replay-%s\\n' ok\n")
+	waitTerm("stream-1", "terminal-replay-ok")
+	check(t, mgr.Detach("stream-1"), "expected terminal stream to detach")
+	d := mgr.Observation()
+	check(t, d.TerminalCount != nil && *d.TerminalCount == 1, "detach reported idle PTY")
+	mgr.Attach(Message{StreamID: "stream-2", Path: "/terminal-a"})
+	waitForMessage(t, msgs, func(m Message) bool { return m.Type == "websocket-ready" && m.StreamID == "stream-2" })
+	waitTerm("stream-2", "terminal-replay-ok")
+	writeTerm("stream-2", "printf 'after-reattach=%s\\n' \"$KABIRO_REATTACH_PROOF\"\n")
+	waitTerm("stream-2", "after-reattach=original")
+	must(t, mgr.Close("terminal-a"))
+	check(t, mgr.SessionCount() == 0, "expected terminal session to close")
+	closed := mgr.Observation()
+	check(t, closed.TerminalCount != nil && *closed.TerminalCount == 0 && closed.TerminalRevision != nil && *closed.TerminalRevision > *first.TerminalRevision, "PTY close did not advance observation")
+	mgr.Attach(Message{StreamID: "stream-3", Path: "/terminal-b"})
+	waitForMessage(t, msgs, func(m Message) bool { return m.Type == "websocket-ready" && m.StreamID == "stream-3" })
+	mgr.CloseAll()
+	check(t, mgr.SessionCount() == 0, "expected workspace stop to close every terminal")
 }
 
 func TestTerminalLimitRejectsNinthSessionAndCloseFreesCapacity(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	messages := make(chan Message, 256)
-	manager := newTerminalManager(ctx, assignment, func(message Message) error {
-		messages <- message
-		return nil
-	})
-	defer manager.CloseAll()
-	for index := 0; index < 8; index++ {
-		stream := fmt.Sprintf("limit-stream-%d", index)
-		manager.Attach(Message{StreamID: stream, Path: fmt.Sprintf("/limit-terminal-%d", index)})
-		waitForMessage(t, messages, func(message Message) bool {
-			return message.Type == "websocket-ready" && message.StreamID == stream
-		})
+	a := validAssignment()
+	a.WorkspaceFolder = t.TempDir()
+	msgs := make(chan Message, 256)
+	mgr := newTerminalManager(ctx, a, func(m Message) error { msgs <- m; return nil })
+	defer mgr.CloseAll()
+	for i := range 8 {
+		s := fmt.Sprintf("limit-stream-%d", i)
+		mgr.Attach(Message{StreamID: s, Path: fmt.Sprintf("/limit-terminal-%d", i)})
+		waitForMessage(t, msgs, func(m Message) bool { return m.Type == "websocket-ready" && m.StreamID == s })
 	}
-	manager.Attach(Message{StreamID: "ninth", Path: "/ninth"})
-	waitForMessage(t, messages, func(message Message) bool {
-		return message.Type == "stream-error" && message.StreamID == "ninth" && message.Error == "terminal session limit reached"
-	})
-	ninthCreated := manager.HasSession("ninth")
-	count := manager.SessionCount()
-	if ninthCreated || count != 8 {
-		t.Fatalf("terminal limit created extra work: ninth=%v count=%d", ninthCreated, count)
-	}
-	if err := manager.Close("limit-terminal-0"); err != nil {
-		t.Fatal(err)
-	}
-	manager.Attach(Message{StreamID: "replacement", Path: "/replacement"})
-	waitForMessage(t, messages, func(message Message) bool {
-		return message.Type == "websocket-ready" && message.StreamID == "replacement"
-	})
+	mgr.Attach(Message{StreamID: "ninth", Path: "/ninth"})
+	waitForMessage(t, msgs, func(m Message) bool { return m.Type == "stream-error" && m.StreamID == "ninth" && m.Error == "terminal session limit reached" })
+	check(t, !mgr.HasSession("ninth") && mgr.SessionCount() == 8, "terminal limit created extra work")
+	must(t, mgr.Close("limit-terminal-0"))
+	mgr.Attach(Message{StreamID: "replacement", Path: "/replacement"})
+	waitForMessage(t, msgs, func(m Message) bool { return m.Type == "websocket-ready" && m.StreamID == "replacement" })
 }
 
 func TestManagedAppReportsItsRealExitCode(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	assignment.Processes = []Process{{
-		Name:    "app",
-		Command: []string{"sh", "-c", "exit 7"},
-	}}
-	manager := newProcessManager(ctx, assignment, io.Discard)
-	if err := manager.Start("app"); err != nil {
-		t.Fatalf("start managed App: %v", err)
-	}
-	_, _, done := manager.State("app")
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for managed App exit")
-	}
-	state, exitCode, _ := manager.State("app")
-	if state != "failed" || exitCode == nil || *exitCode != 7 {
-		t.Fatalf("expected failed exit 7, got state=%q exit=%v", state, exitCode)
-	}
-}
-
-func waitForMessage(t *testing.T, messages <-chan Message, accept func(Message) bool) Message {
-	t.Helper()
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case message := <-messages:
-			if accept(message) {
-				return message
-			}
-		case <-timer.C:
-			t.Fatal("timed out waiting for Connector message")
-		}
-	}
+	a := validAssignment()
+	a.WorkspaceFolder = t.TempDir()
+	a.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "exit 7"}}}
+	mgr := newProcessManager(ctx, a, io.Discard)
+	must(t, mgr.Start("app"))
+	_, _, done := mgr.State("app")
+	awaitSig(t, done, 5*time.Second, "timed out waiting for managed App exit")
+	state, code, _ := mgr.State("app")
+	checkf(t, state == "failed" && code != nil && *code == 7, "expected failed exit 7, got state=%q exit=%v", state, code)
 }
 
 func TestChildWebSocketAppAuthorization(t *testing.T) {
-	for _, test := range []struct {
-		name, channel, kind, authorization string
-		undeclared, invalid                bool
+	for _, tc := range []struct {
+		name, channel, kind, auth string
+		undeclared, invalid       bool
 	}{
-		{name: "isolated-app", channel: "app", kind: "app", authorization: "Bearer isolated-app"},
-		{name: "additional-app", channel: "app-forms", kind: "app", authorization: "Bearer isolated-app"},
-		{name: "generic-authorization-stays-stripped", channel: "app", kind: "app"},
-		{name: "byte-limit", channel: "app", kind: "app", authorization: "Bearer " + strings.Repeat("x", maxAppAuthorizationBytes-7)},
-		{name: "multibyte-limit", channel: "app", kind: "app", authorization: "Basic " + strings.Repeat("é", (maxAppAuthorizationBytes-6)/2)},
-		{name: "oversized", channel: "app", kind: "app", authorization: strings.Repeat("x", maxAppAuthorizationBytes+1), invalid: true},
-		{name: "multibyte-oversized", channel: "app", kind: "app", authorization: "Basic " + strings.Repeat("é", maxAppAuthorizationBytes/2), invalid: true},
-		{name: "CR", channel: "app", kind: "app", authorization: "Bearer isolated-app\rX-Injected: owned", invalid: true},
-		{name: "LF", channel: "app", kind: "app", authorization: "Bearer isolated-app\nX-Injected: owned", invalid: true},
-		{name: "NUL", channel: "app", kind: "app", authorization: "Bearer isolated-app\x00", invalid: true},
-		{name: "tab", channel: "app", kind: "app", authorization: "Bearer isolated\tapp", invalid: true},
-		{name: "DEL", channel: "app", kind: "app", authorization: "Bearer isolated-app\x7f", invalid: true},
-		{name: "non-byte", channel: "app", kind: "app", authorization: "Bearer isolated-app\u0100", invalid: true},
-		{name: "agent", channel: "agent", kind: "agent", authorization: "Bearer isolated-app", invalid: true},
-		{name: "ide", channel: "ide", kind: "ide", authorization: "Bearer isolated-app", invalid: true},
-		{name: "verification", channel: "verification", kind: "verification", authorization: "Bearer isolated-app", invalid: true},
-		{name: "app-name-is-not-app-kind", channel: "app", kind: "agent", authorization: "Bearer isolated-app", invalid: true},
-		{name: "undeclared", channel: "app", kind: "app", authorization: "Bearer isolated-app", undeclared: true, invalid: true},
-		{name: "terminal", channel: "terminal", kind: "ide", authorization: "Bearer isolated-app", invalid: true},
-		{name: "terminal-cannot-alias-app", channel: "terminal", kind: "app", authorization: "Bearer isolated-app", invalid: true},
-		{name: "language", channel: "language", kind: "ide", authorization: "Bearer isolated-app", invalid: true},
-		{name: "language-cannot-alias-app", channel: "language", kind: "app", authorization: "Bearer isolated-app", invalid: true},
+		{"isolated-app", "app", "app", "Bearer isolated-app", false, false},
+		{"additional-app", "app-forms", "app", "Bearer isolated-app", false, false},
+		{"generic-authorization-stays-stripped", "app", "app", "", false, false},
+		{"byte-limit", "app", "app", "Bearer " + strings.Repeat("x", maxAppAuthorizationBytes-7), false, false},
+		{"multibyte-limit", "app", "app", "Basic " + strings.Repeat("é", (maxAppAuthorizationBytes-6)/2), false, false},
+		{"oversized", "app", "app", strings.Repeat("x", maxAppAuthorizationBytes+1), false, true},
+		{"multibyte-oversized", "app", "app", "Basic " + strings.Repeat("é", maxAppAuthorizationBytes/2), false, true},
+		{"CR", "app", "app", "Bearer isolated-app\rX-Injected: owned", false, true},
+		{"LF", "app", "app", "Bearer isolated-app\nX-Injected: owned", false, true},
+		{"NUL", "app", "app", "Bearer isolated-app\x00", false, true},
+		{"tab", "app", "app", "Bearer isolated\tapp", false, true},
+		{"DEL", "app", "app", "Bearer isolated-app\x7f", false, true},
+		{"non-byte", "app", "app", "Bearer isolated-app\u0100", false, true},
+		{"agent", "agent", "agent", "Bearer isolated-app", false, true},
+		{"ide", "ide", "ide", "Bearer isolated-app", false, true},
+		{"verification", "verification", "verification", "Bearer isolated-app", false, true},
+		{"app-name-is-not-app-kind", "app", "agent", "Bearer isolated-app", false, true},
+		{"undeclared", "app", "app", "Bearer isolated-app", true, true},
+		{"terminal", "terminal", "ide", "Bearer isolated-app", false, true},
+		{"terminal-cannot-alias-app", "terminal", "app", "Bearer isolated-app", false, true},
+		{"language", "language", "ide", "Bearer isolated-app", false, true},
+		{"language-cannot-alias-app", "language", "app", "Bearer isolated-app", false, true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			var upstreamConnections atomic.Int32
-			observed := make(chan *http.Request, 1)
-			applicationDone := make(chan struct{})
-			applicationUpgrader := websocket.Upgrader{
-				Subprotocols: []string{"owned-hmr"}, CheckOrigin: func(*http.Request) bool { return true },
-			}
-			application := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				defer close(applicationDone)
+			var upstreamConns atomic.Int32
+			observed, appDone := make(chan *http.Request, 1), make(chan struct{})
+			appUp := websocket.Upgrader{Subprotocols: []string{"owned-hmr"}, CheckOrigin: func(*http.Request) bool { return true }}
+			app := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(appDone)
 				observed <- r.Clone(ctx)
-				connection, err := applicationUpgrader.Upgrade(w, r, nil)
+				conn, err := appUp.Upgrade(w, r, nil)
 				if err != nil {
 					return
 				}
-				defer connection.Close()
-				stop := context.AfterFunc(ctx, func() { connection.Close() })
-				defer stop()
+				defer conn.Close()
+				defer context.AfterFunc(ctx, func() { conn.Close() })()
 				for {
-					kind, data, err := connection.ReadMessage()
-					if err != nil || connection.WriteMessage(kind, data) != nil {
+					k, d, err := conn.ReadMessage()
+					if err != nil || conn.WriteMessage(k, d) != nil {
 						return
 					}
 				}
 			}))
-			application.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-				if state == http.StateNew {
-					upstreamConnections.Add(1)
+			app.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+				if s == http.StateNew {
+					upstreamConns.Add(1)
 				}
 			}
-			application.Start()
-			defer application.Close()
+			app.Start()
+			defer app.Close()
 			accepted := make(chan *websocket.Conn, 1)
-			controlUpgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
-			control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			control := startWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer child-control-only" {
-					w.WriteHeader(http.StatusForbidden)
 					return
 				}
-				connection, err := controlUpgrader.Upgrade(w, r, nil)
-				if err != nil {
-					return
-				}
-				defer connection.Close()
-				accepted <- connection
+				accepted <- conn
 				<-ctx.Done()
-			}))
-			defer control.Close()
-			dialer := websocket.Dialer{Subprotocols: []string{ConnectorProtocol}}
-			child, response, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(control.URL, "http"),
-				http.Header{"Authorization": {"Bearer child-control-only"}})
-			if response != nil {
-				response.Body.Close()
+			})
+			child, resp, err := (&websocket.Dialer{Subprotocols: []string{ConnectorProtocol}}).DialContext(ctx, wsURL(control), http.Header{"Authorization": {"Bearer child-control-only"}})
+			if resp != nil {
+				resp.Body.Close()
 			}
-			if err != nil {
-				t.Fatal("Child control handshake failed", err)
-			}
+			must(t, err)
 			remote := <-accepted
 			_ = remote.SetReadDeadline(time.Now().Add(4 * time.Second))
 			defer remote.Close()
-			assignment := Assignment{
-				WorkspaceFolder: t.TempDir(),
-				Channels:        []Channel{{Name: test.channel, Kind: test.kind, Target: application.URL}},
-				Processes:       []Process{{Name: "agent", Env: map[string]string{"OPENCODE_PASSWORD": "agent-only-password"}}},
+			a := Assignment{WorkspaceFolder: t.TempDir(), Channels: []Channel{{Name: tc.channel, Kind: tc.kind, Target: app.URL}}, Processes: []Process{{Name: "agent", Env: map[string]string{"OPENCODE_PASSWORD": "agent-only-password"}}}}
+			if tc.undeclared {
+				a.Channels[0].Name = "another-app"
 			}
-			if test.undeclared {
-				assignment.Channels[0].Name = "another-app"
-			}
-			runtime := &childRuntime{
-				assignment: assignment, streams: make(map[string]*wsStream),
-				control: newControlConnection(child),
-			}
-			runtime.terminals = newTerminalManager(ctx, assignment, runtime.send)
+			rt := &childRuntime{assignment: a, streams: make(map[string]*wsStream), control: newControlConnection(child)}
+			rt.terminals = newTerminalManager(ctx, a, rt.send)
 			finished := make(chan error, 1)
-			go func() { finished <- runtime.readLoop(ctx, runtime.control) }()
+			go func() { finished <- rt.readLoop(ctx, rt.control) }()
 			t.Cleanup(func() {
 				cancel()
-				runtime.closeStream("owned-auth")
-				runtime.terminals.CloseAll()
-				runtime.control.Close()
+				rt.closeStream("owned-auth")
+				rt.terminals.CloseAll()
+				rt.control.Close()
 				select {
 				case <-finished:
 				case <-time.After(2 * time.Second):
 					t.Error("Child control loop did not stop")
 				}
-				<-runtime.control.ReaderDone()
+				<-rt.control.ReaderDone()
 			})
-			if err := remote.WriteJSON(Message{
-				Type: "websocket-open", StreamID: "owned-auth", Channel: test.channel, Path: "/hmr?q=original",
-				Protocol: "owned-hmr", AppAuthorization: test.authorization,
+			must(t, remote.WriteJSON(Message{
+				Type: "websocket-open", StreamID: "owned-auth", Channel: tc.channel, Path: "/hmr?q=original",
+				Protocol: "owned-hmr", AppAuthorization: tc.auth,
 				Headers: map[string]string{
-					"Authorization":       "Bearer kabiro-must-not-forward",
-					"aUtHoRiZaTiOn":       "Bearer alternate-must-not-forward",
-					"Proxy-Authorization": "Bearer parent-must-not-forward",
-					"Proxy-Connection":    "keep-alive", "X-Kabiro-Parent-Token": "parent-only-capability",
-					"X-Kabiro-Connector-Role": "parent", "ATE-Target-Actor": "foreign/actor",
-					"Host": "foreign.test", "cookie": "app_session=owned", "X-App": "ordinary",
-					"origin": "http://app.kabiro.invalid",
+					"Authorization": "Bearer kabiro-must-not-forward", "aUtHoRiZaTiOn": "Bearer alternate-must-not-forward",
+					"Proxy-Authorization": "Bearer parent-must-not-forward", "Proxy-Connection": "keep-alive",
+					"X-Kabiro-Parent-Token": "parent-only-capability", "X-Kabiro-Connector-Role": "parent",
+					"ATE-Target-Actor": "foreign/actor", "Host": "foreign.test", "cookie": "app_session=owned",
+					"X-App": "ordinary", "origin": "http://app.kabiro.invalid",
 				},
-			}); err != nil {
-				t.Fatal("Child WebSocket request failed", err)
-			}
+			}))
 			var first Message
-			if err := remote.ReadJSON(&first); err != nil {
-				t.Fatal("Child WebSocket response unavailable", err)
-			}
-			if test.invalid {
-				if first.Type != "stream-error" || first.StreamID != "owned-auth" || first.Error != "invalid App authorization" {
-					t.Fatal("invalid App authorization was not rejected before dispatch")
-				}
-				if upstreamConnections.Load() != 0 {
-					t.Fatal("denied authorization connected to upstream")
-				}
-				if runtime.terminals.SessionCount() != 0 {
-					t.Fatal("App authorization attached a terminal")
-				}
+			must(t, remote.ReadJSON(&first))
+			if tc.invalid {
+				check(t, first.Type == "stream-error" && first.StreamID == "owned-auth" && first.Error == "invalid App authorization" && upstreamConns.Load() == 0 && rt.terminals.SessionCount() == 0, "invalid App authorization was not rejected cleanly")
 				return
 			}
-			if first.Type != "websocket-ready" || first.StreamID != "owned-auth" || first.Protocol != "owned-hmr" {
-				t.Fatal("declared App WebSocket was not confirmed")
+			check(t, first.Type == "websocket-ready" && first.StreamID == "owned-auth" && first.Protocol == "owned-hmr", "declared App WebSocket was not confirmed")
+			req := <-observed
+			wantAuth := 0
+			if tc.auth != "" {
+				wantAuth = 1
 			}
-			request := <-observed
-			wantAuthHeaders := 0
-			if test.authorization != "" {
-				wantAuthHeaders = 1
-			}
-			if request.URL.RequestURI() != "/hmr?q=original" ||
-				request.Host != strings.TrimPrefix(application.URL, "http://") ||
-				request.Header.Get("Authorization") != test.authorization ||
-				len(request.Header.Values("Authorization")) != wantAuthHeaders ||
-				request.Header.Get("Cookie") != "app_session=owned" || request.Header.Get("X-App") != "ordinary" {
-				t.Fatal("Child changed App-only authorization, target or ordinary App headers")
-			}
+			check(t, req.URL.RequestURI() == "/hmr?q=original" && req.Host == strings.TrimPrefix(app.URL, "http://") && req.Header.Get("Authorization") == tc.auth && len(req.Header.Values("Authorization")) == wantAuth && req.Header.Get("Cookie") == "app_session=owned" && req.Header.Get("X-App") == "ordinary", "Child changed App headers")
 			for _, name := range []string{"Proxy-Authorization", "Proxy-Connection", "X-Kabiro-Parent-Token", "X-Kabiro-Connector-Role", "ATE-Target-Actor"} {
-				if request.Header.Get(name) != "" {
-					t.Fatal("foreign capability header reached App", name)
-				}
+				check(t, req.Header.Get(name) == "", "foreign capability header reached App", name)
 			}
 			for _, kind := range []int{websocket.TextMessage, websocket.BinaryMessage} {
 				payload := []byte("owned text")
 				if kind == websocket.BinaryMessage {
 					payload = []byte{0, 255, 7}
 				}
-				if err := remote.WriteJSON(Message{Type: "websocket-message", StreamID: "owned-auth",
-					MessageType: kind, Data: base64.StdEncoding.EncodeToString(payload)}); err != nil {
-					t.Fatal(err)
-				}
+				enc := base64.StdEncoding.EncodeToString(payload)
+				must(t, remote.WriteJSON(Message{Type: "websocket-message", StreamID: "owned-auth", MessageType: kind, Data: enc}))
 				var echoed Message
-				if err := remote.ReadJSON(&echoed); err != nil {
-					t.Fatal("App echo unavailable", err)
-				}
-				if echoed.Type != "websocket-message" || echoed.MessageType != kind ||
-					echoed.Data != base64.StdEncoding.EncodeToString(payload) {
-					t.Fatal("authenticated App WebSocket changed a text/binary frame")
-				}
+				must(t, remote.ReadJSON(&echoed))
+				check(t, echoed.Type == "websocket-message" && echoed.MessageType == kind && echoed.Data == enc, "App WebSocket changed frame")
 			}
-			if err := remote.WriteJSON(Message{Type: "stream-close", StreamID: "owned-auth"}); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-applicationDone:
-			case <-ctx.Done():
-				t.Fatal("authenticated App WebSocket did not close")
-			}
-			if upstreamConnections.Load() != 1 {
-				t.Fatal("App handshake was replayed")
-			}
+			must(t, remote.WriteJSON(Message{Type: "stream-close", StreamID: "owned-auth"}))
+			awaitSig(t, appDone, 4*time.Second, "authenticated App WebSocket did not close")
+			check(t, upstreamConns.Load() == 1, "App handshake was replayed")
 		})
 	}
 }
 
 func TestChildWebSocketWriteOverflowClosesStalledStreamWithoutBlocking(t *testing.T) {
 	serverClosed := make(chan struct{})
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer func() {
-			conn.Close()
-			close(serverClosed)
-		}()
+	up := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) {
+		defer close(serverClosed)
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
 			}
 		}
-	}))
-	defer upstream.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-
-	stream := newWSStream(conn)
-	runtime := &childRuntime{
-		streams:   map[string]*wsStream{"stalled": stream},
-		terminals: newTerminalManager(context.Background(), validAssignment(), func(Message) error { return nil }),
-	}
-	defer runtime.terminals.CloseAll()
-
+	})
+	stream := newWSStream(dialRawWS(t, up))
+	rt := &childRuntime{streams: map[string]*wsStream{"stalled": stream}, terminals: newTerminalManager(context.Background(), validAssignment(), func(Message) error { return nil })}
+	defer rt.terminals.CloseAll()
 	payload := base64.StdEncoding.EncodeToString([]byte("frame"))
-	for i := 0; i < childWSWriteQueueSize; i++ {
-		runtime.writeWebSocket(Message{StreamID: "stalled", MessageType: websocket.TextMessage, Data: payload})
+	for range childWSWriteQueueSize {
+		rt.writeWebSocket(Message{StreamID: "stalled", MessageType: websocket.TextMessage, Data: payload})
 	}
-	// Queue is now full (no writer draining). One more write must not block and
-	// must close and unregister the stalled stream cleanly.
 	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runtime.writeWebSocket(Message{StreamID: "stalled", MessageType: websocket.TextMessage, Data: payload})
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("writeWebSocket blocked on a full downstream WebSocket queue")
-	}
-	runtime.streamLock.Lock()
-	_, stillRegistered := runtime.streams["stalled"]
-	runtime.streamLock.Unlock()
-	if stillRegistered {
-		t.Fatal("overflowed WebSocket stream remained registered")
-	}
-	select {
-	case <-stream.done:
-	default:
-		t.Fatal("overflowed WebSocket stream was not closed")
-	}
-	select {
-	case <-serverClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("overflowed WebSocket connection did not close cleanly")
-	}
+	go func() { defer close(done); rt.writeWebSocket(Message{StreamID: "stalled", MessageType: websocket.TextMessage, Data: payload}) }()
+	awaitSig(t, done, time.Second, "writeWebSocket blocked on full queue")
+	rt.streamLock.Lock()
+	_, reg := rt.streams["stalled"]
+	rt.streamLock.Unlock()
+	check(t, !reg, "overflowed WebSocket stream remained registered")
+	awaitSig(t, stream.done, time.Millisecond, "overflowed WebSocket stream was not closed")
+	awaitSig(t, serverClosed, 2*time.Second, "overflowed WebSocket connection did not close cleanly")
 }
 
 func TestChildForwardsHTTPAndWebSocket(t *testing.T) {
-	applicationUpgrader := websocket.Upgrader{Subprotocols: []string{"vite-hmr"}}
+	appUp := websocket.Upgrader{Subprotocols: []string{"vite-hmr"}}
 	canceled := make(chan struct{}, 1)
-	application := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
 		case "/health":
-			response.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(http.StatusNoContent)
 		case "/content":
-			response.Header().Set("Content-Type", "text/plain")
-			fmt.Fprint(response, "connector-http")
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprint(w, "connector-http")
 		case "/progressive":
-			response.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(response, "data: first\n\n")
-			response.(http.Flusher).Flush()
-			<-request.Context().Done()
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: first\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 			canceled <- struct{}{}
 		case "/socket":
-			if request.Host != "owned-app.runtime.localhost:58310" ||
-				request.Header.Get("Origin") != "http://owned-app.runtime.localhost:58310" ||
-				request.Header.Get("Cookie") != "starter.session_token=owned-app" || request.Header.Get("X-Forwarded-Prefix") != "/runtime/owned/app" || request.Header.Get("Authorization") != "" {
-				http.Error(response, "App context missing", http.StatusForbidden)
+			if r.Host != "owned-app.runtime.localhost:58310" || r.Header.Get("Origin") != "http://owned-app.runtime.localhost:58310" ||
+				r.Header.Get("Cookie") != "starter.session_token=owned-app" || r.Header.Get("X-Forwarded-Prefix") != "/runtime/owned/app" || r.Header.Get("Authorization") != "" {
+				http.Error(w, "App context missing", http.StatusForbidden)
 				return
 			}
-			connection, err := applicationUpgrader.Upgrade(response, request, nil)
-			if err != nil {
-				return
-			}
-			defer connection.Close()
-			messageType, content, err := connection.ReadMessage()
-			if err == nil {
-				connection.WriteMessage(messageType, append([]byte("connector-"), content...))
+			if conn, err := appUp.Upgrade(w, r, nil); err == nil {
+				defer conn.Close()
+				if mt, data, err := conn.ReadMessage(); err == nil {
+					conn.WriteMessage(mt, append([]byte("connector-"), data...))
+				}
 			}
 		default:
-			http.NotFound(response, request)
+			http.NotFound(w, r)
 		}
 	}))
-	defer application.Close()
-
+	defer app.Close()
 	completed := make(chan error, 1)
-	controlUpgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
-	control := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Authorization") != "Bearer short-lived-token" || request.Header.Get("X-Kabiro-Connector-Role") != "child" {
-			http.Error(response, "unauthorized", http.StatusUnauthorized)
+	control := startWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer short-lived-token" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
+			completed <- errors.New("unauthorized")
 			return
 		}
-		connection, err := controlUpgrader.Upgrade(response, request, nil)
-		if err != nil {
-			completed <- err
-			return
-		}
-		defer connection.Close()
-		if err := exerciseChildControl(connection); err != nil {
+		if err := exerciseChildControl(conn); err != nil {
 			completed <- err
 			return
 		}
@@ -971,116 +625,78 @@ func TestChildForwardsHTTPAndWebSocket(t *testing.T) {
 		case <-canceled:
 			completed <- nil
 		case <-time.After(3 * time.Second):
-			completed <- fmt.Errorf("Kabiro cancellation did not reach upstream HTTP")
+			completed <- errors.New("Kabiro cancellation did not reach upstream HTTP")
 		}
-	}))
-	defer control.Close()
-
+	})
 	ctx, cancel := context.WithCancel(context.Background())
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	assignment.ControlURL = "ws" + strings.TrimPrefix(control.URL, "http")
-	assignment.Channels[0].Target = application.URL
-	runResult := make(chan error, 1)
-	go func() { runResult <- RunChild(ctx, assignment, "short-lived-token") }()
-
-	select {
-	case err := <-completed:
-		if err != nil {
-			t.Fatalf("control exchange failed: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for Connector exchange")
-	}
+	a := validAssignment()
+	a.WorkspaceFolder, a.ControlURL = t.TempDir(), wsURL(control)
+	a.Channels[0].Target = app.URL
+	runRes := startChild(t, ctx, a, "short-lived-token")
+	awaitErr(t, completed, 10*time.Second, "timed out waiting for Connector exchange")
 	cancel()
-	select {
-	case err := <-runResult:
-		if err != nil {
-			t.Fatalf("child failed during shutdown: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("child did not stop with its context")
-	}
+	awaitErr(t, runRes, 5*time.Second, "child did not stop with its context")
 }
 
-func TestChildBoundsFiniteResponsesWithoutTruncatingNativeEventStreams(t *testing.T) {
-	for _, test := range []struct {
-		name, kind, method, path, contentType string
-		streaming                             bool
-	}{
-		{"events", "agent", "GET", "/api/event", "text/event-stream; charset=utf-8", true},
-		{"following-log", "agent", "GET", "/api/session/ses_owned/log?follow=true", "text/event-stream", true},
-		{"finite-log", "agent", "GET", "/api/session/ses_owned/log?follow=false", "text/event-stream", false},
-		{"app", "app", "GET", "/api/event", "text/event-stream", false},
-		{"wrong-type", "agent", "GET", "/api/event", "application/json", false},
-		{"other-path", "agent", "GET", "/api/info", "text/event-stream", false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			payloadSize := maxResponseBytes + 1024
-			application := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", test.contentType)
-				_, _ = io.CopyN(w, &repeatedByteReader{}, int64(payloadSize))
-			}))
-			defer application.Close()
-			result := make(chan error, 1)
-			upgrader := websocket.Upgrader{}
-			control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				connection, err := upgrader.Upgrade(w, r, nil)
-				if err != nil {
-					result <- err
-					return
-				}
-				defer connection.Close()
-				total := 0
-				for {
-					var message Message
-					if err := connection.ReadJSON(&message); err != nil {
-						result <- err
-						return
-					}
-					if message.Type == "stream-data" {
-						data, err := base64.StdEncoding.DecodeString(message.Data)
-						if err != nil {
-							result <- err
-							return
-						}
-						total += len(data)
-					}
-					if message.Type == "stream-end" || message.Type == "stream-error" {
-						if test.streaming && (message.Type != "stream-end" || total != payloadSize) {
-							result <- fmt.Errorf("native stream truncated after %d bytes: %s", total, message.Error)
-						} else if !test.streaming && (message.Type != "stream-error" || total > maxResponseBytes) {
-							result <- fmt.Errorf("finite response lost its bound: %d bytes, %s", total, message.Type)
-						} else {
-							result <- nil
-						}
-						return
-					}
-				}
-			}))
-			defer control.Close()
-			connection, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(control.URL, "http"), nil)
-			if err != nil {
-				t.Fatal(err)
+func exerciseChildControl(conn *websocket.Conn) error {
+	var hello Message
+	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" || hello.Role != "child" || len(hello.Channels) != 1 {
+		return fmt.Errorf("unexpected hello: %#v %v", hello, err)
+	}
+	if err := conn.WriteJSON(Message{Type: "http-request", StreamID: "http-1", Channel: "app", Method: http.MethodGet, Path: "/content"}); err != nil {
+		return err
+	}
+	if status, hdrs, body, err := readHTTPStream(conn, "http-1"); err != nil || status != http.StatusOK || hdrs["Content-Type"] != "text/plain" || body != "connector-http" {
+		return fmt.Errorf("unexpected HTTP: status=%d hdrs=%v body=%q err=%v", status, hdrs, body, err)
+	}
+	if err := conn.WriteJSON(Message{
+		Type: "websocket-open", StreamID: "ws-1", Channel: "app", Path: "/socket", Protocol: "vite-hmr",
+		Headers: map[string]string{
+			"cookie": "starter.session_token=owned-app", "x-forwarded-prefix": "/runtime/owned/app",
+			"x-forwarded-host": "owned-app.runtime.localhost:58310", "x-forwarded-proto": "http",
+			"origin": "http://owned-app.runtime.localhost:58310", "authorization": "Bearer must-not-forward",
+			"sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+		},
+	}); err != nil {
+		return err
+	}
+	var ready, echoed Message
+	if err := conn.ReadJSON(&ready); err != nil || ready.Type != "websocket-ready" || ready.StreamID != "ws-1" || ready.Protocol != "vite-hmr" {
+		return fmt.Errorf("unexpected WebSocket ready: %#v %v", ready, err)
+	}
+	if err := conn.WriteJSON(Message{Type: "websocket-message", StreamID: "ws-1", MessageType: websocket.TextMessage, Data: base64.StdEncoding.EncodeToString([]byte("ping"))}); err != nil {
+		return err
+	}
+	if err := conn.ReadJSON(&echoed); err != nil {
+		return err
+	}
+	if b, err := base64.StdEncoding.DecodeString(echoed.Data); err != nil || echoed.Type != "websocket-message" || echoed.StreamID != "ws-1" || string(b) != "connector-ping" {
+		return fmt.Errorf("unexpected WebSocket echo: %#v %v", echoed, err)
+	}
+	if err := conn.WriteJSON(Message{Type: "stream-close", StreamID: "ws-1"}); err != nil {
+		return err
+	}
+	if err := conn.WriteJSON(Message{Type: "http-request", StreamID: "http-progressive", Channel: "app", Method: http.MethodGet, Path: "/progressive"}); err != nil {
+		return err
+	}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		var msg Message
+		if err := conn.ReadJSON(&msg); err != nil {
+			return err
+		}
+		if msg.StreamID != "http-progressive" {
+			continue
+		}
+		if msg.Type == "stream-data" {
+			if data, _ := base64.StdEncoding.DecodeString(msg.Data); string(data) != "data: first\n\n" {
+				return fmt.Errorf("unexpected progressive chunk: %s", data)
 			}
-			defer connection.Close()
-			runtime := childRuntime{
-				assignment: Assignment{Channels: []Channel{{Name: "owned", Kind: test.kind, Target: application.URL}}},
-				control:    newControlConnection(connection),
-				httpClient: application.Client(),
-			}
-			runtime.handleHTTPRequest(context.Background(), Message{
-				StreamID: "owned", Channel: "owned", Method: test.method, Path: test.path,
-			})
-			select {
-			case err := <-result:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("stream did not settle")
-			}
-		})
+			return conn.WriteJSON(Message{Type: "stream-close", StreamID: "http-progressive"})
+		}
+		if msg.Type != "http-response" {
+			return fmt.Errorf("unexpected progressive response: %s", msg.Type)
+		}
 	}
 }
 
@@ -1093,170 +709,533 @@ func (*repeatedByteReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func exerciseChildControl(connection *websocket.Conn) error {
-	var hello Message
-	if err := connection.ReadJSON(&hello); err != nil {
-		return err
-	}
-	if hello.Type != "hello" || hello.Role != "child" || len(hello.Channels) != 1 {
-		return fmt.Errorf("unexpected hello: %#v", hello)
-	}
-	if err := connection.WriteJSON(Message{
-		Type:     "http-request",
-		StreamID: "http-1",
-		Channel:  "app",
-		Method:   http.MethodGet,
-		Path:     "/content",
-	}); err != nil {
-		return err
-	}
-	var body strings.Builder
-	gotHeaders := false
-	for {
-		var message Message
-		if err := connection.ReadJSON(&message); err != nil {
-			return err
-		}
-		if message.StreamID != "http-1" {
-			return fmt.Errorf("unexpected HTTP stream: %#v", message)
-		}
-		switch message.Type {
-		case "http-response":
-			if message.Status != http.StatusOK || message.Headers["Content-Type"] != "text/plain" {
-				return fmt.Errorf("unexpected HTTP response: %#v", message)
-			}
-			gotHeaders = true
-		case "stream-data":
-			content, err := base64.StdEncoding.DecodeString(message.Data)
-			if err != nil {
-				return err
-			}
-			body.Write(content)
-		case "stream-end":
-			if !gotHeaders || body.String() != "connector-http" {
-				return fmt.Errorf("unexpected HTTP body: %q", body.String())
-			}
-			goto websocketExchange
-		default:
-			return fmt.Errorf("unexpected HTTP message: %#v", message)
-		}
-	}
-
-websocketExchange:
-	if err := connection.WriteJSON(Message{
-		Type:     "websocket-open",
-		StreamID: "ws-1",
-		Channel:  "app",
-		Path:     "/socket",
-		Protocol: "vite-hmr",
-		Headers: map[string]string{
-			"cookie": "starter.session_token=owned-app", "x-forwarded-prefix": "/runtime/owned/app",
-			"x-forwarded-host": "owned-app.runtime.localhost:58310", "x-forwarded-proto": "http",
-			"origin": "http://owned-app.runtime.localhost:58310", "authorization": "Bearer must-not-forward",
-			"sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
-		},
-	}); err != nil {
-		return err
-	}
-	var ready Message
-	if err := connection.ReadJSON(&ready); err != nil {
-		return err
-	}
-	if ready.Type != "websocket-ready" || ready.StreamID != "ws-1" || ready.Protocol != "vite-hmr" {
-		return fmt.Errorf("unexpected WebSocket ready message: %#v", ready)
-	}
-	if err := connection.WriteJSON(Message{
-		Type:        "websocket-message",
-		StreamID:    "ws-1",
-		MessageType: websocket.TextMessage,
-		Data:        base64.StdEncoding.EncodeToString([]byte("ping")),
-	}); err != nil {
-		return err
-	}
-	var echoed Message
-	if err := connection.ReadJSON(&echoed); err != nil {
-		return err
-	}
-	content, err := base64.StdEncoding.DecodeString(echoed.Data)
-	if err != nil {
-		return err
-	}
-	if echoed.Type != "websocket-message" || echoed.StreamID != "ws-1" || string(content) != "connector-ping" {
-		return fmt.Errorf("unexpected WebSocket echo: %#v", echoed)
-	}
-	if err := connection.WriteJSON(Message{Type: "stream-close", StreamID: "ws-1"}); err != nil {
-		return err
-	}
-	if err := connection.WriteJSON(Message{Type: "http-request", StreamID: "http-progressive", Channel: "app", Method: http.MethodGet, Path: "/progressive"}); err != nil {
-		return err
-	}
-	connection.SetReadDeadline(time.Now().Add(3 * time.Second))
-	for {
-		var message Message
-		if err := connection.ReadJSON(&message); err != nil {
-			return fmt.Errorf("first chunk did not arrive before stream end: %w", err)
-		}
-		if message.StreamID != "http-progressive" {
-			continue
-		}
-		if message.Type == "stream-data" {
-			data, _ := base64.StdEncoding.DecodeString(message.Data)
-			if string(data) != "data: first\n\n" {
-				return fmt.Errorf("unexpected progressive chunk: %s", data)
-			}
-			return connection.WriteJSON(Message{Type: "stream-close", StreamID: "http-progressive"})
-		}
-		if message.Type != "http-response" {
-			return fmt.Errorf("unexpected progressive response: %s", message.Type)
-		}
+func TestChildBoundsFiniteResponsesWithoutTruncatingNativeEventStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, method, path, contentType string
+		streaming                             bool
+	}{
+		{"events", "agent", "GET", "/api/event", "text/event-stream; charset=utf-8", true},
+		{"following-log", "agent", "GET", "/api/session/ses_owned/log?follow=true", "text/event-stream", true},
+		{"finite-log", "agent", "GET", "/api/session/ses_owned/log?follow=false", "text/event-stream", false},
+		{"app", "app", "GET", "/api/event", "text/event-stream", false},
+		{"wrong-type", "agent", "GET", "/api/event", "application/json", false},
+		{"other-path", "agent", "GET", "/api/info", "text/event-stream", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payloadSize := maxResponseBytes + 1024
+			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				io.CopyN(w, &repeatedByteReader{}, int64(payloadSize))
+			}))
+			defer app.Close()
+			res := make(chan error, 1)
+			control := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) {
+				_, _, body, err := readHTTPStream(conn, "owned")
+				if tc.streaming {
+					if err != nil || len(body) != payloadSize {
+						res <- fmt.Errorf("native stream truncated after %d bytes: %v", len(body), err)
+						return
+					}
+				} else if err == nil || len(body) > maxResponseBytes {
+					res <- fmt.Errorf("finite response lost its bound: %d bytes, err=%v", len(body), err)
+					return
+				}
+				res <- nil
+			})
+			rt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "owned", Kind: tc.kind, Target: app.URL}}}, control: newControlConnection(dialRawWS(t, control)), httpClient: app.Client()}
+			rt.handleHTTPRequest(context.Background(), Message{StreamID: "owned", Channel: "owned", Method: tc.method, Path: tc.path})
+			awaitErr(t, res, 5*time.Second, "stream did not settle")
+		})
 	}
 }
 
 func TestRunChildReconnectAbortWithNilControlDoesNotPanic(t *testing.T) {
 	helloSeen := make(chan struct{}, 1)
-	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
+	srv := startWSServer(t, true, func(conn *websocket.Conn, _ *http.Request) {
 		var hello Message
 		_ = conn.ReadJSON(&hello)
 		select {
 		case helloSeen <- struct{}{}:
 		default:
 		}
-		_ = conn.Close()
-	}))
-	assignment := validAssignment()
-	assignment.WorkspaceFolder = t.TempDir()
-	assignment.ControlURL = "ws" + strings.TrimPrefix(server.URL, "http")
-	assignment.Channels = []Channel{{Name: "ide", Kind: "ide"}}
+	})
+	a := validAssignment()
+	a.WorkspaceFolder, a.ControlURL, a.Channels = t.TempDir(), wsURL(srv), []Channel{{Name: "ide", Kind: "ide"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- RunChild(ctx, assignment, "owned-reconnect-abort-token")
-	}()
-
-	select {
-	case <-helloSeen:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Child did not complete initial connect")
-	}
-	// Shut down the server so reconnectControl fails to dial, then cancel ctx
-	// after the 250ms reconnect backoff begins so reconnectControl returns (nil, nil).
-	server.Close()
+	done := startChild(t, ctx, a, "owned-reconnect-abort-token")
+	awaitSig(t, helloSeen, 5*time.Second, "Child did not complete initial connect")
+	srv.Close()
 	time.Sleep(350 * time.Millisecond)
 	cancel()
+	awaitErr(t, done, 5*time.Second, "RunChild did not exit after reconnect abort")
+}
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunChild returned error on reconnect abort: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("RunChild did not exit after reconnect abort")
+func TestChildHTTPAppAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, auth string
+		invalid          bool
+	}{
+		{"app", "app", "Bearer browser-app", false},
+		{"ordinary-app-authorization-stays-stripped", "app", "", false},
+		{"agent-denied", "agent", "Bearer browser-app", true},
+		{"source-denied", "source", "Bearer browser-app", true},
+		{"ide-denied", "ide", "Bearer browser-app", true},
+		{"byte-limit", "app", "Bearer " + strings.Repeat("x", (16<<10)-7), false},
+		{"byte-limit-exceeded", "app", "Bearer " + strings.Repeat("x", (16<<10)-6), true},
+		{"multibyte-limit", "app", "Basic " + strings.Repeat("é", ((16<<10)-6)/2), false},
+		{"multibyte-limit-exceeded", "app", "Basic " + strings.Repeat("é", 8<<10), true},
+		{"CRLF", "app", "Bearer browser-app\r\nX-Injected: owned", true},
+		{"NUL", "app", "Bearer browser-app\x00", true},
+		{"tab", "app", "Bearer browser\tapp", true},
+		{"control", "app", "Bearer browser-app\x1f", true},
+		{"DEL", "app", "Bearer browser-app\x7f", true},
+		{"non-byte", "app", "Bearer browser-app\u0100", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed, msgs := make(chan http.Header, 1), make(chan Message, 4)
+			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				observed <- r.Header.Clone()
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer app.Close()
+			control := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) {
+				_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				for {
+					var msg Message
+					if conn.ReadJSON(&msg) != nil {
+						return
+					}
+					msgs <- msg
+					if msg.Type == "stream-end" || msg.Type == "stream-error" {
+						return
+					}
+				}
+			})
+			rt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "app", Kind: tc.kind, Target: app.URL}}}, control: newControlConnection(dialRawWS(t, control)), httpClient: app.Client()}
+			wire, err := json.Marshal(map[string]any{
+				"type": "http-request", "streamId": "owned", "channel": "app", "method": "GET", "path": "/",
+				"headers": map[string]string{"cookie": "app_session=owned", "authorization": "Bearer must-not-forward"}, "appAuthorization": tc.auth,
+			})
+			must(t, err)
+			var msg Message
+			must(t, json.Unmarshal(wire, &msg))
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			rt.handleHTTPRequest(ctx, msg)
+			select {
+			case resp := <-msgs:
+				if tc.invalid {
+					check(t, resp.Type == "stream-error" && resp.Error == "invalid App authorization", "invalid App authorization did not fail")
+					select {
+					case <-observed:
+						t.Error("invalid App authorization reached upstream")
+					default:
+					}
+					return
+				}
+				check(t, resp.Type == "http-response" && resp.Status == http.StatusNoContent, "App authorization response failed")
+			case <-ctx.Done():
+				t.Fatal("App authorization response did not settle")
+			}
+			select {
+			case h := <-observed:
+				check(t, h.Get("Authorization") == tc.auth && h.Get("Cookie") == "app_session=owned", "App auth or Cookie mismatch")
+			case <-ctx.Done():
+				t.Fatal("App authorization request did not reach target")
+			}
+		})
 	}
+}
+
+func TestChildHTTPResponseCookies(t *testing.T) {
+	atCountLimit := make([]string, 128)
+	for i := range atCountLimit {
+		atCountLimit[i] = fmt.Sprintf("session%d=owned", i)
+	}
+	for _, tc := range []struct {
+		name    string
+		cookies []string
+		invalid bool
+	}{
+		{"absent", nil, false},
+		{"separate-with-expiry", []string{"session=owned; Path=/private; HttpOnly", "theme=light; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/", "session=; Max-Age=0; Path=/old"}, false},
+		{"count-limit", atCountLimit, false},
+		{"count-exceeded", append(append([]string{}, atCountLimit...), "extra=owned"), true},
+		{"byte-limit", []string{"large=" + strings.Repeat("x", (64<<10)-6)}, false},
+		{"byte-limit-exceeded", []string{"large=" + strings.Repeat("x", (64<<10)-5)}, true},
+		{"aggregate-byte-limit", []string{"first=" + strings.Repeat("x", (32<<10)-6), "other=" + strings.Repeat("x", (32<<10)-6)}, false},
+		{"aggregate-byte-limit-exceeded", []string{"first=" + strings.Repeat("x", (32<<10)-6), "other=" + strings.Repeat("x", (32<<10)-5)}, true},
+		{"multibyte-limit", []string{"large=" + strings.Repeat("é", ((64<<10)-6)/2)}, false},
+		{"multibyte-limit-exceeded", []string{"large=" + strings.Repeat("é", (64<<10)/2)}, true},
+		{"empty-header", []string{""}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reqCookies, res := make(chan string, 1), make(chan error, 1)
+			app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reqCookies <- r.Header.Get("Cookie")
+				for _, c := range tc.cookies {
+					w.Header().Add("Set-Cookie", c)
+				}
+				w.Header().Set("Content-Type", "text/plain")
+				fmt.Fprint(w, "App")
+			}))
+			defer app.Close()
+			control := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) {
+				_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				var resp struct {
+					Type, Error string
+					Status      int
+					Headers     map[string]string
+					Cookies     []string
+				}
+				if err := conn.ReadJSON(&resp); err != nil {
+					res <- err
+					return
+				}
+				if tc.invalid {
+					if resp.Type != "stream-error" || resp.Error != "invalid channel response cookies" || len(resp.Cookies) != 0 || len(resp.Headers) != 0 {
+						res <- fmt.Errorf("invalid cookies did not fail before headers: %s", resp.Type)
+					} else {
+						res <- nil
+					}
+					return
+				}
+				if resp.Type != "http-response" || resp.Status != http.StatusOK || resp.Headers["Content-Type"] != "text/plain" || !reflect.DeepEqual(resp.Cookies, tc.cookies) {
+					res <- fmt.Errorf("HTTP response lost separate cookies: %#v", resp)
+					return
+				}
+				for name := range resp.Headers {
+					if strings.EqualFold(name, "Set-Cookie") {
+						res <- errors.New("HTTP response duplicated a flattened cookie")
+						return
+					}
+				}
+				_, _, _, err := readHTTPStream(conn, "owned")
+				res <- err
+			})
+			rt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "app", Kind: "app", Target: app.URL}}}, control: newControlConnection(dialRawWS(t, control)), httpClient: app.Client()}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			rt.handleHTTPRequest(ctx, Message{StreamID: "owned", Channel: "app", Method: http.MethodGet, Path: "/", Cookies: []string{"response_only=must-not-forward"}})
+			select {
+			case c := <-reqCookies:
+				check(t, c == "", "response-only cookies were forwarded")
+			default:
+				t.Error("App request did not reach target")
+			}
+			awaitErr(t, res, 3*time.Second, "HTTP cookie response did not settle")
+		})
+	}
+}
+
+func TestUncertainAgentMutationAllowsRecoveryReadsAndRejectsFurtherMutations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var reachedMu sync.Mutex
+	var reached []string
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reachedMu.Lock()
+		reached = append(reached, r.Method+" "+r.URL.Path)
+		reachedMu.Unlock()
+		switch r.URL.Path {
+		case "/api/session/owned/prompt":
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+		case "/api/session/owned/inbox":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[{"id":"owned"}]}`)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer agent.Close()
+	msgs := make(chan Message, 16)
+	control := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) {
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		for {
+			var msg Message
+			if conn.ReadJSON(&msg) != nil {
+				return
+			}
+			msgs <- msg
+		}
+	})
+	rt := &childRuntime{assignment: Assignment{Channels: []Channel{{Name: "agent", Kind: "agent", Target: agent.URL}}}, control: newControlConnection(dialRawWS(t, control)), httpClient: agent.Client(), agentRequests: make(chan func(), 16)}
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); rt.forwardAgentRequests(ctx) }()
+	defer func() { cancel(); <-workerDone }()
+	rt.startHTTPRequest(ctx, Message{StreamID: "m1", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/prompt"})
+	check(t, waitForMessage(t, msgs, func(m Message) bool { return m.StreamID == "m1" }).Type == "stream-error", "expected initial stream-error")
+	rt.startHTTPRequest(ctx, Message{StreamID: "r1", Channel: "agent", Method: http.MethodGet, Path: "/api/session/owned/inbox"})
+	gotStatus := 0
+	for {
+		m := waitForMessage(t, msgs, func(m Message) bool { return m.StreamID == "r1" })
+		checkf(t, m.Type != "stream-error", "uncertain mutation blocked recovery read: %s", m.Error)
+		if m.Type == "http-response" {
+			gotStatus = m.Status
+		}
+		if m.Type == "stream-end" {
+			break
+		}
+	}
+	checkf(t, gotStatus == http.StatusOK, "expected recovery GET 200, got %d", gotStatus)
+	rt.startHTTPRequest(ctx, Message{StreamID: "m2", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"})
+	m2 := waitForMessage(t, msgs, func(m Message) bool { return m.StreamID == "m2" })
+	checkf(t, m2.Type == "stream-error" && strings.Contains(m2.Error, "uncertain"), "expected uncertain rejection: %+v", m2)
+	reachedMu.Lock()
+	gotReached := append([]string(nil), reached...)
+	reachedMu.Unlock()
+	checkf(t, reflect.DeepEqual(gotReached, []string{"POST /api/session/owned/prompt", "GET /api/session/owned/inbox"}), "upstream mismatch: %v", gotReached)
+}
+
+func TestFailedAppPublishesStartupOutputAndFailsWithoutWaitingForHealthTimeout(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer app.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	observed := make(chan []Message, 1)
+	control := startWSServer(t, true, func(conn *websocket.Conn, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer owned-startup-token" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
+			return
+		}
+		d, _ := ctx.Deadline()
+		conn.SetReadDeadline(d.Add(time.Second))
+		var msgs []Message
+		for {
+			var msg Message
+			if conn.ReadJSON(&msg) != nil {
+				observed <- msgs
+				return
+			}
+			msgs = append(msgs, msg)
+			if msg.Type == "status" && msg.Phase == "failed" {
+				observed <- msgs
+				return
+			}
+		}
+	})
+	a := validAssignment()
+	ver := uint64(1)
+	a.WorkspaceFolder, a.ControlURL, a.EnvironmentVersion = t.TempDir(), wsURL(control), &ver
+	a.Channels = []Channel{{Name: "app", Kind: "app", Target: app.URL, HealthPath: "/health"}}
+	a.Processes = []Process{{Name: "app", Label: "Owned website", Command: []string{"sh", "-c", "printf 'error: missing API_KEY=owned-startup-secret\\n'; exit 7"}}}
+	a.RuntimeEnvironment = map[string]string{"API_KEY": "owned-startup-secret"}
+	err := RunChild(ctx, a, "owned-startup-token")
+	var out strings.Builder
+	var failedState, ready bool
+	for _, msg := range <-observed {
+		ready = ready || msg.Type == "hello"
+		if msg.Type == "process-output" && msg.Process == "app" {
+			b, decErr := base64.StdEncoding.DecodeString(msg.Data)
+			must(t, decErr)
+			out.Write(b)
+		}
+		if msg.Type == "process-state" && msg.Process == "app" && msg.ProcessState == "failed" && msg.ExitCode != nil && *msg.ExitCode == 7 {
+			failedState = true
+		}
+		check(t, !(msg.Type == "status" && strings.Contains(msg.Error, "owned-startup-secret")), "startup failure persisted secret")
+	}
+	checkf(t, strings.Contains(out.String(), "error: missing API_KEY=") && failedState && !ready, "visibility mismatch: out=%q failed=%v ready=%v", out.String(), failedState, ready)
+	checkf(t, ctx.Err() == nil && err != nil && strings.Contains(err.Error(), `process "app"`) && strings.Contains(err.Error(), "7") && strings.Contains(err.Error(), "missing") && !strings.Contains(err.Error(), "owned-startup-secret"), "sanitized cause mismatch: %v", err)
+}
+
+func TestChannelTimeoutKeepsHTTPStatusButNeverTheHealthResponseBody(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, "owned-private-health-body")
+	}))
+	defer app.Close()
+	a := validAssignment()
+	a.Channels = []Channel{{Name: "app", Kind: "app", Target: app.URL, HealthPath: "/health"}}
+	a.Processes = []Process{{Name: "app"}}
+	a.RuntimeEnvironment = map[string]string{"APP_SECRET": "owned-startup-private-value"}
+	mgr := newProcessManager(context.Background(), a, io.Discard)
+	must(t, mgr.WriteOutput("app", []byte("Error: missing Content configuration; APP_SECRET=owned-startup-private-value\n")))
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := waitForChannels(ctx, a, mgr)
+	checkf(t, errors.Is(err, context.DeadlineExceeded) && strings.Contains(err.Error(), "HTTP 503") && strings.Contains(err.Error(), "missing Content configuration") && !strings.Contains(err.Error(), "owned-startup-private-value") && !strings.Contains(err.Error(), "owned-private-health-body") && !strings.Contains(err.Error(), app.URL), "readiness privacy/status mismatch: %v", err)
+}
+
+func readinessResponse(r *http.Request, status int) *http.Response {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("private health body")), Header: make(http.Header), Request: r}
+}
+
+func TestAppReadinessDoesNotExhaustItsBudgetOnFastConnectionRefusals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, attempts := time.Now(), 0
+		a := validAssignment()
+		a.Channels = []Channel{{Name: "app", Kind: "app", Target: "http://app.invalid", HealthPath: "/health"}}
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			if time.Since(started) < 45*time.Second {
+				return nil, errors.New("connection refused")
+			}
+			return readinessResponse(r, http.StatusOK), nil
+		})}
+		must(t, waitForChannelsWithClient(context.Background(), a, nil, client))
+		checkf(t, time.Since(started) == 45*time.Second && attempts > 120, "elapsed=%v attempts=%d", time.Since(started), attempts)
+	})
+}
+
+func TestAppReadinessSharesOneBoundedWindowAcrossRequiredChannels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		a := validAssignment()
+		a.Channels = []Channel{{Name: "app", Kind: "app", Target: "http://app.invalid", HealthPath: "/health"}, {Name: "forms", Kind: "app", Target: "http://forms.invalid", HealthPath: "/ready"}}
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			status := http.StatusServiceUnavailable
+			if r.URL.Host == "app.invalid" && time.Since(started) >= 400*time.Second {
+				status = http.StatusOK
+			}
+			return readinessResponse(r, status), nil
+		})}
+		err := waitForChannelsWithClient(context.Background(), a, nil, client)
+		checkf(t, errors.Is(err, context.DeadlineExceeded) && strings.Contains(err.Error(), `channel "forms"`) && strings.Contains(err.Error(), "HTTP 503") && time.Since(started) == 420*time.Second && !strings.Contains(err.Error(), "private health body") && !strings.Contains(err.Error(), ".invalid"), "elapsed=%v err=%v", time.Since(started), err)
+	})
+}
+
+func TestChildAppPreservesKabiroAuthenticatedBrowserHost(t *testing.T) {
+	for _, kind := range []string{"app", "agent"} {
+		for _, auth := range []struct{ host, proto string }{{"owned-app.runtime.localhost:58310", "http"}, {"owned-app.preview.example.test", "https"}, {"[::1]:58310", "http"}} {
+			t.Run(kind+"/"+auth.host, func(t *testing.T) {
+				origin, observed := auth.proto+"://"+auth.host, make(chan *http.Request, 1)
+				app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { observed <- r; w.WriteHeader(http.StatusNoContent) }))
+				defer app.Close()
+				rt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "owned", Kind: kind, Target: app.URL}}}, httpClient: app.Client()}
+				rt.handleHTTPRequest(context.Background(), Message{StreamID: "owned", Channel: "owned", Method: http.MethodOptions, Path: "/admin/auth/config", Headers: map[string]string{"origin": origin, "x-forwarded-host": auth.host, "x-forwarded-proto": auth.proto, "host": "must-not-use-client-host.invalid"}})
+				req := <-observed
+				wantHost := strings.TrimPrefix(app.URL, "http://")
+				if kind == "app" {
+					wantHost = auth.host
+				}
+				checkf(t, req.Host == wantHost && req.Header.Get("Origin") == origin, "Host=%q Origin=%q want=%q", req.Host, req.Header.Get("Origin"), wantHost)
+			})
+		}
+	}
+}
+
+func TestChildAppRejectsMalformedProxyAuthorityBeforeDispatch(t *testing.T) {
+	for _, headers := range []map[string]string{
+		{"x-forwarded-host": "user@other.invalid", "x-forwarded-proto": "http"},
+		{"x-forwarded-host": "app.invalid/path", "x-forwarded-proto": "http"},
+		{"x-forwarded-host": "app.invalid?target=other", "x-forwarded-proto": "http"},
+		{"x-forwarded-host": "app.invalid#other", "x-forwarded-proto": "http"},
+		{"x-forwarded-host": "app.invalid\r\ninjected: value", "x-forwarded-proto": "http"},
+		{"x-forwarded-host": "app.invalid", "x-forwarded-proto": "file"},
+		{"x-forwarded-host": "app.invalid"}, {"x-forwarded-proto": "http"},
+	} {
+		t.Run(headers["x-forwarded-host"]+"/"+headers["x-forwarded-proto"], func(t *testing.T) {
+			requests := 0
+			rt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1"}}}, httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody}, nil
+			})}}
+			rt.handleHTTPRequest(context.Background(), Message{StreamID: "owned", Channel: "app", Method: http.MethodOptions, Path: "/", Headers: headers})
+			check(t, requests == 0, "malformed App proxy authority reached upstream")
+		})
+	}
+}
+
+func TestChildSSHRejectsAppAuthorizationAndNonDevelopment(t *testing.T) {
+	ctx := context.Background()
+	sshMgr, err := newSSHManager(ctx, Assignment{WorkspaceFolder: t.TempDir()}, func(Message) error { return nil })
+	must(t, err)
+	defer sshMgr.CloseAll()
+	devRt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1"}}}, ssh: sshMgr}
+	devRt.openWebSocket(ctx, Message{StreamID: "ssh-app-auth", Channel: "ssh", AppAuthorization: "Bearer app-only"})
+	check(t, sshMgr.ActiveCount() == 0, "AppAuthorization opened SSH stream")
+	prodRt := childRuntime{assignment: Assignment{Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1"}}}}
+	prodRt.openWebSocket(ctx, Message{StreamID: "ssh-non-dev", Channel: "ssh"})
+	check(t, len(prodRt.streams) == 0, "non-development runtime opened SSH stream")
+}
+
+type blockedLanguageInput struct {
+	pipe                 *io.PipeWriter
+	started, closed      chan struct{}
+	writeOnce, closeOnce sync.Once
+}
+
+func (i *blockedLanguageInput) Write(v []byte) (int, error) {
+	i.writeOnce.Do(func() { close(i.started) })
+	return i.pipe.Write(v)
+}
+func (i *blockedLanguageInput) Close() error {
+	i.closeOnce.Do(func() { close(i.closed) })
+	return i.pipe.Close()
+}
+
+func TestLanguageBackpressureCannotBlockControlClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conns := make(chan *websocket.Conn, 1)
+	srv := startWSServer(t, false, func(conn *websocket.Conn, _ *http.Request) { conns <- conn; <-ctx.Done() })
+	client := dialRawWS(t, srv)
+	peer := <-conns
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	input := &blockedLanguageInput{pipe: writer, started: make(chan struct{}), closed: make(chan struct{})}
+	mgr := newLanguageManager(ctx, validAssignment(), func(Message) error { return nil })
+	mgr.RegisterSession("owned-language", "workspace-a", "/workspace", exec.Command("unused"), input)
+	defer mgr.CloseAll()
+	rt := &childRuntime{languages: mgr}
+	finished := make(chan error, 1)
+	go func() { finished <- rt.readLoop(ctx, newControlConnection(client)) }()
+	defer func() { client.Close(); <-finished }()
+	body := `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"kabiro-workspace://workspace-a/main.ts","languageId":"typescript","version":1,"text":"const n = 1;"}}}`
+	must(t, peer.WriteJSON(Message{Type: "websocket-message", StreamID: "owned-language", MessageType: 1, Data: base64.StdEncoding.EncodeToString([]byte(body))}))
+	awaitSig(t, input.started, time.Second, "language write did not reach pipe")
+	must(t, peer.WriteJSON(Message{Type: "stream-close", StreamID: "owned-language"}))
+	select {
+	case <-input.closed:
+	case <-time.After(time.Second):
+		mgr.Close("owned-language")
+		t.Fatal("language stdin backpressure blocked stream-close")
+	}
+}
+
+func TestChildWaitsForKabiroBeforeInitialConnection(t *testing.T) {
+	a := validAssignment()
+	a.WorkspaceFolder, a.Channels = t.TempDir(), nil
+	observed := make(chan Message, 1)
+	var requests atomic.Int32
+	up := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Kabiro-Runtime-Attempt") != a.RuntimeAttemptID || r.Header.Get("X-Kabiro-Runtime-Generation") != "1" || r.Header.Get("Authorization") != "Bearer owned-test-capability" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
+			t.Error("Child retry changed admitted capability or identity")
+		}
+		if requests.Add(1) == 1 {
+			http.Error(w, "Kabiro restarting", http.StatusServiceUnavailable)
+			return
+		}
+		if conn, err := up.Upgrade(w, r, nil); err == nil {
+			defer conn.Close()
+			var hello Message
+			if conn.ReadJSON(&hello) == nil {
+				observed <- hello
+				for {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						return
+					}
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+	a.ControlURL = wsURL(srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	completed := startChild(t, ctx, a, "owned-test-capability")
+	select {
+	case err := <-completed:
+		t.Fatalf("Initial Kabiro downtime killed admitted child: %v", err)
+	case hello := <-observed:
+		checkf(t, hello.Type == "hello" && hello.Role == "child" && hello.AttemptID == a.RuntimeAttemptID && hello.Generation == a.Generation, "Child changed identity: %#v", hello)
+	case <-ctx.Done():
+		t.Fatal("Child did not recover initial connection")
+	}
+	cancel()
+	awaitErr(t, completed, time.Second, "Child ignored cancellation")
 }

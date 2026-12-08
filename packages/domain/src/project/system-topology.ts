@@ -19,10 +19,7 @@ export {
   SYSTEM_NODE_HEIGHT,
   SYSTEM_NODE_WIDTH,
 } from "./system-topology-layout";
-export {
-  isPulumiInfraPath,
-  parsePulumiInfraResources,
-} from "./system-topology-pulumi";
+export { isPulumiInfraPath, parsePulumiInfraResources } from "./system-topology-pulumi";
 export {
   type ObservedOtelEdge,
   type ObservedOtelService,
@@ -41,7 +38,6 @@ export {
 
 export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopologySnapshot {
   const builder = createTopologyGraphBuilder();
-
   discoverRepoServicesAndDatastores(builder, input);
   discoverMastraAndStudioEntities(builder, input);
   const workspaceOverlaySet = discoverPulumiAndMcpNodes(builder, input);
@@ -67,10 +63,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
 
   wireTopologyEdges(builder, input);
 
-  const allNodes = [...builder.nodes.values()];
-  const healthyNodes = allNodes.filter((n) => n.health === "healthy").length;
-  const issueNodes = allNodes.filter((n) => n.health === "error" || n.health === "degraded").length;
-
+  const nodes = [...builder.nodes.values()];
   return {
     projectId: input.projectId,
     mode: "observed",
@@ -85,12 +78,12 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     recentIncidents,
     nodePositions: input.nodePositions ?? {},
     workspaceOverlayPaths: [...workspaceOverlaySet],
-    nodes: allNodes,
+    nodes,
     edges: [...builder.edges.values()],
     summary: {
-      totalNodes: allNodes.length,
-      healthyNodes,
-      issueNodes,
+      totalNodes: nodes.length,
+      healthyNodes: nodes.filter((n) => n.health === "healthy").length,
+      issueNodes: nodes.filter((n) => n.health === "error" || n.health === "degraded").length,
       openIncidents: totalOpenIncidents,
       productionTraces: input.productionRuns.length + observedSpanRuns,
     },

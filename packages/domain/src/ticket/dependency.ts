@@ -1,17 +1,16 @@
 import { z } from "zod";
+import { posInt } from "../schema-primitives";
 
 export const ticketDependencyInput = z
-  .object({
+  .strictObject({
     projectId: z.uuid(),
     ticketId: z.uuid(),
     prerequisiteId: z.uuid(),
-    expectedVersion: z.number().int().positive(),
+    expectedVersion: posInt,
   })
-  .strict()
   .refine((value) => value.ticketId !== value.prerequisiteId, "A Ticket cannot depend on itself");
 
 export type TicketDependency = { ticketId: string; prerequisiteId: string };
-
 export type PrerequisiteView = {
   id: string;
   title: string;
@@ -19,21 +18,18 @@ export type PrerequisiteView = {
   delivered: boolean;
 };
 
-export function prerequisiteIsDelivered(input: {
+export const prerequisiteIsDelivered = (input: {
   ticketState: string;
   changeState?: string | undefined;
   verificationState?: string | undefined;
   mergeState?: string | undefined;
   promotionState?: string | undefined;
-}) {
-  return (
-    input.ticketState === "done" &&
-    input.changeState === "delivered" &&
-    input.verificationState === "succeeded" &&
-    input.mergeState === "succeeded" &&
-    input.promotionState === "succeeded"
-  );
-}
+}) =>
+  input.ticketState === "done" &&
+  input.changeState === "delivered" &&
+  input.verificationState === "succeeded" &&
+  input.mergeState === "succeeded" &&
+  input.promotionState === "succeeded";
 
 export function dependencyWouldCycle(
   dependencies: readonly TicketDependency[],

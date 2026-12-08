@@ -1,31 +1,21 @@
 import { z } from "zod";
+import { trimmed } from "../schema-primitives";
 
-const repositoryPath = z
-  .string()
-  .trim()
-  .min(1)
-  .max(500)
-  .refine((value) => !value.startsWith("/") && !value.split("/").includes(".."), {
-    message: "Path must stay within the Project repository",
-  });
+const repositoryPath = trimmed(500).refine(
+  (value) => !value.startsWith("/") && !value.split("/").includes(".."),
+  { message: "Path must stay within the Project repository" },
+);
 
-const projectInput = z
-  .object({
-    slug: z
-      .string()
-      .trim()
-      .regex(/^[a-z][a-z0-9-]{1,62}$/),
-    name: z.string().trim().min(1).max(200),
-    repositoryUrl: z.url(),
-    defaultBranch: z
-      .string()
-      .trim()
-      .min(1)
-      .max(200)
-      .refine((value) => !value.startsWith("-") && !value.includes("..")),
-    actorTemplatePath: repositoryPath,
-  })
-  .strict();
+const projectInput = z.strictObject({
+  slug: z
+    .string()
+    .trim()
+    .regex(/^[a-z][a-z0-9-]{1,62}$/),
+  name: trimmed(200),
+  repositoryUrl: z.url(),
+  defaultBranch: trimmed(200).refine((v) => !v.startsWith("-") && !v.includes("..")),
+  actorTemplatePath: repositoryPath,
+});
 
 export function createRegisterProjectInput(localRepositoryOrigin?: string) {
   return projectInput.extend({
@@ -44,5 +34,4 @@ export function createRegisterProjectInput(localRepositoryOrigin?: string) {
 }
 
 export const registerProjectInput = createRegisterProjectInput();
-
 export type RegisterProjectInput = z.infer<typeof registerProjectInput>;

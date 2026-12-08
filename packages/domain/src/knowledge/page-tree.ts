@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hasParentCycle, posInt } from "../schema-primitives";
 
 export const knowledgeIcons = [
   "knowledge",
@@ -8,19 +9,22 @@ export const knowledgeIcons = [
   "preview",
   "settings",
 ] as const;
-export const moveKnowledgePageInput = z.object({
+
+const pageMetaBase = {
   projectId: z.uuid(),
   pageId: z.uuid(),
-  expectedMetadataVersion: z.number().int().positive(),
+  expectedMetadataVersion: posInt,
+};
+export const moveKnowledgePageInput = z.object({
+  ...pageMetaBase,
   parentId: z.uuid().nullable(),
   beforeId: z.uuid().nullable(),
 });
 export const knowledgePageIconInput = z.object({
-  projectId: z.uuid(),
-  pageId: z.uuid(),
-  expectedMetadataVersion: z.number().int().positive(),
+  ...pageMetaBase,
   icon: z.enum(knowledgeIcons),
 });
+
 export type KnowledgeNode = {
   id: string;
   parentId?: string | null | undefined;
@@ -28,21 +32,11 @@ export type KnowledgeNode = {
   title: string;
 };
 
-export function pageParentWouldCycle(
+export const pageParentWouldCycle = (
   pages: readonly KnowledgeNode[],
   id: string,
   parentId: string | null,
-) {
-  const parents = new Map(pages.map((page) => [page.id, page.parentId]));
-  const seen = new Set([id]);
-  let parent = parentId;
-  while (parent) {
-    if (seen.has(parent)) return true;
-    seen.add(parent);
-    parent = parents.get(parent) ?? null;
-  }
-  return false;
-}
+) => hasParentCycle(pages, id, parentId);
 
 export function pageSiblings<T extends KnowledgeNode>(
   pages: readonly T[],

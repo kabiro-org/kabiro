@@ -13,16 +13,6 @@ const DELIVERY_BLOCK_PRIORITY: readonly DeliveryBlockReason[] = [
   "in-progress",
 ];
 
-function classifyBlockingChange(
-  ownId: string,
-  change: DeliveryQueueChange,
-): DeliveryBlockReason | undefined {
-  if (change.id === ownId || !change.mergeState || change.mergeState === "failed") return undefined;
-  if (change.mergeState === "succeeded" && change.promotionState === "succeeded") return undefined;
-  if (change.promotionState === "failed") return "promotion-failed";
-  return change.mergeState === "ambiguous" ? "merge-unconfirmed" : "in-progress";
-}
-
 // Mirrors the Delivery claim: one Change per Project owns an unfinished merge or Staging
 // Promotion, and later approved Deliveries wait behind it. A failed merge releases the slot.
 export function deliveryBlocker(
@@ -32,9 +22,16 @@ export function deliveryBlocker(
   if (own.mergeState && own.mergeState !== "pending") return undefined;
   const reasons = new Map<DeliveryBlockReason, string>();
   for (const change of changes) {
-    const reason = classifyBlockingChange(own.id, change);
+    if (change.id === own.id || !change.mergeState || change.mergeState === "failed") continue;
+    if (change.mergeState === "succeeded" && change.promotionState === "succeeded") continue;
+    const reason: DeliveryBlockReason =
+      change.promotionState === "failed"
+        ? "promotion-failed"
+        : change.mergeState === "ambiguous"
+          ? "merge-unconfirmed"
+          : "in-progress";
     // A stopped queue explains more than one that is merely busy.
-    if (reason && !reasons.has(reason)) reasons.set(reason, change.ticketId);
+    if (!reasons.has(reason)) reasons.set(reason, change.ticketId);
   }
   for (const reason of DELIVERY_BLOCK_PRIORITY) {
     const ticketId = reasons.get(reason);
@@ -43,16 +40,18 @@ export function deliveryBlocker(
   return undefined;
 }
 
+const DELIVERY_BLOCK_MESSAGES: Record<DeliveryBlockReason, (title: string) => string> = {
+  "promotion-failed": (t) =>
+    `Waiting for "${t}". Its Main Preview failed, so Delivery is paused for this Project until that Ticket retries Main Preview. The approved version is retained and merges afterwards.`,
+  "merge-unconfirmed": (t) =>
+    `Waiting for "${t}". Its merge is unconfirmed, so Delivery is paused until Kabiro confirms the outcome. The approved version is retained and merges afterwards.`,
+  "in-progress": (t) =>
+    `Waiting for "${t}" to finish Delivery. Deliveries run one at a time; the approved version merges next. No action needed.`,
+};
+
 function deliveryBlockMessage(block: DeliveryBlock) {
   const title = block.title.length > 80 ? `${block.title.slice(0, 79)}…` : block.title;
-  switch (block.reason) {
-    case "promotion-failed":
-      return `Waiting for "${title}". Its Main Preview failed, so Delivery is paused for this Project until that Ticket retries Main Preview. The approved version is retained and merges afterwards.`;
-    case "merge-unconfirmed":
-      return `Waiting for "${title}". Its merge is unconfirmed, so Delivery is paused until Kabiro confirms the outcome. The approved version is retained and merges afterwards.`;
-    default:
-      return `Waiting for "${title}" to finish Delivery. Deliveries run one at a time; the approved version merges next. No action needed.`;
-  }
+  return DELIVERY_BLOCK_MESSAGES[block.reason](title);
 }
 
 export function deliveryCleanupProgress(cleanupError: string | undefined) {
@@ -91,16 +90,18 @@ export type TicketProgressInput = {
   awaitingAnswer?: boolean | undefined;
 };
 
-const ACTIVE_TURN_OR_CORRECTION_STATES = new Set(["pending", "dispatching", "running"]);
-const STOPPED_OR_FAILED_STATES = new Set(["stopped", "failed"]);
-const INCOMPLETE_REVIEW_STATES = new Set(["failed", "stopped", "uncertain", "incomplete"]);
+const ACTIVE_STATES = new Set(["pending", "dispatching", "running"]);
+const STOPPED_OR_FAILED = new Set(["stopped", "failed"]);
+const INCOMPLETE_REVIEW = new Set(["failed", "stopped", "uncertain", "incomplete"]);
 
-function effectiveImplementationState(input: TicketProgressInput): string | undefined {
-  if (input.turnPurpose !== "review" && STOPPED_OR_FAILED_STATES.has(input.turnState ?? "")) {
-    return input.turnState;
-  }
-  return input.implementationState;
-}
+const VERIFICATION_FAILURE_MESSAGES: Record<string, string> = {
+  cancelled:
+    "Verification did not complete its checks. Inspect the Forgejo run; no application defect was established and no code correction was started.",
+  skipped:
+    "Verification did not complete its checks. Inspect the Forgejo run; no application defect was established and no code correction was started.",
+  unavailable:
+    "Verification failed, but the failed-step diagnosis is unavailable. Inspect the Forgejo run; no automatic code correction was started.",
+};
 
 function terminalOrPausedProgress(input: TicketProgressInput): string | undefined {
   if (input.changeState === "delivered")
@@ -124,27 +125,22 @@ function implementationIssueProgress(
   implementationState: string | undefined,
 ): string | undefined {
   const isReviewTurn = input.turnPurpose === "review";
-  const activeImplementationTurn =
-    Boolean(input.building) &&
-    !isReviewTurn &&
-    ACTIVE_TURN_OR_CORRECTION_STATES.has(input.turnState ?? "");
-
+  const activeImpl =
+    Boolean(input.building) && !isReviewTurn && ACTIVE_STATES.has(input.turnState ?? "");
   if (
     !isReviewTurn &&
-    (input.turnState === "stopped" ||
-      (implementationState === "stopped" && !activeImplementationTurn))
-  ) {
+    (input.turnState === "stopped" || (implementationState === "stopped" && !activeImpl))
+  )
     return "Implementation is stopped. Retained code is not lost; resume deliberately when ready.";
-  }
   if (implementationState === "waiting")
     return "Implementation needs an answer. Open the Coding conversation to continue.";
   if (isReviewTurn && input.changeState === "failed")
     return "Review preparation failed. The submitted version is retained. Retry review to continue without repeating implementation.";
-  const implementationFailed =
-    !isReviewTurn &&
-    (input.turnState === "failed" ||
-      (implementationState === "failed" && !activeImplementationTurn));
-  if (input.changeState === "failed" || implementationFailed)
+  if (
+    input.changeState === "failed" ||
+    (!isReviewTurn &&
+      (input.turnState === "failed" || (implementationState === "failed" && !activeImpl)))
+  )
     return "Implementation could not finish. The Coding conversation shows the saved failure and offers Retry; retained work is kept.";
   return undefined;
 }
@@ -153,10 +149,11 @@ function activeWorkflowProgress(input: TicketProgressInput): string | undefined 
   if (input.changeState === "delivering") {
     if (input.promotionState === "failed")
       return "The verified version is merged, but Main Preview failed. Correct its setup and retry Main Preview. The previous Preview is retained.";
-    if (input.deliveryBlock) return deliveryBlockMessage(input.deliveryBlock);
-    return "Delivery is in progress. Kabiro keeps the existing Staging Preview until the replacement is ready.";
+    return input.deliveryBlock
+      ? deliveryBlockMessage(input.deliveryBlock)
+      : "Delivery is in progress. Kabiro keeps the existing Staging Preview until the replacement is ready.";
   }
-  if (ACTIVE_TURN_OR_CORRECTION_STATES.has(input.correctionState ?? "")) {
+  if (ACTIVE_STATES.has(input.correctionState ?? "")) {
     const failure =
       input.verificationState === "failed" &&
       input.verificationFailureKind === "check-failed" &&
@@ -185,22 +182,6 @@ function preChangeProgress(input: TicketProgressInput): string {
   return "Define the intended change and acceptance criteria before commissioning implementation.";
 }
 
-function verificationFailedProgress(input: TicketProgressInput): string {
-  switch (input.verificationFailureKind) {
-    case "execution-failed":
-      return input.checksRetryable
-        ? "The check environment failed before execution. Fix its setup, then Retry checks. The submitted version is retained."
-        : "Verification could not execute its checks. Inspect the runner or job setup; application correctness remains unverified.";
-    case "cancelled":
-    case "skipped":
-      return "Verification did not complete its checks. Inspect the Forgejo run; no application defect was established and no code correction was started.";
-    case "unavailable":
-      return "Verification failed, but the failed-step diagnosis is unavailable. Inspect the Forgejo run; no automatic code correction was started.";
-    default:
-      return "A verification check failed. Inspect the failed job; Delivery is blocked until fresh checks and review pass.";
-  }
-}
-
 function verificationSucceededProgress(input: TicketProgressInput): string {
   if (input.reviewState === "passed") {
     if (input.threads)
@@ -212,23 +193,30 @@ function verificationSucceededProgress(input: TicketProgressInput): string {
       ? "Checks and independent review passed. Review the result and approve Delivery when ready."
       : "Checks and independent review passed. A developer can review the result and approve Delivery.";
   }
-  if (input.reviewState === "changes-requested")
-    return "Independent review found problems. Delivery stays blocked while the findings are checked and corrected.";
-  return "Implementation passed its checks. Independent review is next or in progress. No action needed.";
+  return input.reviewState === "changes-requested"
+    ? "Independent review found problems. Delivery stays blocked while the findings are checked and corrected."
+    : "Implementation passed its checks. Independent review is next or in progress. No action needed.";
 }
 
 function verificationPhaseProgress(input: TicketProgressInput): string {
-  if (input.verificationState === "failed") return verificationFailedProgress(input);
+  if (input.verificationState === "failed") {
+    if (input.verificationFailureKind === "execution-failed")
+      return input.checksRetryable
+        ? "The check environment failed before execution. Fix its setup, then Retry checks. The submitted version is retained."
+        : "Verification could not execute its checks. Inspect the runner or job setup; application correctness remains unverified.";
+    return (
+      VERIFICATION_FAILURE_MESSAGES[input.verificationFailureKind ?? ""] ??
+      "A verification check failed. Inspect the failed job; Delivery is blocked until fresh checks and review pass."
+    );
+  }
   if (input.verificationState === "succeeded") return verificationSucceededProgress(input);
   if (input.verificationState === "pending" || input.verificationState === "runner-starting") {
     if (input.verificationPreparationFailure)
       return "Check preparation needs attention. Open checks for the recorded setup issue. The submitted version is retained.";
-    const waitingForCapacity =
-      input.verificationComputeWait &&
+    return input.verificationComputeWait &&
       input.changeState === "active" &&
       !input.checksRetryable &&
-      !input.reviewState;
-    return waitingForCapacity
+      !input.reviewState
       ? "Checks will start automatically when capacity is available. No action needed."
       : "Implementation is submitted. Kabiro is preparing fresh checks for that exact version.";
   }
@@ -241,25 +229,22 @@ function verificationPhaseProgress(input: TicketProgressInput): string {
 
 // A read projection of known state, never an inferred result or a work command.
 export function ticketProgress(input: TicketProgressInput): string {
-  const terminal = terminalOrPausedProgress(input);
-  if (terminal) return terminal;
-
-  const implementationState = effectiveImplementationState(input);
-  const issue = implementationIssueProgress(input, implementationState);
-  if (issue) return issue;
-
-  const active = activeWorkflowProgress(input);
-  if (active) return active;
-
+  const implState =
+    input.turnPurpose !== "review" && STOPPED_OR_FAILED.has(input.turnState ?? "")
+      ? input.turnState
+      : input.implementationState;
+  const early =
+    terminalOrPausedProgress(input) ??
+    implementationIssueProgress(input, implState) ??
+    activeWorkflowProgress(input);
+  if (early) return early;
   if (!input.changeState) return preChangeProgress(input);
-
-  const reviewIncomplete =
-    INCOMPLETE_REVIEW_STATES.has(input.reviewState ?? "") ||
-    (input.turnPurpose === "review" && STOPPED_OR_FAILED_STATES.has(input.turnState ?? ""));
-  if (reviewIncomplete)
+  if (
+    INCOMPLETE_REVIEW.has(input.reviewState ?? "") ||
+    (input.turnPurpose === "review" && STOPPED_OR_FAILED.has(input.turnState ?? ""))
+  )
     return "Checks passed, but independent review is incomplete. Inspect its findings before explicitly retrying review.";
-  if (implementationState && implementationState !== "committed" && input.turnPurpose !== "review")
+  if (implState && implState !== "committed" && input.turnPurpose !== "review")
     return "Retained changes are not submitted. Finish implementation before treating earlier checks as current.";
-
   return verificationPhaseProgress(input);
 }

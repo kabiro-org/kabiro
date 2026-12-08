@@ -1,22 +1,22 @@
 import { z } from "zod";
 import type { ForgeRepository } from "./contracts";
 import {
+  collectPages,
   ForgeAmbiguousWriteError,
   type ForgeTransport,
   isAmbiguousError,
+  posInt,
   repositoryPath,
 } from "./forge-http";
 
-const hookResponse = z
-  .object({
-    id: z.number().int().positive(),
-    active: z.boolean(),
-    events: z.array(z.string()),
-    config: z.record(z.string(), z.string()).optional(),
-    url: z.string().optional(),
-    branch_filter: z.string().optional(),
-  })
-  .loose();
+const hookResponse = z.looseObject({
+  id: posInt,
+  active: z.boolean(),
+  events: z.array(z.string()),
+  config: z.record(z.string(), z.string()).optional(),
+  url: z.string().optional(),
+  branch_filter: z.string().optional(),
+});
 
 export type RepositoryPushHook = {
   id: number;
@@ -26,40 +26,38 @@ export type RepositoryPushHook = {
   branchFilter: string;
 };
 
-function pushHookConfig(
+const pushHookConfig = (
   targetURL: string,
   secret: string,
   branch: string,
   events: string[] = ["push"],
-) {
-  return {
-    active: true,
-    events,
-    branch_filter: branch,
-    config: { url: targetURL, content_type: "json", secret },
-  };
-}
+) => ({
+  active: true,
+  events,
+  branch_filter: branch,
+  config: { url: targetURL, content_type: "json", secret },
+});
 
 export function createForgeHooks(transport: ForgeTransport) {
   return {
-    async listPushHooks(repository: ForgeRepository): Promise<RepositoryPushHook[]> {
-      const hooks: RepositoryPushHook[] = [];
-      for (let page = 1; page <= 20; page++) {
-        const values = z
-          .array(hookResponse)
-          .parse(await transport.json(`${repositoryPath(repository)}/hooks?limit=50&page=${page}`));
-        for (const value of values)
-          hooks.push({
-            id: value.id,
-            active: value.active,
-            events: value.events,
-            targetURL: value.config?.["url"] ?? value.url ?? "",
-            branchFilter: value.branch_filter ?? "",
-          });
-        if (values.length < 50) return hooks;
-      }
-      throw new Error("Repository hook inventory exceeds the supported limit");
-    },
+    listPushHooks: (repository: ForgeRepository): Promise<RepositoryPushHook[]> =>
+      collectPages({
+        maxPages: 20,
+        overflowMessage: "Repository hook inventory exceeds the supported limit",
+        async fetchPage(page) {
+          const values = await transport.parse(
+            `${repositoryPath(repository)}/hooks?limit=50&page=${page}`,
+            z.array(hookResponse),
+          );
+          return values.map((v) => ({
+            id: v.id,
+            active: v.active,
+            events: v.events,
+            targetURL: v.config?.["url"] ?? v.url ?? "",
+            branchFilter: v.branch_filter ?? "",
+          }));
+        },
+      }),
     async createPushHook(
       repository: ForgeRepository,
       targetURL: string,
@@ -68,11 +66,13 @@ export function createForgeHooks(transport: ForgeTransport) {
       events: string[] = ["push"],
     ) {
       try {
-        return hookResponse.parse(
-          await transport.jsonBody(`${repositoryPath(repository)}/hooks`, "POST", {
-            type: "forgejo",
-            ...pushHookConfig(targetURL, secret, branch, events),
-          }),
+        return (
+          await transport.parseBody(
+            `${repositoryPath(repository)}/hooks`,
+            "POST",
+            { type: "forgejo", ...pushHookConfig(targetURL, secret, branch, events) },
+            hookResponse,
+          )
         ).id;
       } catch (cause) {
         if (isAmbiguousError(cause))
@@ -88,12 +88,13 @@ export function createForgeHooks(transport: ForgeTransport) {
       branch: string,
       events: string[] = ["push"],
     ) {
-      return hookResponse.parse(
-        await transport.jsonBody(
+      return (
+        await transport.parseBody(
           `${repositoryPath(repository)}/hooks/${id}`,
           "PATCH",
           pushHookConfig(targetURL, secret, branch, events),
-        ),
+          hookResponse,
+        )
       ).id;
     },
   };

@@ -8,7 +8,9 @@ import {
   ForgeHttpError,
   type ForgeTransport,
   isAmbiguousError,
-  isNotFound,
+  nonEmpty,
+  nullOnNotFound,
+  posInt,
   readAfterWrite,
   recoverIdempotentCreate,
   repositoryPath,
@@ -17,16 +19,15 @@ import {
   VERIFICATION_WORKFLOW_PATH,
 } from "./forge-http";
 
-const pullRequestResponse = z
-  .object({
-    number: z.number().int().positive(),
-    html_url: z.url(),
-    state: z.string(),
-    merged: z.boolean(),
-    base: z.object({ ref: z.string().min(1), sha }).loose(),
-    head: z.object({ ref: z.string().min(1), sha }).loose(),
-  })
-  .loose();
+const refSha = z.looseObject({ ref: nonEmpty, sha });
+const pullRequestResponse = z.looseObject({
+  number: posInt,
+  html_url: z.url(),
+  state: z.string(),
+  merged: z.boolean(),
+  base: refSha,
+  head: refSha,
+});
 
 function parsePullRequest(value: unknown): PullRequestState {
   const parsed = pullRequestResponse.parse(value);
@@ -47,22 +48,18 @@ export function createForgePullRequests(
   branches: Pick<ForgeBranches, "getBranch" | "protectSetupWorkflow">,
   files: Pick<ForgeFiles, "getOptionalFile">,
 ) {
-  async function getPullRequest(
+  const getPullRequest = (
     repository: ForgeRepository,
     base: string,
     head: string,
-  ): Promise<PullRequestState | null> {
-    try {
-      return parsePullRequest(
+  ): Promise<PullRequestState | null> =>
+    nullOnNotFound(async () =>
+      parsePullRequest(
         await transport.json(
           `${repositoryPath(repository)}/pulls/${segment(base)}/${segment(head)}`,
         ),
-      );
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  }
+      ),
+    );
 
   async function mergeFastForward(
     repository: ForgeRepository,
@@ -102,15 +99,13 @@ export function createForgePullRequests(
         "Pull request merge outcome is unknown",
       );
       if (observed?.headSha === expectedHeadSha) return observed;
-      if (isAmbiguousError(error)) {
+      if (isAmbiguousError(error))
         throw new ForgeAmbiguousWriteError("Pull request merge outcome is unknown");
-      }
       throw error;
     }
     const observed = await branches.getBranch(repository, defaultBranch);
-    if (observed?.headSha !== expectedHeadSha) {
+    if (observed?.headSha !== expectedHeadSha)
       throw new ForgeConflictError("Default branch did not advance to the approved commit");
-    }
     return observed;
   }
 
@@ -130,9 +125,8 @@ export function createForgePullRequests(
           existing.baseBranch !== input.baseBranch ||
           existing.headBranch !== input.headBranch ||
           existing.headSha !== input.expectedHeadSha
-        ) {
+        )
           throw new ForgeConflictError("Existing pull request does not match the Change commit");
-        }
         return existing;
       }
       try {
@@ -144,9 +138,8 @@ export function createForgePullRequests(
             body: input.body,
           }),
         );
-        if (created.headSha !== input.expectedHeadSha) {
+        if (created.headSha !== input.expectedHeadSha)
           throw new ForgeConflictError("Pull request was created for an unexpected commit");
-        }
         return created;
       } catch (error) {
         return recoverIdempotentCreate(error, {
@@ -183,7 +176,7 @@ export function createForgePullRequests(
         enable_push: z.literal(false),
         protected_file_patterns: z.string(),
       });
-      const before = protection.parse(await transport.json(endpoint));
+      const before = await transport.parse(endpoint, protection);
       const patterns = before.protected_file_patterns
         .split(";")
         .filter((pattern) => pattern !== VERIFICATION_WORKFLOW_PATH)
@@ -195,7 +188,7 @@ export function createForgePullRequests(
         // Keep push/merge authority and every other protected path unchanged.
         if (patterns !== before.protected_file_patterns) {
           await transport.jsonBody(endpoint, "PATCH", { protected_file_patterns: patterns });
-          const observed = protection.parse(await transport.json(endpoint));
+          const observed = await transport.parse(endpoint, protection);
           if (observed.protected_file_patterns !== patterns)
             throw new ForgeConflictError("Initial setup protection change is unconfirmed");
         }

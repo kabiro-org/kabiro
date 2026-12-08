@@ -1,27 +1,15 @@
 import type { RepoWorkflowNode, RepoWorkflowSummary } from "./agent-schemas";
 
-function compareNumbers(candidate: number, op: string, threshold: number): boolean | null {
-  if (op === ">") return candidate > threshold;
-  if (op === ">=") return candidate >= threshold;
-  if (op === "<") return candidate < threshold;
-  if (op === "<=") return candidate <= threshold;
-  if (op === "===" || op === "==") return candidate === threshold;
-  if (op === "!==" || op === "!=") return candidate !== threshold;
-  return null;
-}
-
-function findNumericCandidate(
-  fieldHint: string | undefined,
-  payload: Record<string, unknown>,
-): number | undefined {
-  if (fieldHint && typeof payload[fieldHint] === "number") {
-    return payload[fieldHint];
-  }
-  for (const value of Object.values(payload)) {
-    if (typeof value === "number") return value;
-  }
-  return undefined;
-}
+const NUM_OPS: Record<string, (a: number, b: number) => boolean> = {
+  ">": (a, b) => a > b,
+  ">=": (a, b) => a >= b,
+  "<": (a, b) => a < b,
+  "<=": (a, b) => a <= b,
+  "==": (a, b) => a === b,
+  "===": (a, b) => a === b,
+  "!=": (a, b) => a !== b,
+  "!==": (a, b) => a !== b,
+};
 
 /** Safely evaluate a simple human-readable workflow branch label against JSON input (no eval()). */
 export function evaluateWorkflowBranchLabel(
@@ -34,38 +22,34 @@ export function evaluateWorkflowBranchLabel(
 
   const numCmp = trimmed.match(/^(?:([A-Za-z_]\w*)\s*)?(>=|<=|>|<|===?|!==?)\s*(-?\d+(?:\.\d+)?)/);
   if (numCmp) {
-    const candidate = findNumericCandidate(numCmp[1], payload);
+    const field = numCmp[1];
+    const candidate =
+      field && typeof payload[field] === "number"
+        ? payload[field]
+        : Object.values(payload).find((v): v is number => typeof v === "number");
     const threshold = Number(numCmp[3]);
+    const op = NUM_OPS[numCmp[2] ?? ""];
     if (candidate === undefined || !Number.isFinite(threshold)) return null;
-    const result = compareNumbers(candidate, numCmp[2] ?? "", threshold);
-    if (result !== null) return result;
+    if (op) return op(candidate, threshold);
   }
 
   const strCmp = trimmed.match(/^([A-Za-z_]\w*)\s*(===?|!==?)\s*['"]?([^'"]+)['"]?$/);
   if (strCmp) {
-    const field = strCmp[1] ?? "";
-    const op = strCmp[2] ?? "===";
-    const expected = (strCmp[3] ?? "").trim().toLowerCase();
-    const actual = String(payload[field] ?? "")
+    const actual = String(payload[strCmp[1] ?? ""] ?? "")
       .trim()
       .toLowerCase();
-    return op.startsWith("!") ? actual !== expected : actual === expected;
+    const expected = (strCmp[3] ?? "").trim().toLowerCase();
+    return (strCmp[2] ?? "===").startsWith("!") ? actual !== expected : actual === expected;
   }
 
   const needle = trimmed.toLowerCase();
-  for (const value of Object.values(payload)) {
-    if (typeof value === "string" && value.toLowerCase().includes(needle)) return true;
-  }
-  return false;
+  return Object.values(payload).some(
+    (v) => typeof v === "string" && v.toLowerCase().includes(needle),
+  );
 }
 
-function lineNumberAt(source: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < source.length; i += 1) {
-    if (source.charCodeAt(i) === 10) line += 1;
-  }
-  return line;
-}
+const lineNumberAt = (source: string, index: number): number =>
+  source.slice(0, index).split("\n").length;
 
 export function extractBalancedBlock(source: string, startIndex: number, maxChars = 1400): string {
   const openBrace = source.indexOf("{", startIndex);
@@ -73,14 +57,10 @@ export function extractBalancedBlock(source: string, startIndex: number, maxChar
   let depth = 0;
   let end = openBrace;
   for (let i = openBrace; i < source.length && i - openBrace < maxChars; i += 1) {
-    const ch = source[i];
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        end = i + 1;
-        break;
-      }
+    if (source[i] === "{") depth += 1;
+    else if (source[i] === "}" && --depth === 0) {
+      end = i + 1;
+      break;
     }
   }
   if (end <= openBrace) end = Math.min(source.length, openBrace + maxChars);
@@ -106,23 +86,21 @@ function classifyStepKind(snippet: string): RepoWorkflowNode["kind"] {
 
 function collectWorkflowStepDefs(content: string): Map<string, StepDef> {
   const stepDefs = new Map<string, StepDef>();
-  const stepRegex = /(?:const|export\s+const)\s+(\w+)\s*=\s*createStep\s*\(/g;
-  for (const match of content.matchAll(stepRegex)) {
+  for (const match of content.matchAll(/(?:const|export\s+const)\s+(\w+)\s*=\s*createStep\s*\(/g)) {
     const idx = match.index ?? 0;
     const varName = match[1] ?? "step";
     const snippet = extractBalancedBlock(content, idx);
-    const idMatch = snippet.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/);
-    const descMatch = snippet.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/);
-    const agentRefMatch = snippet.match(/\bgetAgent\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/);
-    const stepId = idMatch?.[1] ?? varName;
+    const id = snippet.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/)?.[1] ?? varName;
+    const description = snippet.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/)?.[1];
+    const referencedAgentId = snippet.match(/\bgetAgent\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/)?.[1];
     stepDefs.set(varName, {
-      id: stepId,
-      label: stepId,
-      ...(descMatch?.[1] ? { description: descMatch[1] } : {}),
+      id,
+      label: id,
+      ...(description ? { description } : {}),
       kind: classifyStepKind(snippet),
       line: lineNumberAt(content, idx),
       snippet,
-      ...(agentRefMatch?.[1] ? { referencedAgentId: agentRefMatch[1] } : {}),
+      ...(referencedAgentId ? { referencedAgentId } : {}),
     });
   }
   return stepDefs;
@@ -135,75 +113,34 @@ function linkNodes(nodes: RepoWorkflowNode[], fromIds: string[], toId: string): 
   }
 }
 
-function buildStepNode(
+function ensureLinkedStep(
+  nodes: RepoWorkflowNode[],
+  prevIds: string[],
   nodeId: string,
   def: StepDef | undefined,
   fallbackKind: RepoWorkflowNode["kind"],
   opLine: number,
   fallbackSnippet: string,
-): RepoWorkflowNode {
-  return {
-    id: nodeId,
-    label: def?.label ?? nodeId,
-    ...(def?.description ? { description: def.description } : {}),
-    kind: def?.kind ?? fallbackKind,
-    nextIds: [],
-    line: def?.line ?? opLine,
-    codeSnippet: def?.snippet ?? fallbackSnippet,
-    ...(def?.referencedAgentId ? { referencedAgentId: def.referencedAgentId } : {}),
-  };
-}
-
-function applyThenOp(
-  nodes: RepoWorkflowNode[],
-  prevIds: string[],
-  arg: string,
-  index: number,
-  opLine: number,
-  stepDefs: Map<string, StepDef>,
-): string[] {
-  const varName = arg.match(/^([A-Za-z_]\w*)/)?.[1];
-  const def = varName ? stepDefs.get(varName) : undefined;
-  const nodeId = def?.id ?? varName ?? `step-${index + 1}`;
+): void {
   if (!nodes.some((n) => n.id === nodeId)) {
-    nodes.push(buildStepNode(nodeId, def, "step", opLine, `.then(${arg})`));
+    nodes.push({
+      id: nodeId,
+      label: def?.label ?? nodeId,
+      ...(def?.description ? { description: def.description } : {}),
+      kind: def?.kind ?? fallbackKind,
+      nextIds: [],
+      line: def?.line ?? opLine,
+      codeSnippet: def?.snippet ?? fallbackSnippet,
+      ...(def?.referencedAgentId ? { referencedAgentId: def.referencedAgentId } : {}),
+    });
   }
   linkNodes(nodes, prevIds, nodeId);
-  return [nodeId];
 }
 
-function applyParallelOp(
-  nodes: RepoWorkflowNode[],
-  prevIds: string[],
-  arg: string,
-  index: number,
-  opLine: number,
-  stepDefs: Map<string, StepDef>,
-): string[] {
-  const refs = [...arg.matchAll(/\b([A-Za-z_]\w*)\b/g)]
+const referencedStepVars = (arg: string, stepDefs: Map<string, StepDef>) =>
+  [...arg.matchAll(/\b([A-Za-z_]\w*)\b/g)]
     .map((m) => m[1] ?? "")
     .filter((v) => v.length > 0 && stepDefs.has(v));
-  const nextPrev: string[] = [];
-  const parallelItems = refs.length ? refs : [`parallel-${index + 1}`];
-  for (const varName of parallelItems) {
-    const def = stepDefs.get(varName);
-    const nodeId = def?.id ?? varName;
-    if (!nodes.some((n) => n.id === nodeId)) {
-      nodes.push(buildStepNode(nodeId, def, "parallel", opLine, `.parallel(${arg})`));
-    }
-    linkNodes(nodes, prevIds, nodeId);
-    nextPrev.push(nodeId);
-  }
-  return nextPrev;
-}
-
-function extractBranchConditionLabel(arg: string, varName: string): string | undefined {
-  const pairMatch = arg.match(new RegExp(`=>\\s*([^,\\]]{1,60}),\\s*${varName}\\b`));
-  const rawCond = pairMatch?.[1]?.replace(/\s+/g, " ").trim();
-  if (!rawCond) return undefined;
-  if (rawCond === "true") return "Default";
-  return rawCond.replace(/\b(?:inputData|getInitData\(\))\./g, "").slice(0, 28) || undefined;
-}
 
 function applyBranchOp(
   nodes: RepoWorkflowNode[],
@@ -226,21 +163,23 @@ function applyBranchOp(
   nodes.push(branchNode);
   linkNodes(nodes, prevIds, branchId);
 
-  const refs = [...arg.matchAll(/\b([A-Za-z_]\w*)\b/g)]
-    .map((m) => m[1] ?? "")
-    .filter((v) => v.length > 0 && stepDefs.has(v));
+  const refs = referencedStepVars(arg, stepDefs);
   if (refs.length === 0) return [branchId];
 
   const branchTargets: string[] = [];
   for (const varName of new Set(refs)) {
     const def = stepDefs.get(varName);
     if (!def) continue;
-    const cleanCond = extractBranchConditionLabel(arg, varName);
+    const rawCond = arg
+      .match(new RegExp(`=>\\s*([^,\\]]{1,60}),\\s*${varName}\\b`))?.[1]
+      ?.replace(/\s+/g, " ")
+      .trim();
+    const cleanCond =
+      rawCond === "true"
+        ? "Default"
+        : rawCond?.replace(/\b(?:inputData|getInitData\(\))\./g, "").slice(0, 28) || undefined;
     if (cleanCond) edgeLabels[def.id] = cleanCond;
-    if (!nodes.some((n) => n.id === def.id)) {
-      nodes.push(buildStepNode(def.id, def, def.kind, def.line, def.snippet));
-    }
-    linkNodes(nodes, [branchId], def.id);
+    ensureLinkedStep(nodes, [branchId], def.id, def, def.kind, def.line, def.snippet);
     branchTargets.push(def.id);
   }
   if (Object.keys(edgeLabels).length > 0) branchNode.edgeLabels = edgeLabels;
@@ -254,15 +193,14 @@ function parseSingleWorkflow(
   stepDefs: Map<string, StepDef>,
 ): RepoWorkflowSummary {
   const wfTail = file.content.slice(wfIdx, wfIdx + 4000);
-  const idMatch = wfTail.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/);
-  const nameMatch = wfTail.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/);
   const wfId =
-    idMatch?.[1] ??
+    wfTail.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/)?.[1] ??
     file.path
       .split("/")
       .pop()
       ?.replace(/\.\w+$/, "") ??
     "workflow";
+  const nameMatch = wfTail.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/)?.[1];
 
   const nodes: RepoWorkflowNode[] = [
     {
@@ -290,10 +228,24 @@ function parseSingleWorkflow(
     const method = op[1];
     const arg = (op[2] ?? "").trim();
     const opLine = lineNumberAt(file.content, wfIdx + (op.index ?? 0));
-    if (method === "then") prevIds = applyThenOp(nodes, prevIds, arg, i, opLine, stepDefs);
-    else if (method === "parallel")
-      prevIds = applyParallelOp(nodes, prevIds, arg, i, opLine, stepDefs);
-    else if (method === "branch") prevIds = applyBranchOp(nodes, prevIds, arg, i, opLine, stepDefs);
+    if (method === "then") {
+      const varName = arg.match(/^([A-Za-z_]\w*)/)?.[1];
+      const def = varName ? stepDefs.get(varName) : undefined;
+      const nodeId = def?.id ?? varName ?? `step-${i + 1}`;
+      ensureLinkedStep(nodes, prevIds, nodeId, def, "step", opLine, `.then(${arg})`);
+      prevIds = [nodeId];
+    } else if (method === "parallel") {
+      const refs = referencedStepVars(arg, stepDefs);
+      const items = refs.length ? refs : [`parallel-${i + 1}`];
+      prevIds = items.map((varName) => {
+        const def = stepDefs.get(varName);
+        const nodeId = def?.id ?? varName;
+        ensureLinkedStep(nodes, prevIds, nodeId, def, "parallel", opLine, `.parallel(${arg})`);
+        return nodeId;
+      });
+    } else if (method === "branch") {
+      prevIds = applyBranchOp(nodes, prevIds, arg, i, opLine, stepDefs);
+    }
   }
 
   if (nodes.length === 1 && stepDefs.size > 0) {
@@ -316,7 +268,7 @@ function parseSingleWorkflow(
 
   return {
     id: wfId,
-    name: nameMatch?.[1] || wfId,
+    name: nameMatch || wfId,
     path: file.path,
     mastraRoot,
     nodes,
@@ -328,14 +280,10 @@ export function parseWorkflowsFromFile(
   file: { path: string; content: string },
   mastraRoot: string,
 ): RepoWorkflowSummary[] {
-  if (!/createWorkflow\s*\(/.test(file.content) || !/\.(?:ts|tsx|js|mjs)$/.test(file.path)) {
+  if (!/createWorkflow\s*\(/.test(file.content) || !/\.(?:ts|tsx|js|mjs)$/.test(file.path))
     return [];
-  }
   const stepDefs = collectWorkflowStepDefs(file.content);
-  const workflows: RepoWorkflowSummary[] = [];
-  const wfRegex = /(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/g;
-  for (const wfMatch of file.content.matchAll(wfRegex)) {
-    workflows.push(parseSingleWorkflow(file, mastraRoot, wfMatch.index ?? 0, stepDefs));
-  }
-  return workflows;
+  return [...file.content.matchAll(/(?<!function\s+)\bcreateWorkflow\s*\(\s*\{/g)].map((m) =>
+    parseSingleWorkflow(file, mastraRoot, m.index ?? 0, stepDefs),
+  );
 }

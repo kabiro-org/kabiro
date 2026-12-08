@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nonNegInt, posInt } from "../schema-primitives";
 import { agentTurnStates } from "./agent-turn";
 import { conversationModeInput } from "./conversation";
 import { codingReasoningInput } from "./model-settings";
@@ -6,7 +7,7 @@ import { turnUsageInput, unavailableTurnUsage } from "./turn-usage";
 
 export const projectAgentProgressInput = z.object({
   phase: z.enum(["guidance", "thinking", "searching", "reading", "validating"]),
-  completedLookups: z.number().int().nonnegative(),
+  completedLookups: nonNegInt,
 });
 export type ProjectAgentProgress = z.infer<typeof projectAgentProgressInput>;
 
@@ -28,7 +29,7 @@ export const turnObservationInput = z.object({
       z.object({
         id: z.uuid(),
         name: z.string(),
-        revision: z.number().int().positive(),
+        revision: posInt,
         digest: z.string(),
         loaded: z.boolean(),
       }),

@@ -1,11 +1,10 @@
 import { z } from "zod";
+import { nonEmpty, trimmed, trimmedOpt } from "../schema-primitives";
 
-const nonTicketConversationSpaces = ["project", "system", "agents"] as const;
-export const nonTicketConversationSpaceInput = z.enum(nonTicketConversationSpaces);
+export const nonTicketConversationSpaceInput = z.enum(["project", "system", "agents"]);
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
 
 const studioFocusKindInput = z.enum([
-  // System Studio
   "topology",
   "service",
   "datastore",
@@ -14,7 +13,6 @@ const studioFocusKindInput = z.enum([
   "incident",
   "branch",
   "blueprint",
-  // Agents Studio
   "studio",
   "agent",
   "workflow",
@@ -23,18 +21,15 @@ const studioFocusKindInput = z.enum([
   "trace",
 ]);
 
-export const studioFocusInput = z
-  .object({
-    studio: z.enum(["system", "agents"]),
-    kind: studioFocusKindInput,
-    id: z.string().trim().min(1).max(160),
-    label: z.string().trim().min(1).max(120),
-    subtitle: z.string().trim().max(160).optional(),
-    meta: z
-      .record(z.string().min(1).max(40), z.string().max(240))
-      .refine((obj) => Object.keys(obj).length <= 12, "Too many focus metadata entries")
-      .optional(),
-  })
-  .strict();
-
+export const studioFocusInput = z.strictObject({
+  studio: z.enum(["system", "agents"]),
+  kind: studioFocusKindInput,
+  id: trimmed(160),
+  label: trimmed(120),
+  subtitle: trimmedOpt(160).optional(),
+  meta: z
+    .record(nonEmpty(40), z.string().max(240))
+    .refine((obj) => Object.keys(obj).length <= 12, "Too many focus metadata entries")
+    .optional(),
+});
 export type StudioFocus = z.infer<typeof studioFocusInput>;

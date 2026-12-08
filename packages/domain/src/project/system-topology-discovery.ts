@@ -1,3 +1,4 @@
+import { IGNORED_REPO_PATH } from "../schema-primitives";
 import { parseMastraRepoFiles, slugifyAgentName } from "./agents";
 import { parsePulumiInfraResources } from "./system-topology-pulumi";
 import type {
@@ -5,8 +6,6 @@ import type {
   SystemTopologyInput,
   SystemTopologyNode,
 } from "./system-topology-types";
-
-const IGNORED_PATH = /(?:^|\/)(?:node_modules|dist|build|\.git|\.next|coverage)(?:\/|$)/i;
 
 export type TopologyGraphBuilder = {
   nodes: Map<string, SystemTopologyNode>;
@@ -28,6 +27,20 @@ export function emptyNodeMetrics(): SystemTopologyNode["metrics"] {
   return { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null };
 }
 
+function addDiscoveredNode(
+  builder: TopologyGraphBuilder,
+  spec: Omit<SystemTopologyNode, "metrics" | "recentIncidents" | "health"> & {
+    health?: SystemTopologyNode["health"];
+  },
+): void {
+  builder.addNode({
+    health: "unknown",
+    ...spec,
+    metrics: emptyNodeMetrics(),
+    recentIncidents: [],
+  });
+}
+
 export function createTopologyGraphBuilder(): TopologyGraphBuilder {
   const nodes = new Map<string, SystemTopologyNode>();
   const edges = new Map<string, SystemTopologyEdge>();
@@ -36,9 +49,7 @@ export function createTopologyGraphBuilder(): TopologyGraphBuilder {
   const agentNodeBySlug = new Map<string, string>();
 
   const addNode = (node: SystemTopologyNode) => {
-    if (!nodes.has(node.id)) {
-      nodes.set(node.id, node);
-    }
+    if (!nodes.has(node.id)) nodes.set(node.id, node);
     if (node.environment) envSet.add(node.environment);
   };
 
@@ -71,77 +82,64 @@ export function discoverRepoServicesAndDatastores(
   builder: TopologyGraphBuilder,
   input: SystemTopologyInput,
 ): void {
-  const cleanPaths = input.repoPaths.filter((p) => !IGNORED_PATH.test(p));
-  const discoveredServices = new Map<string, { label: string; path: string }>();
+  const cleanPaths = input.repoPaths.filter((p) => !IGNORED_REPO_PATH.test(p));
+  const services = new Map<string, { label: string; path: string }>();
 
   for (const path of cleanPaths) {
-    const appMatch = /^(apps|services)\/([^/]+)\//.exec(path);
-    if (appMatch?.[1] && appMatch[2]) {
-      const key = slugifyAgentName(appMatch[2]);
-      if (!discoveredServices.has(key)) {
-        discoveredServices.set(key, {
-          label: appMatch[2],
-          path: `${appMatch[1]}/${appMatch[2]}`,
-        });
-      }
-    }
+    const match = /^(apps|services)\/([^/]+)\//.exec(path);
+    if (!match?.[1] || !match[2]) continue;
+    const key = slugifyAgentName(match[2]);
+    if (!services.has(key)) services.set(key, { label: match[2], path: `${match[1]}/${match[2]}` });
   }
-
-  if (discoveredServices.size === 0 && cleanPaths.length > 0) {
-    const key = slugifyAgentName(input.projectName);
-    discoveredServices.set(key, {
+  if (services.size === 0 && cleanPaths.length > 0) {
+    services.set(slugifyAgentName(input.projectName), {
       label: input.projectName,
       path: cleanPaths.includes("package.json") ? "package.json" : (cleanPaths[0] ?? "."),
     });
   }
-
-  for (const [slug, svc] of discoveredServices) {
-    builder.addNode({
+  for (const [slug, svc] of services) {
+    addDiscoveredNode(builder, {
       id: `service:${slug}`,
       kind: "service",
       label: svc.label,
       subtitle: svc.path,
-      health: "unknown",
       source: "repo",
       repoPath: svc.path,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
   }
 
   const actorTemplate = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
-  const hasPostgres =
-    Boolean(actorTemplate?.content && /postgres/i.test(actorTemplate.content)) ||
-    cleanPaths.some((p) => /postgres|drizzle|migrations/i.test(p));
-  const hasRedis =
-    Boolean(actorTemplate?.content && /redis|valkey/i.test(actorTemplate.content)) ||
-    cleanPaths.some((p) => /redis|valkey/i.test(p));
-
-  if (hasPostgres) {
-    builder.addNode({
+  const repoPath = actorTemplate ? ".kabiro/actor-template.json" : undefined;
+  const datastores = [
+    {
       id: "datastore:postgres",
-      kind: "datastore",
       label: "PostgreSQL",
       subtitle: "Project database",
-      health: "unknown",
-      source: "repo",
-      repoPath: actorTemplate ? ".kabiro/actor-template.json" : undefined,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
-    });
-  }
-  if (hasRedis) {
-    builder.addNode({
+      tplRe: /postgres/i,
+      pathRe: /postgres|drizzle|migrations/i,
+    },
+    {
       id: "datastore:redis",
-      kind: "datastore",
       label: "Redis / Cache",
       subtitle: "In-memory store",
-      health: "unknown",
-      source: "repo",
-      repoPath: actorTemplate ? ".kabiro/actor-template.json" : undefined,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
-    });
+      tplRe: /redis|valkey/i,
+      pathRe: /redis|valkey/i,
+    },
+  ];
+  for (const ds of datastores) {
+    if (
+      (actorTemplate?.content && ds.tplRe.test(actorTemplate.content)) ||
+      cleanPaths.some((p) => ds.pathRe.test(p))
+    ) {
+      addDiscoveredNode(builder, {
+        id: ds.id,
+        kind: "datastore",
+        label: ds.label,
+        subtitle: ds.subtitle,
+        source: "repo",
+        repoPath,
+      });
+    }
   }
 }
 
@@ -158,17 +156,14 @@ export function discoverMastraAndStudioEntities(
     const repoMatch = mastra.repoAgents.find(
       (ra) => slugifyAgentName(ra.id || ra.name) === agent.slug,
     );
-    builder.addNode({
+    addDiscoveredNode(builder, {
       id: nodeId,
       kind: "agent",
       label: agent.name,
       subtitle: agent.description || (repoMatch ? repoMatch.path : "Agents Studio"),
-      health: "unknown",
       source: repoMatch ? "repo" : "studio",
       repoPath: repoMatch?.path,
       agentId: agent.id,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
   }
 
@@ -177,32 +172,26 @@ export function discoverMastraAndStudioEntities(
     if (builder.agentNodeBySlug.has(slug)) continue;
     const nodeId = `agent:${slug}`;
     builder.agentNodeBySlug.set(slug, nodeId);
-    builder.addNode({
+    addDiscoveredNode(builder, {
       id: nodeId,
       kind: "agent",
       label: repoAgent.name,
       subtitle: repoAgent.path,
-      health: "unknown",
       source: "repo",
       repoPath: repoAgent.path,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
   }
 
   for (const wf of mastra.repoWorkflows) {
     const nodeId = `workflow:${slugifyAgentName(wf.id)}`;
-    builder.addNode({
+    addDiscoveredNode(builder, {
       id: nodeId,
       kind: "workflow",
       label: wf.name,
       subtitle: wf.path,
-      health: "unknown",
       source: "repo",
       repoPath: wf.path,
       workflowId: wf.id,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
     for (const step of wf.nodes) {
       if (step.kind === "agent" && step.referencedAgentId) {
@@ -220,32 +209,26 @@ export function discoverPulumiAndMcpNodes(
   const workspaceOverlaySet = new Set(input.workspaceOverlayPaths ?? []);
   const pulumiGraph = parsePulumiInfraResources(input.repoFiles);
   for (const res of pulumiGraph.nodes) {
-    builder.addNode({
+    addDiscoveredNode(builder, {
       id: res.id,
       kind: res.kind,
       label: res.label,
       subtitle: res.typeLabel,
-      health: "unknown",
       source: workspaceOverlaySet.has(res.repoPath) ? "workspace" : "repo",
       repoPath: res.repoPath,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
   }
-  for (const edge of pulumiGraph.edges) {
+  for (const edge of pulumiGraph.edges)
     builder.addEdge(edge.from, edge.to, "uses", edge.label, false);
-  }
 
   for (const mcp of input.mcps) {
-    builder.addNode({
+    addDiscoveredNode(builder, {
       id: `mcp:${mcp.id}`,
       kind: "mcp",
       label: mcp.name,
       subtitle: mcp.description || "MCP server",
       health: mcp.connected ? "healthy" : "degraded",
       source: "mcp",
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
     });
   }
 

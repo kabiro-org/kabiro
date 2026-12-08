@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { safeNonNegInt } from "../schema-primitives";
 import {
   modelIdInput,
   modelListInput,
@@ -8,26 +9,25 @@ import {
 
 export const modelRoles = ["planning", "build"] as const;
 export type ModelRole = (typeof modelRoles)[number];
-const version = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const projectRoleInput = z
-  .object({
-    modelId: modelIdInput.nullable(),
-    models: modelListInput.nullable(),
-    allowOverride: z.boolean().nullable(),
-  })
-  .strict();
-export const projectModelInput = z
-  .object({ version, planning: projectRoleInput, build: projectRoleInput })
-  .strict();
-export const personalModelInput = z
-  .object({
-    version,
-    planningModelId: modelIdInput.nullable(),
-    buildModelId: modelIdInput.nullable(),
-  })
-  .strict();
+
+const projectRoleInput = z.strictObject({
+  modelId: modelIdInput.nullable(),
+  models: modelListInput.nullable(),
+  allowOverride: z.boolean().nullable(),
+});
+export const projectModelInput = z.strictObject({
+  version: safeNonNegInt,
+  planning: projectRoleInput,
+  build: projectRoleInput,
+});
+export const personalModelInput = z.strictObject({
+  version: safeNonNegInt,
+  planningModelId: modelIdInput.nullable(),
+  buildModelId: modelIdInput.nullable(),
+});
 export type ProjectModelSettings = z.infer<typeof projectModelInput>;
 export type PersonalModelSettings = z.infer<typeof personalModelInput>;
+
 const effectiveModelView = z.object({
   modelId: modelIdInput,
   models: z.array(modelIdInput),
@@ -38,12 +38,13 @@ const effectiveModelView = z.object({
   available: z.boolean(),
 });
 export type EffectiveModel = z.infer<typeof effectiveModelView>;
+const roleEffectivePair = z.object({ planning: effectiveModelView, build: effectiveModelView });
 export const inheritedModelSettingsView = z.object({
   system: modelSettingsView,
   project: projectModelInput,
   personal: personalModelInput,
-  effective: z.object({ planning: effectiveModelView, build: effectiveModelView }),
-  projectEffective: z.object({ planning: effectiveModelView, build: effectiveModelView }),
+  effective: roleEffectivePair,
+  projectEffective: roleEffectivePair,
   canManageProject: z.boolean(),
 });
 export type InheritedModelSettingsView = z.infer<typeof inheritedModelSettingsView>;
@@ -66,12 +67,13 @@ export function resolveRoleModel(input: {
     models.includes(input.project.modelId)
       ? input.project.modelId
       : null;
-  const inherited = projectDefault ?? input.systemModelId;
   const allowOverride = input.systemRule.allowOverride && input.project.allowOverride !== false;
   const personalAllowed =
     allowOverride && input.personalModelId !== null && models.includes(input.personalModelId);
   const modelId =
-    personalAllowed && input.personalModelId !== null ? input.personalModelId : inherited;
+    personalAllowed && input.personalModelId !== null
+      ? input.personalModelId
+      : (projectDefault ?? input.systemModelId);
   return {
     modelId,
     models,

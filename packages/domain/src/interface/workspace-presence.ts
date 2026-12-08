@@ -5,29 +5,36 @@ type WorkspacePresenceInput = {
   connectionInterrupted?: boolean | undefined;
 };
 
-export function workspacePresence(input: WorkspacePresenceInput): string {
-  if (input.changeState === "delivered") return "Delivered";
-  if (input.changeState === "cancelled") return "Change cancelled";
-  if (input.changeState === "cancelling") return "Change cancelling";
-  if (input.changeState === "delivering") return "Delivery in progress";
+const CHANGE_PREFIX_LABELS: Record<string, string> = {
+  delivered: "Delivered",
+  cancelled: "Change cancelled",
+  cancelling: "Change cancelling",
+  delivering: "Delivery in progress",
+};
+const RUNTIME_LABELS: Record<string, string> = {
+  "stop-intended": "Workspace stopping",
+  stopping: "Workspace stopping",
+  stopped: "Workspace stopped",
+  pausing: "Workspace pausing",
+  paused: "Workspace paused",
+  resuming: "Workspace resuming",
+  failed: "Workspace failed",
+};
 
-  if (["stop-intended", "stopping"].includes(input.runtimeState ?? "")) {
-    return "Workspace stopping";
-  }
-  if (input.runtimeState === "stopped") return "Workspace stopped";
-  if (input.runtimeState === "pausing") return "Workspace pausing";
-  if (input.runtimeState === "paused") return "Workspace paused";
-  if (input.runtimeState === "resuming") return "Workspace resuming";
-  if (input.runtimeState === "failed") return "Workspace failed";
-  if (input.connectionInterrupted && ["starting", "ready"].includes(input.runtimeState ?? ""))
+export function workspacePresence(input: WorkspacePresenceInput): string {
+  const changePrefix = input.changeState ? CHANGE_PREFIX_LABELS[input.changeState] : undefined;
+  if (changePrefix) return changePrefix;
+  const runtimeLabel = input.runtimeState ? RUNTIME_LABELS[input.runtimeState] : undefined;
+  if (runtimeLabel) return runtimeLabel;
+  if (
+    input.connectionInterrupted &&
+    (input.runtimeState === "starting" || input.runtimeState === "ready")
+  )
     return "Workspace reconnecting";
-  if (["create-intended", "starting"].includes(input.runtimeState ?? "")) {
+  if (input.runtimeState === "create-intended" || input.runtimeState === "starting")
     return "Workspace starting";
-  }
-  if (input.runtimeState === "ready") {
-    if (input.implementationState === "working") return "Implementation running";
-    return "Workspace ready";
-  }
+  if (input.runtimeState === "ready")
+    return input.implementationState === "working" ? "Implementation running" : "Workspace ready";
   if (input.changeState === "starting") return "Workspace starting";
   if (input.changeState === "failed") return "Change failed";
   if (input.implementationState && input.implementationState !== "idle")

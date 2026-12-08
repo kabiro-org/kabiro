@@ -1,58 +1,57 @@
 import { z } from "zod";
+import { fnv1a32, posInt, safeNonNegInt } from "../schema-primitives";
 
-export const libraryCoverCatalog = [
-  { key: "folded-planes", name: "Folded planes" },
-  { key: "woven-ribbons", name: "Woven ribbons" },
-  { key: "nested-arches", name: "Nested arches" },
-  { key: "branching-paths", name: "Branching paths" },
-  { key: "offset-windows", name: "Offset windows" },
-  { key: "interlocking-loops", name: "Interlocking loops" },
-  { key: "stacked-horizons", name: "Stacked horizons" },
-  { key: "river-confluence", name: "River confluence" },
-  { key: "dovetail-joint", name: "Dovetail joint" },
-  { key: "open-folio", name: "Open folio" },
-  { key: "balanced-blocks", name: "Balanced blocks" },
-  { key: "spiral-cut", name: "Spiral cut" },
-  { key: "paired-conduits", name: "Paired conduits" },
-  { key: "terraced-steps", name: "Terraced steps" },
-  { key: "woven-lattice", name: "Woven lattice" },
-  { key: "split-prism", name: "Split prism" },
-  { key: "wave-rhythm", name: "Wave rhythm" },
-  { key: "joined-ends", name: "Joined ends" },
-  { key: "spanning-bridge", name: "Spanning bridge" },
-  { key: "root-system", name: "Root system" },
-  { key: "turning-planes", name: "Turning planes" },
-  { key: "orbital-bands", name: "Orbital bands" },
-  { key: "braided-loop", name: "Braided loop" },
-  { key: "open-passage", name: "Open passage" },
-  { key: "ascending-forms", name: "Ascending forms" },
-  { key: "carved-aperture", name: "Carved aperture" },
-  { key: "patchwork-fields", name: "Patchwork fields" },
-  { key: "converging-lines", name: "Converging lines" },
-  { key: "folded-triangles", name: "Folded triangles" },
-  { key: "offset-discs", name: "Offset discs" },
+const COVER_KEYS = [
+  "folded-planes",
+  "woven-ribbons",
+  "nested-arches",
+  "branching-paths",
+  "offset-windows",
+  "interlocking-loops",
+  "stacked-horizons",
+  "river-confluence",
+  "dovetail-joint",
+  "open-folio",
+  "balanced-blocks",
+  "spiral-cut",
+  "paired-conduits",
+  "terraced-steps",
+  "woven-lattice",
+  "split-prism",
+  "wave-rhythm",
+  "joined-ends",
+  "spanning-bridge",
+  "root-system",
+  "turning-planes",
+  "orbital-bands",
+  "braided-loop",
+  "open-passage",
+  "ascending-forms",
+  "carved-aperture",
+  "patchwork-fields",
+  "converging-lines",
+  "folded-triangles",
+  "offset-discs",
 ] as const;
 
-const libraryCoverKey = z.enum(libraryCoverCatalog.map((cover) => cover.key));
+const libraryCoverKey = z.enum(COVER_KEYS);
 export type LibraryCoverKey = z.infer<typeof libraryCoverKey>;
-export const libraryCoverState = z.object({
-  key: libraryCoverKey,
-  version: z.number().int().positive(),
-});
-export type LibraryCover = z.infer<typeof libraryCoverState>;
-export const libraryCoverInput = z
-  .object({
-    libraryId: z.uuid(),
-    key: libraryCoverKey,
-    expectedVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  })
-  .strict();
 
-export function defaultLibraryCover(libraryId: string): LibraryCoverKey {
-  let hash = 2166136261;
-  for (const character of libraryId) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
-  return (
-    libraryCoverCatalog[(hash >>> 0) % libraryCoverCatalog.length]?.key ??
-    libraryCoverCatalog[0].key
-  );
-}
+export const libraryCoverCatalog: readonly {
+  readonly key: LibraryCoverKey;
+  readonly name: string;
+}[] = COVER_KEYS.map((key) => ({
+  key,
+  name: `${key.charAt(0).toUpperCase()}${key.slice(1).replaceAll("-", " ")}`,
+}));
+
+export const libraryCoverState = z.object({ key: libraryCoverKey, version: posInt });
+export type LibraryCover = z.infer<typeof libraryCoverState>;
+export const libraryCoverInput = z.strictObject({
+  libraryId: z.uuid(),
+  key: libraryCoverKey,
+  expectedVersion: safeNonNegInt,
+});
+
+export const defaultLibraryCover = (libraryId: string): LibraryCoverKey =>
+  COVER_KEYS[fnv1a32(libraryId) % COVER_KEYS.length] ?? COVER_KEYS[0];

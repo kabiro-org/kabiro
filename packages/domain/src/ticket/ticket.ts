@@ -1,17 +1,15 @@
 import { z } from "zod";
+import { trimmed } from "../schema-primitives";
 
-const ticketStates = ["inbox", "backlog", "ready", "in-progress", "cancelled", "done"] as const;
-export type TicketState = (typeof ticketStates)[number];
+export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
 
-export const createTicketInput = z
-  .object({
-    id: z.uuid(),
-    projectId: z.uuid(),
-    title: z.string().trim().min(1).max(200),
-    description: z.string().max(10_000).default(""),
-    state: z.enum(["inbox", "ready"]).optional(),
-  })
-  .strict();
+export const createTicketInput = z.strictObject({
+  id: z.uuid(),
+  projectId: z.uuid(),
+  title: trimmed(200),
+  description: z.string().max(10_000).default(""),
+  state: z.enum(["inbox", "ready"]).optional(),
+});
 
 export function canPlanTicket(current: TicketState, next: TicketState) {
   if (current === "in-progress") return false;

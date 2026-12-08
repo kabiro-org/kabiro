@@ -17,7 +17,7 @@
         "test/browser/**/*.ts",
         "test/integration/**/*.ts",
         "test/support/**/*.ts",
-        "test/fixtures/{desktop-navigation,editor-source-cleanup,inbox-browser-host,skill-browser-host,zero-query-data}.ts",
+        "test/fixtures/{desktop-navigation,editor-source-cleanup,first-conversation,inbox-browser-host,promotion-retry,skill-browser-host,zero-query-data}.ts",
         "test/fixtures/ui-controls-surface.tsx",
         "apps/**/*.test.{ts,tsx}",
         "packages/**/*.test.{ts,tsx}"

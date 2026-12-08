@@ -5,47 +5,30 @@ import {
   type ForgeTransport,
   hasInvalidRelativePath,
   isNotFound,
+  nonEmpty,
+  nonNegInt,
+  nullOnNotFound,
   repositoryPath,
   segment,
   sha,
 } from "./forge-http";
 
-const contentResponse = z
-  .object({ content: z.string(), encoding: z.literal("base64"), sha })
-  .loose();
-
-const treeResponse = z
-  .object({
-    truncated: z.boolean().optional(),
-    total_count: z.number().int().nonnegative().optional(),
-    tree: z.array(
-      z
-        .object({
-          path: z.string().min(1),
-          type: z.string(),
-          size: z.number().int().nonnegative().optional(),
-          sha,
-        })
-        .loose(),
-    ),
-  })
-  .loose();
+const contentResponse = z.looseObject({ content: z.string(), encoding: z.literal("base64"), sha });
+const treeResponse = z.looseObject({
+  truncated: z.boolean().optional(),
+  total_count: nonNegInt.optional(),
+  tree: z.array(
+    z.looseObject({
+      path: nonEmpty,
+      type: z.string(),
+      size: nonNegInt.optional(),
+      sha,
+    }),
+  ),
+});
 
 type TreeEntry = z.infer<typeof treeResponse>["tree"][number];
-
 const MAXIMUM_TREE_ENTRIES = 100_000;
-
-type SubtreeQueueItem = { ref: string; prefix: string; ancestors: Set<string> };
-
-function appendTreeEntries(entries: Map<string, TreeEntry>, tree: readonly TreeEntry[]): void {
-  for (const entry of tree) {
-    if (entries.has(entry.path))
-      throw new Error("Forge repository inventory is incomplete: repeated tree entry");
-    entries.set(entry.path, entry);
-  }
-  if (entries.size > MAXIMUM_TREE_ENTRIES)
-    throw new Error("Forge repository inventory exceeds its bound");
-}
 
 function isLastTreePage(
   result: Response,
@@ -55,35 +38,15 @@ function isLastTreePage(
   const total = value.total_count;
   if (total !== undefined && entriesSize > total)
     throw new Error("Forge repository inventory is incomplete: inconsistent total");
-  const hasNext = /rel="next"/.test(result.headers.get("link") ?? "");
-  if (hasNext) return false;
+  if (/rel="next"/.test(result.headers.get("link") ?? "")) return false;
   return total !== undefined ? entriesSize === total : value.tree.length < 1000;
-}
-
-function appendSubtreeEntries(
-  current: SubtreeQueueItem,
-  subtreeEntries: readonly TreeEntry[],
-  entries: TreeEntry[],
-  queue: SubtreeQueueItem[],
-): void {
-  const ancestors = new Set([...current.ancestors, current.ref]);
-  for (const entry of subtreeEntries) {
-    if (hasInvalidRelativePath(entry.path)) throw new Error("Forge tree contains an invalid path");
-    const path = `${current.prefix}${entry.path}`;
-    if (entry.type === "tree") queue.push({ ref: entry.sha, prefix: `${path}/`, ancestors });
-    else entries.push({ ...entry, path });
-    if (entries.length + queue.length > MAXIMUM_TREE_ENTRIES)
-      throw new Error("Forge repository inventory exceeds its bound");
-  }
 }
 
 export function createForgeFiles(transport: ForgeTransport) {
   async function getFileInfo(repository: ForgeRepository, path: string, ref: string) {
-    const encodedPath = encodeRepoFilePath(path);
-    const value = contentResponse.parse(
-      await transport.json(
-        `${repositoryPath(repository)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
-      ),
+    const value = await transport.parse(
+      `${repositoryPath(repository)}/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(ref)}`,
+      contentResponse,
     );
     return { content: Buffer.from(value.content, "base64").toString(), sha: value.sha };
   }
@@ -97,7 +60,13 @@ export function createForgeFiles(transport: ForgeTransport) {
       const value = treeResponse.parse(await result.json());
       if (value.truncated) return { entries: [...entries.values()], truncated: true };
       const before = entries.size;
-      appendTreeEntries(entries, value.tree);
+      for (const entry of value.tree) {
+        if (entries.has(entry.path))
+          throw new Error("Forge repository inventory is incomplete: repeated tree entry");
+        entries.set(entry.path, entry);
+      }
+      if (entries.size > MAXIMUM_TREE_ENTRIES)
+        throw new Error("Forge repository inventory exceeds its bound");
       if (isLastTreePage(result, value, entries.size))
         return { entries: [...entries.values()], truncated: false };
       if (before === entries.size)
@@ -108,34 +77,32 @@ export function createForgeFiles(transport: ForgeTransport) {
 
   async function walkSubtrees(repository: ForgeRepository, commitSha: string) {
     const entries: TreeEntry[] = [];
-    const queue: SubtreeQueueItem[] = [
-      { ref: commitSha, prefix: "", ancestors: new Set<string>() },
-    ];
-    for (let index = 0; index < queue.length; index += 1) {
-      const current = queue[index];
-      if (!current) break;
+    const queue = [{ ref: commitSha, prefix: "", ancestors: new Set<string>() }];
+    for (const current of queue) {
       if (current.ancestors.has(current.ref)) throw new Error("Forge tree contains a cycle");
       const subtree = await readTreePage(repository, current.ref, false);
       if (subtree.truncated)
         throw new Error("Forge repository inventory is incomplete: truncated subtree");
-      appendSubtreeEntries(current, subtree.entries, entries, queue);
+      const ancestors = new Set([...current.ancestors, current.ref]);
+      for (const entry of subtree.entries) {
+        if (hasInvalidRelativePath(entry.path))
+          throw new Error("Forge tree contains an invalid path");
+        const path = `${current.prefix}${entry.path}`;
+        if (entry.type === "tree") queue.push({ ref: entry.sha, prefix: `${path}/`, ancestors });
+        else entries.push({ ...entry, path });
+        if (entries.length + queue.length > MAXIMUM_TREE_ENTRIES)
+          throw new Error("Forge repository inventory exceeds its bound");
+      }
     }
     return entries;
   }
 
   return {
     getFileInfo,
-    async getFile(repository: ForgeRepository, path: string, ref: string) {
-      return (await getFileInfo(repository, path, ref)).content;
-    },
-    async getOptionalFile(repository: ForgeRepository, path: string, ref: string) {
-      try {
-        return (await getFileInfo(repository, path, ref)).content;
-      } catch (cause) {
-        if (isNotFound(cause)) return null;
-        throw cause;
-      }
-    },
+    getFile: async (repository: ForgeRepository, path: string, ref: string) =>
+      (await getFileInfo(repository, path, ref)).content,
+    getOptionalFile: (repository: ForgeRepository, path: string, ref: string) =>
+      nullOnNotFound(async () => (await getFileInfo(repository, path, ref)).content),
     async listFiles(repository: ForgeRepository, commitSha: string) {
       const recursive = await readTreePage(repository, commitSha, true);
       const entries = recursive.truncated
@@ -159,34 +126,21 @@ export function createForgeFiles(transport: ForgeTransport) {
       > = [];
       for (const file of input.files) {
         if (hasInvalidRelativePath(file.path)) throw new Error(`Invalid file path: ${file.path}`);
-        const encoded = Buffer.from(file.content).toString("base64");
+        const content = Buffer.from(file.content).toString("base64");
         try {
           const existing = await getFileInfo(input.repository, file.path, input.branch);
-          batch.push({
-            operation: "update",
-            path: file.path,
-            sha: existing.sha,
-            content: encoded,
-          });
+          batch.push({ operation: "update", path: file.path, sha: existing.sha, content });
         } catch (cause) {
           if (!isNotFound(cause)) throw cause;
-          batch.push({
-            operation: "create",
-            path: file.path,
-            content: encoded,
-          });
+          batch.push({ operation: "create", path: file.path, content });
         }
       }
-      const response = z
-        .object({ commit: z.object({ sha }).loose() })
-        .loose()
-        .parse(
-          await transport.jsonBody(`${repositoryPath(input.repository)}/contents`, "POST", {
-            branch: input.branch,
-            message: input.message,
-            files: batch,
-          }),
-        );
+      const response = await transport.parseBody(
+        `${repositoryPath(input.repository)}/contents`,
+        "POST",
+        { branch: input.branch, message: input.message, files: batch },
+        z.looseObject({ commit: z.looseObject({ sha }) }),
+      );
       return { commitSha: response.commit.sha };
     },
   };

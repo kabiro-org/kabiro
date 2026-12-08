@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { posInt } from "../schema-primitives";
 import { agentMessageSchema } from "./agent-message";
 import {
   conversationModeInput,
@@ -25,7 +26,6 @@ const conversationEntrySchema = z.object({
   requirementRevisionId: optionalString,
   createdAt: z.string(),
 });
-
 export type ConversationEntry = z.infer<typeof conversationEntrySchema>;
 
 export const conversationViewSchema = z.object({
@@ -44,7 +44,7 @@ export const conversationViewSchema = z.object({
         id: z.uuid(),
         kind: z.enum(["research", "coding"]),
         title: z.string(),
-        ordinal: z.number().int().positive(),
+        ordinal: posInt,
         original: z.boolean(),
         createdAt: z.string(),
       }),
@@ -62,7 +62,6 @@ export const conversationViewSchema = z.object({
   entries: z.array(conversationEntrySchema),
   turn: turnObservationInput.optional(),
 });
-
 export type ConversationView = z.infer<typeof conversationViewSchema>;
 
 export const conversationStreamEventSchema = z.discriminatedUnion("type", [
@@ -76,5 +75,4 @@ export const conversationStreamEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("complete"), conversation: conversationViewSchema }),
   z.object({ type: z.literal("error"), error: z.string() }),
 ]);
-
 export type ConversationStreamEvent = z.infer<typeof conversationStreamEventSchema>;

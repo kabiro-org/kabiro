@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nonEmpty, nonNegInt } from "../schema-primitives";
 
 const computeTier = z.enum(["small", "medium", "large"]);
 export type ComputeTier = z.infer<typeof computeTier>;
@@ -25,9 +26,12 @@ const COMPUTE_TIER_RESOURCES: Readonly<
   },
 };
 
-export function computeTierResources(tier: ComputeTier, kind: ComputeWorkloadKind): ComputeSize {
-  return { ...COMPUTE_TIER_RESOURCES[tier][kind] };
-}
+export const computeTierResources = (
+  tier: ComputeTier,
+  kind: ComputeWorkloadKind,
+): ComputeSize => ({
+  ...COMPUTE_TIER_RESOURCES[tier][kind],
+});
 
 const OOM_STEP_UP_LADDER: readonly ComputeSize[] = [
   { cpuMilli: 1000, memoryMiB: 1024 },
@@ -37,35 +41,19 @@ const OOM_STEP_UP_LADDER: readonly ComputeSize[] = [
   { cpuMilli: 3000, memoryMiB: 4096 },
 ];
 
-/**
- * Returns the next larger compute step after an ephemeral Browser or Preview
- * Desktop Actor OOM-crashes, bounded by an optional ceiling (e.g. policy limit).
- * Returns null if already at or above the ceiling/maximum ladder step.
- */
 export function nextOomStepUp(
   current: ComputeSize,
   ceiling?: Partial<ComputeSize>,
 ): ComputeSize | null {
-  const maxCpu = ceiling?.cpuMilli ?? 3000;
-  const maxMem = ceiling?.memoryMiB ?? 4096;
-  for (const step of OOM_STEP_UP_LADDER) {
-    if (step.memoryMiB > current.memoryMiB) {
-      const candidate: ComputeSize = {
-        cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), maxCpu),
-        memoryMiB: Math.min(step.memoryMiB, maxMem),
-      };
-      if (candidate.memoryMiB > current.memoryMiB) return candidate;
-      return null;
-    }
-  }
-  return null;
+  const step = OOM_STEP_UP_LADDER.find((s) => s.memoryMiB > current.memoryMiB);
+  if (!step) return null;
+  const candidate: ComputeSize = {
+    cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), ceiling?.cpuMilli ?? 3000),
+    memoryMiB: Math.min(step.memoryMiB, ceiling?.memoryMiB ?? 4096),
+  };
+  return candidate.memoryMiB > current.memoryMiB ? candidate : null;
 }
 
-/**
- * Computes the soft reservation charged against Kabiro's compute admission
- * budget for burstable ephemeral actors when host overcommit is enabled.
- * Strict 100% (default) or non-burstable workspaces always reserve 1:1.
- */
 export function effectiveComputeReservation(
   limits: ComputeSize,
   overcommitPercent: number,
@@ -79,40 +67,34 @@ export function effectiveComputeReservation(
 }
 
 const allowance = z.number().finite().nonnegative();
-export const executionPolicy = z
-  .object({
-    codingUSD: allowance.max(10_000_000).nullable().default(null),
-    finishPercent: allowance.max(100).default(10),
-    sandboxes: z.number().int().nonnegative().max(256).nullable().default(null),
-    cpuMilli: z.number().int().nonnegative().max(1_000_000).nullable().default(null),
-    memoryMiB: z.number().int().nonnegative().max(10_000_000).nullable().default(null),
-    computeTier: computeTier.default("small"),
-    overcommitPercent: z.number().int().min(100).max(300).default(100),
-  })
-  .strict();
+export const executionPolicy = z.strictObject({
+  codingUSD: allowance.max(10_000_000).nullable().default(null),
+  finishPercent: allowance.max(100).default(10),
+  sandboxes: nonNegInt.max(256).nullable().default(null),
+  cpuMilli: nonNegInt.max(1_000_000).nullable().default(null),
+  memoryMiB: nonNegInt.max(10_000_000).nullable().default(null),
+  computeTier: computeTier.default("small"),
+  overcommitPercent: z.int().min(100).max(300).default(100),
+});
 export type ExecutionPolicy = z.output<typeof executionPolicy>;
 export const defaultExecutionPolicy = (): ExecutionPolicy => executionPolicy.parse({});
-export const executionPolicyCommand = z
-  .object({
-    commandID: z.uuid(),
-    version: z.number().int().nonnegative(),
-    policy: executionPolicy,
-    timezone: z
-      .string()
-      .min(1)
-      .max(100)
-      .optional()
-      .refine((value) => {
-        if (value === undefined) return true;
-        try {
-          new Intl.DateTimeFormat("en", { timeZone: value });
-          return true;
-        } catch {
-          return false;
-        }
-      }, "Use a valid installation timezone"),
-  })
-  .strict();
+
+export const executionPolicyCommand = z.strictObject({
+  commandID: z.uuid(),
+  version: nonNegInt,
+  policy: executionPolicy,
+  timezone: nonEmpty(100)
+    .optional()
+    .refine((value) => {
+      if (value === undefined) return true;
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: value });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Use a valid installation timezone"),
+});
 
 export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: ExecutionPolicy | null) {
   const min = (a: number | null, b: number | null) =>
@@ -130,6 +112,7 @@ export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: Execu
     ),
   } satisfies ExecutionPolicy;
 }
+
 export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: ExecutionPolicy) {
   const tierSize = computeTierResources(project.computeTier, "workspace");
   const tierWithinKabiroCaps =
@@ -145,6 +128,7 @@ export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: Executi
     tierWithinKabiroCaps
   );
 }
+
 export function codingDecision(input: {
   policy: ExecutionPolicy;
   knownNanoUSD: bigint;

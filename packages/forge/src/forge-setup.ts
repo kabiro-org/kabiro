@@ -10,29 +10,27 @@ import {
   type ForgeTransport,
   hasInvalidRelativePath,
   isAmbiguousError,
-  isNotFound,
+  nonEmpty,
+  nullOnNotFound,
+  ownerLoginSchema,
   readAfterWrite,
   repositoryPath,
   segment,
   sha,
 } from "./forge-http";
 
-const setupRepositoryResponse = z
-  .object({
-    name: z.string().min(1),
-    default_branch: z.string().min(1),
-    owner: z.object({ login: z.string().min(1) }).loose(),
-    description: z.string(),
-    private: z.boolean(),
-    mirror: z.boolean(),
-    empty: z.boolean().optional(),
-  })
-  .loose();
-
-type SetupRepositoryPayload = z.infer<typeof setupRepositoryResponse>;
+const setupRepositoryResponse = z.looseObject({
+  name: nonEmpty,
+  default_branch: nonEmpty,
+  owner: ownerLoginSchema,
+  description: z.string(),
+  private: z.boolean(),
+  mirror: z.boolean(),
+  empty: z.boolean().optional(),
+});
 
 function verifySetupRepositoryIdentity(
-  value: SetupRepositoryPayload,
+  value: z.infer<typeof setupRepositoryResponse>,
   repository: ForgeRepository,
   setupID: string,
   conflictMessage: string,
@@ -43,27 +41,24 @@ function verifySetupRepositoryIdentity(
     value.description !== `Kabiro Project setup ${setupID}` ||
     !value.private ||
     value.mirror
-  ) {
+  )
     throw new ForgeConflictError(conflictMessage);
-  }
   return { defaultBranch: value.default_branch, empty: value.empty === true };
 }
 
-function setupFilesBatchPayload(
+const setupFilesBatchPayload = (
   branch: string,
   message: string,
   files: readonly { path: string; content: string }[],
-) {
-  return {
-    branch,
-    message,
-    files: files.map((file) => ({
-      operation: "create",
-      path: file.path,
-      content: Buffer.from(file.content).toString("base64"),
-    })),
-  };
-}
+) => ({
+  branch,
+  message,
+  files: files.map((file) => ({
+    operation: "create",
+    path: file.path,
+    content: Buffer.from(file.content).toString("base64"),
+  })),
+});
 
 export function createForgeSetup(
   transport: ForgeTransport,
@@ -71,22 +66,15 @@ export function createForgeSetup(
   files: Pick<ForgeFiles, "listFiles" | "getFile">,
 ) {
   return {
-    async setupRepository(repository: ForgeRepository, setupID: string) {
-      try {
-        const value = setupRepositoryResponse.parse(
-          await transport.json(repositoryPath(repository)),
-        );
-        return verifySetupRepositoryIdentity(
-          value,
+    setupRepository: (repository: ForgeRepository, setupID: string) =>
+      nullOnNotFound(async () =>
+        verifySetupRepositoryIdentity(
+          await transport.parse(repositoryPath(repository), setupRepositoryResponse),
           repository,
           setupID,
           "Repository identity does not match this Project setup",
-        );
-      } catch (error) {
-        if (isNotFound(error)) return null;
-        throw error;
-      }
-    },
+        ),
+      ),
     async createSetupRepository(input: {
       repository: ForgeRepository;
       setupID: string;
@@ -95,6 +83,7 @@ export function createForgeSetup(
     }) {
       // The caller must persist this exact identity before invoking this write.
       try {
+        const description = `Kabiro Project setup ${input.setupID}`;
         const payload = input.sourceURL
           ? {
               clone_addr: input.sourceURL,
@@ -103,7 +92,7 @@ export function createForgeSetup(
               service: "git",
               mirror: false,
               private: true,
-              description: `Kabiro Project setup ${input.setupID}`,
+              description,
               issues: false,
               labels: false,
               milestones: false,
@@ -115,20 +104,17 @@ export function createForgeSetup(
             }
           : {
               name: input.repository.name,
-              description: `Kabiro Project setup ${input.setupID}`,
+              description,
               default_branch: "main",
               private: true,
               auto_init: false,
             };
-        const value = setupRepositoryResponse.parse(
-          await transport.jsonBody(
-            input.sourceURL ? "repos/migrate" : "user/repos",
-            "POST",
-            payload,
-            {
-              signal: AbortSignal.timeout(input.sourceURL ? 120_000 : 10_000),
-            },
-          ),
+        const value = await transport.parseBody(
+          input.sourceURL ? "repos/migrate" : "user/repos",
+          "POST",
+          payload,
+          setupRepositoryResponse,
+          { signal: AbortSignal.timeout(input.sourceURL ? 120_000 : 10_000) },
         );
         return verifySetupRepositoryIdentity(
           value,
@@ -187,18 +173,14 @@ export function createForgeSetup(
         input.files.some((file) => !setupFile.safeParse(file).success)
       )
         throw new ForgeConflictError("Invalid confirmed setup file set");
-      let branch = await branches.getBranch(input.repository, input.branch);
-      if (!branch)
-        branch = await branches.ensureBranch(input.repository, input.branch, input.baseCommit);
+      const branch =
+        (await branches.getBranch(input.repository, input.branch)) ??
+        (await branches.ensureBranch(input.repository, input.branch, input.baseCommit));
       const verify = async (commit: string) => {
-        const value = z
-          .object({ parents: z.array(z.object({ sha })) })
-          .loose()
-          .parse(
-            await transport.json(
-              `${repositoryPath(input.repository)}/git/commits/${segment(commit)}`,
-            ),
-          );
+        const value = await transport.parse(
+          `${repositoryPath(input.repository)}/git/commits/${segment(commit)}`,
+          z.looseObject({ parents: z.array(z.object({ sha })) }),
+        );
         if (value.parents.length !== 1 || value.parents[0]?.sha !== input.baseCommit)
           throw new ForgeConflictError("Setup commit has an unexpected parent");
         const [before, after] = await Promise.all([

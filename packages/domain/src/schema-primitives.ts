@@ -1,0 +1,74 @@
+import { z } from "zod";
+
+export const trimmed = (max: number) => z.string().trim().min(1).max(max);
+export const trimmedOpt = (max: number) => z.string().trim().max(max);
+export const nonEmpty = (max: number) => z.string().min(1).max(max);
+
+export const posInt = z.int().positive();
+export const nonNegInt = z.int().nonnegative();
+export const safeNonNegInt = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const safePosInt = z.int().positive().max(Number.MAX_SAFE_INTEGER);
+
+export const sha1Hex = z.string().regex(/^[a-f0-9]{40}$/);
+export const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
+export const gitCommitSha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
+export const decimalInt = z.string().regex(/^\d+$/);
+export const isoTimestamp = z.iso.datetime();
+
+export const IGNORED_REPO_PATH =
+  /(?:^|\/)(?:node_modules|dist|build|\.git|\.next|\.astro|coverage)(?:\/|$)/i;
+
+export function fnv1a32(value: string): number {
+  let hash = 2166136261;
+  for (const ch of value) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
+  return hash >>> 0;
+}
+
+export function hasParentCycle(
+  items: readonly { id: string; parentId?: string | null | undefined }[],
+  id: string,
+  parentId: string | null,
+): boolean {
+  const parents = new Map(items.map((item) => [item.id, item.parentId]));
+  const seen = new Set([id]);
+  let current: string | null | undefined = parentId;
+  while (current) {
+    if (seen.has(current)) return true;
+    seen.add(current);
+    current = parents.get(current);
+  }
+  return false;
+}
+
+export function resolveScopedChoice<
+  T extends { libraryId: string; scope: string; role: string; state: string },
+>(choices: readonly T[], libraryId: string, role: string, personal = true): T | undefined {
+  let effective: T | undefined;
+  for (const scope of ["system", "project", ...(personal ? ["personal"] : [])]) {
+    const choice = choices.find(
+      (item) => item.libraryId === libraryId && item.scope === scope && item.role === role,
+    );
+    if (effective?.state !== "required" && choice && choice.state !== "inherit") effective = choice;
+  }
+  return effective;
+}
+
+type ToolOption = z.ZodObject<{ name: z.ZodLiteral<string>; arguments: z.ZodType }>;
+
+export function buildToolCatalogue<O extends readonly ToolOption[]>(
+  union: { readonly options: O },
+  descriptions: Record<O[number]["shape"]["name"]["value"], string>,
+  io?: "input",
+) {
+  return union.options.map((option) => {
+    const name = option.shape.name.value as O[number]["shape"]["name"]["value"];
+    return {
+      name,
+      description: descriptions[name],
+      inputSchema: z.toJSONSchema(option.shape.arguments, {
+        target: "draft-7",
+        ...(io ? { io } : {}),
+      }),
+    };
+  });
+}

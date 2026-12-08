@@ -14,8 +14,8 @@ type RunStat = {
   durationSum: number;
   scoreSum: number;
   scoreCount: number;
-  version?: string;
-  environment?: string;
+  version?: string | undefined;
+  environment?: string | undefined;
 };
 
 type ParsedOtelIncident = {
@@ -27,77 +27,40 @@ type ParsedOtelIncident = {
   error?: string;
 };
 
+function ensureOtelNode(
+  builder: TopologyGraphBuilder,
+  spec: Pick<SystemTopologyNode, "id" | "kind" | "label"> &
+    Partial<Pick<SystemTopologyNode, "health" | "environment" | "version" | "metrics">>,
+): SystemTopologyNode | undefined {
+  if (!builder.nodes.has(spec.id)) {
+    builder.addNode({
+      subtitle: "Observed via OTLP",
+      health: "healthy",
+      source: "otel",
+      metrics: emptyNodeMetrics(),
+      recentIncidents: [],
+      ...spec,
+    });
+  }
+  return builder.nodes.get(spec.id);
+}
+
 function parseOtelIncidentContext(raw: string): ParsedOtelIncident | null {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed["source"] !== "opentelemetry") return null;
-    return {
-      ...(typeof parsed["service"] === "string" ? { service: parsed["service"] } : {}),
-      ...(typeof parsed["version"] === "string" ? { version: parsed["version"] } : {}),
-      ...(typeof parsed["environment"] === "string" ? { environment: parsed["environment"] } : {}),
-      ...(typeof parsed["route"] === "string" ? { route: parsed["route"] } : {}),
-      ...(typeof parsed["durationMs"] === "number" ? { durationMs: parsed["durationMs"] } : {}),
-      ...(typeof parsed["error"] === "string" ? { error: parsed["error"] } : {}),
-    };
+    const out: ParsedOtelIncident = {};
+    for (const key of ["service", "version", "environment", "route", "error"] as const) {
+      if (typeof parsed[key] === "string") out[key] = parsed[key];
+    }
+    if (typeof parsed["durationMs"] === "number") out.durationMs = parsed["durationMs"];
+    return out;
   } catch {
     return null;
   }
 }
 
-function ensureRunNode(
-  builder: TopologyGraphBuilder,
-  run: SystemTopologyInput["productionRuns"][number],
-): string {
-  const slug = slugifyAgentName(run.entityName);
-  const existingId =
-    (run.agentId ? builder.agentNodeById.get(run.agentId) : undefined) ??
-    builder.agentNodeBySlug.get(slug);
-  if (existingId) return existingId;
-
-  const isWorkflow = run.kind === "workflow";
-  const nodeId = isWorkflow ? `workflow:${slug}` : `agent:${slug}`;
-  if (!isWorkflow) builder.agentNodeBySlug.set(slug, nodeId);
-
-  builder.addNode({
-    id: nodeId,
-    kind: isWorkflow ? "workflow" : "agent",
-    label: run.entityName,
-    subtitle: "Observed via OTLP",
-    health: "healthy",
-    source: "otel",
-    environment: run.environment ?? undefined,
-    version: run.promptVersion ?? undefined,
-    metrics: emptyNodeMetrics(),
-    recentIncidents: [],
-  });
-  return nodeId;
-}
-
-function accumulateRunStat(
-  runStats: Map<string, RunStat>,
-  nodeId: string,
-  run: SystemTopologyInput["productionRuns"][number],
-): void {
-  const stat = runStats.get(nodeId) ?? {
-    runs: 0,
-    errors: 0,
-    durationSum: 0,
-    scoreSum: 0,
-    scoreCount: 0,
-  };
-  stat.runs += 1;
-  if (run.status === "error") stat.errors += 1;
-  stat.durationSum += run.durationMs;
-  if (run.feedbackScore !== null) {
-    stat.scoreSum += run.feedbackScore;
-    stat.scoreCount += 1;
-  }
-  if (run.promptVersion && !stat.version) stat.version = run.promptVersion;
-  if (run.environment && !stat.environment) stat.environment = run.environment;
-  runStats.set(nodeId, stat);
-}
-
-function applyRunStatToNode(node: SystemTopologyNode, stat: RunStat): void {
+function applyRunStat(node: SystemTopologyNode, stat: RunStat): void {
   node.metrics.runs = stat.runs;
   node.metrics.errors = stat.errors;
   node.metrics.avgDurationMs = Math.round(stat.durationSum / stat.runs);
@@ -105,9 +68,35 @@ function applyRunStatToNode(node: SystemTopologyNode, stat: RunStat): void {
     stat.scoreCount > 0 ? Math.round((stat.scoreSum / stat.scoreCount) * 100) : null;
   if (stat.version) node.version = stat.version;
   if (stat.environment) node.environment = stat.environment;
-  const errRate = stat.errors / stat.runs;
   const lowScore = node.metrics.avgScorePct !== null && node.metrics.avgScorePct < 50;
-  node.health = errRate >= 0.25 || lowScore ? "error" : stat.errors > 0 ? "degraded" : "healthy";
+  node.health =
+    stat.errors / stat.runs >= 0.25 || lowScore
+      ? "error"
+      : stat.errors > 0
+        ? "degraded"
+        : "healthy";
+}
+
+function resolveRunNodeId(
+  builder: TopologyGraphBuilder,
+  run: SystemTopologyInput["productionRuns"][number],
+): string {
+  const slug = slugifyAgentName(run.entityName);
+  const existing =
+    (run.agentId ? builder.agentNodeById.get(run.agentId) : undefined) ??
+    builder.agentNodeBySlug.get(slug);
+  if (existing) return existing;
+  const kind = run.kind === "workflow" ? "workflow" : "agent";
+  const nodeId = `${kind}:${slug}`;
+  if (kind === "agent") builder.agentNodeBySlug.set(slug, nodeId);
+  ensureOtelNode(builder, {
+    id: nodeId,
+    kind,
+    label: run.entityName,
+    environment: run.environment ?? undefined,
+    version: run.promptVersion ?? undefined,
+  });
+  return nodeId;
 }
 
 export function overlayProductionRuns(
@@ -117,48 +106,28 @@ export function overlayProductionRuns(
   const runStats = new Map<string, RunStat>();
   for (const run of productionRuns) {
     if (run.environment) builder.envSet.add(run.environment);
-    accumulateRunStat(runStats, ensureRunNode(builder, run), run);
+    const nodeId = resolveRunNodeId(builder, run);
+    const stat = runStats.get(nodeId) ?? {
+      runs: 0,
+      errors: 0,
+      durationSum: 0,
+      scoreSum: 0,
+      scoreCount: 0,
+    };
+    stat.runs += 1;
+    if (run.status === "error") stat.errors += 1;
+    stat.durationSum += run.durationMs;
+    if (run.feedbackScore !== null) {
+      stat.scoreSum += run.feedbackScore;
+      stat.scoreCount += 1;
+    }
+    stat.version ??= run.promptVersion ?? undefined;
+    stat.environment ??= run.environment ?? undefined;
+    runStats.set(nodeId, stat);
   }
   for (const [nodeId, stat] of runStats) {
     const node = builder.nodes.get(nodeId);
-    if (node) applyRunStatToNode(node, stat);
-  }
-}
-
-function mergeObservedServiceIntoNode(
-  builder: TopologyGraphBuilder,
-  svc: ObservedOtelService,
-): void {
-  if (svc.environment) builder.envSet.add(svc.environment);
-  const slug = slugifyAgentName(svc.name);
-  const targetId = builder.agentNodeBySlug.get(slug) ?? `service:${slug}`;
-  if (!builder.nodes.has(targetId)) {
-    builder.addNode({
-      id: targetId,
-      kind: "service",
-      label: svc.name,
-      subtitle: "Observed via OTLP",
-      health: "healthy",
-      source: "otel",
-      environment: svc.environment,
-      version: svc.version,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
-    });
-  }
-  const node = builder.nodes.get(targetId);
-  if (!node) return;
-  node.metrics.runs += svc.runs;
-  node.metrics.errors += svc.errors;
-  node.metrics.avgDurationMs =
-    node.metrics.avgDurationMs === null
-      ? svc.avgDurationMs
-      : Math.round((node.metrics.avgDurationMs + svc.avgDurationMs) / 2);
-  if (svc.version) node.version = svc.version;
-  if (svc.environment) node.environment = svc.environment;
-  if (node.health !== "error") {
-    const errRate = svc.runs > 0 ? svc.errors / svc.runs : 0;
-    node.health = errRate >= 0.15 ? "error" : svc.errors > 0 ? "degraded" : "healthy";
+    if (node) applyRunStat(node, stat);
   }
 }
 
@@ -169,48 +138,30 @@ export function overlayObservedServices(
   let observedSpanRuns = 0;
   for (const svc of observedServices) {
     observedSpanRuns += svc.runs;
-    mergeObservedServiceIntoNode(builder, svc);
-  }
-  return observedSpanRuns;
-}
-
-function ensureObservedEdgeTarget(builder: TopologyGraphBuilder, edge: ObservedOtelEdge): string {
-  const toSlug = slugifyAgentName(edge.toTarget);
-  const toId =
-    edge.targetKind === "datastore"
-      ? `datastore:${toSlug}`
-      : (builder.agentNodeBySlug.get(toSlug) ?? `service:${toSlug}`);
-
-  const existing = builder.nodes.get(toId);
-  if (!existing) {
-    builder.addNode({
-      id: toId,
-      kind: edge.targetKind,
-      label: edge.toTarget,
-      subtitle: "Observed via OTLP",
-      health: edge.errors > 0 ? "degraded" : "healthy",
-      source: "otel",
-      metrics: {
-        runs: edge.count,
-        errors: edge.errors,
-        openIncidents: 0,
-        avgDurationMs: edge.avgDurationMs,
-        avgScorePct: null,
-      },
-      recentIncidents: [],
+    if (svc.environment) builder.envSet.add(svc.environment);
+    const slug = slugifyAgentName(svc.name);
+    const node = ensureOtelNode(builder, {
+      id: builder.agentNodeBySlug.get(slug) ?? `service:${slug}`,
+      kind: "service",
+      label: svc.name,
+      environment: svc.environment,
+      version: svc.version,
     });
-    return toId;
-  }
-
-  if (edge.targetKind === "datastore" && existing.health === "unknown") {
-    existing.health = edge.errors > 0 ? "degraded" : "healthy";
-    existing.metrics.runs += edge.count;
-    existing.metrics.errors += edge.errors;
-    if (existing.metrics.avgDurationMs === null) {
-      existing.metrics.avgDurationMs = edge.avgDurationMs;
+    if (!node) continue;
+    node.metrics.runs += svc.runs;
+    node.metrics.errors += svc.errors;
+    node.metrics.avgDurationMs =
+      node.metrics.avgDurationMs === null
+        ? svc.avgDurationMs
+        : Math.round((node.metrics.avgDurationMs + svc.avgDurationMs) / 2);
+    if (svc.version) node.version = svc.version;
+    if (svc.environment) node.environment = svc.environment;
+    if (node.health !== "error") {
+      const errRate = svc.runs > 0 ? svc.errors / svc.runs : 0;
+      node.health = errRate >= 0.15 ? "error" : svc.errors > 0 ? "degraded" : "healthy";
     }
   }
-  return toId;
+  return observedSpanRuns;
 }
 
 export function overlayObservedEdges(
@@ -220,19 +171,35 @@ export function overlayObservedEdges(
   for (const edge of observedEdges) {
     const fromSlug = slugifyAgentName(edge.fromService);
     const fromId = builder.agentNodeBySlug.get(fromSlug) ?? `service:${fromSlug}`;
-    if (!builder.nodes.has(fromId)) {
-      builder.addNode({
-        id: fromId,
-        kind: "service",
-        label: edge.fromService,
-        subtitle: "Observed via OTLP",
-        health: "healthy",
-        source: "otel",
-        metrics: emptyNodeMetrics(),
-        recentIncidents: [],
+    ensureOtelNode(builder, { id: fromId, kind: "service", label: edge.fromService });
+
+    const toSlug = slugifyAgentName(edge.toTarget);
+    const toId =
+      edge.targetKind === "datastore"
+        ? `datastore:${toSlug}`
+        : (builder.agentNodeBySlug.get(toSlug) ?? `service:${toSlug}`);
+    const existing = builder.nodes.get(toId);
+    if (!existing) {
+      ensureOtelNode(builder, {
+        id: toId,
+        kind: edge.targetKind,
+        label: edge.toTarget,
+        health: edge.errors > 0 ? "degraded" : "healthy",
+        metrics: {
+          runs: edge.count,
+          errors: edge.errors,
+          openIncidents: 0,
+          avgDurationMs: edge.avgDurationMs,
+          avgScorePct: null,
+        },
       });
+    } else if (edge.targetKind === "datastore" && existing.health === "unknown") {
+      existing.health = edge.errors > 0 ? "degraded" : "healthy";
+      existing.metrics.runs += edge.count;
+      existing.metrics.errors += edge.errors;
+      existing.metrics.avgDurationMs ??= edge.avgDurationMs;
     }
-    const toId = ensureObservedEdgeTarget(builder, edge);
+
     const edgeLabel = [
       edge.label || edge.kind,
       edge.avgDurationMs > 0 ? `${edge.avgDurationMs} ms` : "",
@@ -241,45 +208,6 @@ export function overlayObservedEdges(
       .join(" · ");
     builder.addEdge(fromId, toId, edge.kind, edgeLabel, false);
   }
-}
-
-function applyIncidentToNode(
-  builder: TopologyGraphBuilder,
-  parsed: ParsedOtelIncident,
-  svcName: string,
-  isOpen: boolean,
-  ref: SystemTopologyIncidentRef,
-): void {
-  if (parsed.environment) builder.envSet.add(parsed.environment);
-  const slug = slugifyAgentName(svcName);
-  const targetId = builder.agentNodeBySlug.get(slug) ?? `service:${slug}`;
-
-  if (!builder.nodes.has(targetId)) {
-    builder.addNode({
-      id: targetId,
-      kind: "service",
-      label: svcName,
-      subtitle: "Observed via OTLP",
-      health: isOpen ? "error" : "degraded",
-      source: "otel",
-      environment: parsed.environment,
-      version: parsed.version,
-      metrics: emptyNodeMetrics(),
-      recentIncidents: [],
-    });
-  }
-
-  const node = builder.nodes.get(targetId);
-  if (!node) return;
-  if (parsed.version && !node.version) node.version = parsed.version;
-  if (parsed.environment && !node.environment) node.environment = parsed.environment;
-  if (isOpen) {
-    node.metrics.openIncidents += 1;
-    node.health = "error";
-  } else if (node.health === "unknown") {
-    node.health = "degraded";
-  }
-  if (node.recentIncidents.length < 5) node.recentIncidents.push(ref);
 }
 
 export function overlayIncidents(
@@ -293,12 +221,12 @@ export function overlayIncidents(
     const isOpen = ["queued", "diagnosing", "implementing"].includes(inc.status);
     if (isOpen) totalOpenIncidents += 1;
     const parsed = parseOtelIncidentContext(inc.context);
-    const svcName = parsed?.service || "app";
+    const service = parsed?.service || "app";
     const ref: SystemTopologyIncidentRef = {
       id: inc.id,
       title: inc.title,
       status: inc.status,
-      service: svcName,
+      service,
       environment: parsed?.environment,
       version: parsed?.version,
       route: parsed?.route,
@@ -308,7 +236,27 @@ export function overlayIncidents(
       createdAt: inc.createdAt,
     };
     if (recentIncidents.length < 25) recentIncidents.push(ref);
-    if (parsed) applyIncidentToNode(builder, parsed, svcName, isOpen, ref);
+    if (!parsed) continue;
+    if (parsed.environment) builder.envSet.add(parsed.environment);
+    const slug = slugifyAgentName(service);
+    const node = ensureOtelNode(builder, {
+      id: builder.agentNodeBySlug.get(slug) ?? `service:${slug}`,
+      kind: "service",
+      label: service,
+      health: isOpen ? "error" : "degraded",
+      environment: parsed.environment,
+      version: parsed.version,
+    });
+    if (!node) continue;
+    node.version ||= parsed.version;
+    node.environment ||= parsed.environment;
+    if (isOpen) {
+      node.metrics.openIncidents += 1;
+      node.health = "error";
+    } else if (node.health === "unknown") {
+      node.health = "degraded";
+    }
+    if (node.recentIncidents.length < 5) node.recentIncidents.push(ref);
   }
 
   return { totalOpenIncidents, recentIncidents };
@@ -322,75 +270,64 @@ function owningServiceForPath(
   const normalized = repoPath.replace(/^\/+/, "");
   let best: { id: string; len: number } | undefined;
   for (const svc of serviceNodes) {
-    if (!svc.repoPath) continue;
-    const prefix = svc.repoPath.replace(/^\/+|\/+$/g, "");
+    const prefix = svc.repoPath?.replace(/^\/+|\/+$/g, "");
     if (!prefix || prefix === "." || prefix === "package.json") continue;
-    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
-      if (!best || prefix.length > best.len) {
-        best = { id: svc.id, len: prefix.length };
-      }
+    if (
+      (normalized === prefix || normalized.startsWith(`${prefix}/`)) &&
+      (!best || prefix.length > best.len)
+    ) {
+      best = { id: svc.id, len: prefix.length };
     }
   }
   return best?.id;
 }
 
-function wireStudioAgentEdges(
+function wireUnattachedNode(
   builder: TopologyGraphBuilder,
-  studioAgents: SystemTopologyInput["studioAgents"],
+  serviceNodes: readonly SystemTopologyNode[],
+  primaryServiceId: string,
+  node: SystemTopologyNode,
 ): void {
-  for (const agent of studioAgents) {
+  if (node.kind === "datastore") {
+    builder.addEdge(primaryServiceId, node.id, "uses", "inferred", true);
+  } else if (node.kind === "workflow" || node.kind === "agent") {
+    const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
+    builder.addEdge(
+      ownerId ?? primaryServiceId,
+      node.id,
+      node.kind === "workflow" ? "calls" : "serves",
+      node.kind,
+      !ownerId,
+    );
+  }
+}
+
+export function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
+  for (const agent of input.studioAgents) {
     const fromId = builder.agentNodeById.get(agent.id);
     if (!fromId) continue;
-    for (const mcpId of agent.mcpConnectionIds) {
+    for (const mcpId of agent.mcpConnectionIds)
       builder.addEdge(fromId, `mcp:${mcpId}`, "uses", "MCP", false);
-    }
     for (const subId of agent.subAgentIds) {
       const subNodeId = builder.agentNodeById.get(subId);
       if (subNodeId) builder.addEdge(fromId, subNodeId, "calls", "sub-agent", false);
     }
   }
-}
-
-function wireUnattachedNodes(
-  builder: TopologyGraphBuilder,
-  serviceNodes: readonly SystemTopologyNode[],
-  primaryServiceId: string,
-  explicitIncoming: ReadonlySet<string>,
-): void {
-  const nodes = [...builder.nodes.values()];
-  for (const node of nodes) {
-    if (node.kind === "datastore" && !explicitIncoming.has(node.id)) {
-      builder.addEdge(primaryServiceId, node.id, "uses", "inferred", true);
-    }
-  }
-  for (const node of nodes) {
-    if (explicitIncoming.has(node.id)) continue;
-    if (node.kind === "workflow") {
-      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
-      builder.addEdge(ownerId ?? primaryServiceId, node.id, "calls", "workflow", !ownerId);
-    } else if (node.kind === "agent") {
-      const ownerId = owningServiceForPath(serviceNodes, node.repoPath);
-      builder.addEdge(ownerId ?? primaryServiceId, node.id, "serves", "agent", !ownerId);
-    }
-  }
-}
-
-export function wireTopologyEdges(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
-  wireStudioAgentEdges(builder, input.studioAgents);
 
   const explicitIncoming = new Set([...builder.edges.values()].map((e) => e.to));
-  const serviceNodes = [...builder.nodes.values()].filter((n) => n.kind === "service");
-  const serviceIds = serviceNodes.map((n) => n.id);
-  const primaryServiceId = serviceIds[0];
+  const nodes = [...builder.nodes.values()];
+  const serviceNodes = nodes.filter((n) => n.kind === "service");
+  const primaryServiceId = serviceNodes[0]?.id;
 
   if (input.latestRelease) {
     const releaseId = `release:${input.latestRelease.version}`;
-    for (const svcId of serviceIds.slice(0, 4)) {
-      builder.addEdge(releaseId, svcId, "ships", "release", true);
-    }
+    for (const svc of serviceNodes.slice(0, 4))
+      builder.addEdge(releaseId, svc.id, "ships", "release", true);
   }
-
   if (!primaryServiceId) return;
 
-  wireUnattachedNodes(builder, serviceNodes, primaryServiceId, explicitIncoming);
+  for (const node of nodes) {
+    if (!explicitIncoming.has(node.id))
+      wireUnattachedNode(builder, serviceNodes, primaryServiceId, node);
+  }
 }

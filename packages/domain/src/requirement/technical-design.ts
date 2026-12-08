@@ -1,16 +1,13 @@
 import { z } from "zod";
+import { sha1Hex, trimmed } from "../schema-primitives";
 
-const text = z.string().trim().min(1).max(12_000);
-const sourceCommitInput = z.string().regex(/^[a-f0-9]{40}$/);
+const longText = trimmed(12_000);
+const shortItem = trimmed(2_000);
 
 // A deliberately small, self-contained diagram vocabulary. Rendering is a
 // Kabiro adapter; sources must not load files, URLs, macros or other diagrams.
 export const architectureDiagramInput = z
-  .strictObject({
-    title: z.string().trim().min(1).max(160),
-    description: z.string().trim().min(1).max(2_000),
-    source: z.string().trim().min(1).max(16_000),
-  })
+  .strictObject({ title: trimmed(160), description: shortItem, source: trimmed(16_000) })
   .superRefine(({ source }, context) => {
     if (
       !/^@startuml(?:[ \t]+[A-Za-z][A-Za-z0-9_-]{0,80})?[ \t]*\r?\n/.test(source) ||
@@ -29,18 +26,13 @@ export const architectureDiagramInput = z
   });
 
 export const technicalDesignContentInput = z.strictObject({
-  context: text,
-  proposedChanges: text,
-  decisions: z.array(z.string().trim().min(1).max(2_000)).max(20),
-  assumptions: z.array(z.string().trim().min(1).max(2_000)).max(20),
-  risks: z.array(z.string().trim().min(1).max(2_000)).max(20),
+  context: longText,
+  proposedChanges: longText,
+  decisions: z.array(shortItem).max(20),
+  assumptions: z.array(shortItem).max(20),
+  risks: z.array(shortItem).max(20),
   validation: z
-    .array(
-      z.strictObject({
-        criterion: z.number().int().min(1).max(100),
-        check: z.string().trim().min(1).max(2_000),
-      }),
-    )
+    .array(z.strictObject({ criterion: z.int().min(1).max(100), check: shortItem }))
     .min(1)
     .max(100),
   diagrams: z.array(architectureDiagramInput).max(2),
@@ -52,7 +44,7 @@ export const technicalPlanningBaseInput = z.strictObject({
   requirementRevisionId: z.uuid(),
   documentId: z.uuid().nullable(),
   previousDesignId: z.uuid().nullable(),
-  sourceCommit: sourceCommitInput,
+  sourceCommit: sha1Hex,
 });
 export type TechnicalPlanningBase = z.infer<typeof technicalPlanningBaseInput>;
 

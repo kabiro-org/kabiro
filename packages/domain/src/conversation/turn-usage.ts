@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { isoTimestamp, safeNonNegInt } from "../schema-primitives";
 
-const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable();
+const count = safeNonNegInt.nullable();
 export const turnUsageInput = z.object({
   source: z.enum(["mastra-provider", "opencode-provider", "unavailable"]),
   coverage: z.enum(["complete", "partial", "unavailable"]),
@@ -9,19 +10,17 @@ export const turnUsageInput = z.object({
   reasoningTokens: count,
   cacheReadTokens: count,
   cacheWriteTokens: count,
-  observedAt: z.iso.datetime().nullable(),
+  observedAt: isoTimestamp.nullable(),
 });
 export type TurnUsage = z.infer<typeof turnUsageInput>;
 
-export function unavailableTurnUsage(): TurnUsage {
-  return {
-    source: "unavailable",
-    coverage: "unavailable",
-    inputTokens: null,
-    outputTokens: null,
-    reasoningTokens: null,
-    cacheReadTokens: null,
-    cacheWriteTokens: null,
-    observedAt: null,
-  };
-}
+export const unavailableTurnUsage = (): TurnUsage => ({
+  source: "unavailable",
+  coverage: "unavailable",
+  inputTokens: null,
+  outputTokens: null,
+  reasoningTokens: null,
+  cacheReadTokens: null,
+  cacheWriteTokens: null,
+  observedAt: null,
+});

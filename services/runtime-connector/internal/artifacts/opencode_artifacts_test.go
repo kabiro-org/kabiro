@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,40 +12,52 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-func openCodeArtifactsTestRoot(t *testing.T) string {
+func mustOK(t testing.TB, err error) {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func check(t testing.TB, ok bool, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatal(args...)
+	}
+}
+
+func artifactTestRoot(t testing.TB) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	mustOK(t, err)
 	return root
 }
 
-func writeOpenCodeArtifactsTestFile(t *testing.T, root, name string, contents []byte, mode os.FileMode) {
+func writeArtifactFile(t testing.TB, root, name string, contents []byte, mode os.FileMode) {
 	t.Helper()
 	file := filepath.Join(root, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, os.MkdirAll(filepath.Dir(file), 0755))
 	if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
-		if err := os.Chmod(file, 0600); err != nil {
-			t.Fatal(err)
-		}
+		mustOK(t, os.Chmod(file, 0600))
 	}
-	if err := os.WriteFile(file, contents, mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(file, mode); err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, os.WriteFile(file, contents, mode))
+	mustOK(t, os.Chmod(file, mode))
 }
 
-func openCodeArtifactsTestPackage(t *testing.T) (string, []byte) {
+func replaceSymlink(t testing.TB, path, target string) {
 	t.Helper()
-	root := openCodeArtifactsTestRoot(t)
-	files := map[string]string{
+	mustOK(t, os.Remove(path))
+	mustOK(t, os.Symlink(target, path))
+}
+
+func artifactTestPackage(t testing.TB) (string, []byte) {
+	t.Helper()
+	root := artifactTestRoot(t)
+	for name, content := range map[string]string{
 		"server/server.mjs":                                 "throw new Error('do not execute unverified server')",
 		"server/config/opencode.json":                       `{"plugins":["-opencode.config.compatibility"]}`,
 		"server/config/AGENTS.md":                           "# Fixed runtime policy\n",
@@ -54,40 +65,29 @@ func openCodeArtifactsTestPackage(t *testing.T) (string, []byte) {
 		"server/node_modules/pkg/index.js":                  "export const module = 'fixed';",
 		"server/node_modules/@native/linux/binding.node":    "\x7fELFowned-native-module",
 		"server/node_modules/@opencode/server/package.json": `{"name":"@opencode/server","version":"2.3.2"}`,
-		"glibc/bun": "owned-glibc-bun",
-		"musl/bun":  "owned-musl-bun",
-	}
-	for name, content := range files {
+		"glibc/bun": "owned-glibc-bun", "musl/bun": "owned-musl-bun",
+	} {
 		mode := os.FileMode(0644)
 		if strings.HasSuffix(name, "/bun") {
 			mode = 0555
 		}
-		writeOpenCodeArtifactsTestFile(t, root, name, []byte(content), mode)
+		writeArtifactFile(t, root, name, []byte(content), mode)
 	}
-	if err := os.Mkdir(filepath.Join(root, "server/node_modules/.bin"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../pkg/index.js", filepath.Join(root, "server/node_modules/.bin/helper")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("pkg", filepath.Join(root, "server/node_modules/linked-package")); err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, os.Mkdir(filepath.Join(root, "server/node_modules/.bin"), 0755))
+	mustOK(t, os.Symlink("../pkg/index.js", filepath.Join(root, "server/node_modules/.bin/helper")))
+	mustOK(t, os.Symlink("pkg", filepath.Join(root, "server/node_modules/linked-package")))
 	manifest, err := OpenCodeArtifactsManifest(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeOpenCodeArtifactsTestFile(t, root, openCodeArtifactsManifestName, manifest, 0444)
+	mustOK(t, err)
+	writeArtifactFile(t, root, openCodeArtifactsManifestName, manifest, 0444)
 	return root, manifest
 }
 
-func openCodeArtifactsTestInstalled(t *testing.T, source string, manifest []byte, libc string) string {
+func artifactTestInstalled(t testing.TB, source string, manifest []byte, libc string) string {
 	t.Helper()
-	root := openCodeArtifactsTestRoot(t)
-	if _, err := parseOpenCodeArtifactsManifest(manifest); err != nil {
-		t.Fatal(err)
-	}
-	if err := filepath.WalkDir(filepath.Join(source, "server"), func(name string, _ os.DirEntry, err error) error {
+	root := artifactTestRoot(t)
+	_, err := parseOpenCodeArtifactsManifest(manifest)
+	mustOK(t, err)
+	mustOK(t, filepath.WalkDir(filepath.Join(source, "server"), func(name string, _ os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -95,11 +95,11 @@ func openCodeArtifactsTestInstalled(t *testing.T, source string, manifest []byte
 		if err != nil {
 			return err
 		}
-		relative, err := filepath.Rel(source, name)
+		rel, err := filepath.Rel(source, name)
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(root, relative)
+		target := filepath.Join(root, rel)
 		switch {
 		case info.IsDir():
 			if err := os.Mkdir(target, info.Mode().Perm()); err != nil {
@@ -124,408 +124,227 @@ func openCodeArtifactsTestInstalled(t *testing.T, source string, manifest []byte
 		default:
 			return errOpenCodeArtifacts
 		}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	bun, err := os.ReadFile(filepath.Join(source, libc, "bun"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeOpenCodeArtifactsTestFile(t, root, "bun", bun, 0555)
+	mustOK(t, err)
+	writeArtifactFile(t, root, "bun", bun, 0555)
 	return root
 }
 
 func TestOpenCodeArtifactsManifestIsCompleteCanonicalAndDeterministic(t *testing.T) {
-	first, manifest := openCodeArtifactsTestPackage(t)
-	second, another := openCodeArtifactsTestPackage(t)
-	if !bytes.Equal(manifest, another) {
-		t.Fatal("different creation order or temporary root changed the manifest")
-	}
-	// Filesystem inode/directory sizes and timestamps are not portable identity.
-	if err := filepath.WalkDir(second, func(name string, _ os.DirEntry, err error) error {
+	first, manifest := artifactTestPackage(t)
+	second, another := artifactTestPackage(t)
+	check(t, bytes.Equal(manifest, another), "creation order/root changed manifest")
+	mustOK(t, filepath.WalkDir(second, func(name string, _ os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		info, err := os.Lstat(name)
-		if err != nil {
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			return os.Chtimes(name, time.Unix(1, 0), time.Unix(1, 0))
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+		return os.Chtimes(name, time.Unix(1, 0), time.Unix(1, 0))
+	}))
 	another, err := OpenCodeArtifactsManifest(second)
-	if err != nil || !bytes.Equal(manifest, another) {
-		t.Fatal("timestamp metadata entered the manifest", err)
-	}
+	check(t, err == nil && bytes.Equal(manifest, another), "timestamp entered manifest", err)
 	var parsed openCodeArtifactsManifest
-	if err := json.Unmarshal(manifest, &parsed); err != nil || parsed.Version != 1 {
-		t.Fatal("invalid manifest version", err)
-	}
-	if len(manifest) >= 4096 || bytes.Contains(manifest, []byte(`"entries"`)) ||
-		!validOpenCodeArtifactDigest(parsed.Server.SHA256) || parsed.Server.Count < 3 ||
-		parsed.Glibc.SHA256 == parsed.Musl.SHA256 {
-		t.Fatal("manifest omitted the compact complete tree or variant identity")
-	}
+	check(t, json.Unmarshal(manifest, &parsed) == nil && parsed.Version == 1 && len(manifest) < 4096 && !bytes.Contains(manifest, []byte(`"entries"`)) && validOpenCodeArtifactDigest(parsed.Server.SHA256) && parsed.Server.Count >= 3 && parsed.Glibc.SHA256 != parsed.Musl.SHA256, "invalid compact manifest")
 	total, err := OpenCodeArtifactsSize(manifest)
-	if err != nil || total != parsed.Server.Size+parsed.Glibc.Size+parsed.Musl.Size {
-		t.Fatal("safe payload size differs", total, err)
-	}
+	check(t, err == nil && total == parsed.Server.Size+parsed.Glibc.Size+parsed.Musl.Size, "payload size differs", total, err)
 	for _, name := range []string{"manifest.json", ".git/kabiro-opencode.db", "admitted-skills/private", "sessions/private", "environment.json"} {
-		writeOpenCodeArtifactsTestFile(t, first, name, []byte("private-not-payload"), 0600)
+		writeArtifactFile(t, first, name, []byte("private-not-payload"), 0600)
 	}
-	current, err := OpenCodeArtifactsManifest(first)
-	if err != nil || !bytes.Equal(current, manifest) || bytes.Contains(current, []byte("private-not-payload")) {
-		t.Fatal("manifest included private sibling data or its own file", err)
-	}
-	writeOpenCodeArtifactsTestFile(t, second, "server/server.mjs", []byte("changed final addition"), 0644)
-	current, err = OpenCodeArtifactsManifest(second)
-	if err != nil || bytes.Equal(current, manifest) {
-		t.Fatal("changed final server addition retained the earlier identity", err)
-	}
+	cur, err := OpenCodeArtifactsManifest(first)
+	check(t, err == nil && bytes.Equal(cur, manifest) && !bytes.Contains(cur, []byte("private-not-payload")), "manifest included private sibling", err)
+	writeArtifactFile(t, second, "server/server.mjs", []byte("changed final addition"), 0644)
+	cur, err = OpenCodeArtifactsManifest(second)
+	check(t, err == nil && !bytes.Equal(cur, manifest), "changed server retained identity", err)
 }
 
 func TestOpenCodeArtifactsVerifySelectsOnlyTheExpectedInstalledVariant(t *testing.T) {
-	source, manifest := openCodeArtifactsTestPackage(t)
-	for _, libc := range []string{"musl", "glibc"} {
+	source, manifest := artifactTestPackage(t)
+	for _, pair := range [][2]string{{"musl", "glibc"}, {"glibc", "musl"}} {
+		libc, other := pair[0], pair[1]
 		t.Run(libc, func(t *testing.T) {
-			root := openCodeArtifactsTestInstalled(t, source, manifest, libc)
-			// No installed marker, label or spare variant can establish readiness.
-			writeOpenCodeArtifactsTestFile(t, root, "manifest.json", []byte("forged marker"), 0666)
-			writeOpenCodeArtifactsTestFile(t, root, "glibc/bun", []byte("untrusted spare variant"), 0644)
-			writeOpenCodeArtifactsTestFile(t, root, "musl/bun", []byte("untrusted spare variant"), 0644)
-			if err := VerifyOpenCodeArtifacts(root, manifest, libc); err != nil {
-				t.Fatal(err)
-			}
-			other := "glibc"
-			if libc == other {
-				other = "musl"
-			}
-			if err := VerifyOpenCodeArtifacts(root, manifest, other); err == nil {
-				t.Fatal("wrong libc selected the installed binary")
-			}
-			for _, invalid := range []string{"", "amd64", "GLIBC", "../musl"} {
-				if err := VerifyOpenCodeArtifacts(root, manifest, invalid); err == nil {
-					t.Fatal("unknown variant was accepted")
-				}
+			root := artifactTestInstalled(t, source, manifest, libc)
+			writeArtifactFile(t, root, "manifest.json", []byte("forged marker"), 0666)
+			writeArtifactFile(t, root, "glibc/bun", []byte("untrusted spare variant"), 0644)
+			writeArtifactFile(t, root, "musl/bun", []byte("untrusted spare variant"), 0644)
+			mustOK(t, VerifyOpenCodeArtifacts(root, manifest, libc))
+			check(t, VerifyOpenCodeArtifacts(root, manifest, other) != nil, "wrong libc accepted")
+			for _, inv := range []string{"", "amd64", "GLIBC", "../musl"} {
+				check(t, VerifyOpenCodeArtifacts(root, manifest, inv) != nil, "unknown variant accepted", inv)
 			}
 		})
 	}
 }
 
 func TestOpenCodeArtifactsCompactIdentityBindsContentsPathsModesAndLinkTargets(t *testing.T) {
-	for _, scenario := range []string{"native-module", "server-entry", "rename", "directory-mode", "link-target", "bun"} {
-		t.Run(scenario, func(t *testing.T) {
-			root, before := openCodeArtifactsTestPackage(t)
-			if scenario == "link-target" {
-				content, err := os.ReadFile(filepath.Join(root, "server/node_modules/pkg/index.js"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				writeOpenCodeArtifactsTestFile(t, root, "server/node_modules/pkg/other.js", content, 0644)
+	flipByte := func(t *testing.T, root, name string, mode os.FileMode) {
+		c, err := os.ReadFile(filepath.Join(root, name))
+		mustOK(t, err)
+		c[0] ^= 1
+		writeArtifactFile(t, root, name, c, mode)
+	}
+	for _, tc := range []struct {
+		name   string
+		isBun  bool
+		setup  func(*testing.T, string)
+		mutate func(*testing.T, string)
+	}{
+		{"native-module", false, nil, func(t *testing.T, root string) { flipByte(t, root, "server/node_modules/@native/linux/binding.node", 0644) }},
+		{"server-entry", false, nil, func(t *testing.T, root string) { flipByte(t, root, "server/server.mjs", 0644) }},
+		{"bun", true, nil, func(t *testing.T, root string) { flipByte(t, root, "musl/bun", 0555) }},
+		{"rename", false, nil, func(t *testing.T, root string) { p := filepath.Join(root, "server/node_modules/@native/linux/binding.node"); mustOK(t, os.Rename(p, p+".renamed")) }},
+		{"directory-mode", false, nil, func(t *testing.T, root string) { p := filepath.Join(root, "server/config"); mustOK(t, os.Chmod(p, 0555)); t.Cleanup(func() { os.Chmod(p, 0755) }) }},
+		{"link-target", false, func(t *testing.T, root string) { c, err := os.ReadFile(filepath.Join(root, "server/node_modules/pkg/index.js")); mustOK(t, err); writeArtifactFile(t, root, "server/node_modules/pkg/other.js", c, 0644) },
+			func(t *testing.T, root string) { replaceSymlink(t, filepath.Join(root, "server/node_modules/.bin/helper"), "../pkg/other.js") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, before := artifactTestPackage(t)
+			if tc.setup != nil {
+				tc.setup(t, root)
+				var err error
 				before, err = OpenCodeArtifactsManifest(root)
-				if err != nil {
-					t.Fatal(err)
-				}
+				mustOK(t, err)
 			}
-			switch scenario {
-			case "native-module", "server-entry", "bun":
-				name := "server/node_modules/@native/linux/binding.node"
-				mode := os.FileMode(0644)
-				if scenario == "server-entry" {
-					name = "server/server.mjs"
-				} else if scenario == "bun" {
-					name, mode = "musl/bun", 0555
-				}
-				content, err := os.ReadFile(filepath.Join(root, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				content[0] ^= 1
-				writeOpenCodeArtifactsTestFile(t, root, name, content, mode)
-			case "rename":
-				name := filepath.Join(root, "server/node_modules/@native/linux/binding.node")
-				if err := os.Rename(name, name+".renamed"); err != nil {
-					t.Fatal(err)
-				}
-			case "directory-mode":
-				name := filepath.Join(root, "server/config")
-				if err := os.Chmod(name, 0555); err != nil {
-					t.Fatal(err)
-				}
-				defer os.Chmod(name, 0755)
-			case "link-target":
-				name := filepath.Join(root, "server/node_modules/.bin/helper")
-				if err := os.Remove(name); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink("../pkg/other.js", name); err != nil {
-					t.Fatal(err)
-				}
-			}
+			tc.mutate(t, root)
 			after, err := OpenCodeArtifactsManifest(root)
-			if err != nil || bytes.Equal(before, after) {
-				t.Fatal("changed complete payload retained its compact identity", err)
-			}
+			check(t, err == nil && !bytes.Equal(before, after), "changed payload retained identity", err)
 			first, _ := parseOpenCodeArtifactsManifest(before)
 			second, _ := parseOpenCodeArtifactsManifest(after)
-			if first.Server.Count != second.Server.Count || first.Server.Size != second.Server.Size {
-				t.Fatal("fixture must prove fingerprint changes even with equal count/bytes")
-			}
-			if scenario == "bun" && first.Server != second.Server {
-				t.Fatal("Bun content unexpectedly changed the independent server fingerprint")
-			}
+			check(t, first.Server.Count == second.Server.Count && first.Server.Size == second.Server.Size, "count/size changed")
+			check(t, !tc.isBun || first.Server == second.Server, "Bun changed server fingerprint")
 		})
 	}
 }
 
 func TestOpenCodeArtifactsVerifyRejectsChangedMissingExtraAndUnsafePayload(t *testing.T) {
-	source, manifest := openCodeArtifactsTestPackage(t)
-	for _, scenario := range []string{
-		"native-module", "bun", "server-entry", "missing-file", "missing-directory", "extra-file",
-		"extra-directory", "changed-mode", "writable-file", "writable-directory", "absolute-link",
-		"escaping-link", "dangling-link", "changed-relative-link", "server-symlink", "bun-symlink",
+	source, manifest := artifactTestPackage(t)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*testing.T, string, string, string)
+	}{
+		{"native-module", func(t *testing.T, root, _, _ string) { writeArtifactFile(t, root, "server/node_modules/@native/linux/binding.node", []byte("\x7fELFother-native-module"), 0644) }},
+		{"bun", func(t *testing.T, root, _, _ string) { writeArtifactFile(t, root, "bun", []byte("other-musl-bun"), 0555) }},
+		{"server-entry", func(t *testing.T, root, _, _ string) { writeArtifactFile(t, root, "server/server.mjs", []byte("changed server entry"), 0644) }},
+		{"missing-file", func(t *testing.T, _, mod, _ string) { mustOK(t, os.Remove(mod)) }},
+		{"missing-directory", func(t *testing.T, root, _, _ string) { mustOK(t, os.RemoveAll(filepath.Join(root, "server/config"))) }},
+		{"extra-file", func(t *testing.T, root, _, _ string) { writeArtifactFile(t, root, "server/node_modules/extra.node", []byte("extra"), 0644) }},
+		{"extra-directory", func(t *testing.T, root, _, _ string) { mustOK(t, os.Mkdir(filepath.Join(root, "server/extra"), 0755)) }},
+		{"changed-mode", func(t *testing.T, _, mod, _ string) { mustOK(t, os.Chmod(mod, 0444)) }},
+		{"writable-file", func(t *testing.T, _, mod, _ string) { mustOK(t, os.Chmod(mod, 0666)) }},
+		{"writable-directory", func(t *testing.T, root, _, _ string) { mustOK(t, os.Chmod(filepath.Join(root, "server/node_modules"), 0777)) }},
+		{"absolute-link", func(t *testing.T, root, _, out string) { replaceSymlink(t, filepath.Join(root, "server/node_modules/.bin/helper"), out) }},
+		{"escaping-link", func(t *testing.T, root, _, _ string) { replaceSymlink(t, filepath.Join(root, "server/node_modules/.bin/helper"), "../../../../manifest.json") }},
+		{"dangling-link", func(t *testing.T, root, _, _ string) { replaceSymlink(t, filepath.Join(root, "server/node_modules/.bin/helper"), "../pkg/missing") }},
+		{"changed-relative-link", func(t *testing.T, root, _, _ string) { replaceSymlink(t, filepath.Join(root, "server/node_modules/.bin/helper"), "../pkg/package.json") }},
+		{"server-symlink", func(t *testing.T, root, _, _ string) { mustOK(t, os.RemoveAll(filepath.Join(root, "server"))); mustOK(t, os.Symlink(filepath.Join(source, "server"), filepath.Join(root, "server"))) }},
+		{"bun-symlink", func(t *testing.T, root, _, _ string) { replaceSymlink(t, filepath.Join(root, "bun"), filepath.Join(source, "musl/bun")) }},
 	} {
-		t.Run(scenario, func(t *testing.T) {
-			root := openCodeArtifactsTestInstalled(t, source, manifest, "musl")
-			module := filepath.Join(root, "server/node_modules/@native/linux/binding.node")
-			outside := filepath.Join(openCodeArtifactsTestRoot(t), "private-outside-file")
-			if err := os.WriteFile(outside, []byte("private-outside-content"), 0644); err != nil {
-				t.Fatal(err)
-			}
-			changeLink := func(name, target string) {
-				t.Helper()
-				if err := os.Remove(filepath.Join(root, name)); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			switch scenario {
-			case "native-module":
-				writeOpenCodeArtifactsTestFile(t, root, "server/node_modules/@native/linux/binding.node", []byte("\x7fELFother-native-module"), 0644)
-			case "bun":
-				writeOpenCodeArtifactsTestFile(t, root, "bun", []byte("other-musl-bun"), 0555)
-			case "server-entry":
-				writeOpenCodeArtifactsTestFile(t, root, "server/server.mjs", []byte("changed server entry"), 0644)
-			case "missing-file":
-				if err := os.Remove(module); err != nil {
-					t.Fatal(err)
-				}
-			case "missing-directory":
-				if err := os.RemoveAll(filepath.Join(root, "server/config")); err != nil {
-					t.Fatal(err)
-				}
-			case "extra-file":
-				writeOpenCodeArtifactsTestFile(t, root, "server/node_modules/extra.node", []byte("extra"), 0644)
-			case "extra-directory":
-				if err := os.Mkdir(filepath.Join(root, "server/extra"), 0755); err != nil {
-					t.Fatal(err)
-				}
-			case "changed-mode", "writable-file":
-				mode := os.FileMode(0444)
-				if scenario == "writable-file" {
-					mode = 0666
-				}
-				if err := os.Chmod(module, mode); err != nil {
-					t.Fatal(err)
-				}
-			case "writable-directory":
-				if err := os.Chmod(filepath.Join(root, "server/node_modules"), 0777); err != nil {
-					t.Fatal(err)
-				}
-			case "absolute-link":
-				changeLink("server/node_modules/.bin/helper", outside)
-			case "escaping-link":
-				changeLink("server/node_modules/.bin/helper", "../../../../manifest.json")
-			case "dangling-link":
-				changeLink("server/node_modules/.bin/helper", "../pkg/missing")
-			case "changed-relative-link":
-				changeLink("server/node_modules/.bin/helper", "../pkg/package.json")
-			case "server-symlink":
-				if err := os.RemoveAll(filepath.Join(root, "server")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(filepath.Join(source, "server"), filepath.Join(root, "server")); err != nil {
-					t.Fatal(err)
-				}
-			case "bun-symlink":
-				changeLink("bun", filepath.Join(source, "musl/bun"))
-			}
-			// Replacing the copied marker cannot hide changed files.
-			writeOpenCodeArtifactsTestFile(t, root, "manifest.json", manifest, 0644)
+		t.Run(tc.name, func(t *testing.T) {
+			root := artifactTestInstalled(t, source, manifest, "musl")
+			outside := filepath.Join(artifactTestRoot(t), "private-outside-file")
+			mustOK(t, os.WriteFile(outside, []byte("private-outside-content"), 0644))
+			tc.mutate(t, root, filepath.Join(root, "server/node_modules/@native/linux/binding.node"), outside)
+			writeArtifactFile(t, root, "manifest.json", manifest, 0644)
 			err := VerifyOpenCodeArtifacts(root, manifest, "musl")
-			if err == nil || strings.Contains(err.Error(), outside) || strings.Contains(err.Error(), "private-outside") {
-				t.Fatalf("unsafe payload was accepted or diagnostics disclosed paths/content: %v", err)
-			}
+			check(t, err != nil && !strings.Contains(err.Error(), outside) && !strings.Contains(err.Error(), "private-outside"), "unsafe payload accepted or leaked", err)
 		})
 	}
 }
 
 func TestOpenCodeArtifactsManifestRejectsUnsafeSourceTrees(t *testing.T) {
-	for _, scenario := range []string{"missing-server-entry", "empty-bun", "writable", "setuid", "fifo", "large-file", "extra-variant-file", "absolute-link", "indirect-escape", "bun-symlink", "root-symlink", "ancestor-symlink"} {
-		t.Run(scenario, func(t *testing.T) {
-			root, _ := openCodeArtifactsTestPackage(t)
-			module := filepath.Join(root, "server/node_modules/@native/linux/binding.node")
-			switch scenario {
-			case "missing-server-entry":
-				if err := os.Remove(filepath.Join(root, "server/server.mjs")); err != nil {
-					t.Fatal(err)
-				}
-			case "empty-bun":
-				writeOpenCodeArtifactsTestFile(t, root, "musl/bun", nil, 0555)
-			case "writable":
-				if err := os.Chmod(module, 0664); err != nil {
-					t.Fatal(err)
-				}
-			case "setuid":
-				if err := os.Chmod(module, os.ModeSetuid|0755); err != nil {
-					t.Fatal(err)
-				}
-			case "fifo":
-				if err := unix.Mkfifo(filepath.Join(root, "server/pipe"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "large-file":
-				if err := os.Truncate(module, openCodeArtifactsMaxFileBytes+1); err != nil {
-					t.Fatal(err)
-				}
-			case "extra-variant-file":
-				writeOpenCodeArtifactsTestFile(t, root, "glibc/private-data", []byte("not binary payload"), 0600)
-			case "absolute-link":
-				if err := os.Symlink(filepath.Join(root, "server/server.mjs"), filepath.Join(root, "server/absolute")); err != nil {
-					t.Fatal(err)
-				}
-			case "indirect-escape":
-				if err := os.Symlink("../../manifest.json", filepath.Join(root, "server/node_modules/outside")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink("node_modules/outside", filepath.Join(root, "server/indirect")); err != nil {
-					t.Fatal(err)
-				}
-			case "bun-symlink":
-				if err := os.Remove(filepath.Join(root, "glibc/bun")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink("../musl/bun", filepath.Join(root, "glibc/bun")); err != nil {
-					t.Fatal(err)
-				}
-			case "root-symlink":
-				link := filepath.Join(openCodeArtifactsTestRoot(t), "alias")
-				if err := os.Symlink(root, link); err != nil {
-					t.Fatal(err)
-				}
-				root = link
-			case "ancestor-symlink":
-				link := filepath.Join(openCodeArtifactsTestRoot(t), "ancestor")
-				if err := os.Symlink(filepath.Dir(root), link); err != nil {
-					t.Fatal(err)
-				}
-				root = filepath.Join(link, filepath.Base(root))
-			}
-			if _, err := OpenCodeArtifactsManifest(root); err == nil {
-				t.Fatal("unsafe source tree entered the reusable manifest")
-			}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*testing.T, string, string) string
+	}{
+		{"missing-server-entry", func(t *testing.T, root, _ string) string { mustOK(t, os.Remove(filepath.Join(root, "server/server.mjs"))); return root }},
+		{"empty-bun", func(t *testing.T, root, _ string) string { writeArtifactFile(t, root, "musl/bun", nil, 0555); return root }},
+		{"writable", func(t *testing.T, root, mod string) string { mustOK(t, os.Chmod(mod, 0664)); return root }},
+		{"setuid", func(t *testing.T, root, mod string) string { mustOK(t, os.Chmod(mod, os.ModeSetuid|0755)); return root }},
+		{"fifo", func(t *testing.T, root, _ string) string { mustOK(t, unix.Mkfifo(filepath.Join(root, "server/pipe"), 0600)); return root }},
+		{"large-file", func(t *testing.T, root, mod string) string { mustOK(t, os.Truncate(mod, openCodeArtifactsMaxFileBytes+1)); return root }},
+		{"extra-variant-file", func(t *testing.T, root, _ string) string { writeArtifactFile(t, root, "glibc/private-data", []byte("not binary payload"), 0600); return root }},
+		{"absolute-link", func(t *testing.T, root, _ string) string { mustOK(t, os.Symlink(filepath.Join(root, "server/server.mjs"), filepath.Join(root, "server/absolute"))); return root }},
+		{"indirect-escape", func(t *testing.T, root, _ string) string {
+			mustOK(t, os.Symlink("../../manifest.json", filepath.Join(root, "server/node_modules/outside")))
+			mustOK(t, os.Symlink("node_modules/outside", filepath.Join(root, "server/indirect")))
+			return root
+		}},
+		{"bun-symlink", func(t *testing.T, root, _ string) string { replaceSymlink(t, filepath.Join(root, "glibc/bun"), "../musl/bun"); return root }},
+		{"root-symlink", func(t *testing.T, root, _ string) string { link := filepath.Join(artifactTestRoot(t), "alias"); mustOK(t, os.Symlink(root, link)); return link }},
+		{"ancestor-symlink", func(t *testing.T, root, _ string) string { link := filepath.Join(artifactTestRoot(t), "ancestor"); mustOK(t, os.Symlink(filepath.Dir(root), link)); return filepath.Join(link, filepath.Base(root)) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := artifactTestPackage(t)
+			_, err := OpenCodeArtifactsManifest(tc.mutate(t, root, filepath.Join(root, "server/node_modules/@native/linux/binding.node")))
+			check(t, err != nil, "unsafe source tree entered manifest")
 		})
 	}
 }
 
 func TestOpenCodeArtifactsExpectedManifestRejectsMalformedAndUnboundedInputs(t *testing.T) {
-	source, manifest := openCodeArtifactsTestPackage(t)
-	root := openCodeArtifactsTestInstalled(t, source, manifest, "musl")
-	for _, scenario := range []string{"version", "negative-size", "large-size", "total-size", "unsafe-mode", "invalid-sha", "invalid-count", "too-many-entries", "empty-tree", "missing-bun", "unknown-field", "duplicate-key", "trailing-json", "too-large", "legacy-entries"} {
-		t.Run(scenario, func(t *testing.T) {
+	source, manifest := artifactTestPackage(t)
+	root := artifactTestInstalled(t, source, manifest, "musl")
+	for _, tc := range []struct {
+		name   string
+		mutate func(*openCodeArtifactsManifest)
+		raw    func([]byte) []byte
+	}{
+		{"version", func(m *openCodeArtifactsManifest) { m.Version++ }, nil},
+		{"negative-size", func(m *openCodeArtifactsManifest) { m.Musl.Size = -1 }, nil},
+		{"large-size", func(m *openCodeArtifactsManifest) { m.Musl.Size = openCodeArtifactsMaxFileBytes + 1 }, nil},
+		{"total-size", func(m *openCodeArtifactsManifest) { m.Server.Size = openCodeArtifactsMaxPayloadBytes }, nil},
+		{"unsafe-mode", func(m *openCodeArtifactsManifest) { m.Musl.Mode = 04755 }, nil},
+		{"invalid-sha", func(m *openCodeArtifactsManifest) { m.Server.SHA256 = strings.Repeat("A", 64) }, nil},
+		{"invalid-count", func(m *openCodeArtifactsManifest) { m.Server.Count = -1 }, nil},
+		{"too-many-entries", func(m *openCodeArtifactsManifest) { m.Server.Count = openCodeArtifactsMaxEntries + 1 }, nil},
+		{"empty-tree", func(m *openCodeArtifactsManifest) { m.Server.Size = 0 }, nil},
+		{"missing-bun", func(m *openCodeArtifactsManifest) { m.Glibc = openCodeArtifactBinary{} }, nil},
+		{"unknown-field", nil, func(b []byte) []byte { return bytes.Replace(b, []byte(`{"version":1,`), []byte(`{"private":"not-allowed","version":1,`), 1) }},
+		{"duplicate-key", nil, func(b []byte) []byte { return bytes.Replace(b, []byte(`{"version":1,`), []byte(`{"version":0,"version":1,`), 1) }},
+		{"trailing-json", nil, func(b []byte) []byte { return append(b, []byte(`{}`)...) }},
+		{"too-large", nil, func([]byte) []byte { return bytes.Repeat([]byte(" "), OpenCodeArtifactsManifestMaxBytes+1) }},
+		{"legacy-entries", nil, func([]byte) []byte { return []byte(`{"version":1,"entries":[]}`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var parsed openCodeArtifactsManifest
-			if err := json.Unmarshal(manifest, &parsed); err != nil {
-				t.Fatal(err)
-			}
-			switch scenario {
-			case "version":
-				parsed.Version++
-			case "negative-size", "large-size":
-				size := int64(-1)
-				if scenario == "large-size" {
-					size = openCodeArtifactsMaxFileBytes + 1
-				}
-				parsed.Musl.Size = size
-			case "total-size":
-				parsed.Server.Size = openCodeArtifactsMaxPayloadBytes
-			case "unsafe-mode":
-				parsed.Musl.Mode = 04755
-			case "invalid-sha":
-				parsed.Server.SHA256 = strings.Repeat("A", 64)
-			case "invalid-count":
-				parsed.Server.Count = -1
-			case "too-many-entries":
-				parsed.Server.Count = openCodeArtifactsMaxEntries + 1
-			case "empty-tree":
-				parsed.Server.Size = 0
-			case "missing-bun":
-				parsed.Glibc = openCodeArtifactBinary{}
+			mustOK(t, json.Unmarshal(manifest, &parsed))
+			if tc.mutate != nil {
+				tc.mutate(&parsed)
 			}
 			content, err := json.Marshal(parsed)
-			if err != nil {
-				t.Fatal(err)
+			mustOK(t, err)
+			if tc.raw != nil {
+				content = tc.raw(content)
 			}
-			switch scenario {
-			case "unknown-field":
-				content = bytes.Replace(content, []byte(`{"version":1,`), []byte(`{"private":"not-allowed","version":1,`), 1)
-			case "duplicate-key":
-				content = bytes.Replace(content, []byte(`{"version":1,`), []byte(`{"version":0,"version":1,`), 1)
-			case "trailing-json":
-				content = append(content, []byte(`{}`)...)
-			case "too-large":
-				content = bytes.Repeat([]byte(" "), OpenCodeArtifactsManifestMaxBytes+1)
-			case "legacy-entries":
-				content = []byte(`{"version":1,"entries":[]}`)
-			}
-			if err := VerifyOpenCodeArtifacts(root, content, "musl"); err == nil {
-				t.Fatal("malformed expected manifest was accepted")
-			}
-			if _, err := OpenCodeArtifactsSize(content); err == nil {
-				t.Fatal("malformed manifest established a safe copy size")
-			}
+			_, szErr := OpenCodeArtifactsSize(content)
+			check(t, VerifyOpenCodeArtifacts(root, content, "musl") != nil && szErr != nil, "malformed manifest accepted")
 		})
 	}
 }
 
 func TestOpenCodeArtifactsInternalTreeHashIsSortedAndRejectsDuplicatePaths(t *testing.T) {
-	root, _ := openCodeArtifactsTestPackage(t)
-	directory, err := openOpenCodeArtifactsRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
+	root, _ := artifactTestPackage(t)
+	dir, err := openOpenCodeArtifactsRoot(root)
+	mustOK(t, err)
+	defer dir.Close()
 	var scan openCodeArtifactScan
-	if err := scan.server(directory); err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, scan.server(dir))
 	first, err := scan.fingerprint()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustOK(t, err)
 	sort.Slice(scan.entries, func(i, j int) bool { return scan.entries[i].Path > scan.entries[j].Path })
 	second, err := scan.fingerprint()
-	if err != nil || first != second {
-		t.Fatal("filesystem enumeration order changed the canonical tree digest", err)
-	}
+	check(t, err == nil && first == second, "order changed digest", err)
 	scan.entries = append(scan.entries, scan.entries[0])
-	if _, err := scan.fingerprint(); err == nil {
-		t.Fatal("duplicate tree membership was accepted")
-	}
+	_, err = scan.fingerprint()
+	check(t, err != nil, "duplicate entry accepted")
 }
 
-// Explicit local-export measurement only; no Actor, image build or payload
-// execution. An owned hardlink supplies installed /bun without copying 600 MB.
 func BenchmarkOpenCodeArtifactsQualifiedExport(b *testing.B) {
 	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		b.Fatal("source location is unavailable")
-	}
+	check(b, ok, "source location unavailable")
 	root := filepath.Clean(filepath.Join(filepath.Dir(source), "../../../../.kabiro/test-results/agent-preview-readiness-20261123/packaged-tools-complete"))
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		b.Skip("requires the explicitly exported qualified ARM package")
@@ -534,212 +353,120 @@ func BenchmarkOpenCodeArtifactsQualifiedExport(b *testing.B) {
 	var err error
 	b.ResetTimer()
 	started := time.Now()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		manifest, err = OpenCodeArtifactsManifest(root)
-		if err != nil {
-			b.Fatal(err)
-		}
+		mustOK(b, err)
 	}
 	creation := time.Since(started)
 	b.StopTimer()
 	parsed, err := parseOpenCodeArtifactsManifest(manifest)
-	if err != nil {
-		b.Fatal(err)
-	}
+	mustOK(b, err)
 	size, err := OpenCodeArtifactsSize(manifest)
-	if err != nil || len(manifest) >= 4096 {
-		b.Fatal("compact package manifest is invalid", err)
-	}
+	check(b, err == nil && len(manifest) < 4096, "compact manifest invalid", err)
 	b.ReportMetric(float64(len(manifest)), "manifest-bytes")
 	b.ReportMetric(float64(size), "payload-bytes")
 	b.ReportMetric(float64(parsed.Server.Count), "server-entries")
 	b.ReportMetric(float64(creation.Milliseconds())/float64(b.N), "creation-ms")
 	installed := filepath.Join(root, "bun")
 	for _, libc := range []string{"musl", "glibc"} {
-		original, err := os.Stat(filepath.Join(root, libc, "bun"))
-		if err != nil {
-			b.Fatal(err)
-		}
-		if err := os.Link(filepath.Join(root, libc, "bun"), installed); err != nil {
-			b.Fatal("cannot replace a pre-existing exported-package /bun", err)
-		}
-		started := time.Now()
+		orig, err := os.Stat(filepath.Join(root, libc, "bun"))
+		mustOK(b, err)
+		mustOK(b, os.Link(filepath.Join(root, libc, "bun"), installed))
+		t0 := time.Now()
 		verifyErr := VerifyOpenCodeArtifacts(root, manifest, libc)
-		elapsed := time.Since(started)
-		current, statErr := os.Lstat(installed)
-		if statErr != nil || !os.SameFile(original, current) {
-			b.Fatal("owned measurement link identity changed; retained")
-		}
-		if err := os.Remove(installed); err != nil {
-			b.Fatal(err)
-		}
-		if verifyErr != nil {
-			b.Fatal(verifyErr)
-		}
+		elapsed := time.Since(t0)
+		cur, sErr := os.Lstat(installed)
+		check(b, sErr == nil && os.SameFile(orig, cur), "link identity changed")
+		mustOK(b, os.Remove(installed))
+		mustOK(b, verifyErr)
 		b.ReportMetric(float64(elapsed.Milliseconds()), libc+"-verify-ms")
 	}
-	b.Logf("compact manifest: %s; host hashing of real ARM files, not native execution or copy-speed qualification", manifest)
 }
 
 func TestReadOpenCodeArtifactsManifestReturnsCanonicalPublicDigest(t *testing.T) {
-	root, manifest := openCodeArtifactsTestPackage(t)
-	writeOpenCodeArtifactsTestFile(t, root, openCodeArtifactsManifestName, append(append([]byte(nil), manifest...), '\n'), 0444)
+	root, manifest := artifactTestPackage(t)
+	writeArtifactFile(t, root, openCodeArtifactsManifestName, append(append([]byte(nil), manifest...), '\n'), 0444)
 	content, digest, err := ReadOpenCodeArtifactsManifest(root)
 	sum := sha256.Sum256(manifest)
-	if err != nil || !bytes.Equal(content, manifest) || digest != hex.EncodeToString(sum[:]) {
-		t.Fatal("shipped manifest bytes/digest were not canonical", digest, err)
-	}
-	for _, scenario := range []string{"writable", "symlink", "oversized", "malformed", "missing"} {
-		t.Run(scenario, func(t *testing.T) {
-			root, manifest := openCodeArtifactsTestPackage(t)
-			name := filepath.Join(root, openCodeArtifactsManifestName)
-			switch scenario {
-			case "writable":
-				if err := os.Chmod(name, 0666); err != nil {
-					t.Fatal(err)
-				}
-			case "symlink":
-				if err := os.Rename(name, name+".other"); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink("manifest.json.other", name); err != nil {
-					t.Fatal(err)
-				}
-			case "oversized":
-				if err := os.Chmod(name, 0644); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Truncate(name, OpenCodeArtifactsManifestMaxBytes+1); err != nil {
-					t.Fatal(err)
-				}
-			case "malformed":
-				writeOpenCodeArtifactsTestFile(t, root, openCodeArtifactsManifestName, append(manifest, []byte("{}")...), 0444)
-			case "missing":
-				if err := os.Remove(name); err != nil {
-					t.Fatal(err)
-				}
-			}
-			content, digest, err := ReadOpenCodeArtifactsManifest(root)
-			if err == nil || content != nil || digest != "" {
-				t.Fatal("unavailable manifest established an identity", digest, err)
-			}
+	check(t, err == nil && bytes.Equal(content, manifest) && digest == hex.EncodeToString(sum[:]), "manifest digest mismatch", digest, err)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*testing.T, string, string, []byte)
+	}{
+		{"writable", func(t *testing.T, _, name string, _ []byte) { mustOK(t, os.Chmod(name, 0666)) }},
+		{"symlink", func(t *testing.T, _, name string, _ []byte) { mustOK(t, os.Rename(name, name+".other")); mustOK(t, os.Symlink("manifest.json.other", name)) }},
+		{"oversized", func(t *testing.T, _, name string, _ []byte) { mustOK(t, os.Chmod(name, 0644)); mustOK(t, os.Truncate(name, OpenCodeArtifactsManifestMaxBytes+1)) }},
+		{"malformed", func(t *testing.T, root, _ string, m []byte) { writeArtifactFile(t, root, openCodeArtifactsManifestName, append(m, []byte("{}")...), 0444) }},
+		{"missing", func(t *testing.T, _, name string, _ []byte) { mustOK(t, os.Remove(name)) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, m := artifactTestPackage(t)
+			tc.mutate(t, root, filepath.Join(root, openCodeArtifactsManifestName), m)
+			c, d, err := ReadOpenCodeArtifactsManifest(root)
+			check(t, err != nil && c == nil && d == "", "unavailable manifest established identity", d, err)
 		})
 	}
 }
 
 func TestResetOpenCodeArtifactsRemovesOnlyOwnedPayloadWithoutFollowingLinks(t *testing.T) {
-	source, manifest := openCodeArtifactsTestPackage(t)
-	root := openCodeArtifactsTestInstalled(t, source, manifest, "musl")
-	untouched := []string{".git/kabiro-opencode.db", "admitted-skills/skill.md", "sessions/session.db",
-		"manifest.json", "glibc/bun", "musl/bun", "environment.json"}
+	source, manifest := artifactTestPackage(t)
+	root := artifactTestInstalled(t, source, manifest, "musl")
+	untouched := []string{".git/kabiro-opencode.db", "admitted-skills/skill.md", "sessions/session.db", "manifest.json", "glibc/bun", "musl/bun", "environment.json"}
 	for _, name := range untouched {
-		writeOpenCodeArtifactsTestFile(t, root, name, []byte("retained private sibling"), 0600)
+		writeArtifactFile(t, root, name, []byte("retained private sibling"), 0600)
 	}
-	outside := openCodeArtifactsTestRoot(t)
-	writeOpenCodeArtifactsTestFile(t, outside, "session.db", []byte("retained outside target"), 0600)
-	if err := os.Symlink(outside, filepath.Join(root, "server/outside")); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetOpenCodeArtifacts(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetOpenCodeArtifacts(root); err != nil {
-		t.Fatal("reset is not idempotent", err)
-	}
+	outside := artifactTestRoot(t)
+	writeArtifactFile(t, outside, "session.db", []byte("retained outside target"), 0600)
+	mustOK(t, os.Symlink(outside, filepath.Join(root, "server/outside")))
+	mustOK(t, ResetOpenCodeArtifacts(root))
+	mustOK(t, ResetOpenCodeArtifacts(root))
 	for _, name := range []string{"server", "bun"} {
-		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
-			t.Fatal("reset retained installed payload", name, err)
-		}
+		_, err := os.Lstat(filepath.Join(root, name))
+		check(t, os.IsNotExist(err), "reset retained payload", name)
 	}
 	for _, name := range untouched {
-		content, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil || string(content) != "retained private sibling" {
-			t.Fatal("reset touched non-payload data", name, err)
-		}
+		c, err := os.ReadFile(filepath.Join(root, name))
+		check(t, err == nil && string(c) == "retained private sibling", "reset touched sibling", name)
 	}
-	content, err := os.ReadFile(filepath.Join(outside, "session.db"))
-	if err != nil || string(content) != "retained outside target" {
-		t.Fatal("reset followed a payload symlink", err)
-	}
-	// A damaged top-level payload symlink can be safely unlinked for repair.
-	if err := os.Symlink(outside, filepath.Join(root, "server")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(outside, "session.db"), filepath.Join(root, "bun")); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetOpenCodeArtifacts(root); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(outside, "session.db")); err != nil {
-		t.Fatal("reset followed a top-level payload symlink", err)
-	}
+	c, err := os.ReadFile(filepath.Join(outside, "session.db"))
+	check(t, err == nil && string(c) == "retained outside target", "reset followed payload symlink")
+	mustOK(t, os.Symlink(outside, filepath.Join(root, "server")))
+	mustOK(t, os.Symlink(filepath.Join(outside, "session.db"), filepath.Join(root, "bun")))
+	mustOK(t, ResetOpenCodeArtifacts(root))
+	_, err = os.Stat(filepath.Join(outside, "session.db"))
+	mustOK(t, err)
 }
 
 func TestResetOpenCodeArtifactsRefusesRedirectedRootsAndWrongPayloadShapes(t *testing.T) {
-	for _, scenario := range []string{"root-symlink", "ancestor-symlink", "writable-root", "bun-directory", "server-file"} {
-		t.Run(scenario, func(t *testing.T) {
-			source, manifest := openCodeArtifactsTestPackage(t)
-			original := openCodeArtifactsTestInstalled(t, source, manifest, "musl")
-			root := original
-			switch scenario {
-			case "root-symlink":
-				root = filepath.Join(openCodeArtifactsTestRoot(t), "alias")
-				if err := os.Symlink(original, root); err != nil {
-					t.Fatal(err)
-				}
-			case "ancestor-symlink":
-				link := filepath.Join(openCodeArtifactsTestRoot(t), "ancestor")
-				if err := os.Symlink(filepath.Dir(original), link); err != nil {
-					t.Fatal(err)
-				}
-				root = filepath.Join(link, filepath.Base(original))
-			case "writable-root":
-				if err := os.Chmod(original, 0777); err != nil {
-					t.Fatal(err)
-				}
-			case "bun-directory":
-				if err := os.Remove(filepath.Join(original, "bun")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(filepath.Join(original, "bun"), 0755); err != nil {
-					t.Fatal(err)
-				}
-			case "server-file":
-				if err := os.RemoveAll(filepath.Join(original, "server")); err != nil {
-					t.Fatal(err)
-				}
-				writeOpenCodeArtifactsTestFile(t, original, "server", []byte("not a server tree"), 0644)
-			}
-			if err := ResetOpenCodeArtifacts(root); err == nil {
-				t.Fatal("unsafe reset was admitted")
-			}
-			if _, err := os.Lstat(filepath.Join(original, "server")); err != nil {
-				t.Fatal("refused reset already changed the original payload", err)
-			}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*testing.T, string) string
+	}{
+		{"root-symlink", func(t *testing.T, orig string) string { a := filepath.Join(artifactTestRoot(t), "alias"); mustOK(t, os.Symlink(orig, a)); return a }},
+		{"ancestor-symlink", func(t *testing.T, orig string) string { l := filepath.Join(artifactTestRoot(t), "ancestor"); mustOK(t, os.Symlink(filepath.Dir(orig), l)); return filepath.Join(l, filepath.Base(orig)) }},
+		{"writable-root", func(t *testing.T, orig string) string { mustOK(t, os.Chmod(orig, 0777)); return orig }},
+		{"bun-directory", func(t *testing.T, orig string) string { mustOK(t, os.Remove(filepath.Join(orig, "bun"))); mustOK(t, os.Mkdir(filepath.Join(orig, "bun"), 0755)); return orig }},
+		{"server-file", func(t *testing.T, orig string) string { mustOK(t, os.RemoveAll(filepath.Join(orig, "server"))); writeArtifactFile(t, orig, "server", []byte("not a server tree"), 0644); return orig }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, manifest := artifactTestPackage(t)
+			orig := artifactTestInstalled(t, source, manifest, "musl")
+			err := ResetOpenCodeArtifacts(tc.mutate(t, orig))
+			_, sErr := os.Lstat(filepath.Join(orig, "server"))
+			check(t, err != nil && sErr == nil, "unsafe reset admitted or modified original")
 		})
 	}
 	for _, root := range []string{"/", ".", "../opencode", ""} {
-		if err := ResetOpenCodeArtifacts(root); err == nil {
-			t.Fatal("unbounded root was accepted")
-		}
+		check(t, ResetOpenCodeArtifacts(root) != nil, "unbounded root accepted", root)
 	}
 }
 
 func TestResetOpenCodeArtifactsAllowsAnAbsentFirstBootPayloadButNotRedirectedAncestors(t *testing.T) {
-	root := openCodeArtifactsTestRoot(t)
-	missing := filepath.Join(root, "missing", "opencode")
-	if err := ResetOpenCodeArtifacts(missing); err != nil {
-		t.Fatal("first-boot reset refused an absent payload", err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, "missing")); !os.IsNotExist(err) {
-		t.Fatal("reset created a tool directory instead of leaving setup to Parent", err)
-	}
+	root := artifactTestRoot(t)
+	mustOK(t, ResetOpenCodeArtifacts(filepath.Join(root, "missing", "opencode")))
+	_, sErr := os.Lstat(filepath.Join(root, "missing"))
+	check(t, os.IsNotExist(sErr), "reset created directory")
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(root, alias); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetOpenCodeArtifacts(filepath.Join(alias, "missing")); err == nil {
-		t.Fatal("an absent leaf hid a redirected ancestor")
-	}
+	mustOK(t, os.Symlink(root, alias))
+	check(t, ResetOpenCodeArtifacts(filepath.Join(alias, "missing")) != nil, "absent leaf hid redirected ancestor")
 }

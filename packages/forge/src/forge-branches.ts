@@ -6,6 +6,9 @@ import {
   type ForgeTransport,
   isAmbiguousError,
   isNotFound,
+  nonEmpty,
+  nullOnNotFound,
+  ownerLoginSchema,
   recoverIdempotentCreate,
   repositoryPath,
   segment,
@@ -13,45 +16,31 @@ import {
   VERIFICATION_WORKFLOW_PATH,
 } from "./forge-http";
 
-const branchResponse = z
-  .object({ name: z.string().min(1), commit: z.object({ id: sha }).loose() })
-  .loose();
-
-const repositoryResponse = z
-  .object({
-    name: z.string().min(1),
-    default_branch: z.string().min(1),
-    owner: z.object({ login: z.string().min(1) }).loose(),
-  })
-  .loose();
-
-function splitProtectedPatterns(patterns: string | undefined) {
-  return (patterns ?? "").split(";").filter(Boolean);
-}
+const branchResponse = z.looseObject({ name: nonEmpty, commit: z.looseObject({ id: sha }) });
+const repositoryResponse = z.looseObject({
+  name: nonEmpty,
+  default_branch: nonEmpty,
+  owner: ownerLoginSchema,
+});
+const splitProtectedPatterns = (patterns: string | undefined) =>
+  (patterns ?? "").split(";").filter(Boolean);
 
 export function createForgeBranches(transport: ForgeTransport) {
-  async function getBranch(
-    repository: ForgeRepository,
-    branch: string,
-  ): Promise<BranchState | null> {
-    try {
-      const value = branchResponse.parse(
-        await transport.json(`${repositoryPath(repository)}/branches/${segment(branch)}`),
+  const getBranch = (repository: ForgeRepository, branch: string): Promise<BranchState | null> =>
+    nullOnNotFound(async () => {
+      const value = await transport.parse(
+        `${repositoryPath(repository)}/branches/${segment(branch)}`,
+        branchResponse,
       );
       return { name: value.name, headSha: value.commit.id };
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  }
+    });
 
   return {
     getBranch,
     async getDefaultBranch(repository: ForgeRepository) {
-      const value = repositoryResponse.parse(await transport.json(repositoryPath(repository)));
-      if (value.owner.login !== repository.owner || value.name !== repository.name) {
+      const value = await transport.parse(repositoryPath(repository), repositoryResponse);
+      if (value.owner.login !== repository.owner || value.name !== repository.name)
         throw new Error("Forge repository response does not match the request");
-      }
       const branch = await getBranch(repository, value.default_branch);
       if (!branch) throw new Error("Forge default branch does not exist");
       return branch;
@@ -59,23 +48,21 @@ export function createForgeBranches(transport: ForgeTransport) {
     async ensureBranch(repository: ForgeRepository, branch: string, startSha: string) {
       const existing = await getBranch(repository, branch);
       if (existing) {
-        if (existing.headSha !== startSha) {
+        if (existing.headSha !== startSha)
           throw new ForgeConflictError(
             `Branch ${branch} exists at ${existing.headSha}, expected ${startSha}`,
           );
-        }
         return existing;
       }
       try {
-        const value = branchResponse.parse(
-          await transport.jsonBody(`${repositoryPath(repository)}/branches`, "POST", {
-            new_branch_name: branch,
-            old_ref_name: startSha,
-          }),
+        const value = await transport.parseBody(
+          `${repositoryPath(repository)}/branches`,
+          "POST",
+          { new_branch_name: branch, old_ref_name: startSha },
+          branchResponse,
         );
-        if (value.name !== branch || value.commit.id !== startSha) {
+        if (value.name !== branch || value.commit.id !== startSha)
           throw new ForgeConflictError("Forge created the branch with unexpected identity");
-        }
         return { name: value.name, headSha: value.commit.id };
       } catch (error) {
         return recoverIdempotentCreate(error, {
@@ -116,18 +103,18 @@ export function createForgeBranches(transport: ForgeTransport) {
       } catch (error) {
         if (!isNotFound(error)) throw error;
       }
-      let created: unknown;
       try {
-        created = await transport.jsonBody(path, "POST", {
-          rule_name: branch,
-          enable_push: false,
-          enable_status_check: false,
-          protected_file_patterns: protectWorkflow ? VERIFICATION_WORKFLOW_PATH : "",
-        });
+        return confirm(
+          await transport.jsonBody(path, "POST", {
+            rule_name: branch,
+            enable_push: false,
+            enable_status_check: false,
+            protected_file_patterns: protectWorkflow ? VERIFICATION_WORKFLOW_PATH : "",
+          }),
+        );
       } catch (error) {
         // Forgejo can report a concurrent identical create as 403, not only
-        // 422. Observe once before classifying the failed response. This is
-        // not another write and must prove the exact protected outcome.
+        // 422. Observe once before classifying the failed response.
         try {
           return confirm(await transport.json(endpoint));
         } catch {
@@ -137,14 +124,13 @@ export function createForgeBranches(transport: ForgeTransport) {
           throw new ForgeAmbiguousWriteError("Branch protection outcome is unknown");
         throw error;
       }
-      return confirm(created);
     },
     async protectSetupWorkflow(repository: ForgeRepository, branch: string) {
       const endpoint = `${repositoryPath(repository)}/branch_protections/${segment(branch)}`;
-      const value = z
-        .object({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() })
-        .loose()
-        .parse(await transport.json(endpoint));
+      const value = await transport.parse(
+        endpoint,
+        z.looseObject({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() }),
+      );
       if (value.enable_push)
         throw new ForgeConflictError("Main branch protection permits direct pushes");
       if (

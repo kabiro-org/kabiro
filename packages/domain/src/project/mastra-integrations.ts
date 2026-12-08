@@ -1,59 +1,49 @@
 import { z } from "zod";
-
-const projectAgentVoiceModeSchema = z.enum(["off", "composite", "realtime"]);
+import { trimmed, trimmedOpt } from "../schema-primitives";
 
 const projectAgentVoiceConfigSchema = z.object({
-  mode: projectAgentVoiceModeSchema.default("off"),
-  /** Realtime provider id (e.g. "google-gemini-live", "openai-realtime") when mode === "realtime". */
-  provider: z.string().trim().max(80).optional(),
-  /** STT provider id when mode === "composite" (e.g. "deepgram", "openai", "in-cluster-whisper"). */
-  inputProvider: z.string().trim().max(80).optional(),
-  /** TTS provider id when mode === "composite" (e.g. "elevenlabs", "openai", "cartesia"). */
-  outputProvider: z.string().trim().max(80).optional(),
-  model: z.string().trim().max(120).optional(),
-  speaker: z.string().trim().max(80).optional(),
-  language: z.string().trim().max(24).optional(),
+  mode: z.enum(["off", "composite", "realtime"]).default("off"),
+  provider: trimmedOpt(80).optional(),
+  inputProvider: trimmedOpt(80).optional(),
+  outputProvider: trimmedOpt(80).optional(),
+  model: trimmedOpt(120).optional(),
+  speaker: trimmedOpt(80).optional(),
+  language: trimmedOpt(24).optional(),
 });
 export type ProjectAgentVoiceConfig = z.infer<typeof projectAgentVoiceConfigSchema>;
 
 const projectAgentChannelKindSchema = z.enum(["web", "voice-ws", "slack", "teams", "discord"]);
 export type ProjectAgentChannelKind = z.infer<typeof projectAgentChannelKindSchema>;
 
-const projectAgentChannelConfigSchema = z.object({
-  kind: projectAgentChannelKindSchema,
-  enabled: z.boolean().default(true),
-});
-type ProjectAgentChannelConfig = z.infer<typeof projectAgentChannelConfigSchema>;
-
 const projectAgentPiiRuleSchema = z.enum(["iban", "email", "phone", "secrets"]);
 export type ProjectAgentPiiRule = z.infer<typeof projectAgentPiiRuleSchema>;
 
-const projectAgentGuardrailsConfigSchema = z.object({
-  pii: z.array(projectAgentPiiRuleSchema).max(10).default([]),
-  promptInjection: z.boolean().default(false),
-  customProcessors: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
-});
-
-const projectAgentScheduleConfigSchema = z.object({
-  id: z.string().trim().min(1).max(80),
-  cron: z.string().trim().min(1).max(80),
-  prompt: z.string().trim().min(1).max(1000),
-  enabled: z.boolean().default(true),
-});
-
 export const projectAgentCapabilitiesSchema = z.object({
-  /** Repo `createTool(...)` IDs enabled on this agent. */
-  tools: z.array(z.string().trim().min(1).max(100)).max(40).default([]),
+  tools: z.array(trimmed(100)).max(40).default([]),
   voice: projectAgentVoiceConfigSchema.nullable().default(null),
-  channels: z.array(projectAgentChannelConfigSchema).max(12).default([]),
-  guardrails: projectAgentGuardrailsConfigSchema.default({
-    pii: [],
-    promptInjection: false,
-    customProcessors: [],
-  }),
-  /** Repo `createScorer(...)` IDs attached to this agent for evals & live trace scoring. */
-  scorers: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
-  schedules: z.array(projectAgentScheduleConfigSchema).max(12).default([]),
+  channels: z
+    .array(z.object({ kind: projectAgentChannelKindSchema, enabled: z.boolean().default(true) }))
+    .max(12)
+    .default([]),
+  guardrails: z
+    .object({
+      pii: z.array(projectAgentPiiRuleSchema).max(10).default([]),
+      promptInjection: z.boolean().default(false),
+      customProcessors: z.array(trimmed(100)).max(20).default([]),
+    })
+    .default({ pii: [], promptInjection: false, customProcessors: [] }),
+  scorers: z.array(trimmed(100)).max(20).default([]),
+  schedules: z
+    .array(
+      z.object({
+        id: trimmed(80),
+        cron: trimmed(80),
+        prompt: trimmed(1000),
+        enabled: z.boolean().default(true),
+      }),
+    )
+    .max(12)
+    .default([]),
   a2a: z.object({ enabled: z.boolean().default(false) }).default({ enabled: false }),
 });
 export type ProjectAgentCapabilities = z.infer<typeof projectAgentCapabilitiesSchema>;
@@ -63,15 +53,20 @@ export const DEFAULT_AGENT_CAPABILITIES: ProjectAgentCapabilities = {
   tools: [],
   voice: null,
   channels: [],
-  guardrails: {
-    pii: [],
-    promptInjection: false,
-    customProcessors: [],
-  },
+  guardrails: { pii: [], promptInjection: false, customProcessors: [] },
   scorers: [],
   schedules: [],
   a2a: { enabled: false },
 };
+
+const VOICE_OPTIONAL_KEYS = [
+  "provider",
+  "inputProvider",
+  "outputProvider",
+  "model",
+  "speaker",
+  "language",
+] as const;
 
 export function normalizeProjectAgentCapabilities(
   raw: ProjectAgentCapabilitiesInput | null | undefined,
@@ -79,43 +74,35 @@ export function normalizeProjectAgentCapabilities(
   const parsed = projectAgentCapabilitiesSchema.safeParse(raw ?? {});
   if (!parsed.success) return { ...DEFAULT_AGENT_CAPABILITIES };
   const cap = parsed.data;
-  const dedup = (items: readonly string[]) => [...new Set(items)];
-  const voice =
-    cap.voice && cap.voice.mode !== "off"
-      ? {
-          mode: cap.voice.mode,
-          ...(cap.voice.provider ? { provider: cap.voice.provider } : {}),
-          ...(cap.voice.inputProvider ? { inputProvider: cap.voice.inputProvider } : {}),
-          ...(cap.voice.outputProvider ? { outputProvider: cap.voice.outputProvider } : {}),
-          ...(cap.voice.model ? { model: cap.voice.model } : {}),
-          ...(cap.voice.speaker ? { speaker: cap.voice.speaker } : {}),
-          ...(cap.voice.language ? { language: cap.voice.language } : {}),
-        }
-      : null;
-
-  const seenChannels = new Set<ProjectAgentChannelKind>();
-  const channels: ProjectAgentChannelConfig[] = [];
-  for (const ch of cap.channels) {
-    if (seenChannels.has(ch.kind)) continue;
-    seenChannels.add(ch.kind);
-    channels.push({ kind: ch.kind, enabled: ch.enabled });
+  const dedup = <T>(items: readonly T[]) => [...new Set(items)];
+  let voice: ProjectAgentVoiceConfig | null = null;
+  if (cap.voice && cap.voice.mode !== "off") {
+    const next: ProjectAgentVoiceConfig = { mode: cap.voice.mode };
+    for (const key of VOICE_OPTIONAL_KEYS) {
+      if (cap.voice[key]) next[key] = cap.voice[key];
+    }
+    voice = next;
   }
+  const seen = new Set<ProjectAgentChannelKind>();
+  const channels = cap.channels
+    .filter((ch) => !seen.has(ch.kind) && Boolean(seen.add(ch.kind)))
+    .map(({ kind, enabled }) => ({ kind, enabled }));
 
   return {
     tools: dedup(cap.tools),
     voice,
     channels,
     guardrails: {
-      pii: [...new Set(cap.guardrails.pii)],
+      pii: dedup(cap.guardrails.pii),
       promptInjection: cap.guardrails.promptInjection,
       customProcessors: dedup(cap.guardrails.customProcessors),
     },
     scorers: dedup(cap.scorers),
-    schedules: cap.schedules.map((s) => ({
-      id: s.id,
-      cron: s.cron,
-      prompt: s.prompt,
-      enabled: s.enabled,
+    schedules: cap.schedules.map(({ id, cron, prompt, enabled }) => ({
+      id,
+      cron,
+      prompt,
+      enabled,
     })),
     a2a: { enabled: cap.a2a.enabled },
   };
@@ -138,14 +125,12 @@ export function hasActiveCapabilities(
   );
 }
 
-export function capabilitiesEqual(
+export const capabilitiesEqual = (
   a: ProjectAgentCapabilitiesInput | null | undefined,
   b: ProjectAgentCapabilitiesInput | null | undefined,
-): boolean {
-  const normA = normalizeProjectAgentCapabilities(a);
-  const normB = normalizeProjectAgentCapabilities(b);
-  return JSON.stringify(normA) === JSON.stringify(normB);
-}
+): boolean =>
+  JSON.stringify(normalizeProjectAgentCapabilities(a)) ===
+  JSON.stringify(normalizeProjectAgentCapabilities(b));
 
 export type MastraVoiceProviderOption = {
   id: string;
@@ -302,53 +287,40 @@ export function evaluateMastraIntegrationStatus(input: {
 }): MastraIntegrationReadiness {
   const pkgSet = new Set(input.installedPackages);
   const envSet = new Set(input.configuredEnvKeys);
-
   const missingPackages = [
     ...new Set(input.requiredPackages.filter((pkg) => pkg && !pkgSet.has(pkg))),
   ];
   const missingEnvVars = [
     ...new Set(input.requiredEnvVars.filter((env) => env && !envSet.has(env))),
   ];
-
-  if (missingPackages.length > 0) {
-    return { status: "needs-package", missingPackages, missingEnvVars };
-  }
-  if (missingEnvVars.length > 0) {
-    return { status: "needs-env", missingPackages, missingEnvVars };
-  }
-  return { status: "ready", missingPackages, missingEnvVars };
+  const status =
+    missingPackages.length > 0
+      ? "needs-package"
+      : missingEnvVars.length > 0
+        ? "needs-env"
+        : "ready";
+  return { status, missingPackages, missingEnvVars };
 }
+
+const findVoiceProvider = (id: string | undefined) =>
+  MASTRA_VOICE_PROVIDERS.find((p) => p.id === id);
 
 export function requiredPackagesForVoice(voice: ProjectAgentVoiceConfig | null): {
   packages: string[];
   envVars: string[];
 } {
   if (!voice || voice.mode === "off") return { packages: [], envVars: [] };
-  const packages: string[] = [];
-  const envVars: string[] = [];
-  const lookup = (id: string | undefined) => MASTRA_VOICE_PROVIDERS.find((p) => p.id === id);
-
-  if (voice.mode === "realtime") {
-    const provider = lookup(voice.provider ?? "google-gemini-live");
-    if (provider) {
-      packages.push(provider.mastraPackage);
-      envVars.push(...provider.requiredEnvVars);
-    }
-  } else {
-    const stt = lookup(voice.inputProvider ?? "deepgram");
-    const tts = lookup(voice.outputProvider ?? "elevenlabs");
-    if (stt) {
-      packages.push(stt.mastraPackage);
-      envVars.push(...stt.requiredEnvVars);
-    }
-    if (tts) {
-      packages.push(tts.mastraPackage);
-      envVars.push(...tts.requiredEnvVars);
-    }
-  }
+  const providers = (
+    voice.mode === "realtime"
+      ? [findVoiceProvider(voice.provider ?? "google-gemini-live")]
+      : [
+          findVoiceProvider(voice.inputProvider ?? "deepgram"),
+          findVoiceProvider(voice.outputProvider ?? "elevenlabs"),
+        ]
+  ).filter((p): p is MastraVoiceProviderOption => p !== undefined);
   return {
-    packages: [...new Set(packages)],
-    envVars: [...new Set(envVars)],
+    packages: [...new Set(providers.map((p) => p.mastraPackage))],
+    envVars: [...new Set(providers.flatMap((p) => p.requiredEnvVars))],
   };
 }
 
@@ -360,39 +332,35 @@ export function buildMastraWiringPrompt(input: {
   capabilities: ProjectAgentCapabilities;
   channelKind?: ProjectAgentChannelKind | undefined;
 }): string {
-  const targetPath = `${input.mastraRoot}/agents/${input.agentSlug}`;
-  const header = `Wire Mastra integration for **${input.agentName}** (\`${targetPath}\` and \`${input.mastraRoot}/index.ts\`).`;
-
-  if (input.kind === "voice") {
-    const v = input.capabilities.voice;
-    if (v?.mode === "realtime") {
-      const provider = MASTRA_VOICE_PROVIDERS.find(
-        (p) => p.id === (v.provider ?? "google-gemini-live"),
-      );
-      return `${header} Install and wire **Realtime Dual Voice** using \`@mastra/core/voice\` (\`CompositeVoice({ realtime })\`) with \`${provider?.mastraPackage ?? "@mastra/voice-google-gemini-live"}\` (speaker: \`${v.speaker ?? provider?.defaultSpeaker ?? "Puck"}\`, language: \`${v.language ?? "auto"}\`). Share the agent's instructions, tools, and guardrails on the voice session, read API keys strictly from env vars (${(provider?.requiredEnvVars ?? []).join(", ") || "env"}), add setup hints to \`.env.example\`, report voice turns to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
-    }
-    const stt = MASTRA_VOICE_PROVIDERS.find((p) => p.id === (v?.inputProvider ?? "deepgram"));
-    const tts = MASTRA_VOICE_PROVIDERS.find((p) => p.id === (v?.outputProvider ?? "elevenlabs"));
-    const pkgs = [...new Set([stt?.mastraPackage, tts?.mastraPackage].filter(Boolean))];
-    return `${header} Install and wire **Composite Voice (STT + TTS)** using \`@mastra/core/voice\` (\`CompositeVoice({ input, output })\`) with ${pkgs.map((p) => `\`${p}\``).join(" and ")} (speaker: \`${v?.speaker ?? tts?.defaultSpeaker ?? "Rachel"}\`, language: \`${v?.language ?? "auto"}\`). Read credentials strictly from env vars, report voice turns to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
-  }
-
-  if (input.kind === "channel") {
-    const ch = MASTRA_CHANNEL_CATALOG.find((c) => c.kind === input.channelKind);
-    return `${header} Connect the **${ch?.label ?? input.channelKind}** channel using \`${ch?.mastraModule ?? "@mastra/core/channels"}\` and \`${ch?.mastraPackage ?? "@mastra/core"}\`. Read credentials strictly from env vars (${(ch?.requiredEnvVars ?? []).join(", ") || "env"}), wire OTLP trace reporting to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
-  }
-
-  if (input.kind === "guardrails") {
-    const g = input.capabilities.guardrails;
-    return `${header} Wire **Mastra Input/Output Guardrails** using \`@mastra/core/processors\` on \`${input.agentSlug}\` (PII redaction: ${g.pii.join(", ") || "standard"}; prompt-injection blocking: ${g.promptInjection ? "enabled" : "optional"}; custom processors: ${g.customProcessors.join(", ") || "none"}). Record guardrail trips in OTLP spans (\`KABIRO_OTEL_ENDPOINT\`) and add unit tests.`;
-  }
-
-  if (input.kind === "schedules") {
-    const list = input.capabilities.schedules
-      .map((s) => `cron \`${s.cron}\` ("${s.prompt}")`)
-      .join("; ");
-    return `${header} Wire **Mastra Scheduled Runs** using \`@mastra/core/schedules\` for ${list || "recurring checks"}. Allow overriding schedules via env vars, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\` on every run, and verify tests pass.`;
-  }
-
-  return `${header} Expose **${input.agentName}** via **Agent-to-Agent (A2A)** using \`@mastra/core/a2a\` (agent card + authenticated task endpoint) with OTLP tracing to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
+  const header = `Wire Mastra integration for **${input.agentName}** (\`${input.mastraRoot}/agents/${input.agentSlug}\` and \`${input.mastraRoot}/index.ts\`).`;
+  const builders: Record<typeof input.kind, () => string> = {
+    voice: () => {
+      const v = input.capabilities.voice;
+      if (v?.mode === "realtime") {
+        const provider = findVoiceProvider(v.provider ?? "google-gemini-live");
+        return `${header} Install and wire **Realtime Dual Voice** using \`@mastra/core/voice\` (\`CompositeVoice({ realtime })\`) with \`${provider?.mastraPackage ?? "@mastra/voice-google-gemini-live"}\` (speaker: \`${v.speaker ?? provider?.defaultSpeaker ?? "Puck"}\`, language: \`${v.language ?? "auto"}\`). Share the agent's instructions, tools, and guardrails on the voice session, read API keys strictly from env vars (${(provider?.requiredEnvVars ?? []).join(", ") || "env"}), add setup hints to \`.env.example\`, report voice turns to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
+      }
+      const stt = findVoiceProvider(v?.inputProvider ?? "deepgram");
+      const tts = findVoiceProvider(v?.outputProvider ?? "elevenlabs");
+      const pkgs = [...new Set([stt?.mastraPackage, tts?.mastraPackage].filter(Boolean))];
+      return `${header} Install and wire **Composite Voice (STT + TTS)** using \`@mastra/core/voice\` (\`CompositeVoice({ input, output })\`) with ${pkgs.map((p) => `\`${p}\``).join(" and ")} (speaker: \`${v?.speaker ?? tts?.defaultSpeaker ?? "Rachel"}\`, language: \`${v?.language ?? "auto"}\`). Read credentials strictly from env vars, report voice turns to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
+    },
+    channel: () => {
+      const ch = MASTRA_CHANNEL_CATALOG.find((c) => c.kind === input.channelKind);
+      return `${header} Connect the **${ch?.label ?? input.channelKind}** channel using \`${ch?.mastraModule ?? "@mastra/core/channels"}\` and \`${ch?.mastraPackage ?? "@mastra/core"}\`. Read credentials strictly from env vars (${(ch?.requiredEnvVars ?? []).join(", ") || "env"}), wire OTLP trace reporting to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`;
+    },
+    guardrails: () => {
+      const g = input.capabilities.guardrails;
+      return `${header} Wire **Mastra Input/Output Guardrails** using \`@mastra/core/processors\` on \`${input.agentSlug}\` (PII redaction: ${g.pii.join(", ") || "standard"}; prompt-injection blocking: ${g.promptInjection ? "enabled" : "optional"}; custom processors: ${g.customProcessors.join(", ") || "none"}). Record guardrail trips in OTLP spans (\`KABIRO_OTEL_ENDPOINT\`) and add unit tests.`;
+    },
+    schedules: () => {
+      const list = input.capabilities.schedules
+        .map((s) => `cron \`${s.cron}\` ("${s.prompt}")`)
+        .join("; ");
+      return `${header} Wire **Mastra Scheduled Runs** using \`@mastra/core/schedules\` for ${list || "recurring checks"}. Allow overriding schedules via env vars, emit OTLP traces to \`KABIRO_OTEL_ENDPOINT\` on every run, and verify tests pass.`;
+    },
+    a2a: () =>
+      `${header} Expose **${input.agentName}** via **Agent-to-Agent (A2A)** using \`@mastra/core/a2a\` (agent card + authenticated task endpoint) with OTLP tracing to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`,
+  };
+  return builders[input.kind]();
 }

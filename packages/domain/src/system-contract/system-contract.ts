@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nonEmpty, trimmed } from "../schema-primitives";
 
 const appID = z
   .string()
@@ -7,82 +8,72 @@ const appID = z
     message: "App id is reserved by Kabiro",
   });
 
-const commandArgument = z
-  .string()
-  .min(1)
-  .max(1_024)
-  .refine((value) => !value.includes("\0"), { message: "Command contains a null byte" });
-
 const command = z
-  .array(commandArgument)
+  .array(
+    nonEmpty(1_024).refine((value) => !value.includes("\0"), {
+      message: "Command contains a null byte",
+    }),
+  )
   .min(1)
   .max(32)
   .refine(
-    (value) => {
-      const executable = value[0]?.split("/").at(-1);
-      return !["bash", "dash", "sh", "zsh"].includes(executable ?? "") || !value.includes("-c");
-    },
+    (value) =>
+      !["bash", "dash", "sh", "zsh"].includes(value[0]?.split("/").at(-1) ?? "") ||
+      !value.includes("-c"),
     { message: "App commands cannot use a shell command string" },
   );
 
-const healthPath = z
-  .string()
-  .min(1)
-  .max(256)
-  .refine(
-    (value) =>
-      value.startsWith("/") &&
-      !value.startsWith("//") &&
-      !value.includes("?") &&
-      !value.includes("#"),
-    { message: "Health path must be one absolute path without query or fragment" },
-  );
-
-const systemApp = z
-  .object({
-    id: appID,
-    label: z.string().trim().min(1).max(64),
-    command,
-    port: z.number().int().min(1_024).max(65_535),
-    healthPath,
-  })
-  .strict();
+const healthPath = nonEmpty(256).refine(
+  (value) =>
+    value.startsWith("/") &&
+    !value.startsWith("//") &&
+    !value.includes("?") &&
+    !value.includes("#"),
+  { message: "Health path must be one absolute path without query or fragment" },
+);
 
 export const systemContract = z
-  .object({
+  .strictObject({
     version: z.literal(1),
     primaryApp: appID,
-    apps: z.array(systemApp).min(1).max(4),
+    apps: z
+      .array(
+        z.strictObject({
+          id: appID,
+          label: trimmed(64),
+          command,
+          port: z.int().min(1_024).max(65_535),
+          healthPath,
+        }),
+      )
+      .min(1)
+      .max(4),
   })
-  .strict()
   .superRefine((value, context) => {
     const ids = new Set<string>();
     const ports = new Set<number>();
     for (const [index, app] of value.apps.entries()) {
-      if (ids.has(app.id)) {
+      if (ids.has(app.id))
         context.addIssue({
           code: "custom",
           message: `App id ${app.id} is duplicated`,
           path: ["apps", index, "id"],
         });
-      }
-      if (ports.has(app.port)) {
+      if (ports.has(app.port))
         context.addIssue({
           code: "custom",
           message: `App port ${app.port} is duplicated`,
           path: ["apps", index, "port"],
         });
-      }
       ids.add(app.id);
       ports.add(app.port);
     }
-    if (!ids.has(value.primaryApp)) {
+    if (!ids.has(value.primaryApp))
       context.addIssue({
         code: "custom",
         message: "Primary App must name one declared App",
         path: ["primaryApp"],
       });
-    }
   });
 
 export type SystemContract = z.output<typeof systemContract>;
@@ -92,9 +83,8 @@ export class SystemContractError extends Error {
 }
 
 export function parseSystemContract(content: string): SystemContract {
-  if (new TextEncoder().encode(content).byteLength > 64 * 1_024) {
+  if (new TextEncoder().encode(content).byteLength > 64 * 1_024)
     throw new SystemContractError(".kabiro/system.json exceeds 64 KiB");
-  }
   let decoded: unknown;
   try {
     decoded = JSON.parse(content);

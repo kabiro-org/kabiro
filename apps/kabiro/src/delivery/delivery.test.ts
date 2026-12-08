@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import type { createDatabase } from "#db/client";
+import type { createForgejoClient } from "#forge/forge";
+import { deliveryViewSchema } from "./contracts";
+import { createDeliveryController } from "./controller";
+
+test("Delivery shutdown joins admitted observation, refuses new work, and validates PR numbers", async () => {
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let queries = 0;
+  const query = async () => {
+    queries++;
+    entered.resolve();
+    await finish.promise;
+    return [];
+  };
+  const controller = createDeliveryController(
+    {
+      client: Object.assign(query, { unsafe: () => ({ values: query }) }),
+    } as unknown as ReturnType<typeof createDatabase>,
+    {
+      startVerification: async () => null,
+      startStagingReplacement: async () => null,
+      pause: async () => {
+        throw new Error("Observation must not pause Workspace compute");
+      },
+      stop: async () => null,
+    },
+    { prompt: async () => {} },
+    async () => {},
+    { owner: "owned", client: {} as ReturnType<typeof createForgejoClient> },
+  );
+  const work = controller.reconcile("owned-change");
+  await entered.promise;
+  let drained = false;
+  const closing = controller.close().then(() => {
+    drained = true;
+  });
+  expect(controller.close()).toBe(controller.close());
+  await controller.reconcile("another-change");
+  await Bun.sleep(5);
+  expect({ queries, drained }).toEqual({ queries: 1, drained: false });
+  finish.resolve();
+  await Promise.all([work, closing]);
+  expect(drained).toBe(true);
+
+  for (const ok of [28, "28"])
+    expect(deliveryViewSchema.parse({ pullRequestNumber: ok }).pullRequestNumber).toBe(28);
+  for (const empty of [undefined, null])
+    expect(
+      deliveryViewSchema.parse({ pullRequestNumber: empty }).pullRequestNumber,
+    ).toBeUndefined();
+  for (const bad of ["", " ", "not-a-number", "1.5", "-1", "9007199254740993", 1.5, -1])
+    expect(deliveryViewSchema.safeParse({ pullRequestNumber: bad }).success).toBe(false);
+});

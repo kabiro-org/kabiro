@@ -1,26 +1,23 @@
 import { z } from "zod";
+import { gitCommitSha, nonEmpty, nonNegInt, posInt } from "../schema-primitives";
 
 const checkStatus = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
 export const verificationReceiptInput = z.strictObject({
-  commit: z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/),
-  runId: z.number().int().positive(),
+  commit: gitCommitSha,
+  runId: posInt,
   workflow: z.literal("kabiro-verification.yml"),
   status: checkStatus,
   complete: z.boolean(),
   jobs: z
     .array(
       z.strictObject({
-        id: z.number().int().positive(),
-        attempt: z.number().int().positive(),
+        id: posInt,
+        attempt: posInt,
         name: z.string().max(120),
         status: checkStatus,
         steps: z
           .array(
-            z.strictObject({
-              number: z.number().int().nonnegative(),
-              name: z.string().max(120),
-              status: checkStatus,
-            }),
+            z.strictObject({ number: nonNegInt, name: z.string().max(120), status: checkStatus }),
           )
           .max(16),
       }),
@@ -28,7 +25,7 @@ export const verificationReceiptInput = z.strictObject({
     .max(8),
   changes: z
     .strictObject({
-      baseCommit: z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/),
+      baseCommit: gitCommitSha,
       tests: z.boolean(),
       ci: z.boolean(),
       removedTests: z.boolean(),
@@ -90,17 +87,17 @@ export const verificationDiagnosisInput = z.strictObject({
     "unavailable",
     "pending",
   ]),
-  summary: z.string().min(1).max(1_000),
+  summary: nonEmpty(1_000),
   // A queued job whose recorded runtime ended before execution needs a
   // deliberate retry of that exact, cleaned-up attempt, not code correction.
   runtimeAttemptId: z.uuid().optional(),
   jobs: z
     .array(
       z.strictObject({
-        id: z.number().int().positive(),
-        attempt: z.number().int().positive(),
+        id: posInt,
+        attempt: posInt,
         name: z.string().max(200),
-        step: z.number().int().nonnegative().optional(),
+        step: nonNegInt.optional(),
         stepName: z.string().max(200).optional(),
         output: z.string().max(2_400).optional(),
       }),
@@ -113,10 +110,10 @@ export const verificationToolCallInput = z.strictObject({
   name: z.literal("verification_read"),
   arguments: z.strictObject({
     verificationId: z.uuid(),
-    jobId: z.number().int().positive(),
-    attempt: z.number().int().positive(),
-    step: z.number().int().nonnegative(),
-    offset: z.number().int().nonnegative().max(100_000_000).default(0),
+    jobId: posInt,
+    attempt: posInt,
+    step: nonNegInt,
+    offset: nonNegInt.max(100_000_000).default(0),
   }),
 });
 export const verificationToolCatalogue = [

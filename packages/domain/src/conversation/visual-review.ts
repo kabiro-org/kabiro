@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { buildToolCatalogue, nonEmpty, nonNegInt, posInt, trimmed } from "../schema-primitives";
 
 export const reviewRegion = z
   .strictObject({
@@ -10,7 +11,7 @@ export const reviewRegion = z
   .refine((r) => r.x + r.width <= 1.001 && r.y + r.height <= 1.001);
 
 const annotationPosition = {
-  page: z.string().min(1).max(4_096),
+  page: nonEmpty(4_096),
   region: reviewRegion.optional(),
   element: z.string().max(1_000).optional(),
 };
@@ -19,14 +20,14 @@ export const annotationInput = z.discriminatedUnion("source", [
     ...annotationPosition,
     source: z.literal("recording"),
     mediaId: z.uuid(),
-    timestampMs: z.number().int().nonnegative(),
+    timestampMs: nonNegInt,
     recordingId: z.uuid().optional(),
   }),
   z.strictObject({
     source: z.literal("terminal"),
-    page: z.string().min(1).max(4_096),
+    page: nonEmpty(4_096),
     recordingId: z.uuid(),
-    timestampMs: z.number().int().nonnegative(),
+    timestampMs: nonNegInt,
     excerpt: z.string().max(1_000).optional(),
     scenarioId: z.string().max(64).optional(),
   }),
@@ -44,28 +45,29 @@ export const annotationInput = z.discriminatedUnion("source", [
       message: "Preview feedback needs its Runtime Attempt, even without a context image",
     }),
 ]);
+
 export const feedbackCreateInput = z.strictObject({
   commandId: z.uuid(),
   kind: z.enum(["comment", "thread"]),
-  body: z.string().trim().min(1).max(2_000),
+  body: trimmed(2_000),
   annotation: annotationInput.optional(),
 });
 export const feedbackUpdateInput = z.strictObject({
   commandId: z.uuid(),
   feedbackId: z.uuid(),
-  expectedVersion: z.number().int().positive(),
+  expectedVersion: posInt,
   action: z.enum(["reply", "resolve", "reopen"]),
-  body: z.string().trim().min(1).max(2_000).optional(),
+  body: trimmed(2_000).optional(),
 });
 export const feedbackDispatchInput = z.strictObject({
   commandId: z.uuid(),
-  feedback: z.array(z.strictObject({ id: z.uuid(), version: z.number().int().positive() })).min(1),
+  feedback: z.array(z.strictObject({ id: z.uuid(), version: posInt })).min(1),
 });
 export const feedbackSchema = z.object({
   id: z.uuid(),
   kind: z.enum(["comment", "thread"]),
   state: z.enum(["open", "implemented", "resolved"]),
-  version: z.number().int().positive(),
+  version: posInt,
   authorId: z.string(),
   author: z.string(),
   commitSha: z.string(),
@@ -73,12 +75,7 @@ export const feedbackSchema = z.object({
   createdAt: z.string(),
   correctionState: z.enum(["pending", "running", "sent", "retry"]).nullish(),
   messages: z.array(
-    z.object({
-      id: z.uuid(),
-      author: z.string(),
-      body: z.string(),
-      createdAt: z.string(),
-    }),
+    z.object({ id: z.uuid(), author: z.string(), body: z.string(), createdAt: z.string() }),
   ),
 });
 export type ReviewFeedback = z.infer<typeof feedbackSchema>;
@@ -93,6 +90,7 @@ export function pendingReviewThreads(feedback: readonly ReviewFeedback[]) {
       (!item.correctionState || ["pending", "retry"].includes(item.correctionState)),
   );
 }
+
 export const visualReviewSchema = z.object({
   feedback: z.array(feedbackSchema),
   readOnly: z.boolean().optional(),
@@ -128,10 +126,7 @@ export const visualReviewSchema = z.object({
 export type VisualReview = z.infer<typeof visualReviewSchema>;
 
 export const feedbackToolCallInput = z.discriminatedUnion("name", [
-  z.strictObject({
-    name: z.literal("feedback_list"),
-    arguments: z.strictObject({}),
-  }),
+  z.strictObject({ name: z.literal("feedback_list"), arguments: z.strictObject({}) }),
   z.strictObject({
     name: z.literal("feedback_read"),
     arguments: z.strictObject({ feedbackId: z.uuid() }),
@@ -141,13 +136,15 @@ export const feedbackToolCallInput = z.discriminatedUnion("name", [
     arguments: z.strictObject({ feedbackId: z.uuid() }),
   }),
 ]);
-export const feedbackToolCatalogue = feedbackToolCallInput.options.map((option) => ({
-  name: option.shape.name.value,
-  description:
-    option.shape.name.value === "feedback_list"
-      ? "List the complete, explicitly admitted revision batch. Read each Thread before making changes."
-      : option.shape.name.value === "feedback_read"
-        ? "Read a Thread in this revision batch, including its discussion and original saved frame."
-        : "Mark a Thread in this revision batch implemented, awaiting human recheck. This does not resolve it or permit Delivery.",
-  inputSchema: z.toJSONSchema(option.shape.arguments, { target: "draft-7", io: "input" }),
-}));
+export const feedbackToolCatalogue = buildToolCatalogue(
+  feedbackToolCallInput,
+  {
+    feedback_list:
+      "List the complete, explicitly admitted revision batch. Read each Thread before making changes.",
+    feedback_read:
+      "Read a Thread in this revision batch, including its discussion and original saved frame.",
+    feedback_implemented:
+      "Mark a Thread in this revision batch implemented, awaiting human recheck. This does not resolve it or permit Delivery.",
+  },
+  "input",
+);

@@ -1,8 +1,18 @@
 import { createHash, createHmac } from "node:crypto";
 
-export function runtimeIdentity(projectID: string, generation: number) {
+function assertPositiveGeneration(generation: number) {
   if (!Number.isSafeInteger(generation) || generation < 1)
     throw new Error("Generation must be positive");
+}
+
+function hmacToken(secret: string, payload: string, generation?: number) {
+  if (!secret) throw new Error("Runtime connector secret is required");
+  if (generation !== undefined) assertPositiveGeneration(generation);
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+export function runtimeIdentity(projectID: string, generation: number) {
+  assertPositiveGeneration(generation);
   const digest = createHash("sha256").update(`${projectID}:${generation}`).digest();
   digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x50;
   digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
@@ -12,25 +22,15 @@ export function runtimeIdentity(projectID: string, generation: number) {
   };
 }
 
-export function hashConnectorToken(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
+export const hashConnectorToken = (token: string) =>
+  createHash("sha256").update(token).digest("hex");
 
-export function runtimePublicationToken(secret: string, publicationID: string) {
-  if (!secret) throw new Error("Runtime connector secret is required");
-  return createHmac("sha256", secret)
-    .update(`kabiro-publication:${publicationID}`)
-    .digest("base64url");
-}
+export const runtimePublicationToken = (secret: string, publicationID: string) =>
+  hmacToken(secret, `kabiro-publication:${publicationID}`);
 
 export function runtimeConnectorTokens(secret: string, attemptID: string, generation: number) {
-  if (!secret) throw new Error("Runtime connector secret is required");
-  if (!Number.isSafeInteger(generation) || generation < 1)
-    throw new Error("Generation must be positive");
   const derive = (role: "parent" | "child") =>
-    createHmac("sha256", secret)
-      .update(`kabiro-runtime-connector-v1:${attemptID}:${generation}:${role}`)
-      .digest("base64url");
+    hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}:${role}`, generation);
   return { parent: derive("parent"), child: derive("child") };
 }
 
@@ -41,29 +41,17 @@ export function runtimeProjectEntryToken(
   container: string,
 ) {
   if (!secret) throw new Error("Runtime connector secret is required");
-  if (!Number.isSafeInteger(generation) || generation < 1)
-    throw new Error("Generation must be positive");
+  assertPositiveGeneration(generation);
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(container))
     throw new Error("Invalid native Project container name");
-  return createHmac("sha256", secret)
-    .update(`kabiro-runtime-project-entry-v1:${attemptID}:${generation}:${container}`)
-    .digest("base64url");
+  return hmacToken(
+    secret,
+    `kabiro-runtime-project-entry-v1:${attemptID}:${generation}:${container}`,
+  );
 }
 
-export function runtimeModelToken(secret: string, attemptID: string, generation: number) {
-  if (!secret) throw new Error("Runtime connector secret is required");
-  if (!Number.isSafeInteger(generation) || generation < 1)
-    throw new Error("Generation must be positive");
-  return createHmac("sha256", secret)
-    .update(`kabiro-model-relay-v1:${attemptID}:${generation}`)
-    .digest("base64url");
-}
+export const runtimeModelToken = (secret: string, attemptID: string, generation: number) =>
+  hmacToken(secret, `kabiro-model-relay-v1:${attemptID}:${generation}`, generation);
 
-export function runtimeBuildBrowserToken(secret: string, attemptID: string, generation: number) {
-  if (!secret) throw new Error("Runtime connector secret is required");
-  if (!Number.isSafeInteger(generation) || generation < 1)
-    throw new Error("Generation must be positive");
-  return createHmac("sha256", secret)
-    .update(`kabiro-build-browser-runtime-v1:${attemptID}:${generation}`)
-    .digest("base64url");
-}
+export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation: number) =>
+  hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`, generation);

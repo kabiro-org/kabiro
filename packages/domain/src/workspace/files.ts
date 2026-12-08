@@ -1,9 +1,7 @@
 import { z } from "zod";
+import { nonEmpty, nonNegInt, sha256Hex } from "../schema-primitives";
 
-export const containerFilePath = z
-  .string()
-  .min(1)
-  .max(4096)
+export const containerFilePath = nonEmpty(4096)
   .refine(
     (value) => value.startsWith("/") && !value.includes("\0") && !value.split("/").includes(".."),
     "Use an absolute Dev Container path without traversal",
@@ -14,27 +12,23 @@ export const containerFilePath = z
       (!value.endsWith("/") && !value.includes("//") && !value.split("/").includes(".")),
     "Use a normalized absolute Dev Container path",
   );
-const fileVersion = z.string().regex(/^[0-9a-f]{64}$/);
+
 export const workspaceTransferInput = z
   .strictObject({
     requestID: z.uuid(),
     workspaceID: z.uuid(),
     path: containerFilePath,
     direction: z.enum(["upload", "download"]),
-    version: fileVersion.optional(),
-    bytes: z
-      .number()
-      .int()
-      .nonnegative()
-      .max(128 << 20)
-      .optional(),
-    sha256: fileVersion.optional(),
+    version: sha256Hex.optional(),
+    bytes: nonNegInt.max(128 << 20).optional(),
+    sha256: sha256Hex.optional(),
   })
   .refine(
     (value) =>
       value.direction !== "upload" || (value.bytes !== undefined && value.sha256 !== undefined),
     "Upload needs byte length and SHA-256",
   );
+
 export const containerFileMutation = z
   .strictObject({
     requestID: z.uuid(),

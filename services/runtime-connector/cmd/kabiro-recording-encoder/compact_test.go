@@ -14,10 +14,10 @@ import (
 
 func testFrame(t *testing.T, red uint8) []byte {
 	t.Helper()
-	picture := image.NewNRGBA(image.Rect(0, 0, 8, 8))
-	picture.Set(7, 7, color.NRGBA{R: red, A: 255})
+	pic := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	pic.Set(7, 7, color.NRGBA{R: red, A: 255})
 	var data bytes.Buffer
-	if err := png.Encode(&data, picture); err != nil {
+	if err := png.Encode(&data, pic); err != nil {
 		t.Fatal(err)
 	}
 	return data.Bytes()
@@ -25,27 +25,20 @@ func testFrame(t *testing.T, red uint8) []byte {
 
 func TestCompactRecordingShortensOnlyExactRepeatedFrames(t *testing.T) {
 	first, changed := testFrame(t, 1), testFrame(t, 2)
-	var input, output bytes.Buffer
-	// Seven minutes of model/inspection delay must not become seven minutes
-	// of playback. Even a one-pixel error/focus change must remain in sequence.
-	input.Write(bytes.Repeat(first, 7*60*15))
-	input.Write(changed)
-	input.Write(bytes.Repeat(first, 60*15))
+	var in, out bytes.Buffer
+	in.Write(bytes.Repeat(first, 7*60*15))
+	in.Write(changed)
+	in.Write(bytes.Repeat(first, 60*15))
 	var positions []int64
-	err := compactRecording(&input, &output, func(position int64) error {
-		positions = append(positions, position)
-		return nil
-	})
-	if err != nil {
+	if err := compactRecording(&in, &out, func(p int64) error { positions = append(positions, p); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	expected := append(bytes.Repeat(first, maximumStillFrames), changed...)
-	expected = append(expected, bytes.Repeat(first, maximumStillFrames)...)
-	if !bytes.Equal(output.Bytes(), expected) {
+	want := append(append(bytes.Repeat(first, maximumStillFrames), changed...), bytes.Repeat(first, maximumStillFrames)...)
+	if !bytes.Equal(out.Bytes(), want) {
 		t.Fatal("compaction removed a changed frame or retained idle duplicates")
 	}
-	for index, position := range positions {
-		if position != int64(index+1)*1000/recordingFPS {
+	for i, pos := range positions {
+		if pos != int64(i+1)*1000/recordingFPS {
 			t.Fatal("presentation positions depend on wall time or encoder lag", positions)
 		}
 	}
@@ -55,55 +48,38 @@ func TestCompactRecordingShortensOnlyExactRepeatedFrames(t *testing.T) {
 }
 
 func TestCompactRecordingKeepsEveryChangingFrame(t *testing.T) {
-	var input, output bytes.Buffer
-	for index := range 120 {
-		input.Write(testFrame(t, uint8(index)))
+	var in, out bytes.Buffer
+	for i := range 120 {
+		in.Write(testFrame(t, uint8(i)))
 	}
-	expected := bytes.Clone(input.Bytes())
-	if err := compactRecording(&input, &output, func(int64) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(output.Bytes(), expected) {
-		t.Fatal("motion or a changing loading/error state was shortened")
+	want := bytes.Clone(in.Bytes())
+	if err := compactRecording(&in, &out, func(int64) error { return nil }); err != nil || !bytes.Equal(out.Bytes(), want) {
+		t.Fatal("motion or a changing loading/error state was shortened", err)
 	}
 }
 
 func TestCompactRecordingRejectsIncompleteOrUnboundedInput(t *testing.T) {
 	oversized := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 8)...)
 	binary.BigEndian.PutUint32(oversized[8:], maximumPNGBytes+1)
-	for _, input := range [][]byte{
-		[]byte("not a PNG"),
-		testFrame(t, 1)[:20],
-		oversized,
-	} {
-		var output bytes.Buffer
-		if err := compactRecording(bytes.NewReader(input), &output, func(int64) error { return nil }); err == nil {
-			t.Fatal("invalid input was accepted")
-		}
-		if output.Len() != 0 {
-			t.Fatal("partial frame was published")
+	for _, in := range [][]byte{[]byte("not a PNG"), testFrame(t, 1)[:20], oversized} {
+		var out bytes.Buffer
+		if compactRecording(bytes.NewReader(in), &out, func(int64) error { return nil }) == nil || out.Len() != 0 {
+			t.Fatal("invalid input was accepted or published partial frame")
 		}
 	}
-	if err := compactRecording(bytes.NewReader(testFrame(t, 1)), io.Discard, func(int64) error {
-		return io.ErrClosedPipe
-	}); err == nil {
+	if compactRecording(bytes.NewReader(testFrame(t, 1)), io.Discard, func(int64) error { return io.ErrClosedPipe }) == nil {
 		t.Fatal("missing timeline publication was accepted")
 	}
 }
 
 func TestRecordingArgumentsKeepPresentationFramesAndVersionProbe(t *testing.T) {
-	if args, recording := recordingArguments([]string{"-version"}, 2); recording || !slices.Equal(args, []string{"-version"}) {
+	if args, rec := recordingArguments([]string{"-version"}, 2); rec || !slices.Equal(args, []string{"-version"}) {
 		t.Fatal("upstream executable probe was changed", args)
 	}
-	args, recording := recordingArguments([]string{
-		"-avioflags", "direct", "-fflags", "nobuffer", "-framerate", "15", "-f", "image2pipe", "-vcodec", "png", "-i", "pipe:0",
-		"-an", "-vcodec", "vp9", "-f", "webm", "-vf", "crop=1280:720:0:0", "pipe:1",
-	}, 2)
+	args, rec := recordingArguments([]string{"-avioflags", "direct", "-fflags", "nobuffer", "-framerate", "15", "-f", "image2pipe", "-vcodec", "png", "-i", "pipe:0", "-an", "-vcodec", "vp9", "-f", "webm", "-vf", "crop=1280:720:0:0", "pipe:1"}, 2)
 	joined := strings.Join(args, " ")
-	if !recording || slices.Contains(args, "nobuffer") || slices.Contains(args, "direct") || args[len(args)-1] != "pipe:1" ||
-		!slices.Contains(args, "/tmp/kabiro-recording-progress.txt") ||
-		!strings.Contains(joined, "scale=1280:720") ||
-		!strings.Contains(joined, "-threads 2 -filter_threads 2") {
+	if !rec || slices.Contains(args, "nobuffer") || slices.Contains(args, "direct") || args[len(args)-1] != "pipe:1" ||
+		!slices.Contains(args, "/tmp/kabiro-recording-progress.txt") || !strings.Contains(joined, "scale=1280:720") || !strings.Contains(joined, "-threads 2 -filter_threads 2") {
 		t.Fatal("recording arguments shifted frames or lost dynamic thread sizing", args)
 	}
 	for _, tc := range []struct {

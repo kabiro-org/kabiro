@@ -1,39 +1,39 @@
 import { z } from "zod";
+import { nonNegInt, resolveScopedChoice } from "../schema-primitives";
 import { libraryCoverState } from "./library-covers";
 import { skillContentInput, skillRevisionInput, skillRoleInput } from "./skills";
 
 export const skillScopeInput = z.enum(["system", "project", "personal"]);
 export type SkillScope = z.infer<typeof skillScopeInput>;
-export const skillLibrarySaveInput = z
-  .object({
-    libraryId: z.uuid(),
-    revisionId: z.uuid(),
-    expectedRevision: z.number().int().nonnegative(),
-    scope: skillScopeInput,
-    projectId: z.uuid().optional(),
-    content: skillContentInput,
-  })
-  .strict();
-export const skillChoiceInput = z
-  .object({
-    libraryId: z.uuid(),
-    scope: skillScopeInput,
-    projectId: z.uuid().optional(),
-    role: skillRoleInput,
-    state: z.enum(["inherit", "enable", "disable", "required"]),
-    revisionId: z.uuid().optional(),
-    expectedVersion: z.number().int().nonnegative(),
-  })
-  .strict();
+const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
+
+export const skillLibrarySaveInput = z.strictObject({
+  libraryId: z.uuid(),
+  revisionId: z.uuid(),
+  expectedRevision: nonNegInt,
+  scope: skillScopeInput,
+  projectId: z.uuid().optional(),
+  content: skillContentInput,
+});
+export const skillChoiceInput = z.strictObject({
+  libraryId: z.uuid(),
+  scope: skillScopeInput,
+  projectId: z.uuid().optional(),
+  role: skillRoleInput,
+  state: choiceState,
+  revisionId: z.uuid().optional(),
+  expectedVersion: nonNegInt,
+});
 export const skillChoiceView = z.object({
   libraryId: z.uuid(),
   scope: skillScopeInput,
   role: skillRoleInput,
-  state: z.enum(["inherit", "enable", "disable", "required"]),
+  state: choiceState,
   revisionId: z.uuid(),
   version: z.number(),
 });
 export type LibraryChoice = z.infer<typeof skillChoiceView>;
+
 const libraryEntryInput = z.object({
   id: z.uuid(),
   scope: skillScopeInput,
@@ -55,23 +55,12 @@ export type SkillLibraryView = z.infer<typeof skillLibraryView>;
 
 // A choice only affects this library identity. Untouched identities continue to inherit.
 // The revision is exact; a newer publication never changes an existing choice.
-export function resolveLibraryChoice(
+export const resolveLibraryChoice = (
   choices: LibraryChoice[],
   libraryId: string,
   role: "planning" | "build",
   personal = true,
-) {
-  const ordered = ["system", "project", ...(personal ? ["personal"] : [])];
-  let effective: LibraryChoice | undefined;
-  for (const scope of ordered) {
-    const choice = choices.find(
-      (item) => item.libraryId === libraryId && item.role === role && item.scope === scope,
-    );
-    if (effective?.state === "required") continue;
-    if (choice && choice.state !== "inherit") effective = choice;
-  }
-  return effective;
-}
+) => resolveScopedChoice(choices, libraryId, role, personal);
 
 export function librarySkillAssignments(
   entries: SkillLibraryEntry[],

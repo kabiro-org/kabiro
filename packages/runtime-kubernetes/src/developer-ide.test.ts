@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import { fixtureValue } from "../../../test/fixtures/value";
 import {
@@ -6,8 +8,17 @@ import {
   invalidateDeveloperIDEEndpoint,
   validateDeveloperIDEObservation,
 } from "./developer-ide";
-import { createDeveloperIDEKubernetesClient } from "./developer-ide-kubernetes";
+import {
+  createDeveloperIDEKubernetesClient,
+  DeveloperIDEObservationUnavailableError,
+} from "./developer-ide-kubernetes";
 import { renderDeveloperIDEResources } from "./developer-ide-manifest";
+import { startServiceForward } from "./service-forward";
+
+const k8s = createDeveloperIDEKubernetesClient;
+const ok = (v: unknown) => ({ stdout: JSON.stringify(v), stderr: "", exitCode: 0 });
+const fail = (stderr: string) => ({ stdout: "", stderr, exitCode: 1 });
+const URL44 = "http://127.0.0.1:4400";
 
 const input = {
   identity: developerIDEIdentity(
@@ -20,81 +31,90 @@ const input = {
   podUID: "pod",
 };
 
-function forwardingFixture() {
-  const intended = renderDeveloperIDEResources(input);
-  const namespace = fixtureValue(
-    intended.find((item) => item.kind === "Namespace"),
-    "namespace",
-  );
+const intended = renderDeveloperIDEResources(input);
+const intendedNs = fixtureValue(
+  intended.find((i) => i.kind === "Namespace"),
+  "Namespace",
+);
+const intendedPod = fixtureValue(
+  intended.find((i) => i.kind === "Pod"),
+  "Pod",
+);
+
+const readyPod = (req: typeof input, podIP?: string) => {
   const pod = fixtureValue(
-    intended.find((item) => item.kind === "Pod"),
-    "pod",
+    renderDeveloperIDEResources(req).find((i) => i.kind === "Pod"),
+    "Pod",
   );
-  const observation = JSON.stringify({
+  return {
     ...pod,
-    metadata: { ...pod.metadata, uid: input.podUID },
-    status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
+    metadata: { ...pod.metadata, uid: req.podUID },
+    status: {
+      phase: "Running",
+      ...(podIP ? { podIP } : {}),
+      conditions: [{ type: "Ready", status: "True" }],
+    },
+  };
+};
+
+const nsClient = (uid = () => input.namespaceUID, onGet?: () => void) =>
+  k8s(async (args) => {
+    if (args[0] === "get") onGet?.();
+    return ok({ ...intendedNs, metadata: { ...intendedNs.metadata, uid: uid() } });
   });
-  const inventory = Promise.withResolvers<string | null>();
+
+function forwardFx() {
+  const obs = JSON.stringify(readyPod(input));
+  const inv = Promise.withResolvers<string | null>();
   const validating = Promise.withResolvers<void>();
-  const opened: Array<{
+  type Conn = {
     ready: ReturnType<typeof Promise.withResolvers<string>>;
     exit: ReturnType<typeof Promise.withResolvers<number>>;
     stopping: ReturnType<typeof Promise.withResolvers<void>>;
     cancel: AbortController;
     kills: number;
-  }> = [];
-  const waiters = new Map<
-    number,
-    ReturnType<typeof Promise.withResolvers<(typeof opened)[number]>>
-  >();
-  let reads = 0;
-  let deferInventory = true;
-  let readyAutomatically = false;
-  let absent = false;
-  let namespaceUID = input.namespaceUID;
-  let podUID = input.podUID;
-  const kubernetes = createDeveloperIDEKubernetesClient(async () => ({
-    stdout: JSON.stringify({
-      ...namespace,
-      metadata: { ...namespace.metadata, uid: namespaceUID },
-    }),
-    stderr: "",
-    exitCode: 0,
-  }));
+  };
+  const opened: Conn[] = [];
+  const waiters = new Map<number, ReturnType<typeof Promise.withResolvers<Conn>>>();
+  let reads = 0,
+    defer = true,
+    autoReady = false,
+    absent = false,
+    nsUID = input.namespaceUID,
+    podUID = input.podUID;
   const client = createDeveloperIDEClient(
-    kubernetes,
+    nsClient(() => nsUID),
     async (args) => {
       if (args[0] === "delete") return "";
       reads++;
       validating.resolve();
       if (absent) return null;
-      return deferInventory
-        ? inventory.promise
+      return defer
+        ? inv.promise
         : JSON.stringify({
-            ...JSON.parse(observation),
-            metadata: { ...pod.metadata, uid: podUID },
+            ...JSON.parse(obs),
+            metadata: { ...intendedPod.metadata, uid: podUID },
           });
     },
     () => {
-      const connection = {
+      const c: Conn = {
         ready: Promise.withResolvers<string>(),
         exit: Promise.withResolvers<number>(),
         stopping: Promise.withResolvers<void>(),
         cancel: new AbortController(),
         kills: 0,
       };
-      opened.push(connection);
-      waiters.get(opened.length - 1)?.resolve(connection);
-      if (readyAutomatically) connection.ready.resolve("http://127.0.0.1:4400");
+      opened.push(c);
+      waiters.get(opened.length - 1)?.resolve(c);
+      if (autoReady) c.ready.resolve(URL44);
       return {
-        endpoint: connection.ready.promise,
-        cancel: connection.cancel,
+        endpoint: c.ready.promise,
+        cancel: c.cancel,
         child: {
-          exited: connection.exit.promise,
+          exited: c.exit.promise,
           kill() {
-            connection.kills++;
-            connection.stopping.resolve();
+            c.kills++;
+            c.stopping.resolve();
           },
         },
       };
@@ -105,254 +125,171 @@ function forwardingFixture() {
     opened,
     validating: validating.promise,
     reads: () => reads,
-    recordAbsence() {
-      absent = true;
+    setAbsent: (v: boolean) => {
+      absent = v;
     },
-    recordPresence() {
-      absent = false;
-    },
-    replace(field: "namespaceUID" | "podUID") {
-      if (field === "namespaceUID") namespaceUID = "replacement";
+    replace: (field: "namespaceUID" | "podUID") => {
+      if (field === "namespaceUID") nsUID = "replacement";
       else podUID = "replacement";
     },
-    waitForForward(index: number) {
-      const connection = opened[index];
-      if (connection) return Promise.resolve(connection);
-      const waiter = Promise.withResolvers<(typeof opened)[number]>();
-      waiters.set(index, waiter);
-      return waiter.promise;
+    waitFor(i: number) {
+      if (opened[i]) return Promise.resolve(opened[i]);
+      const w = Promise.withResolvers<Conn>();
+      waiters.set(i, w);
+      return w.promise;
     },
-    releaseInventory() {
-      deferInventory = false;
-      inventory.resolve(observation);
+    release() {
+      defer = false;
+      inv.resolve(obs);
     },
-    readyAutomatically() {
-      readyAutomatically = true;
+    autoReady: () => {
+      autoReady = true;
     },
-    readyAll() {
-      for (const connection of opened) connection.ready.resolve("http://127.0.0.1:4400");
+    readyAll: () => {
+      for (const c of opened) c.ready.resolve(URL44);
     },
   };
 }
 
-test.each(["namespaceUID", "podUID", "unrecorded-namespace"] as const)(
-  "editor replacement during forward opening is closed and joined before rejection: %s",
-  async (scenario) => {
-    const f = forwardingFixture();
-    f.releaseInventory();
-    let settled = false;
-    const request = scenario === "unrecorded-namespace" ? { ...input, namespaceUID: null } : input;
-    const pending = f.client.endpoint(request).finally(() => {
-      settled = true;
-    });
-    void pending.catch(() => {});
-    try {
-      const connection = await f.waitForForward(0);
-      f.replace(scenario === "unrecorded-namespace" ? "namespaceUID" : scenario);
-      connection.ready.resolve("http://127.0.0.1:4400");
-      await Promise.race([connection.stopping.promise, pending]);
-      expect(connection.kills).toBe(1);
-      expect(connection.cancel.signal.aborted).toBe(true);
-      expect(settled).toBe(false);
-      connection.exit.resolve(0);
-      await expect(pending).rejects.toThrow("differs");
-      expect(f.reads()).toBe(2);
-      expect(f.opened).toHaveLength(1);
-    } finally {
-      f.client.close();
-      for (const connection of f.opened) connection.exit.resolve(0);
-      await pending.catch(() => {});
-    }
-  },
-);
-
-test("concurrent editor endpoints share validation and one opening forward", async () => {
-  const f = forwardingFixture();
-  const first = f.client.endpoint(input);
-  const second = f.client.endpoint(input);
+async function withForwardFx(
+  fn: (f: ReturnType<typeof forwardFx>) => Promise<void>,
+  release = false,
+) {
+  const f = forwardFx();
+  if (release) f.release();
   try {
-    await f.validating;
-    f.releaseInventory();
-    await f.waitForForward(0);
-    f.readyAll();
-    expect(await Promise.all([first, second])).toEqual([
-      "http://127.0.0.1:4400",
-      "http://127.0.0.1:4400",
-    ]);
-    expect(f.reads()).toBe(2);
-    expect(f.opened).toHaveLength(1);
+    await fn(f);
   } finally {
     f.client.close();
   }
-});
+}
+
+test.each(["namespaceUID", "podUID", "unrecorded-namespace"] as const)(
+  "IDE forward: replacement during opening closes and joins before rejection (%s)",
+  (scenario) =>
+    withForwardFx(async (f) => {
+      let settled = false;
+      const req = scenario === "unrecorded-namespace" ? { ...input, namespaceUID: null } : input;
+      const pending = f.client.endpoint(req).finally(() => {
+        settled = true;
+      });
+      void pending.catch(() => {});
+      try {
+        const c = await f.waitFor(0);
+        f.replace(scenario === "unrecorded-namespace" ? "namespaceUID" : scenario);
+        c.ready.resolve(URL44);
+        await Promise.race([c.stopping.promise, pending]);
+        expect([c.kills, c.cancel.signal.aborted, settled]).toEqual([1, true, false]);
+        c.exit.resolve(0);
+        await expect(pending).rejects.toThrow("differs");
+        expect([f.reads(), f.opened.length]).toEqual([2, 1]);
+      } finally {
+        for (const c of f.opened) c.exit.resolve(0);
+        await pending.catch(() => {});
+      }
+    }, true),
+);
+
+test("IDE forward: concurrent endpoints share validation, readiness failure cleans up, child exit reconnects", () =>
+  withForwardFx(async (f) => {
+    const [p1, p2] = [f.client.endpoint(input), f.client.endpoint(input)];
+    await f.validating;
+    f.release();
+    const c0 = await f.waitFor(0);
+    f.readyAll();
+    expect(await Promise.all([p1, p2])).toEqual([URL44, URL44]);
+    expect([f.reads(), f.opened.length]).toEqual([2, 1]);
+
+    c0.exit.resolve(0);
+    await Promise.resolve();
+    expect([c0.cancel.signal.aborted, c0.kills]).toEqual([true, 0]);
+    const failP = f.client.endpoint(input);
+    const c1 = await f.waitFor(1);
+    c1.ready.reject(new Error("Developer IDE connection exceeded its deadline"));
+    c1.exit.resolve(0);
+    await expect(failP).rejects.toThrow("Developer IDE connection exceeded its deadline");
+    expect([c1.kills, c1.cancel.signal.aborted]).toEqual([1, true]);
+
+    const retry = f.client.endpoint(input);
+    const c2 = await f.waitFor(2);
+    c2.ready.resolve(URL44);
+    await retry;
+    expect([f.reads(), c2.kills]).toEqual([5, 0]);
+  }));
 
 test.each(["close", "stop"] as const)(
-  "editor %s invalidates validation without opening a late forward",
+  "IDE forward: %s invalidates validation and owns pending forwards without disrupting reconnect",
   async (action) => {
-    const f = forwardingFixture();
-    const pending = f.client.endpoint(input).then(
-      () => "connected",
-      () => "closed",
-    );
-    try {
+    await withForwardFx(async (f) => {
+      const p = f.client.endpoint(input).then(
+        () => "connected",
+        () => "closed",
+      );
       await f.validating;
       if (action === "close") f.client.close();
       else {
-        f.recordAbsence();
+        f.setAbsent(true);
         await f.client.stop(input);
       }
-      f.readyAutomatically();
-      f.releaseInventory();
-      expect(await pending).toBe("closed");
+      f.autoReady();
+      f.release();
+      expect(await p).toBe("closed");
       await f.client.observe(input);
       expect(f.opened).toHaveLength(0);
-    } finally {
-      f.client.close();
-    }
-  },
-);
+    });
 
-test.each(["close", "stop"] as const)(
-  "editor %s owns a pending forward and its late exit cannot remove a reconnection",
-  async (action) => {
-    const f = forwardingFixture();
-    f.releaseInventory();
-    const pending = f.client.endpoint(input).then(
-      () => "connected",
-      () => "closed",
-    );
-    try {
-      const old = await f.waitForForward(0);
+    await withForwardFx(async (f) => {
+      const p = f.client.endpoint(input).then(
+        () => "connected",
+        () => "closed",
+      );
+      const old = await f.waitFor(0);
       if (action === "close") f.client.close();
       else {
-        f.recordAbsence();
+        f.setAbsent(true);
         await f.client.stop(input);
-        f.recordPresence();
+        f.setAbsent(false);
       }
-      expect(old.kills).toBe(1);
-      expect(old.cancel.signal.aborted).toBe(true);
-      expect(await pending).toBe("closed");
-      old.ready.resolve("http://127.0.0.1:4400");
-      const reconnect = f.client.endpoint(input);
-      const current = await f.waitForForward(1);
-      current.ready.resolve("http://127.0.0.1:4400");
-      await reconnect;
+      expect([old.kills, old.cancel.signal.aborted, await p]).toEqual([1, true, "closed"]);
+      old.ready.resolve(URL44);
+      const reconn = f.client.endpoint(input);
+      const cur = await f.waitFor(1);
+      cur.ready.resolve(URL44);
+      await reconn;
       old.exit.resolve(0);
       await Promise.resolve();
       await f.client.endpoint(input);
-      expect(f.opened).toHaveLength(2);
-      expect(current.kills).toBe(0);
-      expect(old.kills).toBe(1);
-    } finally {
-      f.client.close();
-    }
+      expect([f.opened.length, cur.kills, old.kills]).toEqual([2, 0, 1]);
+    }, true);
   },
 );
-
-test("editor readiness failure cleans its own forward and allows a fresh validation", async () => {
-  const f = forwardingFixture();
-  f.releaseInventory();
-  const pending = f.client.endpoint(input);
-  try {
-    const old = await f.waitForForward(0);
-    old.ready.reject(new Error("Developer IDE connection exceeded its deadline"));
-    old.exit.resolve(0);
-    await expect(pending).rejects.toThrow("Developer IDE connection exceeded its deadline");
-    expect(old.kills).toBe(1);
-    expect(old.cancel.signal.aborted).toBe(true);
-    const retry = f.client.endpoint(input);
-    const current = await f.waitForForward(1);
-    current.ready.resolve("http://127.0.0.1:4400");
-    await retry;
-    expect(f.reads()).toBe(3);
-  } finally {
-    f.client.close();
-  }
-});
-
-test("editor child exit reconnects through a new validated forward", async () => {
-  const f = forwardingFixture();
-  f.releaseInventory();
-  try {
-    const first = f.client.endpoint(input);
-    const old = await f.waitForForward(0);
-    old.ready.resolve("http://127.0.0.1:4400");
-    await first;
-    old.exit.resolve(0);
-    await Promise.resolve();
-    expect(old.cancel.signal.aborted).toBe(true);
-    expect(old.kills).toBe(0);
-    const retry = f.client.endpoint(input);
-    const current = await f.waitForForward(1);
-    current.ready.resolve("http://127.0.0.1:4400");
-    await retry;
-    expect(f.reads()).toBe(4);
-    expect(current.kills).toBe(0);
-  } finally {
-    f.client.close();
-  }
-});
 
 test.each(["namespaceUID", "podUID", "image"] as const)(
-  "a retained editor forward cannot bypass a changed %s",
-  async (field) => {
-    const f = forwardingFixture();
-    f.releaseInventory();
-    try {
-      const first = f.client.endpoint(input);
-      const current = await f.waitForForward(0);
-      current.ready.resolve("http://127.0.0.1:4400");
-      await first;
-      const changed =
-        field === "image" ? `registry.invalid/ide@sha256:${"2".repeat(64)}` : "changed";
-      await expect(f.client.endpoint({ ...input, [field]: changed })).rejects.toThrow("differs");
-      expect(f.reads()).toBe(3);
-      expect(f.opened).toHaveLength(1);
-      expect(current.kills).toBe(0);
+  "IDE forward: retained forward cannot bypass changed %s",
+  (field) =>
+    withForwardFx(async (f) => {
+      const p = f.client.endpoint(input);
+      const cur = await f.waitFor(0);
+      cur.ready.resolve(URL44);
+      await p;
+      const val = field === "image" ? `registry.invalid/ide@sha256:${"2".repeat(64)}` : "changed";
+      await expect(f.client.endpoint({ ...input, [field]: val })).rejects.toThrow("differs");
+      expect([f.reads(), f.opened.length, cur.kills]).toEqual([3, 1, 0]);
       await f.client.endpoint(input);
       expect(f.reads()).toBe(3);
-    } finally {
-      f.client.close();
-    }
-  },
+    }, true),
 );
 
-test("stopping one editor generation preserves another generation's owned forward", async () => {
+test("IDE forward: stopping one generation preserves another generation's forward", async () => {
   const next = {
     ...input,
     identity: developerIDEIdentity(input.identity.userID, 2, input.identity.resourceID),
     podUID: "next-pod",
   };
-  const namespace = fixtureValue(
-    renderDeveloperIDEResources(input).find((item) => item.kind === "Namespace"),
-    "namespace",
-  );
-  const pods = new Map(
-    [input, next].map((request) => {
-      const pod = fixtureValue(
-        renderDeveloperIDEResources(request).find((item) => item.kind === "Pod"),
-        "pod",
-      );
-      return [
-        request.identity.podName,
-        {
-          ...pod,
-          metadata: { ...pod.metadata, uid: request.podUID },
-          status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
-        },
-      ] as const;
-    }),
-  );
+  const pods = new Map([input, next].map((r) => [r.identity.podName, readyPod(r)] as const));
   const opened: Array<{ podName: string; cancel: AbortController; kills: number }> = [];
   const client = createDeveloperIDEClient(
-    createDeveloperIDEKubernetesClient(async () => ({
-      stdout: JSON.stringify({
-        ...namespace,
-        metadata: { ...namespace.metadata, uid: input.namespaceUID },
-      }),
-      stderr: "",
-      exitCode: 0,
-    })),
+    nsClient(),
     async (args, body) => {
       if (args[0] === "delete") {
         expect((body as { preconditions: { uid: string } }).preconditions.uid).toBe(input.podUID);
@@ -362,15 +299,15 @@ test("stopping one editor generation preserves another generation's owned forwar
       const pod = pods.get(args[2] ?? "");
       return pod ? JSON.stringify(pod) : null;
     },
-    (_namespace, podName) => {
+    (_ns, podName) => {
       const owned = { podName, cancel: new AbortController(), kills: 0 };
       opened.push(owned);
       return {
-        endpoint: Promise.resolve("http://127.0.0.1:4400"),
+        endpoint: Promise.resolve(URL44),
         cancel: owned.cancel,
         child: {
           exited: Promise.withResolvers<number>().promise,
-          kill() {
+          kill: () => {
             owned.kills++;
           },
         },
@@ -380,100 +317,189 @@ test("stopping one editor generation preserves another generation's owned forwar
   try {
     await Promise.all([client.endpoint(input), client.endpoint(next)]);
     await client.stop(input);
-    expect(opened[0]?.kills).toBe(1);
-    expect(opened[0]?.cancel.signal.aborted).toBe(true);
-    expect(opened[1]?.kills).toBe(0);
-    expect(opened[1]?.cancel.signal.aborted).toBe(false);
+    expect([
+      opened[0]?.kills,
+      opened[0]?.cancel.signal.aborted,
+      opened[1]?.kills,
+      opened[1]?.cancel.signal.aborted,
+    ]).toEqual([1, true, 0, false]);
     await client.endpoint(next);
-    expect(opened).toHaveLength(2);
-    expect(pods.has(next.identity.podName)).toBe(true);
+    expect([opened.length, pods.has(next.identity.podName)]).toEqual([2, true]);
   } finally {
     client.close();
   }
 });
-test("one editor identity per developer and epoch, with no Project or execution dependency", () => {
-  const identity = (epoch: number) =>
-    developerIDEIdentity(input.identity.userID, epoch, input.identity.resourceID);
-  expect(identity(1)).toEqual(input.identity);
-  expect(identity(2).namespace).toBe(input.identity.namespace);
-  expect(identity(2).podName).not.toBe(input.identity.podName);
-  for (const epoch of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
-    expect(() => identity(epoch)).toThrow();
+
+test("IDE cache: in-cluster endpoint caches Pod IP with TTL, invalidation and bounded capacity", async () => {
+  let nowMS = 1_000,
+    podIP = "10.244.0.15",
+    podReads = 0,
+    nsReads = 0,
+    absent = false;
+  const client = createDeveloperIDEClient(
+    nsClient(
+      () => input.namespaceUID,
+      () => nsReads++,
+    ),
+    async (args) => {
+      if (args[0] === "delete") {
+        absent = true;
+        return "";
+      }
+      podReads++;
+      return absent ? null : JSON.stringify(readyPod(input, podIP));
+    },
+    undefined,
+    { inCluster: () => true, now: () => nowMS, endpointCacheTTLMS: 15_000 },
+  );
+  try {
+    expect(await Promise.all([client.endpoint(input), client.endpoint(input)])).toEqual([
+      "http://10.244.0.15:4400",
+      "http://10.244.0.15:4400",
+    ]);
+    expect([podReads, nsReads]).toEqual([1, 1]);
+    nowMS += 14_999;
+    expect(await client.endpoint(input)).toBe("http://10.244.0.15:4400");
+    expect(podReads).toBe(1);
+    expect((await client.observe(input))?.podIP).toBe("10.244.0.15");
+    expect(podReads).toBe(2);
+    await expect(client.endpoint({ ...input, podUID: "different-pod" })).rejects.toThrow("differs");
+    nowMS += 1;
+    podIP = "10.244.0.22";
+    expect(await client.endpoint(input)).toBe("http://10.244.0.22:4400");
+    podIP = "10.244.0.33";
+    client.invalidateEndpoint?.(input.identity.userID, input.identity.epoch);
+    expect(await client.endpoint(input)).toBe("http://10.244.0.33:4400");
+    podIP = "10.244.0.44";
+    invalidateDeveloperIDEEndpoint(input.identity.userID, input.identity.epoch);
+    expect(await client.endpoint(input)).toBe("http://10.244.0.44:4400");
+    podIP = "10.244.0.55";
+    await client.prepare(input);
+    expect(await client.endpoint(input)).toBe("http://10.244.0.55:4400");
+    expect(podReads).toBe(8);
+    await client.stop(input);
+    await expect(client.endpoint(input)).rejects.toThrow("not ready");
+  } finally {
+    client.close();
+  }
+
+  nowMS = 1_000;
+  let capReads = 0;
+  const reqs = [1, 2, 3].map((ep) => ({
+    ...input,
+    identity: developerIDEIdentity(input.identity.userID, ep, input.identity.resourceID),
+    podUID: `pod-${ep}`,
+  }));
+  const pods = new Map(
+    reqs.map(
+      (r, i) => [r.identity.podName, JSON.stringify(readyPod(r, `10.244.1.${i + 1}`))] as const,
+    ),
+  );
+  const bounded = createDeveloperIDEClient(
+    nsClient(),
+    async (a) => {
+      capReads++;
+      return pods.get(a[2] ?? "") ?? null;
+    },
+    undefined,
+    {
+      inCluster: () => true,
+      now: () => nowMS,
+      endpointCacheTTLMS: 15_000,
+      endpointCacheMaxEntries: 2,
+    },
+  );
+  try {
+    const [r1, r2, r3] = reqs as [typeof input, typeof input, typeof input];
+    expect(await bounded.endpoint(r1)).toBe("http://10.244.1.1:4400");
+    expect(await bounded.endpoint(r2)).toBe("http://10.244.1.2:4400");
+    expect(await bounded.endpoint(r3)).toBe("http://10.244.1.3:4400");
+    expect(capReads).toBe(3);
+    expect([await bounded.endpoint(r2), await bounded.endpoint(r3), capReads]).toEqual([
+      "http://10.244.1.2:4400",
+      "http://10.244.1.3:4400",
+      3,
+    ]);
+    expect([await bounded.endpoint(r1), capReads]).toEqual(["http://10.244.1.1:4400", 4]);
+    nowMS += 20_000;
+    expect([await bounded.endpoint(r1), capReads]).toEqual(["http://10.244.1.1:4400", 5]);
+  } finally {
+    bounded.close();
+  }
+});
+
+const k8sRes = renderDeveloperIDEResources({
+  identity: input.identity,
+  image: `registry.test/editor@sha256:${"a".repeat(64)}`,
+  namespaceUID: null,
+  podUID: null,
+});
+const k8sNs = fixtureValue(
+  k8sRes.find((i) => i.kind === "Namespace"),
+  "Namespace",
+);
+const observed = { metadata: { ...k8sNs.metadata, uid: "original-namespace" } };
+const ownership = { ownerID: input.identity.userID, uid: "original-namespace" };
+
+test("IDE identity, manifest bounds, incompatible fencing, and observation validation", async () => {
+  const id = (ep: number) =>
+    developerIDEIdentity(input.identity.userID, ep, input.identity.resourceID);
+  expect([id(1), id(2).namespace]).toEqual([input.identity, input.identity.namespace]);
+  expect(id(2).podName).not.toBe(input.identity.podName);
+  for (const ep of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) expect(() => id(ep)).toThrow();
   expect(() => developerIDEIdentity("../another-user", 1, input.identity.resourceID)).toThrow();
   expect(() => developerIDEIdentity(input.identity.userID, 1, "../another-service")).toThrow();
-  const resources = renderDeveloperIDEResources(input);
-  expect(
-    resources.find((resource) => resource.kind === "Pod")?.spec.containers[0]?.resources,
-  ).toEqual({
+  expect(intendedPod.spec.containers[0]?.resources).toEqual({
     requests: { cpu: "50m", memory: "256Mi" },
     limits: { cpu: "1", memory: "768Mi" },
   });
-  expect(JSON.stringify(resources)).not.toMatch(
+  expect(JSON.stringify(intended)).not.toMatch(
     /Secret|PersistentVolumeClaim|hostPath|docker.sock|opencode|repository|token/,
   );
   expect(() => renderDeveloperIDEResources({ ...input, image: "ide:latest" })).toThrow(
     "pinned by digest",
   );
-});
 
-test("an incompatible unrecorded editor is neither adopted nor deleted; recorded outcomes remain fenced", async () => {
-  const resources = renderDeveloperIDEResources(input);
-  const namespace = resources.find((item) => item.kind === "Namespace");
-  const expected = resources.find((item) => item.kind === "Pod");
-  if (!namespace || !expected) throw new Error("Missing intended resources");
-  const other = {
-    ...expected,
-    metadata: { ...expected.metadata, uid: "other-pod" },
+  const otherPod = {
+    ...intendedPod,
+    metadata: { ...intendedPod.metadata, uid: "other-pod" },
     spec: {
-      ...expected.spec,
-      containers: [{ ...expected.spec.containers[0], image: `other@sha256:${"2".repeat(64)}` }],
+      ...intendedPod.spec,
+      containers: [{ ...intendedPod.spec.containers[0], image: `other@sha256:${"2".repeat(64)}` }],
     },
   };
-  const kubernetes = createDeveloperIDEKubernetesClient(async (args) => {
-    if (args[0] !== "get") throw new Error("Must not mutate the occupied namespace");
-    return {
-      stdout: JSON.stringify({
-        ...namespace,
-        metadata: { ...namespace.metadata, uid: "namespace" },
-      }),
-      stderr: "",
-      exitCode: 0,
-    };
-  });
   const calls: string[] = [];
-  const client = createDeveloperIDEClient(kubernetes, async (args) => {
-    calls.push(fixtureValue(args[0], "args[0]"));
-    if (args[0] !== "get") throw new Error("Must not delete the other Pod");
-    return JSON.stringify(other);
-  });
+  const client = createDeveloperIDEClient(
+    k8s(async (a) => {
+      if (a[0] !== "get") throw new Error("Must not mutate");
+      return ok({ ...intendedNs, metadata: { ...intendedNs.metadata, uid: "namespace" } });
+    }),
+    async (a) => {
+      calls.push(fixtureValue(a[0], "a[0]"));
+      if (a[0] !== "get") throw new Error("Must not delete");
+      return JSON.stringify(otherPod);
+    },
+  );
   try {
-    const unrecorded = { ...input, podUID: null };
-    await expect(client.prepare(unrecorded)).rejects.toThrow("differs from persisted intent");
-    await client.stop(unrecorded);
+    const unrec = { ...input, podUID: null };
+    await expect(client.prepare(unrec)).rejects.toThrow("differs from persisted intent");
+    await client.stop(unrec);
     await expect(client.stop(input)).rejects.toThrow("differs from persisted intent");
     expect(calls).toEqual(["get", "get", "get"]);
   } finally {
     client.close();
   }
-});
-test("editor recovery validates exact Pod, ownership and immutable outcomes without adopting altered compute", () => {
-  const resources = renderDeveloperIDEResources(input);
-  const expectedPod = resources.find((item) => item.kind === "Pod");
-  const expectedNamespace = resources.find((item) => item.kind === "Namespace");
-  if (!expectedPod || !expectedNamespace) throw new Error("Missing editor resources");
-  const namespace = { uid: "namespace", labels: expectedNamespace.metadata.labels };
-  const pod = {
-    ...expectedPod,
-    metadata: { ...expectedPod.metadata, uid: "pod" },
-    status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
-  };
-  expect(validateDeveloperIDEObservation(input, namespace, pod)).toEqual({
+
+  const ns = { uid: "namespace", labels: intendedNs.metadata.labels };
+  const pod = readyPod(input);
+  const validate = validateDeveloperIDEObservation;
+  expect(validate(input, ns, pod)).toEqual({
     namespaceUID: "namespace",
     podUID: "pod",
     ready: true,
     failed: false,
   });
-  for (const changed of [
+  for (const bad of [
     { ...pod, metadata: { ...pod.metadata, uid: "replacement" } },
     {
       ...pod,
@@ -493,188 +519,223 @@ test("editor recovery validates exact Pod, ownership and immutable outcomes with
     },
     { ...pod, spec: { ...pod.spec, volumes: [{ name: "home", hostPath: { path: "/" } }] } },
   ])
-    expect(() => validateDeveloperIDEObservation(input, namespace, changed)).toThrow("differs");
-  expect(() => validateDeveloperIDEObservation(input, { ...namespace, uid: "other" }, pod)).toThrow(
-    "ownership",
-  );
-  expect(() => validateDeveloperIDEObservation(input, { ...namespace, labels: {} }, pod)).toThrow(
-    "ownership",
-  );
+    expect(() => validate(input, ns, bad)).toThrow("differs");
+  expect(() => validate(input, { ...ns, uid: "other" }, pod)).toThrow("ownership");
+  expect(() => validate(input, { ...ns, labels: {} }, pod)).toThrow("ownership");
 });
 
-test("in-cluster editor endpoint caches validated Pod IP with short TTL while observe stays uncached", async () => {
-  const resources = renderDeveloperIDEResources(input);
-  const namespace = fixtureValue(
-    resources.find((item) => item.kind === "Namespace"),
-    "namespace",
-  );
-  const pod = fixtureValue(
-    resources.find((item) => item.kind === "Pod"),
-    "pod",
-  );
-  let nowMS = 1_000;
-  let podIP = "10.244.0.15";
-  let podReads = 0;
-  let namespaceReads = 0;
-  let absent = false;
-  const kubernetes = createDeveloperIDEKubernetesClient(async (args) => {
-    if (args[0] === "get") namespaceReads++;
-    return {
-      stdout: JSON.stringify({
-        ...namespace,
-        metadata: { ...namespace.metadata, uid: input.namespaceUID },
-      }),
-      stderr: "",
-      exitCode: 0,
-    };
+test("IDE K8s client creates hardened Namespace+Pod, blocks conflicts/lost replies/bad namespaces, classifies errors", async () => {
+  const calls: { args: string[]; input?: string }[] = [];
+  const client = k8s(async (args, raw) => {
+    calls.push({ args, ...(raw === undefined ? {} : { input: raw }) });
+    if (args[0] === "get") return fail("NotFound");
+    const r = JSON.parse(raw ?? "null");
+    return ok({ ...r, metadata: { ...r.metadata, uid: `owned-${r.kind}` } });
   });
-  const client = createDeveloperIDEClient(
-    kubernetes,
-    async (args) => {
-      if (args[0] === "delete") {
-        absent = true;
-        return "";
-      }
-      podReads++;
-      if (absent) return null;
-      return JSON.stringify({
-        ...pod,
-        metadata: { ...pod.metadata, uid: input.podUID },
-        status: {
-          phase: "Running",
-          podIP,
-          conditions: [{ type: "Ready", status: "True" }],
+  expect(await client.apply(k8sRes)).toEqual({ namespaceUID: "owned-Namespace" });
+  expect(calls.map((c) => c.args[0])).toEqual(["get", "create", "create"]);
+  const decls = calls.slice(1).map((c) => JSON.parse(c.input ?? "null"));
+  expect(decls).toEqual(k8sRes);
+  expect(decls[0].metadata.labels).not.toHaveProperty("pod-security.kubernetes.io/enforce");
+  expect(JSON.stringify(decls)).not.toMatch(
+    /privileged|hostPath|docker\.sock|PersistentVolumeClaim/,
+  );
+  expect(decls[1].spec.automountServiceAccountToken).toBe(false);
+  expect(decls[1].spec.containers[0].securityContext).toMatchObject({
+    allowPrivilegeEscalation: false,
+    readOnlyRootFilesystem: true,
+    capabilities: { drop: ["ALL"] },
+  });
+
+  const missCalls: string[] = [];
+  await expect(
+    k8s(async (a) => {
+      missCalls.push(a[0] ?? "");
+      return fail("NotFound");
+    }).apply(k8sRes, ownership),
+  ).rejects.toThrow("disappeared");
+  expect(missCalls).toEqual(["get"]);
+
+  const confCalls: string[] = [];
+  const confC = k8s(async (a) => {
+    confCalls.push(a[0] ?? "");
+    return a[0] === "get" ? ok(observed) : fail("AlreadyExists");
+  });
+  await expect(confC.apply(k8sRes, ownership)).rejects.toThrow("unconfirmed");
+  expect(confCalls).toEqual(["get", "create"]);
+
+  let touched = 0;
+  const guard = k8s(async () => {
+    touched++;
+    throw Error("must not touch");
+  });
+  await expect(guard.apply([...k8sRes, ...k8sRes])).rejects.toThrow("exact Namespace");
+  const nonEd = renderDeveloperIDEResources({
+    identity: { ...input.identity, namespace: `kabiro-box-${"a".repeat(32)}` },
+    image: `registry.test/editor@sha256:${"a".repeat(64)}`,
+    namespaceUID: null,
+    podUID: null,
+  });
+  await expect(guard.apply(nonEd)).rejects.toThrow("exact Namespace");
+  expect(touched).toBe(0);
+
+  for (const sc of ["foreign-owner", "foreign-manager", "replaced", "unrecorded"] as const) {
+    const scCalls: string[] = [];
+    const scClient = k8s(async (a) => {
+      scCalls.push(a[0] ?? "");
+      return ok({
+        metadata: {
+          ...observed.metadata,
+          uid: sc === "replaced" ? "replacement" : observed.metadata.uid,
+          labels: {
+            ...observed.metadata.labels,
+            ...(sc === "foreign-owner" ? { "kabiro.dev/runtime-owner": "another-user" } : {}),
+            ...(sc === "foreign-manager" ? { "app.kubernetes.io/managed-by": "another-app" } : {}),
+          },
         },
       });
-    },
-    undefined,
-    { inCluster: () => true, now: () => nowMS, endpointCacheTTLMS: 15_000 },
-  );
-  try {
-    // Concurrent cold calls coalesce into a single live observation.
-    expect(await Promise.all([client.endpoint(input), client.endpoint(input)])).toEqual([
-      "http://10.244.0.15:4400",
-      "http://10.244.0.15:4400",
-    ]);
-    expect(podReads).toBe(1);
-    expect(namespaceReads).toBe(1);
+    });
+    await expect(
+      scClient.apply(k8sRes, sc === "unrecorded" ? undefined : ownership),
+    ).rejects.toThrow("Refusing");
+    expect(scCalls).toEqual(["get"]);
+  }
 
-    // Subsequent calls within TTL hit the cache without K8s API reads.
-    nowMS += 14_999;
-    expect(await client.endpoint(input)).toBe("http://10.244.0.15:4400");
-    expect(podReads).toBe(1);
+  for (const kind of ["Namespace", "Pod"] as const) {
+    const writes: string[] = [];
+    const lostC = k8s(async (a, raw) => {
+      if (a[0] === "get") return fail("NotFound");
+      const d = JSON.parse(raw ?? "null");
+      writes.push(d.kind);
+      if (d.kind === kind) throw Error("Owned create response lost");
+      return ok({ metadata: { uid: "namespace" } });
+    });
+    await expect(lostC.apply(k8sRes)).rejects.toThrow("Owned create response lost");
+    expect(writes).toEqual(kind === "Namespace" ? ["Namespace"] : ["Namespace", "Pod"]);
+  }
 
-    // observe() always reads live state even while endpoint() is cached.
-    expect((await client.observe(input))?.podIP).toBe("10.244.0.15");
-    expect(podReads).toBe(2);
-
-    // Changed intent fields never reuse a cached endpoint.
-    await expect(client.endpoint({ ...input, podUID: "different-pod" })).rejects.toThrow("differs");
-    expect(podReads).toBe(3);
-
-    // Expiring the TTL refreshes from Kubernetes.
-    nowMS += 1;
-    podIP = "10.244.0.22";
-    expect(await client.endpoint(input)).toBe("http://10.244.0.22:4400");
-    expect(podReads).toBe(4);
-
-    // Explicit invalidation (both per-client and global helper) forces immediate refresh.
-    podIP = "10.244.0.33";
-    client.invalidateEndpoint?.(input.identity.userID, input.identity.epoch);
-    expect(await client.endpoint(input)).toBe("http://10.244.0.33:4400");
-    expect(podReads).toBe(5);
-
-    podIP = "10.244.0.44";
-    invalidateDeveloperIDEEndpoint(input.identity.userID, input.identity.epoch);
-    expect(await client.endpoint(input)).toBe("http://10.244.0.44:4400");
-    expect(podReads).toBe(6);
-
-    // prepare() invalidates the cached endpoint.
-    podIP = "10.244.0.55";
-    await client.prepare(input);
-    expect(await client.endpoint(input)).toBe("http://10.244.0.55:4400");
-    expect(podReads).toBe(8);
-
-    // stop() invalidates the cached endpoint immediately.
-    await client.stop(input);
-    await expect(client.endpoint(input)).rejects.toThrow("not ready");
-  } finally {
-    client.close();
+  for (const msg of [
+    "context deadline exceeded",
+    "dial tcp: i/o timeout",
+    "connection refused",
+    "Error from server (ServiceUnavailable)",
+    "Infrastructure command timed out; outcome is unconfirmed",
+  ]) {
+    for (const thrown of [false, true]) {
+      const c = k8s(async () => {
+        if (thrown) throw Error(msg);
+        return fail(msg);
+      });
+      await expect(c.getNamespace(input.identity.namespace)).rejects.toBeInstanceOf(
+        DeveloperIDEObservationUnavailableError,
+      );
+    }
+  }
+  for (const msg of [
+    "Forbidden",
+    "Unauthorized",
+    "Infrastructure command output exceeded its bound",
+  ]) {
+    const c = k8s(async () => fail(msg));
+    await expect(c.getNamespace(input.identity.namespace)).rejects.not.toBeInstanceOf(
+      DeveloperIDEObservationUnavailableError,
+    );
+    await expect(c.getNamespace(input.identity.namespace)).rejects.toThrow(msg);
   }
 });
 
-test("in-cluster editor endpoint cache enforces bounded capacity", async () => {
-  let nowMS = 1_000;
-  let reads = 0;
-  const makeInput = (epoch: number) => ({
-    ...input,
-    identity: developerIDEIdentity(input.identity.userID, epoch, input.identity.resourceID),
-    podUID: `pod-${epoch}`,
-  });
-  const first = makeInput(1);
-  const second = makeInput(2);
-  const third = makeInput(3);
-  const inputs = [first, second, third];
-  const namespace = fixtureValue(
-    renderDeveloperIDEResources(input).find((item) => item.kind === "Namespace"),
-    "namespace",
-  );
-  const pods = new Map(
-    inputs.map((req, index) => {
-      const pod = fixtureValue(
-        renderDeveloperIDEResources(req).find((item) => item.kind === "Pod"),
-        "pod",
-      );
-      return [
-        req.identity.podName,
-        JSON.stringify({
-          ...pod,
-          metadata: { ...pod.metadata, uid: req.podUID },
-          status: {
-            phase: "Running",
-            podIP: `10.244.1.${index + 1}`,
-            conditions: [{ type: "Ready", status: "True" }],
-          },
-        }),
-      ];
-    }),
-  );
-  const client = createDeveloperIDEClient(
-    createDeveloperIDEKubernetesClient(async () => ({
-      stdout: JSON.stringify({
-        ...namespace,
-        metadata: { ...namespace.metadata, uid: input.namespaceUID },
-      }),
-      stderr: "",
-      exitCode: 0,
-    })),
-    async (args) => {
-      reads++;
-      return pods.get(args[2] ?? "") ?? null;
-    },
-    undefined,
-    {
-      inCluster: () => true,
-      now: () => nowMS,
-      endpointCacheTTLMS: 15_000,
-      endpointCacheMaxEntries: 2,
-    },
-  );
+test("IDE service-forward runs port-forward, exits when disconnected, and refuses arbitrary targets", async () => {
+  async function fwdFx(hold = true) {
+    const parent = resolve(".kabiro/test-results/service-forward");
+    await mkdir(parent, { recursive: true });
+    const dir = await mkdtemp(`${parent}/owned-`);
+    const calls = resolve(dir, "arguments");
+    const bin = resolve(dir, "kubectl");
+    await writeFile(
+      bin,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${calls}'\nprintf 'Forwarding from 127.0.0.1:32123 -> service\\n'\nexec /bin/sleep ${hold ? 60 : 0}\n`,
+      { flag: "wx" },
+    );
+    await chmod(bin, 0o700);
+    const prev = process.env["PATH"];
+    return {
+      calls: () => readFile(calls, "utf8"),
+      start(ns: string, pod: string) {
+        try {
+          process.env["PATH"] = `${dir}:${prev ?? ""}`;
+          return startServiceForward(ns, pod);
+        } finally {
+          if (prev === undefined) delete process.env["PATH"];
+          else process.env["PATH"] = prev;
+        }
+      },
+      startDisconnected(ns: string, pod: string) {
+        const worker = resolve(import.meta.dir, "service-forward-process.ts");
+        const evalCode = `const { runServiceForward } = await import(${JSON.stringify(worker)}); await new Promise(r => { process.once("disconnect", r); process.disconnect(); }); await runServiceForward(${JSON.stringify([ns, pod])});`;
+        return Bun.spawn([process.execPath, "--eval", evalCode], {
+          env: { ...process.env, PATH: `${dir}:${prev ?? ""}` },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          ipc() {},
+        });
+      },
+      async close(conn?: ReturnType<typeof startServiceForward>) {
+        if (conn?.child.exitCode === null) conn.child.kill("SIGTERM");
+        if (conn) await conn.child.exited;
+        await rm(dir, { recursive: true });
+      },
+    };
+  }
+
+  const ns = `kabiro-editor-${"a".repeat(32)}`;
+  const f1 = await fwdFx(false);
+  const disc = f1.startDisconnected(ns, "editor-2");
   try {
-    expect(await client.endpoint(first)).toBe("http://10.244.1.1:4400");
-    expect(await client.endpoint(second)).toBe("http://10.244.1.2:4400");
-    expect(await client.endpoint(third)).toBe("http://10.244.1.3:4400");
-    expect(reads).toBe(3);
-    // Epochs 2 and 3 remain cached; epoch 1 was evicted by capacity=2.
-    expect(await client.endpoint(second)).toBe("http://10.244.1.2:4400");
-    expect(await client.endpoint(third)).toBe("http://10.244.1.3:4400");
-    expect(reads).toBe(3);
-    expect(await client.endpoint(first)).toBe("http://10.244.1.1:4400");
-    expect(reads).toBe(4);
-    nowMS += 20_000;
-    expect(await client.endpoint(first)).toBe("http://10.244.1.1:4400");
-    expect(reads).toBe(5);
+    await disc.exited;
+    await expect(f1.calls()).rejects.toThrow();
   } finally {
-    client.close();
+    if (disc.exitCode === null) disc.kill();
+    await disc.exited;
+    await f1.close();
+  }
+
+  const f2 = await fwdFx();
+  const conn = f2.start(ns, "editor-2");
+  try {
+    expect(await conn.endpoint).toBe("http://127.0.0.1:32123");
+    expect((await f2.calls()).trim().split("\n").slice(-7)).toEqual([
+      "port-forward",
+      "--address",
+      "127.0.0.1",
+      "-n",
+      ns,
+      "pod/editor-2",
+      "0:4400",
+    ]);
+  } finally {
+    await f2.close(conn);
+  }
+
+  const a32 = "a".repeat(32),
+    b32 = "b".repeat(32);
+  for (const [badNs, badPod] of [
+    [`kabiro-workspace-${"a".repeat(12)}`, "source-1"],
+    [`kabiro-box-${a32}`, "source-1"],
+    [`kabiro-box-${a32}`, "worker"],
+    [`kabiro-box-${a32}`, `source-${b32}-0`],
+    [`kabiro-editor-${a32}`, `source-${b32}-1`],
+    [`kabiro-editor-${a32}`, "editor-0"],
+    [`kabiro-editor-${a32}`, "worker"],
+    ["kube-system", `source-${b32}-1`],
+  ] as const) {
+    const fx = await fwdFx();
+    const c = fx.start(badNs, badPod);
+    try {
+      await expect(c.endpoint).rejects.toThrow("Developer IDE connection closed");
+      await expect(fx.calls()).rejects.toThrow();
+    } finally {
+      await fx.close(c);
+    }
   }
 });

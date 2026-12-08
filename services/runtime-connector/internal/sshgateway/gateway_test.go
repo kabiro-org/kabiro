@@ -23,6 +23,13 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/sshserver"
 )
 
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -33,35 +40,22 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
 }
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
+func (b *lockedBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.String() }
 
 func generateTestClientKey(t *testing.T) (ssh.Signer, string) {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return signer, ssh.FingerprintSHA256(signer.PublicKey())
 }
 
 func TestHostSignerFromSeedIsDeterministic(t *testing.T) {
 	s1, err := HostSignerFromSeed([]byte("stable-installation-seed"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	s2, err := HostSignerFromSeed([]byte("stable-installation-seed"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if ssh.FingerprintSHA256(s1.PublicKey()) != ssh.FingerprintSHA256(s2.PublicKey()) {
 		t.Fatal("expected deterministic host key fingerprint from same seed")
 	}
@@ -70,57 +64,45 @@ func TestHostSignerFromSeedIsDeterministic(t *testing.T) {
 func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	workspace := t.TempDir()
 	allowedSigner, allowedFP := generateTestClientKey(t)
 	blockedSigner, _ := generateTestClientKey(t)
-	const secret = "test-gateway-secret"
-	const expectedUser = "ws-12345678-9abc-4def-8012-3456789abcde"
-	const issuedToken = "one-time-stream-token"
+	const secret, expectedUser, issuedToken = "test-gateway-secret", "ws-12345678-9abc-4def-8012-3456789abcde", "one-time-stream-token"
 
-	// Wire a real sshserver.Manager behind a local WebSocket endpoint just like RuntimeHub.
-	var wsMu sync.Mutex
-	var wsWriteMu sync.Mutex
+	var wsMu, wsWriteMu sync.Mutex
 	var activeWS *websocket.Conn
-	var manager *sshserver.Manager
-	var err error
-	manager, err = sshserver.NewManager(ctx, protocol.Assignment{WorkspaceFolder: workspace}, func(msg protocol.Message) error {
+	mgr, err := sshserver.NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(msg protocol.Message) error {
 		wsMu.Lock()
 		ws := activeWS
 		wsMu.Unlock()
 		if ws == nil {
 			return nil
 		}
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
 		switch msg.Type {
 		case "websocket-message":
-			data, decErr := base64.StdEncoding.DecodeString(msg.Data)
-			if decErr != nil {
-				return decErr
+			data, err := base64.StdEncoding.DecodeString(msg.Data)
+			if err != nil {
+				return err
 			}
-			wsWriteMu.Lock()
-			defer wsWriteMu.Unlock()
 			return ws.WriteMessage(websocket.BinaryMessage, data)
 		case "stream-close", "websocket-close":
-			wsWriteMu.Lock()
-			defer wsWriteMu.Unlock()
 			return ws.Close()
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux := http.NewServeMux()
-	var backendServer *httptest.Server
+	var backend *httptest.Server
 	mux.HandleFunc("/internal/ssh-gateway/authorize", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(GatewaySecretHeader) != secret {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		var req authorizeRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -128,28 +110,24 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		wsURL := "ws" + strings.TrimPrefix(backendServer.URL, "http") + "/internal/ssh-gateway/stream"
-		_ = json.NewEncoder(w).Encode(authorizeResponse{
-			StreamToken: issuedToken,
-			StreamURL:   wsURL,
-		})
+		json.NewEncoder(w).Encode(authorizeResponse{StreamToken: issuedToken, StreamURL: "ws" + strings.TrimPrefix(backend.URL, "http") + "/internal/ssh-gateway/stream"})
 	})
 	mux.HandleFunc("/internal/ssh-gateway/stream", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(GatewaySecretHeader) != secret || r.Header.Get(StreamTokenHeader) != issuedToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		ws, upgErr := upgrader.Upgrade(w, r, nil)
-		if upgErr != nil {
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
 			return
 		}
 		wsMu.Lock()
 		activeWS = ws
 		wsMu.Unlock()
-		streamID := "gateway-stream-1"
-		manager.Attach(protocol.Message{Type: "websocket-open", StreamID: streamID, Channel: "ssh"})
+		const streamID = "gateway-stream-1"
+		mgr.Attach(protocol.Message{Type: "websocket-open", StreamID: streamID, Channel: "ssh"})
 		defer func() {
-			manager.Detach(streamID)
+			mgr.Detach(streamID)
 			wsMu.Lock()
 			if activeWS == ws {
 				activeWS = nil
@@ -158,156 +136,96 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 			_ = ws.Close()
 		}()
 		for {
-			msgType, data, readErr := ws.ReadMessage()
-			if readErr != nil {
+			mt, data, err := ws.ReadMessage()
+			if err != nil {
 				return
 			}
-			if msgType != websocket.BinaryMessage {
-				continue
+			if mt == websocket.BinaryMessage {
+				_, _ = mgr.Write(protocol.Message{Type: "stream-data", StreamID: streamID, MessageType: websocket.BinaryMessage, Data: base64.StdEncoding.EncodeToString(data)})
 			}
-			_, _ = manager.Write(protocol.Message{
-				Type:        "stream-data",
-				StreamID:    streamID,
-				MessageType: websocket.BinaryMessage,
-				Data:        base64.StdEncoding.EncodeToString(data),
-			})
 		}
 	})
-	backendServer = httptest.NewServer(mux)
-	defer backendServer.Close()
+	backend = httptest.NewServer(mux)
+	defer backend.Close()
 
-	gw, err := New(Config{
-		ListenAddr:   "127.0.0.1:0",
-		AuthorizeURL: backendServer.URL + "/internal/ssh-gateway/authorize",
-		Secret:       secret,
-		HostKeySeed:  []byte("test-seed"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	gw, err := New(Config{ListenAddr: "127.0.0.1:0", AuthorizeURL: backend.URL + "/internal/ssh-gateway/authorize", Secret: secret, HostKeySeed: []byte("test-seed")})
+	must(t, err)
 	addr, err := gw.Start(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer gw.Close()
 
-	// 1. Unregistered public key is rejected cleanly.
-	_, err = ssh.Dial("tcp", addr.String(), &ssh.ClientConfig{
-		User:            expectedUser,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(blockedSigner)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
-	})
-	if err == nil {
+	if _, err := ssh.Dial("tcp", addr.String(), &ssh.ClientConfig{User: expectedUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(blockedSigner)}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second}); err == nil {
 		t.Fatal("expected unregistered SSH public key to be rejected")
 	}
 
-	// 2. Registered key connects and verifies deterministic host key fingerprint.
 	var seenHostFP string
 	client, err := ssh.Dial("tcp", addr.String(), &ssh.ClientConfig{
-		User: expectedUser,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(allowedSigner)},
-		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			seenHostFP = ssh.FingerprintSHA256(key)
-			return nil
-		},
-		Timeout: 5 * time.Second,
+		User: expectedUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(allowedSigner)}, Timeout: 5 * time.Second,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error { seenHostFP = ssh.FingerprintSHA256(key); return nil },
 	})
-	if err != nil {
-		t.Fatalf("authorized ssh.Dial failed: %v", err)
-	}
+	must(t, err)
 	defer client.Close()
 	if seenHostFP != gw.HostKeyFingerprint() {
 		t.Fatalf("host key mismatch: got %s want %s", seenHostFP, gw.HostKeyFingerprint())
 	}
 
-	// 3. Exec with stdin, stdout, stderr, and non-zero exit code.
 	sess, err := client.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	sess.Stdin = strings.NewReader("hello-from-stdin")
 	var stdout, stderr bytes.Buffer
-	sess.Stdout = &stdout
-	sess.Stderr = &stderr
+	sess.Stdout, sess.Stderr = &stdout, &stderr
 	execErr := sess.Run("cat; echo err-line >&2; exit 9")
 	_ = sess.Close()
-	exitErr, ok := execErr.(*ssh.ExitError)
-	if !ok || exitErr.ExitStatus() != 9 {
-		t.Fatalf("expected exit 9, got %v", execErr)
-	}
-	if stdout.String() != "hello-from-stdin" || strings.TrimSpace(stderr.String()) != "err-line" {
-		t.Fatalf("unexpected stdout=%q stderr=%q", stdout.String(), stderr.String())
+	if exitErr, ok := execErr.(*ssh.ExitError); !ok || exitErr.ExitStatus() != 9 || stdout.String() != "hello-from-stdin" || strings.TrimSpace(stderr.String()) != "err-line" {
+		t.Fatalf("unexpected exec result: err=%v stdout=%q stderr=%q", execErr, stdout.String(), stderr.String())
 	}
 
-	// 4. PTY shell with live window-change resize.
 	ptySess, err := client.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ptySess.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	must(t, ptySess.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}))
 	ptyIn, err := ptySess.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var ptyOut lockedBuffer
 	ptySess.Stdout = &ptyOut
-	if err := ptySess.Shell(); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.WriteString(ptyIn, "echo READY\n")
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(ptyOut.String(), "READY") && time.Now().Before(deadline) {
+	must(t, ptySess.Shell())
+	io.WriteString(ptyIn, "echo READY\n")
+	for d := time.Now().Add(5 * time.Second); !strings.Contains(ptyOut.String(), "READY") && time.Now().Before(d); {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if err := ptySess.WindowChange(40, 120); err != nil {
-		t.Fatalf("WindowChange failed: %v", err)
-	}
+	must(t, ptySess.WindowChange(40, 120))
 	time.Sleep(50 * time.Millisecond)
-	_, _ = io.WriteString(ptyIn, "stty size\nexit 0\n")
-	if err := ptySess.Wait(); err != nil {
-		t.Fatalf("pty wait failed: %v", err)
-	}
+	io.WriteString(ptyIn, "stty size\nexit 0\n")
+	must(t, ptySess.Wait())
 	_ = ptySess.Close()
 	if !strings.Contains(ptyOut.String(), "40 120") {
 		t.Fatalf("expected resized PTY '40 120', got %q", ptyOut.String())
 	}
 
-	// 5. Loopback direct-tcpip forwarding works; non-loopback is rejected.
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer echoLn.Close()
 	go func() {
-		conn, acceptErr := echoLn.Accept()
-		if acceptErr != nil {
-			return
+		if c, err := echoLn.Accept(); err == nil {
+			defer c.Close()
+			io.Copy(c, c)
 		}
-		defer conn.Close()
-		_, _ = io.Copy(conn, conn)
 	}()
-	fwdConn, err := client.Dial("tcp", echoLn.Addr().String())
-	if err != nil {
-		t.Fatalf("loopback forward failed: %v", err)
-	}
-	_, _ = fwdConn.Write([]byte("ping-gateway"))
-	if cw, ok := fwdConn.(interface{ CloseWrite() error }); ok {
+	fwd, err := client.Dial("tcp", echoLn.Addr().String())
+	must(t, err)
+	fwd.Write([]byte("ping-gateway"))
+	if cw, ok := fwd.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	}
-	reply, _ := io.ReadAll(fwdConn)
-	_ = fwdConn.Close()
+	reply, _ := io.ReadAll(fwd)
+	_ = fwd.Close()
 	if string(reply) != "ping-gateway" {
 		t.Fatalf("unexpected loopback forward reply: %q", string(reply))
 	}
-	if blockedConn, blockedErr := client.Dial("tcp", "192.0.2.1:80"); blockedErr == nil {
-		_ = blockedConn.Close()
+	if c, err := client.Dial("tcp", "192.0.2.1:80"); err == nil {
+		_ = c.Close()
 		t.Fatal("expected non-loopback direct-tcpip to be rejected")
 	}
 
-	// 6. Backend stream revocation closes the client SSH session immediately.
 	wsMu.Lock()
 	ws := activeWS
 	wsMu.Unlock()

@@ -1,75 +1,51 @@
 import { z } from "zod";
+import { gitCommitSha, nonEmpty, posInt, trimmed, trimmedOpt } from "../schema-primitives";
 
-function unsafeCharacters(value: string) {
-  return [...value].some(
-    (character) =>
-      character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127 || character === "\\",
-  );
-}
+const unsafeCharacters = (value: string) =>
+  [...value].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || ch === "\\");
 
-const projectSetupKind = z.enum(["starter", "import"]);
+const isCleanHttpsUrl = (url: URL, raw: string) =>
+  url.protocol === "https:" &&
+  !url.username &&
+  !url.password &&
+  !url.search &&
+  !url.hash &&
+  !unsafeCharacters(raw);
 
-export function isStarterProjectKind(kind: string | null | undefined): kind is "starter" {
-  return kind === "starter";
-}
+export const isStarterProjectKind = (kind: string | null | undefined): kind is "starter" =>
+  kind === "starter";
 
-export const projectSetupFields = z
-  .object({
-    name: z.string().trim().max(200),
-    slug: z
-      .string()
-      .trim()
-      .max(63)
-      .refine((value) => !value || /^[a-z][a-z0-9-]{1,62}$/.test(value)),
-    kind: projectSetupKind,
-    sourceURL: z
-      .string()
-      .trim()
-      .max(2000)
-      .refine((value) => {
-        if (!value) return true;
-        try {
-          const url = new URL(value);
-          return (
-            url.protocol === "https:" &&
-            !url.username &&
-            !url.password &&
-            !url.search &&
-            !url.hash &&
-            !unsafeCharacters(value)
-          );
-        } catch {
-          return false;
-        }
-      }, "Use an HTTPS Git URL without credentials or query parameters."),
-  })
-  .strict();
+export const projectSetupFields = z.strictObject({
+  name: trimmedOpt(200),
+  slug: trimmedOpt(63).refine((value) => !value || /^[a-z][a-z0-9-]{1,62}$/.test(value)),
+  kind: z.enum(["starter", "import"]),
+  sourceURL: trimmedOpt(2000).refine((value) => {
+    if (!value) return true;
+    try {
+      return isCleanHttpsUrl(new URL(value), value);
+    } catch {
+      return false;
+    }
+  }, "Use an HTTPS Git URL without credentials or query parameters."),
+});
 
 export const projectSetupSave = projectSetupFields
-  .extend({
-    id: z.uuid(),
-    version: z.number().int().positive(),
-  })
+  .extend({ id: z.uuid(), version: posInt })
   .strict();
 
-export const projectSetupCreate = z
-  .object({
-    id: z.uuid(),
-    version: z.number().int().positive(),
-    commandID: z.uuid(),
-    importToken: z
-      .string()
-      .min(1)
-      .max(8192)
-      .refine((value) => !unsafeCharacters(value))
-      .optional(),
-  })
-  .strict();
+export const projectSetupCreate = z.strictObject({
+  id: z.uuid(),
+  version: posInt,
+  commandID: z.uuid(),
+  importToken: nonEmpty(8192)
+    .refine((value) => !unsafeCharacters(value))
+    .optional(),
+});
 
 export const projectSetupView = projectSetupFields
   .extend({
     id: z.uuid(),
-    version: z.number().int().positive(),
+    version: posInt,
     state: z.enum(["draft", "creating", "checking", "created", "failed"]),
     projectID: z.uuid().nullable(),
     commandID: z.uuid().nullable(),
@@ -90,86 +66,72 @@ export const setupTask = z.enum([
   "main-preview",
 ]);
 export const setupReadiness = z.array(
-  z
-    .object({
-      task: setupTask,
-      state: z.enum(["pending", "running", "ready", "failed"]),
-      commandID: z.uuid(),
-      operationID: z.uuid().nullable(),
-      failure: z.string().nullable(),
-    })
-    .strict(),
+  z.strictObject({
+    task: setupTask,
+    state: z.enum(["pending", "running", "ready", "failed"]),
+    commandID: z.uuid(),
+    operationID: z.uuid().nullable(),
+    failure: z.string().nullable(),
+  }),
 );
 export type SetupTask = z.output<typeof setupTask>;
 export type SetupTaskView = z.output<typeof setupReadiness>[number];
 
-const configurationPath = z
-  .string()
-  .regex(
-    /^(?:\.kabiro\/(?:actor-template|system)\.json|\.forgejo\/workflows\/kabiro-verification\.yml|\.kabiro\/images\/[a-z][a-z0-9-]{0,62}\/Dockerfile)$/,
-  );
-export const setupFile = z
-  .object({
-    path: configurationPath,
-    content: z
-      .string()
-      .min(1)
-      .max(64_000)
-      .refine((value) => new TextEncoder().encode(value).byteLength <= 64_000, {
-        message: "Setup file exceeds its 64000-byte size bound",
-      }),
-  })
-  .strict();
+export const setupFile = z.strictObject({
+  path: z
+    .string()
+    .regex(
+      /^(?:\.kabiro\/(?:actor-template|system)\.json|\.forgejo\/workflows\/kabiro-verification\.yml|\.kabiro\/images\/[a-z][a-z0-9-]{0,62}\/Dockerfile)$/,
+    ),
+  content: nonEmpty(64_000).refine(
+    (value) => new TextEncoder().encode(value).byteLength <= 64_000,
+    {
+      message: "Setup file exceeds its 64000-byte size bound",
+    },
+  ),
+});
 export const setupFeedbackKey = "$feedback";
-const setupQuestion = z
-  .object({ id: z.string().min(1).max(40), question: z.string().min(1).max(500) })
-  .strict();
-export const setupInspectionOutput = z
-  .object({
-    purpose: z.string().min(1).max(1000),
-    services: z
-      .array(
-        z
-          .object({
-            name: z.string().min(1).max(80),
-            description: z.string().max(400),
-            port: z.number().int().min(1).max(65535).nullable(),
-          })
-          .strict(),
-      )
-      .max(8),
-    uncertainty: z.array(z.string().max(500)).max(8),
-    questions: z.array(setupQuestion).max(5),
-    files: z.array(setupFile).max(6),
-  })
-  .strict();
-export const setupInspectionView = z
-  .object({
-    id: z.uuid(),
-    projectID: z.uuid(),
-    sourceCommit: z.string().regex(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/),
-    state: z.enum([
-      "inspecting",
-      "complete",
-      "proposal",
-      "failed",
-      "confirming",
-      "confirmed",
-      "superseded",
-    ]),
-    output: setupInspectionOutput.nullable(),
-    failure: z.string().nullable(),
-  })
-  .strict();
+
+export const setupInspectionOutput = z.strictObject({
+  purpose: nonEmpty(1000),
+  services: z
+    .array(
+      z.strictObject({
+        name: nonEmpty(80),
+        description: z.string().max(400),
+        port: z.int().min(1).max(65535).nullable(),
+      }),
+    )
+    .max(8),
+  uncertainty: z.array(z.string().max(500)).max(8),
+  questions: z.array(z.strictObject({ id: nonEmpty(40), question: nonEmpty(500) })).max(5),
+  files: z.array(setupFile).max(6),
+});
+
+export const setupInspectionView = z.strictObject({
+  id: z.uuid(),
+  projectID: z.uuid(),
+  sourceCommit: gitCommitSha,
+  state: z.enum([
+    "inspecting",
+    "complete",
+    "proposal",
+    "failed",
+    "confirming",
+    "confirmed",
+    "superseded",
+  ]),
+  output: setupInspectionOutput.nullable(),
+  failure: z.string().nullable(),
+});
 export type SetupInspectionOutput = z.output<typeof setupInspectionOutput>;
 export type SetupInspectionView = z.output<typeof setupInspectionView>;
-export const setupInspectionCommand = z
-  .object({
-    id: z.uuid(),
-    parentID: z.uuid().optional(),
-    answers: z.record(z.string().max(40), z.string().trim().min(1).max(2000)).default({}),
-  })
-  .strict();
+
+export const setupInspectionCommand = z.strictObject({
+  id: z.uuid(),
+  parentID: z.uuid().optional(),
+  answers: z.record(z.string().max(40), trimmed(2000)).default({}),
+});
 
 // Restrict import origins, not providers. Enterprise installations can allow
 // their own HTTPS forge; embedded credentials never reach its migration API.
@@ -184,16 +146,7 @@ export function projectImportOrigins(
         .filter(Boolean)
         .map((part) => {
           const url = new URL(part);
-          if (
-            url.protocol !== "https:" ||
-            url.hostname.includes("*") ||
-            url.username ||
-            url.password ||
-            url.pathname !== "/" ||
-            url.search ||
-            url.hash ||
-            unsafeCharacters(part)
-          )
+          if (!isCleanHttpsUrl(url, part) || url.hostname.includes("*") || url.pathname !== "/")
             throw new Error("Git import hosts must be exact HTTPS origins without credentials.");
           return url.origin;
         }),
@@ -206,11 +159,7 @@ export function projectImportURL(value: string, allowedOrigins: readonly string[
     throw new Error("Use an HTTPS Git URL without credentials.");
   const url = new URL(value);
   if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
+    !isCleanHttpsUrl(url, value) ||
     !allowedOrigins.includes(url.origin) ||
     url.pathname === "/" ||
     url.pathname.split("/").some((part) => [".", ".."].includes(decodeURIComponent(part)))

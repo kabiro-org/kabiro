@@ -1,30 +1,20 @@
 import { createHash } from "node:crypto";
 
-const developmentWorkspaceKinds = ["personal", "ticket"] as const;
-export type DevelopmentWorkspaceKind = (typeof developmentWorkspaceKinds)[number];
+export type DevelopmentWorkspaceKind = "personal" | "ticket";
 
-function uuidFromDigest(digest: Buffer) {
-  const bytes = Buffer.from(digest);
+function identity(kind: DevelopmentWorkspaceKind, ownerID: string) {
+  const bytes = Buffer.from(
+    createHash("sha256").update(`kabiro-development-workspace-v1:${kind}:${ownerID}`).digest(),
+  );
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
-function identity(kind: DevelopmentWorkspaceKind, ownerID: string) {
-  const digest = createHash("sha256")
-    .update(`kabiro-development-workspace-v1:${kind}:${ownerID}`)
-    .digest();
-  const workspaceID = uuidFromDigest(digest);
   return {
-    workspaceID,
+    workspaceID: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`,
   };
 }
 
-export function personalWorkspaceIdentity(projectID: string, userID: string) {
-  return identity("personal", `${projectID}:${userID}`);
-}
+export const personalWorkspaceIdentity = (projectID: string, userID: string) =>
+  identity("personal", `${projectID}:${userID}`);
 
-export function ticketWorkspaceIdentity(changeID: string) {
-  return identity("ticket", changeID);
-}
+export const ticketWorkspaceIdentity = (changeID: string) => identity("ticket", changeID);
