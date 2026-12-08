@@ -20,6 +20,7 @@ import {
   agentTurnCommandInput,
   assertAgentTurnAuthority,
 } from "#domain/conversation/agent-turn";
+import { assertInstallationAdmittingIn, assertUntrashedTicketIn } from "../access/authority";
 import { freezeAttachmentContextIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
@@ -191,6 +192,8 @@ async function admitTurnIn(
       "An active or unresolved Agent turn already owns this conversation",
     );
   }
+  await assertInstallationAdmittingIn(db);
+  if (command.ticketId !== null) await assertUntrashedTicketIn(db, command.ticketId);
   const [inserted] = await db
     .insert(agentTurn)
     .values({

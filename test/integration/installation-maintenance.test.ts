@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import { unknownCounters } from "#domain/conversation/usage";
-import type { createDatabase } from "#db/client";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import {
+  assertInstallationAdmittingIn,
+  assertUntrashedTicketIn,
   beginInstallationMaintenance,
   finishInstallationMaintenance,
   installationInMaintenance,
@@ -28,6 +30,7 @@ test("upgrade admission serializes against real inference intent and never disca
       VALUES(${projectID},${`maintenance-${projectID}`},'Owned maintenance fixture',
         'https://example.invalid/maintenance','main','.kabiro/actor-template.json',${userID})`;
     writing = database.client.begin(async (sql) => {
+      await assertInstallationAdmittingIn(drizzleTransaction(sql));
       await sql`
         INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
         VALUES(${generationID},'knowledge.generation','project',${projectID},${`knowledge.generation:${generationID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
@@ -68,21 +71,35 @@ test("upgrade admission serializes against real inference intent and never disca
       WHERE id=${generationID} AND kind='knowledge.generation'`;
     await beginInstallationMaintenance(database);
     expect(await installationInMaintenance(database)).toBe(true);
-    const admitWhilePaused = async () => {
-      const nextID = crypto.randomUUID();
-      await database.client`
-        INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-        VALUES(${nextID},'knowledge.generation','project',${projectID},${`knowledge.generation:${nextID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
-          ${JSON.stringify({ id: nextID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
-    };
+    const admitWhilePaused = () =>
+      database.client.begin(async (sql) => {
+        await assertInstallationAdmittingIn(drizzleTransaction(sql));
+        const nextID = crypto.randomUUID();
+        await sql`
+          INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
+          VALUES(${nextID},'knowledge.generation','project',${projectID},${`knowledge.generation:${nextID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
+            ${JSON.stringify({ id: nextID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+      });
     await expect(admitWhilePaused()).rejects.toThrow("maintenance");
     await finishInstallationMaintenance(database);
     expect(await installationInMaintenance(database)).toBe(false);
-    const resumedID = crypto.randomUUID();
+    await database.client.begin(async (sql) => {
+      await assertInstallationAdmittingIn(drizzleTransaction(sql));
+      const resumedID = crypto.randomUUID();
+      await sql`
+        INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
+        VALUES(${resumedID},'knowledge.generation','project',${projectID},${`knowledge.generation:${resumedID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
+          ${JSON.stringify({ id: resumedID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+    });
+    const trashedTicketID = crypto.randomUUID();
     await database.client`
-      INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-      VALUES(${resumedID},'knowledge.generation','project',${projectID},${`knowledge.generation:${resumedID}`},${`knowledge.generation:${projectID}`},'pending',${userID},
-        ${JSON.stringify({ id: resumedID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: null, conflictCount: null, failure: null, createdBy: userID, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
+      INSERT INTO kabiro.ticket(id,project_id,title,created_by,trashed_at)
+      VALUES(${trashedTicketID},${projectID},'Trashed maintenance fixture',${userID},now())`;
+    await expect(
+      database.client.begin((sql) =>
+        assertUntrashedTicketIn(drizzleTransaction(sql), trashedTicketID),
+      ),
+    ).rejects.toThrow("Restore the Ticket before starting work");
   } finally {
     release.resolve();
     await writing?.catch(() => {});

@@ -76,7 +76,7 @@ export async function substrateIsolatedAuthorityIn(
         AND review.change_id=change.id AND review.commit_sha=merge.payload->>'commitSha' AND review.state='passed'
       WHERE promotion.id=${owner.promotionID}
         AND promotion.project_id=${projectID} AND change.project_id=${projectID}
-        AND ticket.trashed_at IS NULL AND EXISTS(SELECT 1 FROM kabiro.current_promotion WHERE id=promotion.id)
+        AND ticket.trashed_at IS NULL AND NOT EXISTS(SELECT 1 FROM kabiro.staging_promotion newer WHERE newer.change_id=promotion.change_id AND newer.ordinal>promotion.ordinal)
         AND ((promotion.state IN ('pending','starting','switching') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
           OR (promotion.state='succeeded' AND change.state='delivered'
             AND (project.staging_preview->>'runtimeAttemptId')=${attemptID}

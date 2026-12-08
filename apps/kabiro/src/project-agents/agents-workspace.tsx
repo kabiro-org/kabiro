@@ -8,6 +8,8 @@ import {
   type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project/agents";
+import { zeroQueries } from "#zero-schema";
+import { useZeroQuery } from "#zero-solid";
 import { t } from "../i18n/client";
 import {
   createProjectAgent,
@@ -15,7 +17,6 @@ import {
   importProjectRepoAgent,
 } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
-import { observeKabiroRead } from "../zero/reads";
 import { errorText } from "./agent-detail-helpers";
 import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detail";
 import { AgentsCatalogHome, CreateAgentDialog } from "./agents-workspace-catalog";
@@ -137,9 +138,45 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     }
   }
 
+  const zeroAgents = useZeroQuery(() =>
+    props.projectID ? zeroQueries.projectAgents.byProject({ projectId: props.projectID }) : null,
+  );
+  const zeroEvals = useZeroQuery(() =>
+    props.projectID
+      ? zeroQueries.projectAgents.evalsByProject({ projectId: props.projectID })
+      : null,
+  );
+  const zeroRuns = useZeroQuery(() =>
+    props.projectID
+      ? zeroQueries.projectAgents.runsByProject({ projectId: props.projectID })
+      : null,
+  );
+  const zeroMemberships = useZeroQuery(() =>
+    props.projectID ? zeroQueries.memberships.list() : null,
+  );
+  const zeroAgentsSignature = createMemo(() => {
+    const projectID = props.projectID;
+    if (!projectID) return "";
+    const agents = (zeroAgents.data() ?? [])
+      .map((item) => `${item.id}:${item.updatedAt}:${item.publishedAt ?? ""}`)
+      .join("|");
+    const evals = (zeroEvals.data() ?? [])
+      .map((item) => `${item.id}:${item.updatedAt}:${item.lastStatus}:${item.lastRunAt ?? ""}`)
+      .join("|");
+    const runs = (zeroRuns.data() ?? [])
+      .map((item) => `${item.id}:${item.status}:${item.createdAt}`)
+      .join("|");
+    const membership = (zeroMemberships.data() ?? [])
+      .filter((item) => item.projectId === projectID)
+      .map((item) => `${item.role}:${item.manageProject}`)
+      .join("|");
+    return `${projectID}::${agents}#${evals}#${runs}#${membership}`;
+  });
+  let lastZeroAgentsSignature = "";
   createEffect(
     () => props.projectID,
     () => {
+      lastZeroAgentsSignature = "";
       setSelectedAgentKey(null);
       setSelectedWorkflowId(undefined);
       setReplayPrompt(undefined);
@@ -149,14 +186,17 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       void refresh();
     },
   );
-
-  observeKabiroRead(
-    () =>
-      props.projectID
-        ? { projectId: props.projectID, scope: "agents", resourceId: props.projectID }
-        : null,
-    refresh,
-  );
+  createEffect(zeroAgentsSignature, (signature) => {
+    if (!signature) return;
+    if (!lastZeroAgentsSignature) {
+      lastZeroAgentsSignature = signature;
+      return;
+    }
+    if (signature !== lastZeroAgentsSignature) {
+      lastZeroAgentsSignature = signature;
+      void refresh();
+    }
+  });
 
   const unifiedAgents = createMemo(() => buildUnifiedAgents(snapshot()));
   const switcherOptions = createMemo<UnifiedAgentOption[]>(() =>

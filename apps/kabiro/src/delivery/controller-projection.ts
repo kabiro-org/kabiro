@@ -32,6 +32,7 @@ import { submittedCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
 import type { createDeliveryCoordination } from "./coordination";
+import { currentPromotionSubquery } from "./current-promotion";
 import type { createChangeIntegration } from "./integration";
 import type { createDeliveryVerification } from "./verification";
 
@@ -257,14 +258,7 @@ export async function hasOpenReviewThread(db: DrizzleDB, changeID: string) {
 }
 
 export async function listReconcilableChanges(db: DrizzleDB) {
-  // The native view remains the owner of current-promotion selection.
-  const promotion = db
-    .select({
-      changeId: query<string>`promotion.change_id`.as("change_id"),
-      lastError: query<string | null>`promotion.last_error`.as("last_error"),
-    })
-    .from(query`kabiro.current_promotion promotion`)
-    .as("promotion");
+  const promotion = currentPromotionSubquery(db);
   return db
     .selectDistinct({
       id: changeTable.id,
@@ -273,7 +267,7 @@ export async function listReconcilableChanges(db: DrizzleDB) {
     })
     .from(changeTable)
     .innerJoin(changeCommitOperation, eq(changeCommitOperation.changeId, changeTable.id))
-    .leftJoin(promotion, eq(query<string>`"promotion"."change_id"`, changeTable.id))
+    .leftJoin(promotion, eq(promotion.changeId, changeTable.id))
     .where(
       and(
         eq(changeCommitOperation.state, "succeeded"),
@@ -295,10 +289,7 @@ export async function listReconcilableChanges(db: DrizzleDB) {
               ),
           ),
         ),
-        or(
-          ne(changeTable.state, "delivered"),
-          isNotNull(query<string | null>`"promotion"."last_error"`),
-        ),
+        or(ne(changeTable.state, "delivered"), isNotNull(promotion.lastError)),
       ),
     )
     .orderBy(asc(changeTable.createdAt), asc(changeTable.id));
@@ -419,7 +410,12 @@ export async function getDeliveryView(database: Database, changeID: string) {
         AND ((merge.payload->>'approvalId') IS NULL OR id=(merge.payload->>'approvalId')::uuid)
       ORDER BY approved_at DESC,id DESC LIMIT 1
     ) approval ON true
-    LEFT JOIN kabiro.current_promotion promotion ON promotion.change_id = change.id
+    LEFT JOIN LATERAL (
+      SELECT id, state, last_error, replacement_runtime_attempt_id
+      FROM kabiro.staging_promotion
+      WHERE change_id = change.id
+      ORDER BY ordinal DESC LIMIT 1
+    ) promotion ON true
     LEFT JOIN kabiro.runtime_attempt replacement
       ON replacement.id = promotion.replacement_runtime_attempt_id
     WHERE change.id = ${changeID}

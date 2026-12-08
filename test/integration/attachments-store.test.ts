@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import postgres from "postgres";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
+import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
 import { attachmentDigest } from "../../apps/kabiro/src/attachments/objects";
@@ -117,7 +119,16 @@ test("native publication parses the feature corpus and rejects private, unpublis
     for (const { content, ids } of attachmentReferenceCases(file.id)) {
       const target = uid();
       expect(attachmentIDs(content)).toEqual(ids);
-      await sql`SELECT kabiro.bind_attachment_references(${f.projectID},${f.userID},'ticket',${target},${content},false)`;
+      await sql.begin((tx) =>
+        bindAttachmentReferencesIn(drizzleTransaction(tx), {
+          projectId: f.projectID,
+          actorId: f.userID,
+          kind: "ticket",
+          referenceId: target,
+          content,
+          shared: false,
+        }),
+      );
       const rows = await sql<
         { id: string }[]
       >`SELECT attachment_id AS id FROM kabiro.attachment_reference WHERE reference_id=${target}`;
@@ -136,17 +147,31 @@ test("native publication parses the feature corpus and rejects private, unpublis
     ] as const) {
       const md = attachmentMarkdown(item);
       await expect(
-        sql.begin(async (tx) => {
-          await tx`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-            VALUES(${uid()},${f.ticketID},1,${md},${attachmentDigest(enc(md))},${actor})`;
-        }),
+        sql.begin((tx) =>
+          appendTicketAuthoringIn(drizzleTransaction(tx), {
+            ticketId: f.ticketID,
+            createdBy: actor,
+            title: "Attachment proof",
+            description: "",
+            canonicalContent: md,
+            requirement: { id: uid(), ordinal: 1 },
+          }),
+        ),
       ).rejects.toMatchObject({ code: "23514" });
     }
     await expect(f.store.metadata(f.otherID, file.id)).rejects.toMatchObject({ status: 404 });
     const revision = uid(),
       content = attachmentMarkdown(file);
-    await sql`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
-      VALUES(${revision},${f.ticketID},1,${content},${attachmentDigest(enc(content))},${f.userID})`;
+    await sql.begin((tx) =>
+      appendTicketAuthoringIn(drizzleTransaction(tx), {
+        ticketId: f.ticketID,
+        createdBy: f.userID,
+        title: "Attachment proof",
+        description: "",
+        canonicalContent: content,
+        requirement: { id: revision, ordinal: 1 },
+      }),
+    );
     expect(await f.store.metadata(f.otherID, file.id)).toMatchObject({
       id: file.id,
       state: "ready",
@@ -322,7 +347,16 @@ test("sweep retains native references, recent uploads and active leases and acco
       deleted = await f.upload("Delete");
     const leased = f.input("Lease");
     await f.store.begin(f.userID, leased.file);
-    await sql`SELECT kabiro.bind_attachment_references(${f.projectID},${f.userID},'ticket',${f.ticketID},${attachmentMarkdown(published.file)},true)`;
+    await sql.begin((tx) =>
+      bindAttachmentReferencesIn(drizzleTransaction(tx), {
+        projectId: f.projectID,
+        actorId: f.userID,
+        kind: "ticket",
+        referenceId: f.ticketID,
+        content: attachmentMarkdown(published.file),
+        shared: true,
+      }),
+    );
     await sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id<>${recent.file.id}`;
     await sql`UPDATE kabiro.attachment SET upload_token=${uid()},upload_expires_at=now()+interval '1 day' WHERE id=${leased.file.id}`;
     const store = createAttachmentStore(f.database, {

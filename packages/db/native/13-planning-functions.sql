@@ -53,26 +53,3 @@ END $$;
 CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(body, '')), 'B');
 $$;
-
-CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURNS TABLE(prerequisite_id uuid, title text, state kabiro.ticket_state, delivered boolean) LANGUAGE sql STABLE AS $$
-  SELECT prerequisite.id, prerequisite.title, prerequisite.state,
-    prerequisite.state = 'done' AND EXISTS (
-      SELECT 1 FROM kabiro.change change
-      JOIN kabiro.operation merge ON merge.kind = 'delivery.merge' AND merge.scope_type = 'change'
-        AND merge.scope_id = change.id::text AND merge.state = 'succeeded'
-        AND merge.result->>'mergeSha' = merge.payload->>'commitSha'
-      JOIN kabiro.delivery_approval approval ON approval.id::text = merge.payload->>'approvalId'
-        AND approval.change_id = change.id AND approval.commit_sha = merge.payload->>'commitSha'
-      JOIN kabiro.verification verification ON verification.id = approval.verification_id
-        AND verification.change_id = change.id AND verification.commit_sha = merge.payload->>'commitSha'
-        AND verification.state = 'succeeded'
-      JOIN kabiro.staging_promotion promotion ON promotion.change_id = change.id
-        AND promotion.project_id = edge.project_id AND promotion.commit_sha = merge.payload->>'commitSha'
-        AND promotion.state = 'succeeded'
-      WHERE change.ticket_id = prerequisite.id AND change.project_id = edge.project_id AND change.state = 'delivered'
-    ) AS delivered
-  FROM kabiro.ticket_dependency edge
-  JOIN kabiro.ticket prerequisite ON prerequisite.id = edge.prerequisite_id AND prerequisite.project_id = edge.project_id
-  WHERE edge.project_id = project AND edge.ticket_id = dependent
-  ORDER BY prerequisite.title, prerequisite.id
-$$;

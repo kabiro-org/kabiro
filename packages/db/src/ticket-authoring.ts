@@ -1,7 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { requirementRevision, ticket, ticketRevision } from "#db/schema";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { requirementDigest } from "#domain/requirement/requirement";
 import { createTicketInput } from "#domain/ticket/ticket";
 
@@ -15,8 +17,9 @@ type DocumentAuthor = {
 
 /** Write immutable authoring snapshots after the caller checks authority, scope and revision bases. */
 export async function appendTicketAuthoringIn(
-  db: Pick<Database, "insert">,
+  db: Pick<Database, "insert" | "select">,
   input: {
+    projectId?: string;
     ticketId: string;
     createdBy: string;
     title: string;
@@ -30,8 +33,19 @@ export async function appendTicketAuthoringIn(
     };
   },
 ) {
+  let resolvedProjectId = input.projectId;
+  const resolveProjectId = async () => {
+    if (resolvedProjectId) return resolvedProjectId;
+    const [row] = await db
+      .select({ projectId: ticket.projectId })
+      .from(ticket)
+      .where(eq(ticket.id, input.ticketId));
+    if (!row) throw new Error("Ticket not found");
+    resolvedProjectId = row.projectId;
+    return resolvedProjectId;
+  };
   const contentDigest = requirementDigest(input.canonicalContent);
-  if (input.requirement)
+  if (input.requirement) {
     await db
       .insert(requirementRevision)
       .values({
@@ -43,7 +57,17 @@ export async function appendTicketAuthoringIn(
         createdBy: input.createdBy,
       })
       .returning({ id: requirementRevision.id });
-  if (input.document)
+    if (attachmentIDs(input.canonicalContent).length)
+      await bindAttachmentReferencesIn(db, {
+        projectId: await resolveProjectId(),
+        actorId: input.createdBy,
+        kind: "requirement",
+        referenceId: input.requirement.id,
+        content: input.canonicalContent,
+        shared: true,
+      });
+  }
+  if (input.document) {
     await db
       .insert(ticketRevision)
       .values({
@@ -64,11 +88,22 @@ export async function appendTicketAuthoringIn(
         },
       })
       .returning({ id: ticketRevision.id });
+    const documentContent = `${input.description}\n${input.canonicalContent}`;
+    if (attachmentIDs(documentContent).length)
+      await bindAttachmentReferencesIn(db, {
+        projectId: await resolveProjectId(),
+        actorId: input.createdBy,
+        kind: "ticket",
+        referenceId: input.document.id,
+        content: documentContent,
+        shared: true,
+      });
+  }
 }
 
 /** Initial Ticket authoring only. Callers retain command replay, provenance and approval decisions. */
 export async function insertInitialTicketIn(
-  db: Pick<Database, "insert">,
+  db: Pick<Database, "insert" | "select">,
   input: {
     id: string;
     projectId: string;
@@ -98,24 +133,35 @@ export async function insertInitialTicketIn(
     ? insert.onConflictDoNothing({ target: ticket.id })
     : insert
   ).returning({ id: ticket.id });
-  if (created.length && input.authoring)
-    await appendTicketAuthoringIn(db, {
-      ticketId: input.id,
-      createdBy: input.createdBy,
-      title: input.title,
-      description: input.description,
-      canonicalContent: input.authoring.requirement.canonicalContent,
-      requirement: { id: input.authoring.requirement.id, ordinal: 1 },
-      ...(input.authoring.document
-        ? {
-            document: {
-              ...input.authoring.document,
-              ordinal: 1,
-              requirementRevisionId: input.authoring.requirement.id,
-            },
-          }
-        : {}),
+  if (created.length) {
+    await bindAttachmentReferencesIn(db, {
+      projectId: input.projectId,
+      actorId: input.createdBy,
+      kind: "ticket",
+      referenceId: input.id,
+      content: input.description,
+      shared: true,
     });
+    if (input.authoring)
+      await appendTicketAuthoringIn(db, {
+        projectId: input.projectId,
+        ticketId: input.id,
+        createdBy: input.createdBy,
+        title: input.title,
+        description: input.description,
+        canonicalContent: input.authoring.requirement.canonicalContent,
+        requirement: { id: input.authoring.requirement.id, ordinal: 1 },
+        ...(input.authoring.document
+          ? {
+              document: {
+                ...input.authoring.document,
+                ordinal: 1,
+                requirementRevisionId: input.authoring.requirement.id,
+              },
+            }
+          : {}),
+      });
+  }
   return created;
 }
 

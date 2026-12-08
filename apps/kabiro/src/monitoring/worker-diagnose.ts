@@ -1,5 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
 import {
   auditEvent,
@@ -115,6 +116,14 @@ async function insertClarifiedTicketIn(
     state: "ready",
     createdBy: userId,
   });
+  await bindAttachmentReferencesIn(db, {
+    projectId: incident.projectId,
+    actorId: userId,
+    kind: "ticket",
+    referenceId: ticketId,
+    content: description,
+    shared: true,
+  });
   await db.insert(requirementRevision).values({
     id: revision.id,
     ticketId,
@@ -122,6 +131,14 @@ async function insertClarifiedTicketIn(
     canonicalContent: revision.canonicalContent,
     contentDigest: revision.contentDigest,
     createdBy: userId,
+  });
+  await bindAttachmentReferencesIn(db, {
+    projectId: incident.projectId,
+    actorId: userId,
+    kind: "requirement",
+    referenceId: revision.id,
+    content: revision.canonicalContent,
+    shared: true,
   });
   if (automatic) {
     await db
@@ -136,8 +153,9 @@ async function insertClarifiedTicketIn(
       })
       .where(eq(ticket.id, ticketId));
   }
+  const ticketRevisionId = crypto.randomUUID();
   await db.insert(ticketRevision).values({
-    id: crypto.randomUUID(),
+    id: ticketRevisionId,
     ticketId,
     kind: "document",
     ordinal: 1,
@@ -151,6 +169,14 @@ async function insertClarifiedTicketIn(
       description,
       inputDigest: revision.contentDigest,
     },
+  });
+  await bindAttachmentReferencesIn(db, {
+    projectId: incident.projectId,
+    actorId: userId,
+    kind: "ticket",
+    referenceId: ticketRevisionId,
+    content: `${description}\n${revision.canonicalContent}`,
+    shared: true,
   });
   await db.insert(ticketConversation).values({
     id: crypto.randomUUID(),

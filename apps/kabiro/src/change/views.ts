@@ -28,6 +28,7 @@ import {
   runtimeAttempt,
   verification,
 } from "#db/schema";
+import { currentPromotionSubquery } from "../delivery/api";
 import type { ChangeView } from "./types";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -229,63 +230,58 @@ function changeViewQuery(db: Database["db"]) {
     .orderBy(desc(deliveryApproval.approvedAt), desc(deliveryApproval.id))
     .limit(1)
     .as("approval");
-  return (
-    db
-      .select({
-        id: changeTable.id,
-        projectId: changeTable.projectId,
-        ticketId: changeTable.ticketId,
-        requirementApprovalId: changeTable.requirementApprovalId,
-        branchName: changeTable.branchName,
-        baseSha: changeTable.baseSha,
-        state: changeTable.state,
-        // Retain the existing Postgres.js bigint representation in this DTO.
-        version: query<number>`${changeTable.version}`,
-        runtimeAttemptId: changeTable.runtimeAttemptId,
-        failure: changeTable.failure,
-        branchState: branchOp.state,
-        branchHeadSha: query<string | null>`${branchOp.result}->>'observedHeadSha'`,
-        runtimeState: runtimeAttempt.state,
-        verificationState: query<string | null>`CASE WHEN ${isNotNull(failedVerification.id)}
+  const promotion = currentPromotionSubquery(db);
+  return db
+    .select({
+      id: changeTable.id,
+      projectId: changeTable.projectId,
+      ticketId: changeTable.ticketId,
+      requirementApprovalId: changeTable.requirementApprovalId,
+      branchName: changeTable.branchName,
+      baseSha: changeTable.baseSha,
+      state: changeTable.state,
+      // Retain the existing Postgres.js bigint representation in this DTO.
+      version: query<number>`${changeTable.version}`,
+      runtimeAttemptId: changeTable.runtimeAttemptId,
+      failure: changeTable.failure,
+      branchState: branchOp.state,
+      branchHeadSha: query<string | null>`${branchOp.result}->>'observedHeadSha'`,
+      runtimeState: runtimeAttempt.state,
+      verificationState: query<string | null>`CASE WHEN ${isNotNull(failedVerification.id)}
         THEN 'failed' ELSE ${verified.state}::text END`,
-        buildTurnState: build.state,
-        buildTurnPurpose: build.purpose,
-        implementationState: changeTable.sessionState,
-        deliveryApprovedAt: approval.approvedAt,
-        mergeState: merge.state,
-        promotionState: query<string | null>`promotion.state`,
-      })
-      .from(changeTable)
-      .innerJoin(
-        branchOp,
-        and(
-          eq(branchOp.kind, "delivery.branch_create"),
-          eq(branchOp.scopeType, "change"),
-          eq(branchOp.scopeId, query<string>`${changeTable.id}::text`),
+      buildTurnState: build.state,
+      buildTurnPurpose: build.purpose,
+      implementationState: changeTable.sessionState,
+      deliveryApprovedAt: approval.approvedAt,
+      mergeState: merge.state,
+      promotionState: promotion.state,
+    })
+    .from(changeTable)
+    .innerJoin(
+      branchOp,
+      and(
+        eq(branchOp.kind, "delivery.branch_create"),
+        eq(branchOp.scopeType, "change"),
+        eq(branchOp.scopeId, query<string>`${changeTable.id}::text`),
+      ),
+    )
+    .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
+    .leftJoinLateral(build, query`true`)
+    .leftJoinLateral(verified, query`true`)
+    .leftJoin(
+      failedVerification,
+      and(
+        eq(failedVerification.id, verified.runtimeAttemptId),
+        inArray(verified.state, ["pending", "runner-starting", "running"]),
+        or(
+          inArray(failedVerification.state, ["failed", "cleanup-failed"]),
+          and(eq(failedVerification.state, "stopped"), isNotNull(failedVerification.failure)),
         ),
-      )
-      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-      .leftJoinLateral(build, query`true`)
-      .leftJoinLateral(verified, query`true`)
-      .leftJoin(
-        failedVerification,
-        and(
-          eq(failedVerification.id, verified.runtimeAttemptId),
-          inArray(verified.state, ["pending", "runner-starting", "running"]),
-          or(
-            inArray(failedVerification.state, ["failed", "cleanup-failed"]),
-            and(eq(failedVerification.state, "stopped"), isNotNull(failedVerification.failure)),
-          ),
-        ),
-      )
-      .leftJoinLateral(merge, query`true`)
-      .leftJoinLateral(approval, query`true`)
-      // This native projection has no Drizzle model. Keep its database-owned policy.
-      .leftJoin(
-        query`kabiro.current_promotion promotion`,
-        query`promotion.change_id=${changeTable.id}`,
-      )
-  );
+      ),
+    )
+    .leftJoinLateral(merge, query`true`)
+    .leftJoinLateral(approval, query`true`)
+    .leftJoin(promotion, eq(promotion.changeId, changeTable.id));
 }
 
 export async function getChangeView(

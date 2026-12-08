@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
+import { drizzleTransaction } from "#db/client";
 import { attachmentMarkdown } from "#domain/conversation/attachments";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
@@ -164,8 +166,16 @@ test("native Attachment functions preserve private upload identity, publication 
     expect(await call("getAttachmentUsage", [f.projectID])).toMatchObject({
       usedBytes: bytes.byteLength * 2,
     });
-    await f.database
-      .client`SELECT kabiro.bind_attachment_references(${f.projectID},${f.userID},'ticket',${f.ticketID},${attachmentMarkdown(input)},true)`;
+    await f.database.client.begin((tx) =>
+      bindAttachmentReferencesIn(drizzleTransaction(tx), {
+        projectId: f.projectID,
+        actorId: f.userID,
+        kind: "ticket",
+        referenceId: f.ticketID,
+        content: attachmentMarkdown(input),
+        shared: true,
+      }),
+    );
     expect(await call("getAttachmentMetadata", [input.id], other)).toMatchObject({
       id: input.id,
       state: "ready",
@@ -196,8 +206,16 @@ test("private uploads, publication, exact Build snapshots and retained history u
     const other = await addContributor(o.database, o.projectID, o.userID, "Other contributor");
     const input = makeInput(o.projectID, "reference.txt", bytes);
     await store.begin(o.userID, input);
-    await o.database
-      .client`SELECT kabiro.bind_attachment_references(${o.projectID},${o.userID},'ticket',${o.ticketID},${`\`/api/attachments/${input.id}\`\n\n\`\`\`md\n![Example](/api/attachments/${uid()})\n\`\`\``},true)`;
+    await o.database.client.begin((tx) =>
+      bindAttachmentReferencesIn(drizzleTransaction(tx), {
+        projectId: o.projectID,
+        actorId: o.userID,
+        kind: "ticket",
+        referenceId: o.ticketID,
+        content: `\`/api/attachments/${input.id}\`\n\n\`\`\`md\n![Example](/api/attachments/${uid()})\n\`\`\``,
+        shared: true,
+      }),
+    );
     await expect(store.metadata(other, input.id)).rejects.toMatchObject({ status: 404 });
     await expect(store.begin(o.userID, { ...input, sha256: "f".repeat(64) })).rejects.toMatchObject(
       { status: 409 },
@@ -210,7 +228,14 @@ test("private uploads, publication, exact Build snapshots and retained history u
     await expect(store.read(other, input.id)).rejects.toMatchObject({ status: 404 });
     const url = attachmentMarkdown(input);
     await o.database.client.begin(async (sql) => {
-      await sql`SELECT kabiro.bind_attachment_references(${o.projectID},${o.userID},'ticket',${o.ticketID},${url},true)`;
+      await bindAttachmentReferencesIn(drizzleTransaction(sql), {
+        projectId: o.projectID,
+        actorId: o.userID,
+        kind: "ticket",
+        referenceId: o.ticketID,
+        content: url,
+        shared: true,
+      });
       await sql`UPDATE kabiro.ticket SET description=${url} WHERE id=${o.ticketID}`;
     });
     expect(await (await store.read(other, input.id)).text()).toContain("7319");
@@ -442,7 +467,14 @@ test("feedback files and their human meaning reach only the selected correction 
     );
     const laterBody = attachmentMarkdown(later);
     await f.database.client.begin(async (sql) => {
-      await sql`SELECT kabiro.bind_attachment_references(${f.projectID},${f.userID},'ticket',${f.ticketID},${laterBody},true)`;
+      await bindAttachmentReferencesIn(drizzleTransaction(sql), {
+        projectId: f.projectID,
+        actorId: f.userID,
+        kind: "ticket",
+        referenceId: f.ticketID,
+        content: laterBody,
+        shared: true,
+      });
       await sql`UPDATE kabiro.ticket SET description=${laterBody} WHERE id=${f.ticketID}`;
     });
     const revTurn = await createReviewAdmission(f.database)(f.changeID, revID, f.userID);

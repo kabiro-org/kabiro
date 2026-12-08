@@ -1,9 +1,21 @@
-import { defineQueryWithType } from "@rocicorp/zero";
+import { defineQueryWithType, type ReadonlyJSONObject } from "@rocicorp/zero";
 import { z } from "zod";
 import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
+import { integer, record, uuid, validator } from "./validation";
 
 const defineQuery = defineQueryWithType<KabiroZeroSchema, KabiroZeroContext>();
 const projectIdInput = z.object({ projectId: z.uuid() });
+const projectIdLimitInput = validator<ReadonlyJSONObject & { projectId: string; limit?: number }>(
+  (value) => {
+    const input = record(value);
+    const projectId = uuid(input["projectId"], "projectId");
+    const limit = input["limit"];
+    if (limit === undefined) return { projectId };
+    const parsed = integer(limit, "limit");
+    if (parsed < 1 || parsed > 500) throw new RangeError("limit must be between 1 and 500");
+    return { projectId, limit: parsed };
+  },
+);
 const conversationIdInput = z.object({ conversationId: z.uuid() });
 const ticketIdInput = z.object({ ticketId: z.uuid() });
 const changeIdInput = z.object({ changeId: z.uuid() });
@@ -139,4 +151,146 @@ export const approvalQueries = {
           change.whereExists("members", (member) => member.where("userId", ctx.userId)),
         );
   }),
+};
+
+export const projectAgentQueries = {
+  byProject: defineQuery(projectIdInput, ({ args, ctx }) => {
+    const query = zql.projectAgent.where("projectId", args.projectId).orderBy("updatedAt", "desc");
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
+  }),
+  evalsByProject: defineQuery(projectIdInput, ({ args, ctx }) => {
+    const query = zql.projectAgentEval
+      .where("projectId", args.projectId)
+      .orderBy("createdAt", "desc");
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
+  }),
+  runsByProject: defineQuery(projectIdLimitInput, ({ args, ctx }) => {
+    const query = zql.projectAgentRun
+      .where("projectId", args.projectId)
+      .orderBy("createdAt", "desc")
+      .limit(args.limit ?? 120);
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
+  }),
+};
+
+export const deployQueries = {
+  targetsByProject: defineQuery(projectIdInput, ({ args, ctx }) => {
+    const query = zql.deployTarget.where("projectId", args.projectId).orderBy("createdAt", "desc");
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) =>
+          member
+            .where("userId", ctx.userId)
+            .where(({ cmp, or }) => or(cmp("role", "developer"), cmp("manageProject", true))),
+        );
+  }),
+  promotionsByProject: defineQuery(projectIdLimitInput, ({ args, ctx }) => {
+    const query = zql.deployPromotion
+      .where("projectId", args.projectId)
+      .orderBy("createdAt", "desc")
+      .limit(args.limit ?? 50);
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) =>
+          member
+            .where("userId", ctx.userId)
+            .where(({ cmp, or }) => or(cmp("role", "developer"), cmp("manageProject", true))),
+        );
+  }),
+};
+
+export const releaseQueries = {
+  byProject: defineQuery(projectIdInput, ({ args, ctx }) => {
+    const query = zql.projectRelease
+      .where("projectId", args.projectId)
+      .orderBy("createdAt", "desc");
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
+  }),
+};
+
+export const monitoringQueries = {
+  incidentsByProject: defineQuery(projectIdLimitInput, ({ args, ctx }) => {
+    const query = zql.monitoringIncident
+      .where("projectId", args.projectId)
+      .orderBy("lastSeenAt", "desc")
+      .limit(args.limit ?? 50);
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
+  }),
+};
+
+export const inboxQueries = {
+  myFollowers: defineQuery(({ ctx }) => zql.ticketFollower.where("userId", ctx.userId)),
+  myReceipts: defineQuery(({ ctx }) => zql.inboxReceipt.where("userId", ctx.userId)),
+};
+
+export const stagingQueries = {
+  promotionsByProject: defineQuery(projectIdInput, ({ args, ctx }) => {
+    const query = zql.stagingPromotion
+      .where("projectId", args.projectId)
+      .orderBy("requestedAt", "desc");
+    return ctx.systemManager
+      ? query
+      : query.whereExists("members", (member) => member.where("userId", ctx.userId));
+  }),
+};
+
+export const codingQueries = {
+  personalSessionsByProject: defineQuery(projectIdInput, ({ args, ctx }) =>
+    zql.workspaceCodingSession
+      .whereExists("workspace", (workspace) => {
+        const owned = workspace
+          .where("projectId", args.projectId)
+          .where("kind", "personal")
+          .where("ownerUserId", ctx.userId);
+        return ctx.systemManager
+          ? owned
+          : owned.whereExists("members", (member) =>
+              member.where("userId", ctx.userId).where("role", "developer"),
+            );
+      })
+      .orderBy("updatedAt", "desc"),
+  ),
+};
+
+export const libraryQueries = {
+  itemsByProject: defineQuery(projectIdInput, ({ args, ctx }) =>
+    zql.libraryItem.where(({ and, cmp, exists, or }) =>
+      or(
+        cmp("scope", "system"),
+        and(cmp("scope", "personal"), cmp("ownerId", ctx.userId)),
+        ctx.systemManager
+          ? and(cmp("scope", "project"), cmp("projectId", args.projectId))
+          : and(
+              cmp("scope", "project"),
+              cmp("projectId", args.projectId),
+              exists("members", (member) => member.where("userId", ctx.userId)),
+            ),
+      ),
+    ),
+  ),
+  choicesByProject: defineQuery(projectIdInput, ({ args, ctx }) =>
+    zql.libraryChoice.where(({ and, cmp, exists, or }) =>
+      or(
+        cmp("scope", "system"),
+        and(cmp("scope", "personal"), cmp("contextId", args.projectId), cmp("userId", ctx.userId)),
+        ctx.systemManager
+          ? and(cmp("scope", "project"), cmp("contextId", args.projectId))
+          : and(
+              cmp("scope", "project"),
+              cmp("contextId", args.projectId),
+              exists("members", (member) => member.where("userId", ctx.userId)),
+            ),
+      ),
+    ),
+  ),
 };

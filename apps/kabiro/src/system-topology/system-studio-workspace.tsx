@@ -2,13 +2,14 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from
 import type { StudioFocus } from "#domain/conversation/conversation";
 import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
 import type { SystemTopologySnapshot } from "#domain/project/system-topology";
+import { zeroQueries } from "#zero-schema";
+import { useZeroQuery } from "#zero-solid";
 import { DeployTargetSettings } from "../deploy-targets/settings";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { listProjectDeployTargets } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
 import { getProjectSystemTopology } from "../server-functions/system-topology";
-import { observeKabiroRead } from "../zero/reads";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
 import { SystemReleasesPanel, SystemSignalsPanel } from "./system-panels";
 
@@ -90,24 +91,91 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     }
   }
 
+  const activeProjectId = createMemo(() =>
+    props.projectID && props.active !== false ? props.projectID : null,
+  );
+  const zeroTargets = useZeroQuery(() => {
+    const projectId = activeProjectId();
+    return projectId ? zeroQueries.deploy.targetsByProject({ projectId }) : null;
+  });
+  const zeroPromotions = useZeroQuery(() => {
+    const projectId = activeProjectId();
+    return projectId ? zeroQueries.deploy.promotionsByProject({ projectId }) : null;
+  });
+  const zeroReleases = useZeroQuery(() => {
+    const projectId = activeProjectId();
+    return projectId ? zeroQueries.releases.byProject({ projectId }) : null;
+  });
+  const zeroIncidents = useZeroQuery(() => {
+    const projectId = activeProjectId();
+    return projectId ? zeroQueries.monitoring.incidentsByProject({ projectId }) : null;
+  });
+  const zeroRuns = useZeroQuery(() => {
+    const projectId = activeProjectId();
+    return projectId ? zeroQueries.projectAgents.runsByProject({ projectId }) : null;
+  });
+  const zeroAgents = useZeroQuery(() => {
+    const projectId = activeProjectId();
+    return projectId ? zeroQueries.projectAgents.byProject({ projectId }) : null;
+  });
+  const zeroProjects = useZeroQuery(() => (activeProjectId() ? zeroQueries.projects.list() : null));
+  const zeroMemberships = useZeroQuery(() =>
+    activeProjectId() ? zeroQueries.memberships.list() : null,
+  );
+  const zeroSystemSignature = createMemo(() => {
+    const projectId = activeProjectId();
+    if (!projectId) return "";
+    const targets = (zeroTargets.data() ?? [])
+      .map((item) => `${item.id}:${item.state}:${item.updatedAt}:${item.completedAt ?? ""}`)
+      .join("|");
+    const promotions = (zeroPromotions.data() ?? [])
+      .map((item) => `${item.id}:${item.state}:${item.updatedAt}:${item.completedAt ?? ""}`)
+      .join("|");
+    const releases = (zeroReleases.data() ?? [])
+      .map((item) => `${item.id}:${item.state}:${item.publishedAt ?? ""}:${item.endedAt ?? ""}`)
+      .join("|");
+    const incidents = (zeroIncidents.data() ?? [])
+      .map((item) => `${item.id}:${item.state}:${item.occurrences}:${item.lastSeenAt}`)
+      .join("|");
+    const runs = (zeroRuns.data() ?? [])
+      .map((item) => `${item.id}:${item.status}:${item.source}:${item.createdAt}`)
+      .join("|");
+    const agents = (zeroAgents.data() ?? [])
+      .map((item) => `${item.id}:${item.updatedAt}`)
+      .join("|");
+    const projectUpdated = (zeroProjects.data() ?? [])
+      .filter((item) => item.id === projectId)
+      .map((item) => `${item.updatedAt}`)
+      .join("|");
+    const membership = (zeroMemberships.data() ?? [])
+      .filter((item) => item.projectId === projectId)
+      .map((item) => `${item.role}:${item.manageProject}`)
+      .join("|");
+    return `${projectId}::${targets}#${promotions}#${releases}#${incidents}#${runs}#${agents}#${projectUpdated}#${membership}`;
+  });
+  let lastZeroSystemSignature = "";
+
   createEffect(
     () => [props.projectID, props.active] as const,
     ([id, active]) => {
+      lastZeroSystemSignature = "";
       if (!id || active === false) return;
       void refreshAll(false);
     },
   );
 
-  // Zero reactivity: instant updates whenever targets, promotions, OTLP topology, releases, or workspace turns change!
-  observeKabiroRead(
-    () =>
-      props.projectID && props.active !== false
-        ? { projectId: props.projectID, scope: "system", resourceId: props.projectID }
-        : null,
-    async () => {
-      await refreshAll(true);
-    },
-  );
+  // Zero reactivity: instant updates whenever targets, promotions, OTLP topology, releases, incidents, or agents change.
+  createEffect(zeroSystemSignature, (signature) => {
+    if (!signature) return;
+    if (!lastZeroSystemSignature) {
+      lastZeroSystemSignature = signature;
+      return;
+    }
+    if (signature !== lastZeroSystemSignature) {
+      lastZeroSystemSignature = signature;
+      void refreshAll(true);
+    }
+  });
 
   const counts = createMemo(() => ({
     openIncidents: topology()?.summary.openIncidents ?? 0,

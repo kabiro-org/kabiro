@@ -13,10 +13,18 @@ import { knowledgeMutators } from "./knowledge";
 import {
   approvalQueries,
   changeQueries,
+  codingQueries,
   conversationQueries,
+  deployQueries,
+  inboxQueries,
+  libraryQueries,
+  monitoringQueries,
+  projectAgentQueries,
+  releaseQueries,
   requirementQueries,
   reviewQueries,
   runtimeQueries,
+  stagingQueries,
   verificationQueries,
   workspaceQueries,
 } from "./offline-queries";
@@ -191,6 +199,14 @@ export const zeroQueries = defineQueries({
   verifications: verificationQueries,
   reviews: reviewQueries,
   approvals: approvalQueries,
+  projectAgents: projectAgentQueries,
+  deploy: deployQueries,
+  releases: releaseQueries,
+  monitoring: monitoringQueries,
+  inbox: inboxQueries,
+  staging: stagingQueries,
+  coding: codingQueries,
+  library: libraryQueries,
   dependencies: {
     list: defineQuery(projectIdValidator, ({ args, ctx }) => {
       const query = zql.ticketDependency.where("projectId", args.projectId);

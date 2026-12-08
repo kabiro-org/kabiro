@@ -39,6 +39,7 @@ import {
 import { workspaceAuthorityIn } from "../access/workspace";
 import type { CodingRuntimeShutdown } from "../agent/api";
 import { CommandError } from "../command-error";
+import { assertUntrashedChangeTicketIn } from "../installation/maintenance";
 import { admitComputeIn } from "../usage/compute";
 import type { RuntimeHub } from "./hub";
 import { trackNativeOperation } from "./native-lock";
@@ -499,25 +500,25 @@ export async function insertAttemptIntentIn(
   },
 ) {
   await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
-  await drizzleTransaction(tx)
-    .insert(runtimeAttempt)
-    .values({
-      id: ctx.attemptID,
-      projectId: fields.projectId,
-      ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
-      ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
-      ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
-      ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
-      generation: ctx.config.generation,
-      revision: fields.revision,
-      state: "create-intended",
-      parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
-      createIntendedAt: expression`now()`,
-      createdBy: fields.userID,
-      atespace: ctx.atespace,
-      actorName: ctx.actorName,
-      bindingIntent: ctx.retainedIntent,
-    });
+  const db = drizzleTransaction(tx);
+  if (fields.changeId) await assertUntrashedChangeTicketIn(db, fields.changeId);
+  await db.insert(runtimeAttempt).values({
+    id: ctx.attemptID,
+    projectId: fields.projectId,
+    ...(fields.workspaceId ? { workspaceId: fields.workspaceId } : {}),
+    ...(fields.changeId !== undefined ? { changeId: fields.changeId } : {}),
+    ...(fields.verificationId ? { verificationId: fields.verificationId } : {}),
+    ...(fields.isolatedKind ? { isolatedKind: fields.isolatedKind } : {}),
+    generation: ctx.config.generation,
+    revision: fields.revision,
+    state: "create-intended",
+    parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
+    createIntendedAt: expression`now()`,
+    createdBy: fields.userID,
+    atespace: ctx.atespace,
+    actorName: ctx.actorName,
+    bindingIntent: ctx.retainedIntent,
+  });
 }
 
 export async function egress(ctx: SubstrateExecContext) {

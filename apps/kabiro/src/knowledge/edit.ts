@@ -1,4 +1,5 @@
 import { and, desc, eq, sql as expression } from "drizzle-orm";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge/knowledge";
@@ -65,6 +66,14 @@ export async function editKnowledgeIn(
     sourceCommitSha: page.commitSha,
     citations: page.citations,
     createdBy: userID,
+  });
+  await bindAttachmentReferencesIn(db, {
+    projectId: scope.projectId,
+    actorId: userID,
+    kind: "knowledge",
+    referenceId: revisionID,
+    content: value.body,
+    shared: true,
   });
   await db
     .update(knowledgePage)

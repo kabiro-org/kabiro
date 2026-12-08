@@ -15,11 +15,6 @@ const readInvalidationScope = z.enum([
   "review",
   "inbox",
   "knowledge",
-  "inputs",
-  "sources",
-  "releases",
-  "system",
-  "agents",
 ]);
 
 type ReadInvalidationScope = z.infer<typeof readInvalidationScope>;

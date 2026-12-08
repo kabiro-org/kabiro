@@ -15,6 +15,7 @@ import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/a
 import { reportFailure } from "../failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { bounded } from "./controller-projection";
+import { currentPromotionSubquery } from "./current-promotion";
 
 type PromotionChange = {
   id: string;
@@ -37,31 +38,28 @@ export function createDeliveryPromotion(
   type CleanupFlag = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
   const completedCleanupByPromotion = new Map<string, Set<CleanupFlag>>();
   async function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
-    // The native view selects the current immutable promotion attempt.
+    const currentPromotion = currentPromotionSubquery(database.db);
     const rows = await database.db
       .select({
-        id: query<string>`promotion.id`,
-        commitSHA: query<string>`promotion.commit_sha`,
-        state: query<string>`promotion.state`,
-        lastError: query<string | null>`promotion.last_error`,
-        previousAttemptID: query<string | null>`promotion.previous_runtime_attempt_id`,
-        replacementAttemptID: query<string | null>`promotion.replacement_runtime_attempt_id`,
+        id: currentPromotion.id,
+        commitSHA: currentPromotion.commitSha,
+        state: currentPromotion.state,
+        lastError: currentPromotion.lastError,
+        previousAttemptID: currentPromotion.previousRuntimeAttemptId,
+        replacementAttemptID: currentPromotion.replacementRuntimeAttemptId,
         replacementState: runtimeAttempt.state,
         retryActorID: auditEvent.actorId,
       })
-      .from(query`kabiro.current_promotion promotion`)
+      .from(currentPromotion)
       .leftJoin(
         auditEvent,
         and(
-          eq(auditEvent.id, query`promotion.retry_command_id`),
+          eq(auditEvent.id, currentPromotion.retryCommandId),
           eq(auditEvent.kind, "usage.policy_command"),
         ),
       )
-      .leftJoin(
-        runtimeAttempt,
-        eq(runtimeAttempt.id, query`promotion.replacement_runtime_attempt_id`),
-      )
-      .where(eq(query`promotion.change_id`, change.id));
+      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, currentPromotion.replacementRuntimeAttemptId))
+      .where(eq(currentPromotion.changeId, change.id));
     const promotion = rows[0];
     if (!promotion || promotion.state === "failed") return;
     if (promotion.state === "succeeded") {

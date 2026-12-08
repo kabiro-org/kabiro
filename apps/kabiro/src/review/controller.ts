@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -379,11 +380,20 @@ async function updateFeedbackInTx(params: {
   }
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
   await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
+  const messageId = crypto.randomUUID();
   await db.insert(reviewMessage).values({
-    id: crypto.randomUUID(),
+    id: messageId,
     feedbackId: input.feedbackId,
     authorId: userID,
     body: input.body,
+  });
+  await bindAttachmentReferencesIn(db, {
+    projectId: current.projectID,
+    actorId: userID,
+    kind: "feedback",
+    referenceId: messageId,
+    content: input.body,
+    shared: true,
   });
   await db
     .update(reviewFeedback)
@@ -643,11 +653,20 @@ export function createVisualReviewController(
           annotation: annotation ?? null,
           mediaId: annotationMediaId,
         });
+        const messageId = crypto.randomUUID();
         await db.insert(reviewMessage).values({
-          id: crypto.randomUUID(),
+          id: messageId,
           feedbackId: id,
           authorId: userID,
           body: input.body,
+        });
+        await bindAttachmentReferencesIn(db, {
+          projectId: current.projectID,
+          actorId: userID,
+          kind: "feedback",
+          referenceId: messageId,
+          content: input.body,
+          shared: true,
         });
         return { feedbackId: id };
       });

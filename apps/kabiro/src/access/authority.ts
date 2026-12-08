@@ -1,6 +1,14 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, authUser, project, projectMembership } from "#db/schema";
+import {
+  accountAccess,
+  authUser,
+  change,
+  installationSetting,
+  project,
+  projectMembership,
+  ticket,
+} from "#db/schema";
 import { projectCapabilities } from "#domain/project/access";
 import { CommandError } from "../command-error";
 
@@ -77,4 +85,35 @@ export async function projectDevelopmentAuthorityIn(
 ) {
   if (!(await projectAccessIn(sql, userID, projectID)).develop)
     throw new CommandError("forbidden", "Developer access required");
+}
+
+type GuardDB = Pick<ReturnType<typeof drizzleTransaction>, "select">;
+
+export async function assertInstallationAdmittingIn(db: GuardDB): Promise<void> {
+  const [maintenance] = await db
+    .select({ state: installationSetting.state })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, "maintenance"))
+    .for("share");
+  if (!maintenance) throw new Error("Installation maintenance state is unavailable");
+  if (maintenance.state === "enabled")
+    throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
+}
+
+export async function assertUntrashedTicketIn(db: GuardDB, ticketId: string): Promise<void> {
+  const [row] = await db
+    .select({ trashedAt: ticket.trashedAt })
+    .from(ticket)
+    .where(eq(ticket.id, ticketId))
+    .for("share");
+  if (row && row.trashedAt !== null)
+    throw new CommandError("conflict", "Restore the Ticket before starting work");
+}
+
+export async function assertUntrashedChangeTicketIn(db: GuardDB, changeId: string): Promise<void> {
+  const [target] = await db
+    .select({ ticketId: change.ticketId })
+    .from(change)
+    .where(eq(change.id, changeId));
+  if (target?.ticketId) await assertUntrashedTicketIn(db, target.ticketId);
 }

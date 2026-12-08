@@ -22,21 +22,20 @@ import {
   reviewFeedback,
   ticket,
 } from "#db/schema";
+import { currentPromotionSubquery } from "./current-promotion";
 
 export function createDeliveryCoordination(database: ReturnType<typeof createDatabase>) {
-  // Current-promotion selection stays in the native view. Both queue operations
-  // retain the same unsettled merge/promotion fence.
+  // Both queue operations retain the same unsettled merge/promotion fence.
   const mergeOp = alias(operationTable, "merge_op");
-  const unsettledPromotionFor = (op: typeof operationTable | typeof mergeOp) =>
+  const unsettledPromotionFor = (
+    op: typeof operationTable | typeof mergeOp,
+    promotionState: ReturnType<typeof currentPromotionSubquery>["state"],
+  ) =>
     and(
       eq(op.kind, "delivery.merge"),
       eq(op.scopeType, "change"),
       ne(op.state, "failed"),
-      or(
-        ne(op.state, "succeeded"),
-        isNull(query`promotion.state`),
-        ne(query`promotion.state`, "succeeded"),
-      ),
+      or(ne(op.state, "succeeded"), isNull(promotionState), ne(promotionState, "succeeded")),
     );
   return {
     async claim(projectID: string, changeID: string) {
@@ -48,15 +47,18 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           .where(eq(project.id, projectID))
           .for("update");
         if (!slot) return false;
+        const currentPromotion = currentPromotionSubquery(db);
         const [promotion] = await db
           .select({ changeID: change.id })
           .from(operationTable)
           .innerJoin(change, eq(query<string>`${change.id}::text`, operationTable.scopeId))
-          .leftJoin(
-            query`kabiro.current_promotion promotion`,
-            eq(query`promotion.change_id`, change.id),
+          .leftJoin(currentPromotion, eq(currentPromotion.changeId, change.id))
+          .where(
+            and(
+              eq(change.projectId, projectID),
+              unsettledPromotionFor(operationTable, currentPromotion.state),
+            ),
           )
-          .where(and(eq(change.projectId, projectID), unsettledPromotionFor(operationTable)))
           .orderBy(operationTable.id)
           .limit(1);
         if (promotion && promotion.changeID !== changeID) return false;
@@ -136,6 +138,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         if (!slot) return;
         // A concurrent approval can persist its merge intent while this waits.
         // Check that intent in a fresh statement after acquiring the slot.
+        const currentPromotion = currentPromotionSubquery(db);
         await db
           .update(project)
           .set({
@@ -151,10 +154,15 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
                   .select({ id: mergeOp.id })
                   .from(mergeOp)
                   .leftJoin(
-                    query`kabiro.current_promotion promotion`,
-                    eq(query<string>`promotion.change_id::text`, mergeOp.scopeId),
+                    currentPromotion,
+                    eq(query<string>`${currentPromotion.changeId}::text`, mergeOp.scopeId),
                   )
-                  .where(and(eq(mergeOp.scopeId, changeID), unsettledPromotionFor(mergeOp))),
+                  .where(
+                    and(
+                      eq(mergeOp.scopeId, changeID),
+                      unsettledPromotionFor(mergeOp, currentPromotion.state),
+                    ),
+                  ),
               ),
             ),
           );

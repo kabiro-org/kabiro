@@ -4,6 +4,12 @@ import { agentTurn, change, installationSetting, runtimeAttempt } from "#db/sche
 import { confirmUndispatchedReviewStopsIn, createAgentTurnStore } from "../agent/api";
 import { createUsageJournal } from "../usage/api";
 
+export {
+  assertInstallationAdmittingIn,
+  assertUntrashedChangeTicketIn,
+  assertUntrashedTicketIn,
+} from "../access/authority";
+
 const INSTALLATION_MAINTENANCE_KEY = "maintenance";
 
 type Database = ReturnType<typeof createDatabase>;

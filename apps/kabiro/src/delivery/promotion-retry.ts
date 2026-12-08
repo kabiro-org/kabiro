@@ -1,10 +1,18 @@
-import { and, eq, isNull, sql as query } from "drizzle-orm";
+import { and, eq, exists, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { change as changeTable, project, stagingPromotion, ticket } from "#db/schema";
+import {
+  change as changeTable,
+  operation,
+  project,
+  runtimeAttempt,
+  stagingPromotion,
+  ticket,
+} from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { recordPolicyCommand, replayPolicyCommand } from "./controller-projection";
+import { currentPromotionSubquery } from "./current-promotion";
 
 // Persist a new Promotion, never reset the failed operation or repeat merge.
 // The command's identity is also the new immutable Promotion identity.
@@ -67,31 +75,36 @@ export async function retryPromotion(
       })
     )
       return false;
-    const [previous] = await sql<
-      {
-        id: string;
-        ordinal: number;
-        state: string;
-        commitSHA: string;
-        previousAttemptID: string | null;
-        replacementAttemptID: string | null;
-        replacementState: string | null;
-        released: boolean;
-        merged: boolean;
-      }[]
-    >`SELECT promotion.id,promotion.ordinal,promotion.state,promotion.commit_sha AS "commitSHA",
-      promotion.previous_runtime_attempt_id AS "previousAttemptID",
-      promotion.replacement_runtime_attempt_id AS "replacementAttemptID",
-      runtime.state AS "replacementState",
-      (runtime.id IS NULL OR runtime.deleted_at IS NOT NULL) AS released,
-      EXISTS(SELECT 1 FROM kabiro.operation merge
-        WHERE merge.kind='delivery.merge' AND merge.scope_type='change'
-          AND merge.scope_id=promotion.change_id::text AND merge.state='succeeded'
-          AND merge.payload->>'commitSha'=promotion.commit_sha
-          AND merge.result->>'mergeSha'=promotion.commit_sha) AS merged
-      FROM kabiro.current_promotion promotion
-      LEFT JOIN kabiro.runtime_attempt runtime ON runtime.id=promotion.replacement_runtime_attempt_id
-      WHERE promotion.change_id=${changeID}`;
+    const promotion = currentPromotionSubquery(db);
+    const [previous] = await db
+      .select({
+        id: promotion.id,
+        ordinal: promotion.ordinal,
+        state: promotion.state,
+        commitSHA: promotion.commitSha,
+        previousAttemptID: promotion.previousRuntimeAttemptId,
+        replacementAttemptID: promotion.replacementRuntimeAttemptId,
+        replacementState: runtimeAttempt.state,
+        released: query<boolean>`(${isNull(runtimeAttempt.id)} OR ${isNotNull(runtimeAttempt.deletedAt)})`,
+        merged: exists(
+          db
+            .select({ id: operation.id })
+            .from(operation)
+            .where(
+              and(
+                eq(operation.kind, "delivery.merge"),
+                eq(operation.scopeType, "change"),
+                eq(operation.scopeId, query<string>`${promotion.changeId}::text`),
+                eq(operation.state, "succeeded"),
+                eq(query<string>`${operation.payload}->>'commitSha'`, promotion.commitSha),
+                eq(query<string>`${operation.result}->>'mergeSha'`, promotion.commitSha),
+              ),
+            ),
+        ),
+      })
+      .from(promotion)
+      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, promotion.replacementRuntimeAttemptId))
+      .where(eq(promotion.changeId, changeID));
     if (!previous || previous.id !== promotionID)
       throw new CommandError(
         "conflict",

@@ -3,7 +3,6 @@ import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  installationSetting,
   modelConnectionVersion,
   modelSettings,
   operation as operationTable,
@@ -20,6 +19,7 @@ import {
 import type { CodingReasoning, PlanningReasoning } from "#domain/conversation/model-settings";
 import { unknownCounters } from "#domain/conversation/usage";
 import { CommandError } from "../command-error";
+import { assertInstallationAdmittingIn } from "../installation/maintenance";
 import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import {
@@ -350,14 +350,7 @@ async function findRoleProbeReplayIn(
 }
 
 async function assertMaintenanceAllowedIn(db: TransactionDB): Promise<void> {
-  const [maintenance] = await db
-    .select({ state: installationSetting.state })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, "maintenance"))
-    .for("share");
-  if (!maintenance) throw new Error("Installation maintenance state is unavailable");
-  if (maintenance.state === "enabled")
-    throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
+  await assertInstallationAdmittingIn(db);
 }
 
 async function resolveProbeReasoningEffortIn(

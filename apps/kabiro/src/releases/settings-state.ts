@@ -1,5 +1,7 @@
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
+import { zeroQueries } from "#zero-schema";
+import { useZeroQuery } from "#zero-solid";
 import { APIRequestError } from "../api-client";
 import { formatDate, type TranslationKey, t } from "../i18n/client";
 import {
@@ -12,7 +14,6 @@ import {
   rotateReleaseAccess,
 } from "../server-functions/releases";
 import { serverCall } from "../server-functions/result";
-import { observeKabiroRead } from "../zero/reads";
 
 export type Release = ReleaseSettingsView["releases"][number];
 export type ReleaseGrant = ReleaseSettingsView["access"][number];
@@ -86,7 +87,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
   let readSequence = 0;
   let shownProject = "";
   let accessCommand: AccessCommand | undefined;
-  let observed = false;
+  let lastZeroReleasesSignature = "";
 
   const busy = () => command().kind === "busy";
   const error = () => {
@@ -138,11 +139,35 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     }
   }
 
+  const zeroReleases = useZeroQuery(() =>
+    props.active && props.projectID
+      ? zeroQueries.releases.byProject({ projectId: props.projectID })
+      : null,
+  );
+  const zeroMemberships = useZeroQuery(() =>
+    props.active && props.projectID ? zeroQueries.memberships.list() : null,
+  );
+  const zeroReleasesSignature = createMemo(() => {
+    if (!props.active || !props.projectID) return "";
+    const releases = (zeroReleases.data() ?? [])
+      .map(
+        (item) =>
+          `${item.id}:${item.state}:${item.publishedAt ?? ""}:${item.endedAt ?? ""}:${item.runId ?? ""}:${item.failure ?? ""}`,
+      )
+      .join("|");
+    const membership = (zeroMemberships.data() ?? [])
+      .filter((item) => item.projectId === props.projectID)
+      .map((item) => `${item.role}:${item.manageProject}`)
+      .join("|");
+    return `${props.projectID}::${releases}#${membership}`;
+  });
+
   createEffect(
     () => [props.projectID, props.active] as const,
     ([projectID, active]) => {
       generation++;
       alive = true;
+      lastZeroReleasesSignature = "";
       setDialog({ kind: "none" });
       accessCommand = undefined;
       if (shownProject !== projectID) {
@@ -157,7 +182,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         setCommand({ kind: "idle" });
       }
       if (!active) return;
-      if (!observed) void load(projectID);
+      void load(projectID);
       return () => {
         alive = false;
         generation++;
@@ -165,17 +190,17 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     },
   );
 
-  observed = observeKabiroRead(
-    () =>
-      props.active
-        ? { projectId: props.projectID, resourceId: props.projectID, scope: "releases" }
-        : null,
-    (signal) =>
-      load(
-        untrack(() => props.projectID),
-        signal,
-      ),
-  );
+  createEffect(zeroReleasesSignature, (signature) => {
+    if (!signature) return;
+    if (!lastZeroReleasesSignature) {
+      lastZeroReleasesSignature = signature;
+      return;
+    }
+    if (signature !== lastZeroReleasesSignature) {
+      lastZeroReleasesSignature = signature;
+      void load(untrack(() => props.projectID));
+    }
+  });
 
   const activePublication = () =>
     Boolean(

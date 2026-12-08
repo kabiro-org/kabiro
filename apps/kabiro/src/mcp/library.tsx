@@ -1,9 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import type { MCPDefinition, MCPLibraryView } from "#domain/conversation/mcp-library";
+import { zeroQueries } from "#zero-schema";
+import { useZeroQuery } from "#zero-solid";
 import { t } from "../i18n/client";
 import { SettingsScopeBarSkeleton } from "../ui/settings-controls";
-import { observeKabiroRead } from "../zero/reads";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
@@ -103,9 +104,45 @@ export function MCPLibrary(props: {
     setWorkType("all");
   }
 
+  const zeroLibraryItems = useZeroQuery(() =>
+    props.active !== false && props.projectId
+      ? zeroQueries.library.itemsByProject({ projectId: props.projectId })
+      : null,
+  );
+  const zeroLibraryChoices = useZeroQuery(() =>
+    props.active !== false && props.projectId
+      ? zeroQueries.library.choicesByProject({ projectId: props.projectId })
+      : null,
+  );
+  const zeroMemberships = useZeroQuery(() =>
+    props.active !== false && props.projectId ? zeroQueries.memberships.list() : null,
+  );
+  const zeroSourcesSignature = createMemo(() => {
+    if (props.active === false || !props.projectId) return "";
+    const items = (zeroLibraryItems.data() ?? [])
+      .map(
+        (item) =>
+          `${item.id}:${item.scope}:${item.connectionState ?? ""}:${item.connectionVersion}:${item.connectionRevisionId ?? ""}:${item.connectionUpdatedAt ?? ""}:${item.coverVersion ?? ""}`,
+      )
+      .join("|");
+    const choices = (zeroLibraryChoices.data() ?? [])
+      .map(
+        (item) =>
+          `${item.id}:${item.scope}:${item.role}:${item.state}:${item.revisionId}:${item.version}:${item.updatedAt}`,
+      )
+      .join("|");
+    const membership = (zeroMemberships.data() ?? [])
+      .filter((item) => item.projectId === props.projectId)
+      .map((item) => `${item.role}:${item.manageProject}`)
+      .join("|");
+    return `${props.projectId}::${items}#${choices}#${membership}`;
+  });
+  let lastZeroSourcesSignature = "";
+
   createEffect(
     () => ({ active: props.active, projectId: props.projectId }),
     ({ active, projectId }) => {
+      lastZeroSourcesSignature = "";
       setActivity((prev) => ({ ...prev, readError: "" }));
       if (active !== false) void commands.load(projectId);
       return commands.invalidateLoads;
@@ -124,17 +161,19 @@ export function MCPLibrary(props: {
       requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
     },
   );
-  // Zero reactivity: instant updates when MCP OAuth completes or connections change (replaces 2s setInterval!)
-  observeKabiroRead(
-    () =>
-      props.active !== false && props.projectId
-        ? { projectId: props.projectId, scope: "sources", resourceId: props.projectId }
-        : null,
-    async () => {
-      if (busy() || loading()) return;
-      await commands.load(props.projectId, true);
-    },
-  );
+  // Zero reactivity: instant updates when MCP OAuth completes, connections change, or choices update.
+  createEffect(zeroSourcesSignature, (signature) => {
+    if (!signature) return;
+    if (!lastZeroSourcesSignature) {
+      lastZeroSourcesSignature = signature;
+      return;
+    }
+    if (signature !== lastZeroSourcesSignature) {
+      lastZeroSourcesSignature = signature;
+      if (untrack(busy) || untrack(loading)) return;
+      void commands.load(props.projectId, true);
+    }
+  });
   createEffect(
     () =>
       `${props.active !== false && setupHere() ? "1" : "0"}:${entry()?.connection?.state === "authorizing" ? "1" : "0"}:${props.projectId ?? ""}`,

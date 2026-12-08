@@ -13,6 +13,7 @@ import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-pro
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError, plainErrorMessage } from "../command-error";
+import { assertInstallationAdmittingIn } from "../installation/maintenance";
 import { readableCodePath } from "../knowledge/code-read";
 import { kabiroForgeSource } from "../knowledge/forge-source";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
@@ -452,6 +453,7 @@ export function createSetupInspection(input: {
         throw new CommandError("conflict", "Continue the retained setup inspection");
       const model = complete ? undefined : await input.model(projectID, userID, transaction);
       const nextState: InspectionState = complete ? "complete" : "inspecting";
+      await assertInstallationAdmittingIn(tx);
       await tx.insert(operation).values({
         id: commandID,
         kind: SETUP_INSPECTION_KIND,

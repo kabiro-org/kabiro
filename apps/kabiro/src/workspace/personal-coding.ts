@@ -354,8 +354,6 @@ async function undoLastPersonalTurn(
     .update(workspaceCodingSession)
     .set({ lastCheckpointTree: null, updatedAt: query`now()` })
     .where(eq(workspaceCodingSession.id, session.id));
-  await ctx.database
-    .client`SELECT kabiro.touch_read_version(${target.projectID}::uuid, 'system', ${target.projectID}::uuid), kabiro.touch_read_version(${target.projectID}::uuid, 'agents', ${target.projectID}::uuid)`;
   return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: session.id });
 }
 
@@ -368,7 +366,7 @@ async function discardPersonalChanges(
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
-  const target = await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
+  await resolvePersonalWorkspace(ctx.database, workspaceID, userID, true);
   if (path) {
     await ctx.git.mutate(workspaceID, userID, "discard", {
       commandID: crypto.randomUUID(),
@@ -383,8 +381,6 @@ async function discardPersonalChanges(
       });
     }
   }
-  await ctx.database
-    .client`SELECT kabiro.touch_read_version(${target.projectID}::uuid, 'system', ${target.projectID}::uuid), kabiro.touch_read_version(${target.projectID}::uuid, 'agents', ${target.projectID}::uuid)`;
   return readPersonalCodingView(ctx, userID, workspaceID, {
     space,
     ...(options.sessionId ? { sessionId: options.sessionId } : {}),

@@ -31,6 +31,7 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { currentPromotionSubquery } from "../delivery/api";
 import { reportFailure } from "../failure-log";
 import { createReleaseAccessGrants, type ReleaseControllerOptions } from "./access-grants";
 import { createReleaseCredentialsEndpoint, createReleaseReconciler } from "./reconciler";
@@ -69,6 +70,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   async function candidate(projectID: string) {
+    const promotion = currentPromotionSubquery(database.db);
     const [row] = await database.db
       .select({ sha: query<string>`${projectTable.stagingPreview}->>'revision'` })
       .from(projectTable)
@@ -86,10 +88,21 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         and(
           eq(projectTable.id, projectID),
           isNotNull(projectTable.stagingPreview),
-          // The native invoker-security view owns latest-promotion selection.
-          query<boolean>`EXISTS(
-            SELECT 1 FROM kabiro.current_promotion promotion WHERE promotion.project_id=${projectID}
-            AND promotion.commit_sha=(${projectTable.stagingPreview}->>'revision') AND promotion.state='succeeded')`,
+          exists(
+            database.db
+              .select({ id: promotion.id })
+              .from(promotion)
+              .where(
+                and(
+                  eq(promotion.projectId, projectID),
+                  eq(
+                    promotion.commitSha,
+                    query<string>`${projectTable.stagingPreview}->>'revision'`,
+                  ),
+                  eq(promotion.state, "succeeded"),
+                ),
+              ),
+          ),
         ),
       );
     return row?.sha ?? null;

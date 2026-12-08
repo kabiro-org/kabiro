@@ -7,31 +7,46 @@ import {
   change,
   conversationEntry,
   deliveryApproval,
+  deployPromotion,
+  deployTarget,
   developmentWorkspace,
   epic,
+  inboxReceipt,
   knowledgePage,
   knowledgeRevision,
+  libraryChoice,
+  libraryItem,
+  monitoringIncident,
   project,
+  projectAgent,
+  projectAgentEval,
+  projectAgentRun,
   projectMembership,
+  projectRelease,
   requirementRevision,
   reviewFeedback,
   reviewMessage,
   runtimeAttempt,
+  stagingPromotion,
   ticket,
   ticketConversation,
   ticketDependency,
+  ticketFollower,
   verification,
+  workspaceCodingSession,
 } from "#db/schema";
 import { zeroQueries } from "./index";
 import { zeroSchema } from "./schema";
 
-test("Zero includes exactly the eighteen allowed tables with Drizzle column identities and keys", () => {
+test("Zero includes exactly the thirty-one allowed tables with Drizzle column identities and keys", () => {
   const models = {
     project,
     projectMembership,
     ticket,
     epic,
     ticketDependency,
+    ticketFollower,
+    inboxReceipt,
     knowledgePage,
     knowledgeRevision,
     ticketConversation,
@@ -39,13 +54,25 @@ test("Zero includes exactly the eighteen allowed tables with Drizzle column iden
     requirementRevision,
     change,
     developmentWorkspace,
+    workspaceCodingSession,
     runtimeAttempt,
+    stagingPromotion,
     verification,
     candidateReview,
     reviewFeedback,
     reviewMessage,
     deliveryApproval,
+    projectAgent,
+    projectAgentEval,
+    projectAgentRun,
+    deployTarget,
+    deployPromotion,
+    projectRelease,
+    monitoringIncident,
+    libraryItem,
+    libraryChoice,
   };
+  expect(Object.keys(zeroSchema.tables)).toHaveLength(31);
   expect(Object.keys(zeroSchema.tables).sort()).toEqual(Object.keys(models).sort());
   for (const [name, model] of Object.entries(models)) {
     const generated: TableSchema = zeroSchema.tables[name as keyof typeof models];
@@ -128,9 +155,15 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
     "id",
     "projectId",
     "runtimeAttemptId",
+    "sessionActiveTurnId",
+    "sessionState",
+    "sessionStopPending",
     "state",
     "ticketId",
     "version",
+    "writerEpoch",
+    "writerState",
+    "writerUserId",
   ]);
   for (const secret of [
     "parentConnectorTokenHash",
@@ -147,6 +180,38 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
     expect(zeroSchema.tables.verification.columns).not.toHaveProperty(secret);
   }
 
+  for (const forbidden of ["knowledgeDocs", "revisions"]) {
+    expect(zeroSchema.tables.projectAgent.columns).not.toHaveProperty(forbidden);
+  }
+  for (const forbidden of ["steps", "outputText"]) {
+    expect(zeroSchema.tables.projectAgentRun.columns).not.toHaveProperty(forbidden);
+  }
+  expect(zeroSchema.tables.deployTarget.columns).not.toHaveProperty("payload");
+  for (const forbidden of ["activeKey", "payload", "result"]) {
+    expect(zeroSchema.tables.deployPromotion.columns).not.toHaveProperty(forbidden);
+  }
+  for (const forbidden of [
+    "ownerToken",
+    "ownerExpiresAt",
+    "modelConnection",
+    "policySnapshot",
+    "skillAssignment",
+    "context",
+    "diagnosis",
+    "payloadDigest",
+  ]) {
+    expect(zeroSchema.tables.monitoringIncident.columns).not.toHaveProperty(forbidden);
+  }
+  for (const forbidden of ["activeKey", "idempotencyKey"]) {
+    expect(zeroSchema.tables.stagingPromotion.columns).not.toHaveProperty(forbidden);
+  }
+  for (const forbidden of ["modelConnection", "activePromptId", "cachedMessages"]) {
+    expect(zeroSchema.tables.workspaceCodingSession.columns).not.toHaveProperty(forbidden);
+  }
+  for (const forbidden of ["secretKey", "credentialEpoch", "tools", "projectGrants"]) {
+    expect(zeroSchema.tables.libraryItem.columns).not.toHaveProperty(forbidden);
+  }
+
   for (const table of Object.values(zeroSchema.tables)) {
     for (const forbidden of [
       "citations",
@@ -158,6 +223,23 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
       "checkpoint",
       "runnerToken",
       "runnerJobHandle",
+      "secretKey",
+      "secretDigest",
+      "credentialEpoch",
+      "projectGrants",
+      "ownerToken",
+      "ownerExpiresAt",
+      "modelConnection",
+      "policySnapshot",
+      "skillAssignment",
+      "activeKey",
+      "idempotencyKey",
+      "activePromptId",
+      "cachedMessages",
+      "knowledgeDocs",
+      "revisions",
+      "outputText",
+      "steps",
     ]) {
       expect(table.columns).not.toHaveProperty(forbidden);
     }
@@ -270,4 +352,118 @@ test("offline Zero queries enforce project membership and private draft conversa
     ).ast,
   );
   expect(managerChanges).not.toContain("projectMembership");
+});
+
+test.each([
+  {
+    name: "deploy.targetsByProject",
+    ast: (projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(
+        asQueryInternals(addContextToQuery(zeroQueries.deploy.targetsByProject({ projectId }), ctx))
+          .ast,
+      ),
+  },
+  {
+    name: "deploy.promotionsByProject",
+    ast: (projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(
+        asQueryInternals(
+          addContextToQuery(zeroQueries.deploy.promotionsByProject({ projectId }), ctx),
+        ).ast,
+      ),
+  },
+])("$name restricts non-systemManager reads to developers or project managers", ({ ast }) => {
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const userId = "00000000-0000-4000-8000-000000000004";
+  const memberAst = ast(projectId, { userId, systemManager: false });
+  expect(memberAst).toContain("projectMembership");
+  expect(memberAst).toContain(userId);
+  expect(memberAst).toContain('"value":"developer"');
+  expect(memberAst).toContain('"name":"manageProject"');
+  expect(memberAst).toContain('"value":true');
+  expect(memberAst).not.toContain("product-contributor");
+
+  const managerAst = ast(projectId, { userId, systemManager: true });
+  expect(managerAst).not.toContain("projectMembership");
+});
+
+test.each([
+  {
+    name: "inbox.myFollowers",
+    ast: (_projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(asQueryInternals(addContextToQuery(zeroQueries.inbox.myFollowers(), ctx)).ast),
+    ownerColumn: "userId",
+  },
+  {
+    name: "inbox.myReceipts",
+    ast: (_projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(asQueryInternals(addContextToQuery(zeroQueries.inbox.myReceipts(), ctx)).ast),
+    ownerColumn: "userId",
+  },
+  {
+    name: "coding.personalSessionsByProject",
+    ast: (projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(
+        asQueryInternals(
+          addContextToQuery(zeroQueries.coding.personalSessionsByProject({ projectId }), ctx),
+        ).ast,
+      ),
+    ownerColumn: "ownerUserId",
+  },
+  {
+    name: "library.itemsByProject",
+    ast: (projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(
+        asQueryInternals(addContextToQuery(zeroQueries.library.itemsByProject({ projectId }), ctx))
+          .ast,
+      ),
+    ownerColumn: "ownerId",
+  },
+  {
+    name: "library.choicesByProject",
+    ast: (projectId: string, ctx: { userId: string; systemManager: boolean }) =>
+      JSON.stringify(
+        asQueryInternals(
+          addContextToQuery(zeroQueries.library.choicesByProject({ projectId }), ctx),
+        ).ast,
+      ),
+    ownerColumn: "userId",
+  },
+])("$name enforces personal ownership even for systemManager", ({ ast, ownerColumn }) => {
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const userId = "00000000-0000-4000-8000-000000000004";
+  for (const systemManager of [false, true]) {
+    const serialized = ast(projectId, { userId, systemManager });
+    expect(serialized).toContain(`"name":"${ownerColumn}"`);
+    expect(serialized).toContain(userId);
+  }
+});
+
+test("bounded queries apply default and explicit limits", () => {
+  const projectId = "00000000-0000-4000-8000-000000000001";
+  const ctx = { userId: "00000000-0000-4000-8000-000000000004", systemManager: false };
+
+  expect(
+    asQueryInternals(addContextToQuery(zeroQueries.projectAgents.runsByProject({ projectId }), ctx))
+      .ast.limit,
+  ).toBe(120);
+  expect(
+    asQueryInternals(
+      addContextToQuery(zeroQueries.projectAgents.runsByProject({ projectId, limit: 25 }), ctx),
+    ).ast.limit,
+  ).toBe(25);
+  expect(
+    asQueryInternals(
+      addContextToQuery(zeroQueries.monitoring.incidentsByProject({ projectId }), ctx),
+    ).ast.limit,
+  ).toBe(50);
+  expect(
+    asQueryInternals(
+      addContextToQuery(zeroQueries.monitoring.incidentsByProject({ projectId, limit: 15 }), ctx),
+    ).ast.limit,
+  ).toBe(15);
+  expect(
+    asQueryInternals(addContextToQuery(zeroQueries.deploy.promotionsByProject({ projectId }), ctx))
+      .ast.limit,
+  ).toBe(50);
 });

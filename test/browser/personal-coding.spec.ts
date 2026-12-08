@@ -356,7 +356,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
     ],
   };
   await database.client`
-    SELECT kabiro.touch_read_version(${projectID}::uuid, 'system', ${projectID}::uuid)
+    SELECT kabiro.touch_read_version(${projectID}::uuid, 'lifecycle', ${projectID}::uuid)
   `;
   await expect(panel.getByText("Zero push refreshed workspace state.")).toBeVisible();
   expect(viewCalls).toBeGreaterThan(callsBeforePush);

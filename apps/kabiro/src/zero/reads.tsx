@@ -14,17 +14,7 @@ import { createInvalidatedRead } from "./invalidated-read";
 
 type ReadScope = {
   projectId: string;
-  scope:
-    | "lifecycle"
-    | "ticket"
-    | "conversation"
-    | "review"
-    | "knowledge"
-    | "inputs"
-    | "sources"
-    | "releases"
-    | "system"
-    | "agents";
+  scope: "lifecycle" | "ticket" | "conversation" | "review" | "knowledge";
   resourceId: string;
 };
 type ReadSource = ReadScope | "inbox" | null;

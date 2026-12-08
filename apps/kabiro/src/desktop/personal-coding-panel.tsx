@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
+import { zeroQueries } from "#zero-schema";
+import { useZeroQuery } from "#zero-solid";
 import { resizeComposer } from "../assistant-interaction";
 import { plainErrorMessage } from "../command-error";
 import { serverCall } from "../server-functions/result";
@@ -49,11 +51,7 @@ function errorText(cause: unknown): string {
   return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 }
 
-function buildReadScope(
-  projectID: string | undefined,
-  workspaceID: string,
-  scope: "lifecycle" | "system" | "agents",
-) {
+function buildReadScope(projectID: string | undefined, workspaceID: string, scope: "lifecycle") {
   return projectID && workspaceID ? { projectId: projectID, scope, resourceId: projectID } : null;
 }
 
@@ -227,9 +225,29 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     );
   };
 
+  const zeroCodingSessions = useZeroQuery(() =>
+    props.projectID && props.workspaceID
+      ? zeroQueries.coding.personalSessionsByProject({ projectId: props.projectID })
+      : null,
+  );
+  const zeroCodingSignature = createMemo(() => {
+    if (!props.projectID || !props.workspaceID) return "";
+    const currentSpace = space();
+    const sessions = (zeroCodingSessions.data() ?? [])
+      .filter((item) => item.workspaceId === props.workspaceID && item.space === currentSpace)
+      .map(
+        (item) =>
+          `${item.id}:${item.state}:${item.updatedAt}:${item.title}:${item.lastError ?? ""}:${item.lastCheckpointTree ?? ""}`,
+      )
+      .join("|");
+    return `${props.workspaceID}:${currentSpace}::${sessions}`;
+  });
+  let lastZeroCodingSignature = "";
+
   createEffect(
     () => `${props.workspaceID}:${space()}`,
     () => {
+      lastZeroCodingSignature = "";
       setSelectedSessionId(undefined);
       setDiffOpen(false);
       setActiveDiff(null);
@@ -239,17 +257,19 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
   );
 
-  // Pure Zero event-driven reactivity (no client polling).
+  // Pure Zero + lifecycle event-driven reactivity (no client polling).
   observeKabiroRead(() => buildReadScope(props.projectID, props.workspaceID, "lifecycle"), refresh);
-  observeKabiroRead(
-    () =>
-      buildReadScope(
-        props.projectID,
-        props.workspaceID,
-        space() === "agents" ? "agents" : "system",
-      ),
-    refresh,
-  );
+  createEffect(zeroCodingSignature, (signature) => {
+    if (!signature) return;
+    if (!lastZeroCodingSignature) {
+      lastZeroCodingSignature = signature;
+      return;
+    }
+    if (signature !== lastZeroCodingSignature) {
+      lastZeroCodingSignature = signature;
+      void refresh();
+    }
+  });
 
   const isWorking = createMemo(() => view()?.state === "working" || sending());
   const isAvailable = createMemo(() => Boolean(view()?.available));

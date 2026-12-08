@@ -1,4 +1,5 @@
 import { asc, eq, sql as expression } from "drizzle-orm";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision, operation, project } from "#db/schema";
 import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
@@ -233,6 +234,14 @@ async function publishGeneratedPage(params: {
       .from(knowledgeRevision)
       .where(eq(knowledgeRevision.pageId, pageID)),
   );
+  await bindAttachmentReferencesIn(db, {
+    projectId: input.projectID,
+    actorId: input.userID,
+    kind: "knowledge",
+    referenceId: revisionID,
+    content: merged.body,
+    shared: true,
+  });
   await db
     .update(knowledgePage)
     .set({

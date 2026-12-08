@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   change,
@@ -636,15 +637,24 @@ export async function shipWorkspaceToReview(
       .where(eq(projectTable.id, params.projectID))
       .limit(1);
     const now = new Date();
+    const description = `Live ${spaceLabel} change on branch \`${branch}\` (${proj?.slug ?? "project"}).`;
     await db.insert(ticket).values({
       id: ticketId,
       projectId: params.projectID,
       title,
-      description: `Live ${spaceLabel} change on branch \`${branch}\` (${proj?.slug ?? "project"}).`,
+      description,
       state: "ready",
       createdBy: params.userID,
       createdAt: now,
       updatedAt: now,
+    });
+    await bindAttachmentReferencesIn(db, {
+      projectId: params.projectID,
+      actorId: params.userID,
+      kind: "ticket",
+      referenceId: ticketId,
+      content: description,
+      shared: true,
     });
     await db.insert(requirementRevision).values({
       id: revisionId,
@@ -654,6 +664,14 @@ export async function shipWorkspaceToReview(
       contentDigest,
       createdBy: params.userID,
       createdAt: now,
+    });
+    await bindAttachmentReferencesIn(db, {
+      projectId: params.projectID,
+      actorId: params.userID,
+      kind: "requirement",
+      referenceId: revisionId,
+      content: canonicalSpec,
+      shared: true,
     });
     await db
       .update(ticket)
@@ -675,7 +693,7 @@ export async function shipWorkspaceToReview(
       createdBy: params.userID,
       createdAt: now,
     });
-    await tx`SELECT kabiro.touch_read_version(${params.projectID}::uuid, 'system', ${params.projectID}::uuid), kabiro.touch_read_version(${params.projectID}::uuid, 'agents', ${params.projectID}::uuid), kabiro.touch_read_version(${params.projectID}::uuid, 'review', ${ticketId}::uuid)`;
+    await tx`SELECT kabiro.touch_read_version(${params.projectID}::uuid, 'review', ${ticketId}::uuid)`;
   });
 
   return { ticketId, changeId, branch, commitSha };

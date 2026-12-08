@@ -1,5 +1,6 @@
 import { defineMutatorsWithType, defineMutatorWithType, type Transaction } from "@rocicorp/zero";
 import { and, eq, sql } from "drizzle-orm";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { epic, project, ticket, ticketDependency } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { dependencyWouldCycle } from "#domain/ticket/dependency";
@@ -251,8 +252,14 @@ export const zeroServerMutators = defineMutators({
         throw new Error("Ticket version conflict");
       }
       if (args.description !== undefined)
-        await db.execute(sql`SELECT kabiro.bind_attachment_references(
-          ${args.projectId}::uuid,${ctx.userId}::uuid,'ticket',${args.ticketId}::uuid,${args.description},true)`);
+        await bindAttachmentReferencesIn(db, {
+          projectId: args.projectId,
+          actorId: ctx.userId,
+          kind: "ticket",
+          referenceId: args.ticketId,
+          content: args.description,
+          shared: true,
+        });
       const changed = await db
         .update(ticket)
         .set({

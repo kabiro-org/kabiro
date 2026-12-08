@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import type { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -197,8 +198,13 @@ export async function appendConversationEntry(
 ): Promise<ConversationEntry> {
   // All conversation writers serialize on this row using the same transaction as their effect.
   const db = drizzleTransaction(transaction);
-  await db
-    .select({ id: ticketConversation.id })
+  const [conv] = await db
+    .select({
+      id: ticketConversation.id,
+      projectId: ticketConversation.projectId,
+      ticketId: ticketConversation.ticketId,
+      createdBy: ticketConversation.createdBy,
+    })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID))
     .for("update");
@@ -226,6 +232,15 @@ export async function appendConversationEntry(
     .returning(entryFields);
   const created = rows[0];
   if (!created) throw new Error("Conversation Entry could not be created");
+  if (conv)
+    await bindAttachmentReferencesIn(db, {
+      projectId: conv.projectId,
+      actorId: entry.createdBy ?? conv.createdBy,
+      kind: "conversation",
+      referenceId: conversationID,
+      content: entry.body,
+      shared: conv.ticketId !== null,
+    });
   return { ...created, createdAt: created.createdAt.toISOString() };
 }
 
