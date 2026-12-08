@@ -1218,7 +1218,21 @@ test.each([false, true])(
       const request = f.hub.request.bind(f.hub);
       let native: { id: string; permissions: unknown } | undefined;
       f.hub.request = async (attempt, channel, input, path) => {
-        if (new URL(input.url).pathname === "/api/session" && input.method === "POST")
+        const pathname = new URL(input.url).pathname;
+        // Real Change Actors retain sealed read-only Build skills on disk; review
+        // turns must still dispatch cleanly with candidateReviewPermissions denying skills.
+        if (pathname === "/api/skill")
+          return Response.json({
+            data: [
+              {
+                id: "kabiro-faca0002-0000-4000-8000-000000000002",
+                name: "kabiro-faca0002-0000-4000-8000-000000000002",
+                path: "/opt/kabiro/admitted-skills/kabiro-faca0002-0000-4000-8000-000000000002/SKILL.md",
+                content: "",
+              },
+            ],
+          });
+        if (pathname === "/api/session" && input.method === "POST")
           native = await input.clone().json();
         return request(attempt, channel, input, path);
       };

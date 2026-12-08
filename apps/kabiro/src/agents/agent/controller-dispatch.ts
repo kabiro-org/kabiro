@@ -391,15 +391,20 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       activity.isClosed() ? Promise.resolve(false) : turns.validateExecution(turnID, ownerToken),
     );
     const { location } = await readOpenCodeWorkspace(client);
-    await installNativeSkills(
-      attemptID,
-      turnID,
-      ownerToken,
-      client,
-      location,
-      intent,
-      skillRevisionIDs,
-    );
+    // Review turns reuse the Change's Actor (whose read-only skill mount already holds
+    // the Build turn's sealed skill packages) with candidateReviewPermissions denying
+    // all skill tools, so Build skill installation/matching only applies to Build turns.
+    if (!reviewAuthority) {
+      await installNativeSkills(
+        attemptID,
+        turnID,
+        ownerToken,
+        client,
+        location,
+        intent,
+        skillRevisionIDs,
+      );
+    }
     // Initial role initialization may have preceded the first Source Parent.
     // A real current-epoch read-only fence is mandatory here, including when
     // the runtime was already ready or a previous restore used an old epoch.
