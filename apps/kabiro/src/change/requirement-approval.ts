@@ -4,9 +4,8 @@ import {
   agentTurn,
   requirementApproval,
   requirementRevision,
-  technicalDesignRevision,
   ticketConversation,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -61,21 +60,21 @@ export async function ensureImplementationApprovalIn(
       "The Ticket changed. Review the current requirements before implementing.",
     );
   const [document] = await db
-    .select({ revisionID: ticketDocumentRevision.requirementRevisionId })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, ticketID))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .select({ revisionID: ticketRevision.requirementRevisionId })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if (document && document.revisionID !== implementation.revisionID)
     throw new CommandError("conflict", "Finish the current specification before implementing.");
   const [technical] = await db
     .select({
-      id: technicalDesignRevision.id,
-      requirementRevisionID: technicalDesignRevision.requirementRevisionId,
+      id: ticketRevision.id,
+      requirementRevisionID: ticketRevision.requirementRevisionId,
     })
-    .from(technicalDesignRevision)
-    .where(eq(technicalDesignRevision.ticketId, ticketID))
-    .orderBy(desc(technicalDesignRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if (technical || implementation.technicalDesignRevisionID) {
     await projectDevelopmentAuthorityIn(sql, userID, projectID);

@@ -6,20 +6,20 @@ import {
   exists,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
   or,
   sql as typedSQL,
-  isNotNull,
 } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
   learningCase as caseTable,
   learningProposal,
   learningReview,
   projectMembership,
-  accountAccess,
 } from "#db/schema";
 import {
   type LearningCase,

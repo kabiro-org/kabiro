@@ -100,9 +100,9 @@ export const requirementApproval = kabiroSchema.table(
     foreignKey({
       columns: [table.technicalDesignRevisionId, table.ticketId, table.requirementRevisionId],
       foreignColumns: [
-        technicalDesignRevision.id,
-        technicalDesignRevision.ticketId,
-        technicalDesignRevision.requirementRevisionId,
+        ticketRevision.id,
+        ticketRevision.ticketId,
+        ticketRevision.requirementRevisionId,
       ],
       name: "requirement_approval_technical_design_fk",
     }),
@@ -165,88 +165,109 @@ export const requirementRevision = kabiroSchema.table(
   ],
 );
 
-export const technicalDesignRevision = kabiroSchema.table(
-  "technical_design_revision",
+export type TicketRevisionMeta = {
+  title?: string;
+  description?: string;
+  inputDigest?: string;
+  sourceCommit?: string;
+  citations?: unknown[];
+  diagramRenders?: (string | null)[];
+  rendererVersion?: string;
+  [key: string]: unknown;
+};
+
+export const ticketRevision = kabiroSchema.table(
+  "ticket_revision",
   {
     id: uuid("id").primaryKey().notNull(),
     ticketId: uuid("ticket_id").notNull(),
-    requirementRevisionId: uuid("requirement_revision_id").notNull(),
-    previousRevisionId: uuid("previous_revision_id"),
+    kind: text("kind").$type<"document" | "technical_design">().notNull(),
     ordinal: integer("ordinal").notNull(),
-    sourceCommit: text("source_commit").notNull(),
+    requirementRevisionId: uuid("requirement_revision_id"),
+    previousRevisionId: uuid("previous_revision_id"),
     canonicalContent: text("canonical_content").notNull(),
     contentDigest: text("content_digest").notNull(),
-    citations: jsonb("citations").default([]).notNull(),
-    diagramRenders: jsonb("diagram_renders").default([]).notNull(),
-    rendererVersion: text("renderer_version").notNull(),
-    createdBy: uuid("created_by").notNull(),
-    authorKind: text("author_kind").$type<"human" | "ai">().notNull(),
+    authorKind: text("author_kind").$type<"human" | "ai">().default("human").notNull(),
+    proposalEntryId: uuid("proposal_entry_id"),
     turnId: uuid("turn_id"),
     planningTurnId: uuid("planning_turn_id"),
+    meta: jsonb("meta").$type<TicketRevisionMeta>().default({}).notNull(),
+    createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("ticket_revision_research_idx")
+      .using("gin", sql`research_vector((meta ->> 'title'::text), canonical_content) tsvector_ops`)
+      .where(sql`(${table.kind} = 'document'::text)`),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
-      name: "technical_design_revision_created_by_fkey",
+      name: "ticket_revision_created_by_fkey",
     }),
     foreignKey({
       columns: [table.planningTurnId],
       foreignColumns: [agentTurn.id],
-      name: "technical_design_revision_planning_turn_id_fkey",
+      name: "ticket_revision_planning_turn_id_fkey",
     }),
     foreignKey({
-      columns: [table.previousRevisionId],
-      foreignColumns: [technicalDesignRevision.id],
-      name: "technical_design_revision_previous_revision_id_fkey",
+      columns: [table.previousRevisionId, table.ticketId],
+      foreignColumns: [ticketRevision.id, ticketRevision.ticketId],
+      name: "ticket_revision_previous_revision_id_ticket_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.proposalEntryId],
+      foreignColumns: [conversationEntry.id],
+      name: "ticket_revision_proposal_entry_id_fkey",
     }),
     foreignKey({
       columns: [table.requirementRevisionId, table.ticketId],
       foreignColumns: [requirementRevision.id, requirementRevision.ticketId],
-      name: "technical_design_revision_requirement_revision_id_ticket_i_fkey",
+      name: "ticket_revision_requirement_revision_id_ticket_id_fkey",
     }),
     foreignKey({
       columns: [table.ticketId],
       foreignColumns: [ticket.id],
-      name: "technical_design_revision_ticket_id_fkey",
+      name: "ticket_revision_ticket_id_fkey",
     }),
     foreignKey({
       columns: [table.turnId],
       foreignColumns: [agentTurn.id],
-      name: "technical_design_revision_turn_id_fkey",
+      name: "ticket_revision_turn_id_fkey",
     }),
-    unique("technical_design_revision_id_ticket_id_requirement_revision_key").on(
+    unique("ticket_revision_ticket_kind_ordinal_key").on(table.ticketId, table.kind, table.ordinal),
+    unique("ticket_revision_id_ticket_id_key").on(table.id, table.ticketId),
+    unique("ticket_revision_id_ticket_req_key").on(
       table.id,
       table.ticketId,
       table.requirementRevisionId,
     ),
-    unique("technical_design_revision_ticket_id_ordinal_key").on(table.ticketId, table.ordinal),
-    unique("technical_design_revision_turn_id_key").on(table.turnId),
+    unique("ticket_revision_proposal_entry_id_key").on(table.proposalEntryId),
+    unique("ticket_revision_turn_id_key").on(table.turnId),
     check(
-      "technical_design_revision_author_kind_check",
+      "ticket_revision_kind_check",
+      sql`${table.kind} = ANY (ARRAY['document'::text, 'technical_design'::text])`,
+    ),
+    check("ticket_revision_ordinal_check", sql`${table.ordinal} > 0`),
+    check(
+      "ticket_revision_author_kind_check",
       sql`${table.authorKind} = ANY (ARRAY['human'::text, 'ai'::text])`,
     ),
     check(
-      "technical_design_revision_canonical_content_check",
-      sql`(length(${table.canonicalContent}) >= 1) AND (length(${table.canonicalContent}) <= 100000)`,
+      "ticket_revision_content_digest_check",
+      sql`${table.contentDigest} ~ '^[0-9a-f]{64}$'::text`,
     ),
     check(
-      "technical_design_revision_check",
+      "ticket_revision_digest_match_check",
       sql`${table.contentDigest} = encode(digest(convert_to(${table.canonicalContent}, 'UTF8'::name), 'sha256'::text), 'hex'::text)`,
     ),
+    check("ticket_revision_meta_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
     check(
-      "technical_design_revision_citations_check",
-      sql`jsonb_typeof(${table.citations}) = 'array'::text`,
+      "ticket_revision_document_check",
+      sql`${table.kind} <> 'document'::text OR (length(COALESCE(${table.meta}->>'title', ''::text)) > 0 AND (${table.meta}->>'inputDigest') ~ '^[0-9a-f]{64}$'::text)`,
     ),
     check(
-      "technical_design_revision_diagram_renders_check",
-      sql`jsonb_typeof(${table.diagramRenders}) = 'array'::text`,
-    ),
-    check("technical_design_revision_ordinal_check", sql`${table.ordinal} > 0`),
-    check(
-      "technical_design_revision_source_commit_check",
-      sql`${table.sourceCommit} ~ '^[a-f0-9]{40}$'::text`,
+      "ticket_revision_technical_design_check",
+      sql`${table.kind} <> 'technical_design'::text OR (${table.requirementRevisionId} IS NOT NULL AND length(${table.canonicalContent}) >= 1 AND length(${table.canonicalContent}) <= 100000 AND (${table.meta}->>'sourceCommit') ~ '^[a-f0-9]{40}$'::text AND jsonb_typeof(COALESCE(${table.meta}->'citations', '[]'::jsonb)) = 'array'::text AND jsonb_typeof(COALESCE(${table.meta}->'diagramRenders', '[]'::jsonb)) = 'array'::text)`,
     ),
   ],
 );
@@ -326,71 +347,6 @@ export const ticket = kabiroSchema.table(
       sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
     ),
     check("ticket_version_check", sql`${table.version} > 0`),
-  ],
-);
-
-export const ticketDocumentRevision = kabiroSchema.table(
-  "ticket_document_revision",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    ticketId: uuid("ticket_id").notNull(),
-    ordinal: integer("ordinal").notNull(),
-    title: text("title").notNull(),
-    description: text("description").notNull(),
-    canonicalContent: text("canonical_content").notNull(),
-    contentDigest: text("content_digest").notNull(),
-    requirementRevisionId: uuid("requirement_revision_id"),
-    inputDigest: text("input_digest").notNull(),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    authorKind: text("author_kind").$type<"human" | "ai">().default("human").notNull(),
-    proposalEntryId: uuid("proposal_entry_id"),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("ticket_document_research_idx").using(
-      "gin",
-      sql`research_vector(title, canonical_content) tsvector_ops`,
-    ),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "ticket_document_revision_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.proposalEntryId],
-      foreignColumns: [conversationEntry.id],
-      name: "ticket_document_revision_proposal_entry_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.requirementRevisionId, table.ticketId],
-      foreignColumns: [requirementRevision.id, requirementRevision.ticketId],
-      name: "ticket_document_revision_requirement_revision_id_ticket_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.ticketId],
-      foreignColumns: [ticket.id],
-      name: "ticket_document_revision_ticket_id_fkey",
-    }),
-    unique("ticket_document_revision_ticket_id_ordinal_key").on(table.ticketId, table.ordinal),
-    unique("ticket_document_revision_proposal_entry_id_key").on(table.proposalEntryId),
-    check(
-      "ticket_document_revision_author_kind_check",
-      sql`${table.authorKind} = ANY (ARRAY['human'::text, 'ai'::text])`,
-    ),
-    check(
-      "ticket_document_revision_check",
-      sql`${table.contentDigest} = encode(digest(convert_to(${table.canonicalContent}, 'UTF8'::name), 'sha256'::text), 'hex'::text)`,
-    ),
-    check(
-      "ticket_document_revision_content_digest_check",
-      sql`${table.contentDigest} ~ '^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "ticket_document_revision_input_digest_check",
-      sql`${table.inputDigest} ~ '^[0-9a-f]{64}$'::text`,
-    ),
-    check("ticket_document_revision_ordinal_check", sql`${table.ordinal} > 0`),
-    check("ticket_document_revision_title_check", sql`length(${table.title}) > 0`),
   ],
 );
 

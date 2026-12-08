@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { runtimeAttempt, substrateSource } from "#db/schema";
+import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import { CommandError } from "../command-error";
 
 export const initialSourceSeed = z.strictObject({
@@ -25,9 +25,14 @@ export async function admitInitialSourceSeedIn(
   if (
     (
       await db
-        .select({ id: substrateSource.workspaceId })
-        .from(substrateSource)
-        .where(eq(substrateSource.workspaceId, input.workspaceID))
+        .select({ id: developmentWorkspace.id })
+        .from(developmentWorkspace)
+        .where(
+          and(
+            eq(developmentWorkspace.id, input.workspaceID),
+            isNotNull(developmentWorkspace.sourceOwner),
+          ),
+        )
     ).length
   )
     return;
@@ -42,12 +47,17 @@ export async function admitInitialSourceSeedIn(
   )
     throw new CommandError("unavailable", "Retained Source is missing; reinitialization refused");
   const seed = initialSourceSeed.parse({ ...input, version: 1, id: crypto.randomUUID() });
-  // The native constraint rechecks the exact existing Workspace and repository.
-  await db.insert(substrateSource).values({
-    workspaceId: seed.workspaceID,
-    actorUid: null,
-    owner: "service",
-    serviceBase: seed.id,
-    seed,
-  });
+  const updated = await db
+    .update(developmentWorkspace)
+    .set({
+      sourceActorUid: null,
+      sourceOwner: "service",
+      sourceServiceBase: seed.id,
+      sourceSeed: seed,
+    })
+    .where(
+      and(eq(developmentWorkspace.id, seed.workspaceID), isNull(developmentWorkspace.sourceOwner)),
+    )
+    .returning({ id: developmentWorkspace.id });
+  if (updated.length !== 1) throw new CommandError("not-found", "Native Workspace not found");
 }

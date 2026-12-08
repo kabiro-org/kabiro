@@ -1,10 +1,11 @@
-import { and, asc, eq, exists, isNotNull, sql as query } from "drizzle-orm";
+import { and, asc, eq, exists, isNotNull, isNull, ne, notExists, sql as query } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
-import type { createDatabase } from "#db/client";
-import { accountAccess, authAccount, authUser, projectMembership } from "#db/schema";
+import { type createDatabase, drizzleTransaction } from "#db/client";
+import { accountAccess, authAccount, authSession, authUser, projectMembership } from "#db/schema";
 import { CommandError } from "../command-error";
-import { createAccountCommands } from "./accounts";
+import { requireActiveAccountIn, requireSystemManagerIn } from "./authority";
 import type {
   managedUserInput,
   memberInput,
@@ -14,6 +15,86 @@ import type {
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
 import { createMembershipCommands } from "./membership";
+
+async function lockAccountAccess(db: ReturnType<typeof drizzleTransaction>, userID: string) {
+  const [account] = await db
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(eq(accountAccess.userId, userID))
+    .for("update");
+  if (!account) throw new CommandError("not-found", "Account not found");
+  return account;
+}
+
+function createAccountCommands(database: ReturnType<typeof createDatabase>) {
+  return {
+    async disable(actorID: string, userID: string, disabled: boolean) {
+      await database.client.begin(async (sql) => {
+        // Serialize last-manager safeguards with each other. Sessions lock account_access in SQL.
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
+        await requireSystemManagerIn(sql, actorID);
+        const db = drizzleTransaction(sql);
+        await lockAccountAccess(db, userID);
+        if (disabled && (actorID === userID || userID === emergencyAdministratorID))
+          throw new CommandError(
+            "conflict",
+            "The emergency administrator and your own account must remain available",
+          );
+        if (disabled) {
+          const other = alias(projectMembership, "other");
+          const [stranded] = await db
+            .select({ projectId: projectMembership.projectId })
+            .from(projectMembership)
+            .where(
+              and(
+                eq(projectMembership.userId, userID),
+                eq(projectMembership.manageProject, true),
+                notExists(
+                  db
+                    .select({ userId: other.userId })
+                    .from(other)
+                    .innerJoin(accountAccess, eq(accountAccess.userId, other.userId))
+                    .where(
+                      and(
+                        eq(other.projectId, projectMembership.projectId),
+                        ne(other.userId, userID),
+                        eq(other.manageProject, true),
+                        isNull(accountAccess.disabledAt),
+                        isNull(accountAccess.directoryDisabledAt),
+                      ),
+                    ),
+                ),
+              ),
+            )
+            .limit(1);
+          if (stranded)
+            throw new CommandError(
+              "conflict",
+              "Assign another Project Manager before disabling this account",
+            );
+        }
+        await db
+          .update(accountAccess)
+          .set({
+            disabledAt: disabled ? query`now()` : null,
+            disabledBy: actorID,
+            updatedAt: query`now()`,
+          })
+          .where(eq(accountAccess.userId, userID));
+        if (disabled) await db.delete(authSession).where(eq(authSession.userId, userID));
+      });
+    },
+    async endSessions(actorID: string, userID: string) {
+      await database.client.begin(async (sql) => {
+        if (actorID === userID) await requireActiveAccountIn(sql, actorID);
+        else await requireSystemManagerIn(sql, actorID);
+        const db = drizzleTransaction(sql);
+        await lockAccountAccess(db, userID);
+        await db.delete(authSession).where(eq(authSession.userId, userID));
+      });
+    },
+  };
+}
 
 export function createAccessService(options: {
   database: ReturnType<typeof createDatabase>;
@@ -31,10 +112,10 @@ export function createAccessService(options: {
   const memberships = createMembershipCommands(database);
   const accounts = createAccountCommands(database);
   return {
-    async mcpAuthorization(request: Request, query: string) {
+    async mcpAuthorization(request: Request, queryText: string) {
       if (!options.mcpAuthorization)
         throw new CommandError("unavailable", "MCP authorization is unavailable");
-      return options.mcpAuthorization.mcpConsentDetails(request, query);
+      return options.mcpAuthorization.mcpConsentDetails(request, queryText);
     },
     async policy() {
       return { ...identity.policy };

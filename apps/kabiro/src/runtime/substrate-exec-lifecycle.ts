@@ -16,11 +16,11 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
   changeCommitOperation,
+  developmentWorkspace,
   operation as operationTable,
   project,
   runtimeAttempt,
   stagingPromotion,
-  substrateSource,
   verification,
 } from "#db/schema";
 import {
@@ -264,21 +264,21 @@ async function requireResumeContinuationIn(
     else await substrateWorkspaceGrantIn(ctx.database, sql, ctx.workspaceID, userID, true);
     if (ctx.sources) {
       const [source] = await db
-        .select({ workspaceID: substrateSource.workspaceId })
-        .from(substrateSource)
+        .select({ workspaceID: developmentWorkspace.id })
+        .from(developmentWorkspace)
         .where(
           and(
-            eq(substrateSource.workspaceId, ctx.workspaceID),
+            eq(developmentWorkspace.id, ctx.workspaceID),
             or(
               and(
-                eq(substrateSource.actorUid, operation.actorUID),
-                eq(substrateSource.owner, "actor"),
-                eq(substrateSource.writable, true),
-                isNull(substrateSource.checkpointId),
+                eq(developmentWorkspace.sourceActorUid, operation.actorUID),
+                eq(developmentWorkspace.sourceOwner, "actor"),
+                eq(developmentWorkspace.sourceWritable, true),
+                isNull(developmentWorkspace.sourceCheckpointId),
               ),
               // No worker was assigned. V2 has not granted this Actor a Source
               // writer yet; its saved independent tree remains authoritative.
-              eq(substrateSource.owner, "service"),
+              eq(developmentWorkspace.sourceOwner, "service"),
             ),
           ),
         );

@@ -85,8 +85,8 @@ test("weighted indexed research finds current specs, typos, references and relat
       acceptanceCriteria: ["UTF8 exports preserve names"],
       nonGoals: [],
     });
-    await db.client`INSERT INTO kabiro.ticket_document_revision(id,ticket_id,ordinal,title,description,canonical_content,content_digest,requirement_revision_id,input_digest,created_by)
-      VALUES(${uid()},${o.ticketID},1,'Invoice export','',${canonical},${sha256(canonical)},${o.revisionID},${"a".repeat(64)},${o.userID})`;
+    await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,requirement_revision_id,meta,created_by)
+      VALUES(${uid()},${o.ticketID},'document',1,${canonical},${sha256(canonical)},${o.revisionID},${JSON.stringify({ title: "Invoice export", description: "", inputDigest: "a".repeat(64) })}::jsonb,${o.userID})`;
     expect((await search("bounded local check")).some((h) => h.id === o.ticketID)).toBe(false);
     for (const query of [
       "Invoice export",
@@ -471,10 +471,10 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
     });
     const [authored] = await db.client`
       SELECT revision.id AS "revisionID",revision.ordinal AS "revisionOrdinal",revision.canonical_content AS canonical,revision.content_digest AS "contentDigest",
-        revision.created_by AS "revisionAuthor",document.id AS "documentID",document.ordinal AS "documentOrdinal",document.title,document.description,
-        document.canonical_content AS "documentCanonical",document.content_digest AS "documentDigest",document.input_digest AS "inputDigest",
+        revision.created_by AS "revisionAuthor",document.id AS "documentID",document.ordinal AS "documentOrdinal",document.meta->>'title' AS title,document.meta->>'description' AS description,
+        document.canonical_content AS "documentCanonical",document.content_digest AS "documentDigest",document.meta->>'inputDigest' AS "inputDigest",
         document.created_by AS "documentAuthor",document.author_kind AS "authorKind",document.proposal_entry_id AS "proposalEntryID"
-      FROM kabiro.requirement_revision revision JOIN kabiro.ticket_document_revision document ON document.requirement_revision_id=revision.id WHERE revision.ticket_id=${proposalIdentity(entryID, "export")}`;
+      FROM kabiro.requirement_revision revision JOIN kabiro.ticket_revision document ON document.requirement_revision_id=revision.id AND document.kind='document' WHERE revision.ticket_id=${proposalIdentity(entryID, "export")}`;
     const canonical = canonicalRequirementContent(req);
     expect(authored).toEqual({
       revisionID: proposalIdentity(entryID, "export:revision"),

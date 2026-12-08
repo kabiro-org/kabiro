@@ -296,12 +296,12 @@ test("native Verification continues initial capacity rejection on its exact-job 
     await sql.begin(async (tx) => {
       await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
       await tx`UPDATE kabiro.change SET state='active' WHERE id=${f.changeID}`;
-      await tx`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${f.workspaceID},${codingActor?.metadata.uid ?? ""})`;
+      await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${codingActor?.metadata.uid ?? ""} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
     });
     const codingState = async () => ({
       attempts: [...(await sql`SELECT * FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`)],
       sources: [
-        ...(await sql`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
+        ...(await sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
       ],
       writers: [
         ...(await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`),
@@ -406,7 +406,9 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect([
       ...(await sql`SELECT to_regclass('kabiro.workspace_source') AS source, to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
-    expect(await sql`SELECT * FROM kabiro.substrate_source`).toHaveLength(1);
+    expect(
+      await sql`SELECT id FROM kabiro.development_workspace WHERE source_owner IS NOT NULL`,
+    ).toHaveLength(1);
     expect(await codingState()).toEqual(retainedCoding);
     const [environment] = await sql`
       SELECT environment_intent->>'environment' AS environment,(environment_intent->>'version')::int AS version

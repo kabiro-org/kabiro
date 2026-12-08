@@ -33,8 +33,7 @@ import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { createReleaseAccessGrants, type ReleaseControllerOptions } from "./access-grants";
-import { createReleaseCredentialsEndpoint } from "./credentials-endpoint";
-import { createReleaseReconciler } from "./reconciler";
+import { createReleaseCredentialsEndpoint, createReleaseReconciler } from "./reconciler";
 import { publicationWorkflow, validatePublicationWorkflow } from "./workflow";
 
 function isUniqueViolation(cause: unknown): boolean {

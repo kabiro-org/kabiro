@@ -17,7 +17,7 @@ import {
   conversationEntry,
   skillLibrary,
   skillRevision,
-  technicalDesignRevision,
+  ticketRevision,
 } from "#db/schema";
 import { nativeToolEvidenceMaximumBytes } from "./native-tool-evidence";
 import { collectTurnBuildEvidence } from "./sources-turn-build";
@@ -212,14 +212,14 @@ export async function collectTurnEvidence(
 
   const designs = await db
     .select({
-      id: technicalDesignRevision.id,
-      content: technicalDesignRevision.canonicalContent,
-      commit: technicalDesignRevision.sourceCommit,
-      citations: technicalDesignRevision.citations,
+      id: ticketRevision.id,
+      content: ticketRevision.canonicalContent,
+      commit: typedSQL<string>`${ticketRevision.meta}->>'sourceCommit'`,
+      citations: typedSQL<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
     })
-    .from(technicalDesignRevision)
-    .where(eq(technicalDesignRevision.turnId, turn.id))
-    .orderBy(asc(technicalDesignRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.kind, "technical_design"), eq(ticketRevision.turnId, turn.id)))
+    .orderBy(asc(ticketRevision.ordinal))
     .limit(1);
   for (const design of designs) {
     developerOnly = true;

@@ -625,7 +625,7 @@ test(
         await expect(controller().start(f.projectID, f.userID)).rejects.toThrow("immutable");
         await expect(controller().get(f.attemptID)).rejects.toThrow("immutable");
         config.connectorURL = connectorURL;
-        await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${f.workspaceID},${originalUID})`;
+        await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${originalUID} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
         const callsBefore = store.calls();
         let ownerCalls = 0;
         for (const state of ["pausing", "failed"]) {
@@ -677,8 +677,9 @@ test.each(["personal", "ticket"] as const)(
           if (method.startsWith("Get")) throw new SubstrateRPCError("NotFound", "absent");
           effects++;
           const [source] = await sql`
-            SELECT actor_uid,owner,seed,seed_confirmed_at FROM kabiro.substrate_source
-            WHERE workspace_id=${f.workspaceID}`;
+            SELECT source_actor_uid AS actor_uid,source_owner AS owner,source_seed AS seed,source_seed_confirmed_at AS seed_confirmed_at
+            FROM kabiro.development_workspace
+            WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`;
           expect(source).toMatchObject({
             actor_uid: null,
             owner: "service",
@@ -715,11 +716,11 @@ test.each(["personal", "ticket"] as const)(
         );
         expect(effects).toBe(1);
         const retained = [
-          ...(await sql`SELECT seed FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
+          ...(await sql`SELECT source_seed FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
         ];
         await expect(runtime.start(f.userID, changeArg)).rejects.toThrow("absent");
         expect([
-          ...(await sql`SELECT seed FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
+          ...(await sql`SELECT source_seed FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
         ]).toEqual(retained);
         expect(effects).toBe(1);
       } finally {
@@ -767,7 +768,9 @@ test("initial Source seed admission refuses missing history after any Runtime At
         admitInitialSource(f.database, f.userID, { projectID: f.projectID }),
       ).rejects.toThrow("Retained Source is missing; reinitialization refused");
     }
-    expect(await sql`SELECT workspace_id FROM kabiro.substrate_source`).toHaveLength(0);
+    expect(
+      await sql`SELECT id FROM kabiro.development_workspace WHERE source_owner IS NOT NULL`,
+    ).toHaveLength(0);
   } finally {
     await f.dispose();
   }
@@ -923,7 +926,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
             chunks: [objectDigest(bytes)],
           },
         };
-        await sql`UPDATE kabiro.substrate_source SET seed_confirmed_at=now(),writable=false,writer_epoch=2,checkpoint_id=${checkpointID} WHERE workspace_id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.development_workspace SET source_seed_confirmed_at=now(),source_writable=false,source_writer_epoch=2,source_checkpoint_id=${checkpointID} WHERE id=${f.workspaceID}`;
         await blobs.put(
           `workspace-source/v1/${f.workspaceID}/${checkpointID}/manifest.json`,
           new TextEncoder().encode(JSON.stringify(checkpoint)),
@@ -934,7 +937,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
           bytes,
           "application/octet-stream",
         );
-        await sql`UPDATE kabiro.substrate_source SET generation=1,checkpoint=${JSON.stringify(checkpoint)}::jsonb WHERE workspace_id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(checkpoint)}::jsonb WHERE id=${f.workspaceID}`;
         const headers = sourceHeaders(f.attemptID, started?.native?.actorUID ?? "");
         const restoreURL = `https://kabiro.test/internal/substrate-source/${f.attemptID}`;
         const restore = await sources.restoreEndpoint(
@@ -1427,7 +1430,9 @@ test(
           state: "ready",
           epoch: 1,
         });
-        expect(await sql`SELECT workspace_id FROM kabiro.substrate_source`).toHaveLength(1);
+        expect(
+          await sql`SELECT id FROM kabiro.development_workspace WHERE source_owner IS NOT NULL`,
+        ).toHaveLength(1);
         const resume = f.database.coordination();
         let admission: ReturnType<typeof admitInitialSource> | undefined;
         try {

@@ -1,11 +1,11 @@
-import { eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import {
   type createDatabase,
   type DatabaseTransaction,
   drizzleTransaction,
   withAdvisoryLock,
 } from "#db/client";
-import { change, developmentWorkspace, substrateSource, ticket } from "#db/schema";
+import { change, developmentWorkspace, ticket } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   objectDigest,
@@ -281,20 +281,22 @@ export async function readSourceLease(
 ): Promise<SubstrateSourceLeaseRow | null> {
   const [row] = await drizzleTransaction(sql)
     .select({
-      workspaceID: substrateSource.workspaceId,
-      actorUID: substrateSource.actorUid,
-      owner: expression<SubstrateSourceLeaseRow["owner"]>`${substrateSource.owner}`,
-      writerEpoch: substrateSource.writerEpoch,
-      writable: substrateSource.writable,
-      generation: substrateSource.generation,
-      checkpointID: substrateSource.checkpointId,
-      checkpoint: substrateSource.checkpoint,
-      serviceBase: substrateSource.serviceBase,
-      seed: substrateSource.seed,
-      seedConfirmedAt: substrateSource.seedConfirmedAt,
+      workspaceID: developmentWorkspace.id,
+      actorUID: developmentWorkspace.sourceActorUid,
+      owner: expression<SubstrateSourceLeaseRow["owner"]>`${developmentWorkspace.sourceOwner}`,
+      writerEpoch: developmentWorkspace.sourceWriterEpoch,
+      writable: developmentWorkspace.sourceWritable,
+      generation: developmentWorkspace.sourceGeneration,
+      checkpointID: developmentWorkspace.sourceCheckpointId,
+      checkpoint: developmentWorkspace.sourceCheckpoint,
+      serviceBase: developmentWorkspace.sourceServiceBase,
+      seed: developmentWorkspace.sourceSeed,
+      seedConfirmedAt: developmentWorkspace.sourceSeedConfirmedAt,
     })
-    .from(substrateSource)
-    .where(eq(substrateSource.workspaceId, workspaceID));
+    .from(developmentWorkspace)
+    .where(
+      and(eq(developmentWorkspace.id, workspaceID), isNotNull(developmentWorkspace.sourceOwner)),
+    );
   return row
     ? {
         ...row,

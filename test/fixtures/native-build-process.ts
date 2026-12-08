@@ -184,10 +184,10 @@ export async function nativeBuildProcessFixture(
         sourceUID: string;
       }[]
     >`SELECT attempt.actor_uid AS uid,attempt.parent_connector_token_hash AS "parentHash",
-        source.actor_uid AS "sourceUID"
+        workspace.source_actor_uid AS "sourceUID"
       FROM kabiro.runtime_attempt attempt
-      JOIN kabiro.substrate_source source ON source.workspace_id=attempt.workspace_id
-      WHERE attempt.id=${owned.attemptID}`;
+      JOIN kabiro.development_workspace workspace ON workspace.id=attempt.workspace_id
+      WHERE attempt.id=${owned.attemptID} AND workspace.source_owner IS NOT NULL`;
     const parentHeaders = await native.connectorHeaders(owned.attemptID, "parent");
     const childHeaders = await native.connectorHeaders(owned.attemptID, "child");
     const parentHash = createHash("sha256")

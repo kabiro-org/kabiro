@@ -5,10 +5,9 @@ import {
   change,
   conversationEntry,
   requirementApproval,
-  technicalDesignRevision,
   ticket,
   ticketConversation,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import type { AttentionCapability } from "#domain/ticket/attention";
 import {
@@ -61,9 +60,14 @@ export async function collectPlanningSources(
         ),
         notExists(
           db
-            .select({ id: ticketDocumentRevision.id })
-            .from(ticketDocumentRevision)
-            .where(eq(ticketDocumentRevision.proposalEntryId, conversationEntry.id)),
+            .select({ id: ticketRevision.id })
+            .from(ticketRevision)
+            .where(
+              and(
+                eq(ticketRevision.kind, "document"),
+                eq(ticketRevision.proposalEntryId, conversationEntry.id),
+              ),
+            ),
         ),
         notExists(
           db
@@ -85,41 +89,41 @@ export async function collectPlanningSources(
     sources.push(row);
   }
 
-  const newestDesign = alias(technicalDesignRevision, "newest_design");
+  const newestDesign = alias(ticketRevision, "newest_design");
   const designs = await db
     .select({
-      id: sql<string>`'design:'||${technicalDesignRevision.id}::text`,
-      eventId: technicalDesignRevision.id,
+      id: sql<string>`'design:'||${ticketRevision.id}::text`,
+      eventId: ticketRevision.id,
       projectId: ticket.projectId,
       ticketId: ticket.id,
       title: sql<string>`'Review the technical design'`,
       preview: sql<string>`'Technical planning is complete. Review the design before approving implementation.'`,
-      createdAt: technicalDesignRevision.createdAt,
+      createdAt: ticketRevision.createdAt,
       target: sql<AttentionSource["target"]>`'ticket'`,
       capability: sql<AttentionCapability>`'develop'`,
     })
-    .from(technicalDesignRevision)
-    .innerJoin(ticket, eq(ticket.id, technicalDesignRevision.ticketId))
+    .from(ticketRevision)
+    .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
     .where(
       and(
+        eq(ticketRevision.kind, "technical_design"),
         inArray(ticket.projectId, projectIDs),
         eq(ticket.state, "ready"),
         eq(
-          technicalDesignRevision.ordinal,
+          ticketRevision.ordinal,
           db
             .select({ ordinal: max(newestDesign.ordinal) })
             .from(newestDesign)
-            .where(eq(newestDesign.ticketId, ticket.id)),
+            .where(
+              and(eq(newestDesign.ticketId, ticket.id), eq(newestDesign.kind, "technical_design")),
+            ),
         ),
-        eq(
-          technicalDesignRevision.requirementRevisionId,
-          latestRequirementRevisionId(db, ticket.id),
-        ),
+        eq(ticketRevision.requirementRevisionId, latestRequirementRevisionId(db, ticket.id)),
         notExists(
           db
             .select({ id: requirementApproval.id })
             .from(requirementApproval)
-            .where(eq(requirementApproval.technicalDesignRevisionId, technicalDesignRevision.id)),
+            .where(eq(requirementApproval.technicalDesignRevisionId, ticketRevision.id)),
         ),
         notExists(db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticket.id))),
         notExists(

@@ -12,7 +12,7 @@ import {
   ticket,
   ticketConversation,
   ticketDependency,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation/epic-proposal";
@@ -203,10 +203,10 @@ async function resolveOriginTicketConversion(
   const origin = existing.get(originTicketID);
   const [[document], [revision], [admitted], [relationships]] = await Promise.all([
     db
-      .select({ id: ticketDocumentRevision.id })
-      .from(ticketDocumentRevision)
-      .where(eq(ticketDocumentRevision.ticketId, originTicketID))
-      .orderBy(desc(ticketDocumentRevision.ordinal))
+      .select({ id: ticketRevision.id })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, originTicketID), eq(ticketRevision.kind, "document")))
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db
       .select({ id: requirementRevision.id })

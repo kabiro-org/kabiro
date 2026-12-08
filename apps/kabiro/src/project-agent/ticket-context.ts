@@ -20,7 +20,7 @@ import {
   requirementRevision,
   ticket,
   ticketDependency,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 
 function shortTicketRef(ticketID: string): string {
@@ -54,12 +54,12 @@ export async function admittedTicketContext(
   const db = drizzleTransaction(sql);
   const document = db
     .select({
-      id: ticketDocumentRevision.id,
-      content: ticketDocumentRevision.canonicalContent,
+      id: ticketRevision.id,
+      content: ticketRevision.canonicalContent,
     })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, ticket.id))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "document")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1)
     .as("document");
   const revision = db

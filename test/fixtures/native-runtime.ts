@@ -62,10 +62,10 @@ export async function nativeRuntimeFixture(
   async function requireIndependentSource(workspaceID: string, sql: SourceSQL) {
     if (!controlledWorkspaces.has(workspaceID)) throw Error("Foreign controlled Source Workspace");
     const [source] = await sql`
-      SELECT workspace_id FROM kabiro.substrate_source
-      WHERE workspace_id=${workspaceID} AND owner='service' AND writable
-        AND actor_uid IS NULL AND service_base IS NOT NULL
-        AND seed->>'projectID'=${f.projectID} AND seed->>'revision'=${revision}`;
+      SELECT id FROM kabiro.development_workspace
+      WHERE id=${workspaceID} AND source_owner='service' AND source_writable
+        AND source_actor_uid IS NULL AND source_service_base IS NOT NULL
+        AND source_seed->>'projectID'=${f.projectID} AND source_seed->>'revision'=${revision}`;
     if (!source) throw Error("Owned controlled Source seed is unavailable");
   }
   async function requireSourceActor(workspaceID: string, actorUID: string, sql: SourceSQL) {

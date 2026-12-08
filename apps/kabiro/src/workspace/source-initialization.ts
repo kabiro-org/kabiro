@@ -1,6 +1,6 @@
 import { lstat, mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { and, eq, sql as expression, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   type createDatabase,
@@ -14,7 +14,6 @@ import {
   operation,
   project,
   runtimeAttempt,
-  substrateSource,
   ticket,
 } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
@@ -44,20 +43,20 @@ export async function confirmInitialSourcePublication(
 ) {
   await withCoordinationConnection(database, async (sql) => {
     const confirmed = await drizzleTransaction(sql)
-      .update(substrateSource)
+      .update(developmentWorkspace)
       .set({
-        seedConfirmedAt: expression`now()`,
+        sourceSeedConfirmedAt: expression`now()`,
       })
       .where(
         and(
-          eq(substrateSource.workspaceId, workspaceID),
-          isNull(substrateSource.actorUid),
-          eq(substrateSource.owner, "service"),
-          eq(substrateSource.serviceBase, seedID),
-          isNull(substrateSource.seedConfirmedAt),
+          eq(developmentWorkspace.id, workspaceID),
+          isNull(developmentWorkspace.sourceActorUid),
+          eq(developmentWorkspace.sourceOwner, "service"),
+          eq(developmentWorkspace.sourceServiceBase, seedID),
+          isNull(developmentWorkspace.sourceSeedConfirmedAt),
         ),
       )
-      .returning({ workspaceID: substrateSource.workspaceId });
+      .returning({ workspaceID: developmentWorkspace.id });
     if (confirmed.length !== 1)
       throw new CommandError("conflict", "Initial Source confirmation lost its owner");
   });
@@ -189,9 +188,14 @@ export async function admitInitialSource(
       Boolean(
         (
           await db
-            .select({ id: substrateSource.workspaceId })
-            .from(substrateSource)
-            .where(eq(substrateSource.workspaceId, workspaceID))
+            .select({ id: developmentWorkspace.id })
+            .from(developmentWorkspace)
+            .where(
+              and(
+                eq(developmentWorkspace.id, workspaceID),
+                isNotNull(developmentWorkspace.sourceOwner),
+              ),
+            )
         ).length,
       );
     let current = await read();

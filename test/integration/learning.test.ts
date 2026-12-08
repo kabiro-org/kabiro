@@ -617,7 +617,7 @@ test("retrospective review is calibrated, batched, private, immutable and never 
       ).toHaveLength(1);
       expect(
         (
-          await db.client`SELECT author_kind FROM kabiro.ticket_document_revision WHERE ticket_id=${created.ticketId}`
+          await db.client`SELECT author_kind FROM kabiro.ticket_revision WHERE ticket_id=${created.ticketId} AND kind='document'`
         )[0]?.["author_kind"],
       ).toBe("ai");
 
@@ -1321,9 +1321,9 @@ test("an uncertain paid review is never replayed, and private proposals require 
       ).toHaveLength(0);
       const [authored] = await db.client`
         SELECT revision.ordinal AS "revisionOrdinal",revision.canonical_content AS canonical,revision.content_digest AS digest,revision.created_by AS "revisionAuthor",
-          document.ordinal AS "documentOrdinal",document.title,document.description,document.canonical_content AS "documentCanonical",document.content_digest AS "documentDigest",
-          document.input_digest AS "inputDigest",document.created_by AS "documentAuthor",document.author_kind AS "authorKind",document.proposal_entry_id AS "proposalEntryID"
-        FROM kabiro.requirement_revision revision JOIN kabiro.ticket_document_revision document ON document.requirement_revision_id=revision.id WHERE revision.ticket_id=${released.ticketId}`;
+          document.ordinal AS "documentOrdinal",document.meta->>'title' AS title,document.meta->>'description' AS description,document.canonical_content AS "documentCanonical",document.content_digest AS "documentDigest",
+          document.meta->>'inputDigest' AS "inputDigest",document.created_by AS "documentAuthor",document.author_kind AS "authorKind",document.proposal_entry_id AS "proposalEntryID"
+        FROM kabiro.requirement_revision revision JOIN kabiro.ticket_revision document ON document.requirement_revision_id=revision.id AND document.kind='document' WHERE revision.ticket_id=${released.ticketId}`;
       const canonical = JSON.stringify({
         acceptanceCriteria: [content.validation],
         nonGoals: [

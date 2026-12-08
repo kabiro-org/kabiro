@@ -40,6 +40,16 @@ export const developmentWorkspace = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     collaborationEnabled: boolean("collaboration_enabled").default(false).notNull(),
+    sourceActorUid: uuid("source_actor_uid"),
+    sourceOwner: text("source_owner").$type<"actor" | "service">(),
+    sourceWriterEpoch: bigint("source_writer_epoch", { mode: "number" }).default(1).notNull(),
+    sourceWritable: boolean("source_writable").default(true).notNull(),
+    sourceGeneration: bigint("source_generation", { mode: "number" }).default(0).notNull(),
+    sourceCheckpointId: uuid("source_checkpoint_id"),
+    sourceCheckpoint: jsonb("source_checkpoint"),
+    sourceServiceBase: uuid("source_service_base"),
+    sourceSeed: jsonb("source_seed"),
+    sourceSeedConfirmedAt: timestamp("source_seed_confirmed_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("development_workspace_one_per_ticket")
@@ -92,6 +102,40 @@ export const developmentWorkspace = kabiroSchema.table(
       "development_workspace_source_revision_check",
       sql`${table.sourceRevision} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
     ),
+    check(
+      "development_workspace_source_unadmitted_check",
+      sql`(${table.sourceOwner} IS NOT NULL) OR ((${table.sourceActorUid} IS NULL) AND (${table.sourceCheckpointId} IS NULL) AND (${table.sourceCheckpoint} IS NULL) AND (${table.sourceServiceBase} IS NULL) AND (${table.sourceSeed} IS NULL) AND (${table.sourceSeedConfirmedAt} IS NULL) AND (${table.sourceGeneration} = 0) AND (${table.sourceWritable} = true) AND (${table.sourceWriterEpoch} = 1))`,
+    ),
+    check(
+      "development_workspace_source_owner_check",
+      sql`(${table.sourceOwner} IS NULL) OR (${table.sourceOwner} = ANY (ARRAY['actor'::text, 'service'::text]))`,
+    ),
+    check(
+      "development_workspace_source_checkpoint_check",
+      sql`(${table.sourceGeneration} = 0) = (${table.sourceCheckpoint} IS NULL)`,
+    ),
+    check(
+      "development_workspace_source_writable_check",
+      sql`${table.sourceWritable} = (${table.sourceCheckpointId} IS NULL)`,
+    ),
+    check(
+      "development_workspace_source_service_base_check",
+      sql`(${table.sourceOwner} IS NULL) OR (${table.sourceOwner} <> 'service'::text) OR (${table.sourceServiceBase} IS NOT NULL)`,
+    ),
+    check(
+      "development_workspace_source_actor_check",
+      sql`(${table.sourceOwner} IS NULL) OR (${table.sourceActorUid} IS NOT NULL) OR ((${table.sourceOwner} = 'service'::text) AND (${table.sourceSeed} IS NOT NULL))`,
+    ),
+    check(
+      "development_workspace_source_seed_check",
+      sql`(${table.sourceSeed} IS NULL) OR (jsonb_typeof(${table.sourceSeed}) = 'object'::text)`,
+    ),
+    check(
+      "development_workspace_source_seed_confirmation_check",
+      sql`(${table.sourceSeedConfirmedAt} IS NULL) OR (${table.sourceSeed} IS NOT NULL)`,
+    ),
+    check("development_workspace_source_generation_check", sql`${table.sourceGeneration} >= 0`),
+    check("development_workspace_source_writer_epoch_check", sql`${table.sourceWriterEpoch} > 0`),
   ],
 );
 

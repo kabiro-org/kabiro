@@ -9,13 +9,13 @@ import {
   requirementApproval,
   requirementRevision,
   ticketConversation,
-  ticketDocumentRevision,
+  ticketRevision,
   ticket as ticketTable,
 } from "#db/schema";
+import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { requirementContentInput } from "#domain/requirement/content";
 import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
 import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
-import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 
@@ -85,12 +85,12 @@ async function resolveFollowUpSourceIn(
   if (!delivered) throw new CommandError("conflict", "Follow-up work requires a delivered Ticket");
   const [document] = await db
     .select({
-      id: ticketDocumentRevision.id,
-      canonical: ticketDocumentRevision.canonicalContent,
+      id: ticketRevision.id,
+      canonical: ticketRevision.canonicalContent,
     })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, ticketID))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if ((document?.id ?? null) !== input.expectedDocumentId)
     throw new CommandError(
@@ -120,16 +120,18 @@ async function findDocumentReplayIn(
 ) {
   const [replay] = await db
     .select({
-      id: ticketDocumentRevision.id,
-      inputDigest: ticketDocumentRevision.inputDigest,
-      ticketID: ticketDocumentRevision.ticketId,
-      userID: ticketDocumentRevision.createdBy,
-      requirementRevisionId: ticketDocumentRevision.requirementRevisionId,
+      id: ticketRevision.id,
+      kind: ticketRevision.kind,
+      inputDigest: query<string | null>`${ticketRevision.meta}->>'inputDigest'`,
+      ticketID: ticketRevision.ticketId,
+      userID: ticketRevision.createdBy,
+      requirementRevisionId: ticketRevision.requirementRevisionId,
     })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.id, input.commandId));
+    .from(ticketRevision)
+    .where(eq(ticketRevision.id, input.commandId));
   if (!replay) return null;
   if (
+    replay.kind !== "document" ||
     replay.inputDigest !== inputDigest ||
     replay.ticketID !== ticketID ||
     replay.userID !== userID
@@ -168,10 +170,10 @@ async function loadAndFenceDocumentStateIn(
       "The implementation scope changed. Reload the Ticket before saving.",
     );
   const [current] = await db
-    .select({ id: ticketDocumentRevision.id, ordinal: ticketDocumentRevision.ordinal })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, ticketID))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .select({ id: ticketRevision.id, ordinal: ticketRevision.ordinal })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if (
     ticket.version !== input.expectedVersion ||

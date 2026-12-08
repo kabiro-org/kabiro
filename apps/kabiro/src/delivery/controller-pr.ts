@@ -8,6 +8,7 @@ import {
   isNull,
   notInArray,
   sql as query,
+  type SQL,
 } from "drizzle-orm";
 import {
   type DatabaseTransaction,
@@ -26,19 +27,34 @@ import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../command-error";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
-import type { DeliveryChangeRow } from "./controller-projection";
 import {
   bounded,
   type Database,
+  type DeliveryChangeRow,
   type DrizzleDB,
   type ForgeClient,
   failureMessage,
-} from "./controller-types";
+} from "./controller-projection";
 import { verificationWorkflowPath } from "./verification";
 
 const DELIVERY_PULL_REQUEST_KIND = "delivery.pull_request";
 const DELIVERY_MERGE_KIND = "delivery.merge";
 const DELIVERY_PROMOTION_KIND = "delivery.promotion";
+
+async function updateDeliveryOperation(
+  db: DrizzleDB,
+  id: string,
+  kind: string,
+  set: Omit<Partial<typeof operationTable.$inferInsert>, "completedAt"> & {
+    completedAt?: SQL | Date | null;
+  },
+  extraWhere?: SQL,
+) {
+  await db
+    .update(operationTable)
+    .set({ ...set, updatedAt: query`now()` })
+    .where(and(eq(operationTable.id, id), eq(operationTable.kind, kind), extraWhere));
+}
 
 export async function recoverDeliveryOperations(db: DrizzleDB) {
   await db
@@ -46,15 +62,9 @@ export async function recoverDeliveryOperations(db: DrizzleDB) {
     .set({ state: "ambiguous", updatedAt: query`now()` })
     .where(
       and(
-        eq(operationTable.kind, DELIVERY_PULL_REQUEST_KIND),
+        inArray(operationTable.kind, [DELIVERY_PULL_REQUEST_KIND, DELIVERY_MERGE_KIND]),
         eq(operationTable.state, "executing"),
       ),
-    );
-  await db
-    .update(operationTable)
-    .set({ state: "ambiguous", updatedAt: query`now()` })
-    .where(
-      and(eq(operationTable.kind, DELIVERY_MERGE_KIND), eq(operationTable.state, "executing")),
     );
 }
 
@@ -119,16 +129,13 @@ export async function ensurePullRequest(
   if (!operation) throw new Error("Pull request intent was not created");
   if (operation.state === "failed") throw new Error("Pull request creation failed");
   if (operation.state !== "succeeded") {
-    await db
-      .update(operationTable)
-      .set({ state: "executing", updatedAt: query`now()` })
-      .where(
-        and(
-          eq(operationTable.id, operation.id),
-          eq(operationTable.kind, DELIVERY_PULL_REQUEST_KIND),
-          inArray(operationTable.state, ["pending", "ambiguous"]),
-        ),
-      );
+    await updateDeliveryOperation(
+      db,
+      operation.id,
+      DELIVERY_PULL_REQUEST_KIND,
+      { state: "executing" },
+      inArray(operationTable.state, ["pending", "ambiguous"]),
+    );
     try {
       const protectedWorkflow = await forge.getFile(
         repository,
@@ -145,55 +152,39 @@ export async function ensurePullRequest(
         title: change.title,
         body: bounded(change.description, 10_000),
       });
-      await db
-        .update(operationTable)
-        .set({
+      await updateDeliveryOperation(
+        db,
+        operation.id,
+        DELIVERY_PULL_REQUEST_KIND,
+        {
           state: "succeeded",
           activeKey: null,
           result: { number: pullRequest.number, url: pullRequest.url },
           completedAt: query`now()`,
-          updatedAt: query`now()`,
           error: null,
-        })
-        .where(
-          and(
-            eq(operationTable.id, operation.id),
-            eq(operationTable.kind, DELIVERY_PULL_REQUEST_KIND),
-            eq(operationTable.state, "executing"),
-          ),
-        );
+        },
+        eq(operationTable.state, "executing"),
+      );
       return { repository, pullRequest };
     } catch (cause) {
       const message = failureMessage(cause, "Pull request failed");
       if (cause instanceof ForgeAmbiguousWriteError) {
-        await db
-          .update(operationTable)
-          .set({ state: "ambiguous", error: message, updatedAt: query`now()` })
-          .where(
-            and(
-              eq(operationTable.id, operation.id),
-              eq(operationTable.kind, DELIVERY_PULL_REQUEST_KIND),
-              eq(operationTable.state, "executing"),
-            ),
-          );
+        await updateDeliveryOperation(
+          db,
+          operation.id,
+          DELIVERY_PULL_REQUEST_KIND,
+          { state: "ambiguous", error: message },
+          eq(operationTable.state, "executing"),
+        );
         return null;
       }
-      await db
-        .update(operationTable)
-        .set({
-          state: "failed",
-          activeKey: null,
-          error: message,
-          completedAt: query`now()`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, operation.id),
-            eq(operationTable.kind, DELIVERY_PULL_REQUEST_KIND),
-            eq(operationTable.state, "executing"),
-          ),
-        );
+      await updateDeliveryOperation(
+        db,
+        operation.id,
+        DELIVERY_PULL_REQUEST_KIND,
+        { state: "failed", activeKey: null, error: message, completedAt: query`now()` },
+        eq(operationTable.state, "executing"),
+      );
       throw cause;
     }
   }
@@ -340,39 +331,31 @@ export async function reconcileMerge(
     if (outcomeUnknown) {
       // A later default-branch commit cannot prove whether the earlier
       // merge happened. Keep the Project fenced rather than replaying it.
-      await db
-        .update(operationTable)
-        .set({
+      await updateDeliveryOperation(
+        db,
+        operation.id,
+        DELIVERY_MERGE_KIND,
+        {
           state: "ambiguous",
           error: "Default branch moved before the earlier merge outcome was confirmed",
           completedAt: null,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, operation.id),
-            eq(operationTable.kind, DELIVERY_MERGE_KIND),
-            inArray(operationTable.state, ["executing", "ambiguous"]),
-          ),
-        );
+        },
+        inArray(operationTable.state, ["executing", "ambiguous"]),
+      );
       return;
     }
-    await db
-      .update(operationTable)
-      .set({
+    await updateDeliveryOperation(
+      db,
+      operation.id,
+      DELIVERY_MERGE_KIND,
+      {
         state: "failed",
         activeKey: null,
         error: "Delivery gate moved before merge",
         completedAt: query`now()`,
-        updatedAt: query`now()`,
-      })
-      .where(
-        and(
-          eq(operationTable.id, operation.id),
-          eq(operationTable.kind, DELIVERY_MERGE_KIND),
-          notInArray(operationTable.state, ["succeeded", "failed"]),
-        ),
-      );
+      },
+      notInArray(operationTable.state, ["succeeded", "failed"]),
+    );
     await db
       .update(changeTable)
       .set({
@@ -383,16 +366,13 @@ export async function reconcileMerge(
       .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
     return;
   }
-  await db
-    .update(operationTable)
-    .set({ state: "executing", updatedAt: query`now()` })
-    .where(
-      and(
-        eq(operationTable.id, operation.id),
-        eq(operationTable.kind, DELIVERY_MERGE_KIND),
-        inArray(operationTable.state, ["pending", "ambiguous"]),
-      ),
-    );
+  await updateDeliveryOperation(
+    db,
+    operation.id,
+    DELIVERY_MERGE_KIND,
+    { state: "executing" },
+    inArray(operationTable.state, ["pending", "ambiguous"]),
+  );
   try {
     const pullRequestNumber = operation.pullRequestNumber;
     const commitSHA = operation.commitSHA;
@@ -429,19 +409,13 @@ export async function reconcileMerge(
           : await performMerge();
     await database.client.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
-      await tx
-        .update(operationTable)
-        .set({
-          state: "succeeded",
-          activeKey: null,
-          result: { mergeSha: merged.headSha },
-          completedAt: query`now()`,
-          updatedAt: query`now()`,
-          error: null,
-        })
-        .where(
-          and(eq(operationTable.id, operation.id), eq(operationTable.kind, DELIVERY_MERGE_KIND)),
-        );
+      await updateDeliveryOperation(tx, operation.id, DELIVERY_MERGE_KIND, {
+        state: "succeeded",
+        activeKey: null,
+        result: { mergeSha: merged.headSha },
+        completedAt: query`now()`,
+        error: null,
+      });
       await ensurePromotion(transaction);
       await tx
         .update(changeTable)
@@ -455,38 +429,23 @@ export async function reconcileMerge(
   } catch (cause) {
     const message = failureMessage(cause, "Merge failed");
     if (cause instanceof CommandError && operation.monitoringIncidentID && !outcomeUnknown) {
-      await db
-        .update(operationTable)
-        .set({
-          state: "failed",
-          activeKey: null,
-          error: message,
-          completedAt: query`now()`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, operation.id),
-            eq(operationTable.kind, DELIVERY_MERGE_KIND),
-            eq(operationTable.state, "executing"),
-          ),
-        );
+      await updateDeliveryOperation(
+        db,
+        operation.id,
+        DELIVERY_MERGE_KIND,
+        { state: "failed", activeKey: null, error: message, completedAt: query`now()` },
+        eq(operationTable.state, "executing"),
+      );
       await db
         .update(changeTable)
         .set({ state: "active", failure: message, version: query`${changeTable.version}+1` })
         .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
       return;
     }
-    await db
-      .update(operationTable)
-      .set({
-        state: "ambiguous",
-        error: message,
-        completedAt: null,
-        updatedAt: query`now()`,
-      })
-      .where(
-        and(eq(operationTable.id, operation.id), eq(operationTable.kind, DELIVERY_MERGE_KIND)),
-      );
+    await updateDeliveryOperation(db, operation.id, DELIVERY_MERGE_KIND, {
+      state: "ambiguous",
+      error: message,
+      completedAt: null,
+    });
   }
 }

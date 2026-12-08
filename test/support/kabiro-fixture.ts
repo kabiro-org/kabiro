@@ -63,9 +63,8 @@ export async function deleteKabiroProject(
           JOIN kabiro.change change ON change.id=verification.change_id
           WHERE owner.kind='verification' AND change.project_id=${projectID}
         UNION ALL
-        SELECT source.workspace_id FROM kabiro.substrate_source source
-          JOIN kabiro.development_workspace workspace ON workspace.id=source.workspace_id
-          WHERE workspace.project_id=${projectID}
+        SELECT workspace.id FROM kabiro.development_workspace workspace
+          WHERE workspace.project_id=${projectID} AND workspace.source_owner IS NOT NULL
         LIMIT 1`;
       if (external)
         throw Error(
@@ -73,7 +72,7 @@ export async function deleteKabiroProject(
         );
       await transaction`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID}`;
       await transaction`SET LOCAL session_replication_role = 'replica'`;
-      await transaction`DELETE FROM kabiro.technical_design_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id=${projectID})`;
+      await transaction`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id=${projectID})`;
       await transaction`DELETE FROM kabiro.audit_event
         WHERE (scope_type IN ('project','learning') AND scope_id=${projectID})
            OR (kind='usage.policy_command' AND scope_type='execution_policy' AND scope_id=${projectID})
@@ -144,7 +143,6 @@ export async function deleteKabiroProject(
         DELETE FROM kabiro.requirement_approval
         WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})
       `;
-      await transaction`DELETE FROM kabiro.ticket_document_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
       await transaction`
         DELETE FROM kabiro.requirement_revision
         WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})

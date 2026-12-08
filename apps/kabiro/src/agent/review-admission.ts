@@ -195,8 +195,8 @@ export function createReviewAdmission(
       const [change] = await sql<ReviewChangeRow[]>`
         SELECT change.project_id AS "projectID",change.ticket_id AS "ticketID",
           revision.id AS "revisionID",revision.canonical_content AS specification,ticket.title,
-          (SELECT json_build_object('sourceCommit',source_commit,'content',canonical_content::jsonb,'sources',citations)::text
-            FROM kabiro.technical_design_revision WHERE id=approval.technical_design_revision_id) AS "technicalDesign",
+          (SELECT json_build_object('sourceCommit',meta->>'sourceCommit','content',canonical_content::jsonb,'sources',coalesce(meta->'citations','[]'::jsonb))::text
+            FROM kabiro.ticket_revision WHERE id=approval.technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
           conversation.id AS "conversationID",conversation.version::float8 AS "conversationVersion",
           conversation.active_coding_context_id AS "contextID",
           review.base_sha AS "baseSHA",review.commit_sha AS "commitSHA",review.verification_id AS "verificationID",

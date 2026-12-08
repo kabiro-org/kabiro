@@ -92,7 +92,7 @@ test.each(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"])(
     const controller = await f.controller(call, {
       async attach(_workspaceID, actorUID, sql) {
         const [current] = await sql<{ actorUID: string }[]>`
-          SELECT actor_uid AS "actorUID" FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`;
+          SELECT source_actor_uid AS "actorUID" FROM kabiro.development_workspace WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`;
         if (current) expect(current.actorUID).toBe(actorUID);
         else await f.admitActorSource(actorUID, sql);
       },
@@ -108,7 +108,8 @@ test.each(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"])(
       },
     });
     const readSource = () =>
-      f.database.client`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`;
+      f.database
+        .client`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
     try {
       await controller.start(f.projectID, f.userID);
       f.hub.sourceConnected = () => true;
@@ -135,7 +136,7 @@ test("final Stop hands off a confirmed Source export without ROOTFS and cannot r
   const controller = await f.controller(rpc.call, {
     ...source,
     async attach(workspaceID, actorUID, tx) {
-      await tx`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${workspaceID},${actorUID})`;
+      await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${workspaceID} AND source_owner IS NULL`;
     },
   });
   const bytes = new TextEncoder().encode("controlled complete Source export");
@@ -187,7 +188,7 @@ test("final Stop hands off a confirmed Source export without ROOTFS and cannot r
       });
     expect(await controller.authorizeConnector(req("parent"))).toBe(true);
     expect(await controller.authorizeConnector(req("child"))).toBe(false);
-    await sql`UPDATE kabiro.substrate_source SET owner='service',writable=true,writer_epoch=writer_epoch+1,service_base=checkpoint_id,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+    await sql`UPDATE kabiro.development_workspace SET source_owner='service',source_writable=true,source_writer_epoch=source_writer_epoch+1,source_service_base=source_checkpoint_id,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
     expect(await controller.authorizeConnector(req("parent"))).toBe(false);
     expect(await source.lease(f.workspaceID)).toMatchObject({
       actorUID,
@@ -259,7 +260,7 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
     const count = calls.length;
     expect((await source.forward(f.workspaceID, f.userID, "read", req())).status).toBe(200);
     expect(calls).toHaveLength(count + 1);
-    await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${uid()} WHERE workspace_id=${f.workspaceID}`;
+    await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${uid()} WHERE id=${f.workspaceID}`;
     await expect(source.fenceChange(f.changeID, "45", true)).rejects.toThrow(
       "Source owner is frozen",
     );
@@ -480,7 +481,7 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
       checkpoint=${JSON.stringify({ actorUID, fidelity: "SNAPSHOT_FIDELITY_ROOTFS", generation: 1, durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_COMPLETED" } })}::text::jsonb,
       observation=${JSON.stringify({ status: { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 1 } })}::text::jsonb
       WHERE id=${f.attemptID}`;
-    await sql`UPDATE kabiro.substrate_source SET owner='service',writer_epoch=3,writable=true,service_base=checkpoint_id,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+    await sql`UPDATE kabiro.development_workspace SET source_owner='service',source_writer_epoch=3,source_writable=true,source_service_base=source_checkpoint_id,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
     const suspended = rpc.actor();
     if (!suspended) throw new Error("Owned Actor observation missing");
     const snapUri = (id: string) =>
@@ -613,7 +614,7 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
   const lifecycle = f.database.coordination();
   try {
     await seedReadyAttempt(f, actorUID, true);
-    await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${f.workspaceID},${actorUID})`;
+    await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
     const req = () =>
       new Request("https://kabiro.test/source", {
         method: "POST",

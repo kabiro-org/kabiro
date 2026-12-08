@@ -61,7 +61,7 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
     for (const rows of [
       await db.client`SELECT id FROM kabiro.ticket WHERE id=${input.id}`,
       await db.client`SELECT id FROM kabiro.requirement_revision WHERE id=${authoring.requirement.id}`,
-      await db.client`SELECT id FROM kabiro.ticket_document_revision WHERE id=${authoring.document.id}`,
+      await db.client`SELECT id FROM kabiro.ticket_revision WHERE id=${authoring.document.id} AND kind='document'`,
     ])
       expect(rows).toHaveLength(0);
 
@@ -92,7 +92,7 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
       await db.client`SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${input.id}`,
     ).toHaveLength(0);
     expect(
-      await db.client`SELECT id FROM kabiro.ticket_document_revision WHERE ticket_id=${input.id}`,
+      await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${input.id} AND kind='document'`,
     ).toHaveLength(0);
     expect(
       await db.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${input.id}`,
@@ -183,7 +183,7 @@ test("partial manual drafts acknowledge the next write base without making incom
       requirementRevisionId: first.id,
     });
     const [doc] = await db.client<{ revisionID: string | null }[]>`
-      SELECT requirement_revision_id AS "revisionID" FROM kabiro.ticket_document_revision WHERE id=${partial.id}`;
+      SELECT requirement_revision_id AS "revisionID" FROM kabiro.ticket_revision WHERE id=${partial.id} AND kind='document'`;
     expect(doc?.revisionID).toBeNull();
     const final = await documents.save(ticketID, owned.userID, {
       ...firstInput,
@@ -235,7 +235,7 @@ test("post-start human edits are immutable documents, never new Build scope or i
         revisionID: string;
         title: string;
       }>
-    >`SELECT (SELECT count(*)::integer FROM kabiro.ticket_document_revision WHERE ticket_id = ${owned.ticketID}) AS documents,
+    >`SELECT (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ${owned.ticketID} AND kind = 'document') AS documents,
         (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ${owned.ticketID}) AS requirements,
         (SELECT count(*)::integer FROM kabiro.agent_turn WHERE ticket_id = ${owned.ticketID}) AS turns,
         approval.requirement_revision_id AS "revisionID", ticket.title
@@ -333,7 +333,7 @@ test.each([false, true])(
           (SELECT count(*)::integer FROM kabiro.requirement_approval WHERE ticket_id = ticket.id) AS approved,
           (SELECT count(*)::integer FROM kabiro.change WHERE ticket_id = ticket.id) AS changes,
           (SELECT count(*)::integer FROM kabiro.requirement_revision WHERE ticket_id = ticket.id) AS revisions,
-          (SELECT count(*)::integer FROM kabiro.ticket_document_revision WHERE ticket_id = ticket.id) AS documents
+          (SELECT count(*)::integer FROM kabiro.ticket_revision WHERE ticket_id = ticket.id AND kind = 'document') AS documents
         FROM kabiro.ticket ticket
         JOIN kabiro.audit_event follow ON follow.kind = 'tickets.follow_up' AND follow.scope_type = 'ticket' AND follow.scope_id = ticket.id::text
         JOIN kabiro.requirement_revision revision ON revision.ticket_id=ticket.id WHERE ticket.id = ${first.ticketId}`;

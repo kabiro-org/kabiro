@@ -172,8 +172,8 @@ test("the real planning controller publishes a source-grounded design when its o
     const [saved] = await database.client<
       { canonical: string; renders: (string | null)[]; commit: string; productID: string }[]
     >`
-      SELECT canonical_content AS canonical,diagram_renders AS renders,source_commit AS commit,requirement_revision_id AS "productID"
-      FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`;
+      SELECT canonical_content AS canonical,coalesce(meta->'diagramRenders','[]'::jsonb) AS renders,meta->>'sourceCommit' AS commit,requirement_revision_id AS "productID"
+      FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='technical_design'`;
     expect(JSON.parse(saved?.canonical ?? "null")).toEqual(content);
     expect(saved?.renders).toEqual([null]);
     expect(saved?.commit).toBe(commitSha);
@@ -197,7 +197,7 @@ test("the real planning controller publishes a source-grounded design when its o
     await recovered.get(owned.projectID, ticketID, owned.userID);
     expect(requests).toBe(3);
     expect(
-      await database.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`,
+      await database.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='technical_design'`,
     ).toHaveLength(1);
   } finally {
     await Promise.all([...controllers].map((v) => v.shutdown()));

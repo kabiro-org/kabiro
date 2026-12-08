@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { attachment, installationSetting, reviewMedia, substrateSource } from "#db/schema";
+import { attachment, developmentWorkspace, installationSetting, reviewMedia } from "#db/schema";
 import {
   createPrivateObjects,
   objectDigest,
@@ -62,9 +62,9 @@ export async function requireObjectStorage(
       .from(reviewMedia)
       .where(eq(reviewMedia.state, "complete"));
     const sources = await database.db
-      .select({ checkpoint: substrateSource.checkpoint })
-      .from(substrateSource)
-      .where(isNotNull(substrateSource.checkpoint));
+      .select({ checkpoint: developmentWorkspace.sourceCheckpoint })
+      .from(developmentWorkspace)
+      .where(isNotNull(developmentWorkspace.sourceCheckpoint));
     const retained = [
       ...attachments.flatMap((attachment) => attachment.objects),
       ...media.map((item) => {

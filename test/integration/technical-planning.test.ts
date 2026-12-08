@@ -104,7 +104,7 @@ test("technical revisions are exact, immutable, retry-safe and developer-only", 
     await db.client.begin((sql) => saveTechnicalDesignIn(sql, input));
     await db.client.begin((sql) => saveTechnicalDesignIn(sql, input));
     expect(
-      await db.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${tid}`,
+      await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${tid} AND kind='technical_design'`,
     ).toHaveLength(1);
 
     const svc = readOnlySvc(db, docs);
@@ -314,7 +314,7 @@ test("full Planning confirmation durably admits exactly one technical task again
     });
     expect(
       (
-        await db.client`SELECT planning_turn_id AS request,source_commit AS source,requirement_revision_id AS revision,previous_revision_id AS previous FROM kabiro.technical_design_revision WHERE id=${manualID}`
+        await db.client`SELECT planning_turn_id AS request,meta->>'sourceCommit' AS source,requirement_revision_id AS revision,previous_revision_id AS previous FROM kabiro.ticket_revision WHERE id=${manualID} AND kind='technical_design'`
       )[0],
     ).toEqual({
       request: techBase.requestId,

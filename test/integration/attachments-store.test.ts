@@ -473,8 +473,8 @@ test("Build context reads the approved requirement revision rather than the late
     await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
       VALUES(${changeID},${f.projectID},${f.ticketID},${approvalID},'kabiro/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);
-    await sql`INSERT INTO kabiro.ticket_document_revision(id,ticket_id,ordinal,title,description,canonical_content,content_digest,input_digest,created_by)
-      VALUES(${uid()},${f.ticketID},1,'Unapproved edit','',${latest},${attachmentDigest(enc(latest))},${"b".repeat(64)},${f.userID})`;
+    await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,meta,created_by)
+      VALUES(${uid()},${f.ticketID},'document',1,${latest},${attachmentDigest(enc(latest))},${JSON.stringify({ title: "Unapproved edit", description: "", inputDigest: "b".repeat(64) })}::jsonb,${f.userID})`;
     const conversationID = uid();
     await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by) VALUES(${conversationID},${f.projectID},${f.ticketID},${f.userID})`;
     for (const [ordinal, actor, file, payload] of [

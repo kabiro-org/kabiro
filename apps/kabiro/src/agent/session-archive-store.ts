@@ -20,11 +20,11 @@ import {
   agentTurn,
   change,
   conversationContext,
+  developmentWorkspace,
   operation,
   requirementApproval,
   runtimeAttempt,
   substrateProvision,
-  substrateSource,
   ticketConversation,
 } from "#db/schema";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
@@ -91,10 +91,10 @@ export function createSessionArchives(
               'nativeRuntime',jsonb_build_object('engine','substrate','profile',${runtimeAttempt.bindingIntent}->'profile',
                 'runtime',${runtimeAttempt.bindingIntent}->'runtime','actorUID',${runtimeAttempt.actorUid},
                 'templateUID',${runtimeAttempt.bindingIntent}->'templateUID','templateSHA256',${runtimeAttempt.bindingIntent}->'templateSHA256'),
-              'lastConfirmedSource',CASE WHEN ${substrateSource.checkpoint} IS NOT NULL THEN jsonb_build_object(
-                'id',${substrateSource.checkpoint}->'id','generation',${substrateSource.checkpoint}->'generation',
-                'writerEpoch',${substrateSource.checkpoint}->'writerEpoch','bundleSHA256',${substrateSource.checkpoint}#>'{bundle,sha256}',
-                'manifestKey','workspace-source/v1/'||${runtimeAttempt.workspaceId}::text||'/'||(${substrateSource.checkpoint}->>'id')||'/manifest.json',
+              'lastConfirmedSource',CASE WHEN ${developmentWorkspace.sourceCheckpoint} IS NOT NULL THEN jsonb_build_object(
+                'id',${developmentWorkspace.sourceCheckpoint}->'id','generation',${developmentWorkspace.sourceCheckpoint}->'generation',
+                'writerEpoch',${developmentWorkspace.sourceCheckpoint}->'writerEpoch','bundleSHA256',${developmentWorkspace.sourceCheckpoint}#>'{bundle,sha256}',
+                'manifestKey','workspace-source/v1/'||${runtimeAttempt.workspaceId}::text||'/'||(${developmentWorkspace.sourceCheckpoint}->>'id')||'/manifest.json',
                 'relationship','last-confirmed-generation-not-turn-atomic') ELSE NULL END),
           'attempts', 0,
           'manifestKey', NULL::text,
@@ -129,7 +129,7 @@ export function createSessionArchives(
               eq(substrateProvision.generation, runtimeAttempt.generation),
             ),
           )
-          .leftJoin(substrateSource, eq(substrateSource.workspaceId, runtimeAttempt.workspaceId))
+          .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
           .where(
             and(
               eq(agentTurn.state, "completed"),

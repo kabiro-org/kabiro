@@ -5,7 +5,6 @@ import {
   developmentWorkspace,
   project,
   runtimeAttempt,
-  substrateSource,
   ticket,
   workspaceSharedDocument,
 } from "#db/schema";
@@ -74,14 +73,18 @@ export function createWorkspaceSourceController(
         ready: expression<boolean>`(${runtimeAttempt.state}='ready'
           AND ${runtimeAttempt.stopIntendedAt} IS NULL AND ${runtimeAttempt.actorUid} IS NOT NULL
           AND ${runtimeAttempt.deleteIntendedAt} IS NULL AND ${runtimeAttempt.deletedAt} IS NULL
-          AND (${substrateSource.owner}='service' OR ${substrateSource.actorUid}=${runtimeAttempt.actorUid}))`,
+          AND (${developmentWorkspace.sourceOwner}='service' OR ${developmentWorkspace.sourceActorUid}=${runtimeAttempt.actorUid}))`,
         readable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready')
           AND ${runtimeAttempt.stopIntendedAt} IS NULL AND ${runtimeAttempt.actorUid} IS NOT NULL
           AND ${runtimeAttempt.deleteIntendedAt} IS NULL AND ${runtimeAttempt.deletedAt} IS NULL
-          AND ${substrateSource.actorUid}=${runtimeAttempt.actorUid})`,
-        sourceOwner: substrateSource.owner,
-        sourceWritable: substrateSource.writable,
-        sourceEpoch: expression<string | null>`${substrateSource.writerEpoch}::text`,
+          AND ${developmentWorkspace.sourceActorUid}=${runtimeAttempt.actorUid})`,
+        sourceOwner: developmentWorkspace.sourceOwner,
+        sourceWritable: expression<
+          boolean | null
+        >`CASE WHEN ${developmentWorkspace.sourceOwner} IS NOT NULL THEN ${developmentWorkspace.sourceWritable} ELSE NULL END`,
+        sourceEpoch: expression<
+          string | null
+        >`CASE WHEN ${developmentWorkspace.sourceOwner} IS NOT NULL THEN ${developmentWorkspace.sourceWriterEpoch}::text ELSE NULL END`,
       })
       .from(developmentWorkspace)
       .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
@@ -103,7 +106,6 @@ export function createWorkspaceSourceController(
           ),
         ),
       )
-      .leftJoin(substrateSource, eq(substrateSource.workspaceId, developmentWorkspace.id))
       .where(eq(developmentWorkspace.id, workspaceID));
     return current ?? null;
   }
@@ -451,8 +453,8 @@ export function createWorkspaceSourceController(
               AND turn.coding_runtime_attempt_id=a.id AND turn.coding_session_id=${commission.sessionID}
               AND change.opencode_session_id=turn.coding_session_id
               AND change.session_active_turn_id=turn.id
-            JOIN kabiro.substrate_source source ON source.workspace_id=a.workspace_id
-              AND source.actor_uid=a.actor_uid AND source.owner='actor' AND source.writable
+            JOIN kabiro.development_workspace workspace ON workspace.id=a.workspace_id
+              AND workspace.source_actor_uid=a.actor_uid AND workspace.source_owner='actor' AND workspace.source_writable
             WHERE a.id=${commission.attemptID} AND a.workspace_id=${workspace.id}
               AND a.state='ready' AND a.stop_intended_at IS NULL
               AND a.actor_uid IS NOT NULL AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL

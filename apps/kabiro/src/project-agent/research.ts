@@ -23,7 +23,7 @@ import {
   requirementRevision,
   ticket,
   ticketDependency,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import { createAccessController } from "../access/api";
@@ -112,11 +112,11 @@ export async function searchResearch(
       })
       .from(sql`(SELECT 1) AS input_seed`),
   );
-  const newerDocument = alias(ticketDocumentRevision, "newer_document");
+  const newerDocument = alias(ticketRevision, "newer_document");
   const newerRequirement = alias(requirementRevision, "newer_requirement");
   const ticketScope = activeTicketWhere(projectID, source);
   const ticketVector = sql`kabiro.research_vector(${ticket.title},${ticket.description})`;
-  const documentVector = sql`kabiro.research_vector(${ticketDocumentRevision.title},${ticketDocumentRevision.canonicalContent})`;
+  const documentVector = sql`kabiro.research_vector((${ticketRevision.meta}->>'title'::text),${ticketRevision.canonicalContent})`;
   const epicVector = sql`kabiro.research_vector(${epic.title},${epic.description})`;
   const knowledgeVector = sql`kabiro.research_vector(${knowledgePage.title},${knowledgePage.currentBody})`;
   const candidates = db.$with("candidates").as(
@@ -145,16 +145,17 @@ export async function searchResearch(
             source: sql<Source>`'ticket'::text`,
             id: ticket.id,
             label: ticket.title,
-            body: ticketDocumentRevision.canonicalContent,
+            body: ticketRevision.canonicalContent,
             updatedAt: ticket.updatedAt,
             vector: documentVector,
           })
-          .from(ticketDocumentRevision)
-          .innerJoin(ticket, eq(ticket.id, ticketDocumentRevision.ticketId))
+          .from(ticketRevision)
+          .innerJoin(ticket, eq(ticket.id, ticketRevision.ticketId))
           .crossJoin(input)
           .where(
             and(
               ticketScope,
+              eq(ticketRevision.kind, "document"),
               sql<boolean>`${documentVector} @@ ${input.q}`,
               notExists(
                 db
@@ -163,7 +164,8 @@ export async function searchResearch(
                   .where(
                     and(
                       eq(newerDocument.ticketId, ticket.id),
-                      gt(newerDocument.ordinal, ticketDocumentRevision.ordinal),
+                      eq(newerDocument.kind, "document"),
+                      gt(newerDocument.ordinal, ticketRevision.ordinal),
                     ),
                   ),
               ),
@@ -189,9 +191,14 @@ export async function searchResearch(
               sql<boolean>`kabiro.research_vector('',${requirementRevision.canonicalContent}) @@ ${input.q}`,
               notExists(
                 db
-                  .select({ id: ticketDocumentRevision.id })
-                  .from(ticketDocumentRevision)
-                  .where(eq(ticketDocumentRevision.ticketId, ticket.id)),
+                  .select({ id: ticketRevision.id })
+                  .from(ticketRevision)
+                  .where(
+                    and(
+                      eq(ticketRevision.ticketId, ticket.id),
+                      eq(ticketRevision.kind, "document"),
+                    ),
+                  ),
               ),
               notExists(
                 db
@@ -323,10 +330,10 @@ export async function readResearch(
     await projectAuthorityIn(transaction, userID, projectID);
     const db = drizzleTransaction(transaction);
     const document = db
-      .select({ body: ticketDocumentRevision.canonicalContent })
-      .from(ticketDocumentRevision)
-      .where(eq(ticketDocumentRevision.ticketId, ticket.id))
-      .orderBy(desc(ticketDocumentRevision.ordinal))
+      .select({ body: ticketRevision.canonicalContent })
+      .from(ticketRevision)
+      .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "document")))
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1);
     const requirement = db
       .select({ body: requirementRevision.canonicalContent })

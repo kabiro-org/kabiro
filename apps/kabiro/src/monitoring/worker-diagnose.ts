@@ -8,7 +8,7 @@ import {
   requirementRevision,
   ticket,
   ticketConversation,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import { createRequirementRevision } from "#domain/requirement/requirement";
 import { CommandError } from "../command-error";
@@ -133,18 +133,21 @@ async function insertClarifiedTicketIn(
       monitoringPolicyId: policyId,
     });
   }
-  await db.insert(ticketDocumentRevision).values({
+  await db.insert(ticketRevision).values({
     id: crypto.randomUUID(),
     ticketId,
+    kind: "document",
     ordinal: 1,
-    title: result.title,
-    description,
     canonicalContent: revision.canonicalContent,
     contentDigest: revision.contentDigest,
     requirementRevisionId: revision.id,
-    inputDigest: revision.contentDigest,
     createdBy: userId,
     authorKind: "ai",
+    meta: {
+      title: result.title,
+      description,
+      inputDigest: revision.contentDigest,
+    },
   });
   await db.insert(ticketConversation).values({
     id: crypto.randomUUID(),

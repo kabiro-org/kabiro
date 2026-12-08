@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { requirementRevision, ticket, ticketDocumentRevision } from "#db/schema";
+import { requirementRevision, ticket, ticketRevision } from "#db/schema";
 import { requirementDigest } from "#domain/requirement/requirement";
 import { createTicketInput } from "#domain/ticket/ticket";
 
@@ -45,22 +45,25 @@ export async function appendTicketAuthoringIn(
       .returning({ id: requirementRevision.id });
   if (input.document)
     await db
-      .insert(ticketDocumentRevision)
+      .insert(ticketRevision)
       .values({
         id: input.document.id,
         ticketId: input.ticketId,
+        kind: "document",
         ordinal: input.document.ordinal,
-        title: input.title,
-        description: input.description,
         canonicalContent: input.canonicalContent,
         contentDigest,
         requirementRevisionId: input.document.requirementRevisionId,
-        inputDigest: input.document.inputDigest,
         createdBy: input.createdBy,
         authorKind: input.document.authorKind,
         proposalEntryId: input.document.proposalEntryId ?? null,
+        meta: {
+          title: input.title,
+          description: input.description,
+          inputDigest: input.document.inputDigest,
+        },
       })
-      .returning({ id: ticketDocumentRevision.id });
+      .returning({ id: ticketRevision.id });
 }
 
 /** Initial Ticket authoring only. Callers retain command replay, provenance and approval decisions. */

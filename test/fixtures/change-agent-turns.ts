@@ -646,7 +646,6 @@ export async function fixture(
             WHERE actor_id=${userID}
                OR (scope_type IN ('project','learning') AND scope_id=${projectID})
                OR (scope_type='workspace' AND scope_id=${workspaceID})`;
-          await sql`DELETE FROM kabiro.substrate_source WHERE workspace_id=${workspaceID}`;
           await sql`DELETE FROM kabiro.substrate_provision WHERE kind='workspace' AND owner_id=${workspaceID}`;
           await sql`DELETE FROM kabiro.development_workspace WHERE id = ${workspaceID} AND project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.change WHERE id = ${changeID} AND project_id = ${projectID}`;

@@ -69,7 +69,7 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME='agent_turn' AND ticket IS NULL THEN audience := record->>'created_by'; END IF;
   IF audience='shared' AND (
-    TG_TABLE_NAME='technical_design_revision' OR
+    (TG_TABLE_NAME='ticket_revision' AND record->>'kind'='technical_design') OR
     (TG_TABLE_NAME='conversation_entry' AND (record->>'visibility'='developer' OR record->'payload'->>'visibility'='developer')) OR
     (TG_TABLE_NAME='conversation_context' AND record->>'kind'='coding') OR
     (TG_TABLE_NAME='agent_turn' AND (
@@ -80,7 +80,7 @@ BEGIN
 
   PERFORM kabiro.touch_read_version(project,'inbox',project,audience);
   IF TG_TABLE_NAME IN ('conversation_entry','conversation_context','ticket_conversation','agent_turn',
-    'ticket','ticket_document_revision','requirement_revision','requirement_approval','technical_design_revision') THEN
+    'ticket','ticket_revision','requirement_revision','requirement_approval') THEN
     PERFORM kabiro.touch_read_version(project,'conversation',COALESCE(ticket,project),audience);
   END IF;
   IF ticket IS NOT NULL THEN PERFORM kabiro.touch_read_version(project,'ticket',ticket,audience); END IF;

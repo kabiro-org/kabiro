@@ -95,8 +95,8 @@ async function entryFixture(
           revision: "a".repeat(40),
           branch: f.branch,
         };
-        await sql`INSERT INTO kabiro.substrate_source(workspace_id,owner,service_base,seed)
-          VALUES(${f.workspaceID},'service',${seedID},${JSON.stringify(seed)}::jsonb)`;
+        await sql`UPDATE kabiro.development_workspace SET source_owner='service',source_service_base=${seedID},source_seed=${JSON.stringify(seed)}::jsonb
+          WHERE id=${f.workspaceID} AND source_owner IS NULL`;
       }
       if (options.provision !== false) {
         const projectTemplate =
@@ -681,8 +681,8 @@ test.each([
           .client`UPDATE kabiro.account_access SET directory_disabled_at=now() WHERE user_id=${f.userID}`;
       else if (scenario === "frozen-source")
         await f.database
-          .client`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=writer_epoch+1,
-        checkpoint_id=${crypto.randomUUID()} WHERE workspace_id=${f.workspaceID}`;
+          .client`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=source_writer_epoch+1,
+        source_checkpoint_id=${crypto.randomUUID()} WHERE id=${f.workspaceID}`;
       else {
         // Even a failed newer generation fences an older apparently active row.
         await f.database
@@ -783,8 +783,8 @@ test.each(["source", "authority", "deletion", "stop"] as const)(
       await reading.promise;
       revoking = f.database.client.begin(async (sql) => {
         if (change === "source")
-          await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=writer_epoch+1,
-            checkpoint_id=${crypto.randomUUID()} WHERE workspace_id=${f.workspaceID}`;
+          await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=source_writer_epoch+1,
+            source_checkpoint_id=${crypto.randomUUID()} WHERE id=${f.workspaceID}`;
         else if (change === "authority")
           await sql`DELETE FROM kabiro.project_membership
             WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
@@ -828,8 +828,8 @@ test.each(["verification", "staging", "publication"] as const)(
     const f = await isolatedEntryFixture(kind);
     try {
       expect(
-        await f.database.client`SELECT workspace_id FROM kabiro.substrate_source
-          WHERE workspace_id=${f.workspaceID}`,
+        await f.database.client`SELECT id FROM kabiro.development_workspace
+          WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`,
       ).toHaveLength(0);
       const before = f.reads();
       f.setSourceConnected(false);

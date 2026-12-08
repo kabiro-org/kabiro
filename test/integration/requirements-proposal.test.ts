@@ -138,8 +138,8 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     ).rejects.toThrow("another document");
     const [accepted] = await db.client`
       SELECT ticket.title,ticket.state,(SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS revisions,
-        (SELECT count(*)::int FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID}) AS documents,document.author_kind AS "authorKind"
-      FROM kabiro.ticket ticket JOIN kabiro.ticket_document_revision document ON document.ticket_id=ticket.id WHERE ticket.id=${ticketID}`;
+        (SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='document') AS documents,document.author_kind AS "authorKind"
+      FROM kabiro.ticket ticket JOIN kabiro.ticket_revision document ON document.ticket_id=ticket.id AND document.kind='document' WHERE ticket.id=${ticketID}`;
     expect(accepted).toEqual({
       title: input.title,
       state: "ready",
@@ -174,7 +174,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     });
     expect(retained?.requirement).toContain("A specific outcome");
     const [refined] = await db.client`
-      SELECT (SELECT count(*)::int FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID}) AS documents,
+      SELECT (SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='document') AS documents,
         (SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS requirements`;
     expect(refined).toEqual({ documents: 2, requirements: 1 });
     await expect(
@@ -223,7 +223,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
     await documents.save(ticketID, owned.userID, partial);
     expect(
       (
-        await db.client`SELECT requirement_revision_id AS revision FROM kabiro.ticket_document_revision WHERE id=${partial.commandId}`
+        await db.client`SELECT requirement_revision_id AS revision FROM kabiro.ticket_revision WHERE id=${partial.commandId} AND kind='document'`
       )[0]?.["revision"],
     ).toBeNull();
     const writes = await Promise.allSettled(
@@ -266,7 +266,7 @@ test("preimplementation manual document saves retain partial intent and never in
       documents.save(ticketID, owned.userID, { ...input, commandId: uid() }),
     ).rejects.toThrow("changed elsewhere");
     const [result] = await db.client`
-      SELECT title,(SELECT count(*)::int FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID}) AS documents,
+      SELECT title,(SELECT count(*)::int FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='document') AS documents,
         (SELECT count(*)::int FROM kabiro.requirement_revision WHERE ticket_id=${ticketID}) AS requirements,
         (SELECT count(*)::int FROM kabiro.agent_turn WHERE ticket_id=${ticketID}) AS turns FROM kabiro.ticket WHERE id=${ticketID}`;
     expect(result).toEqual({ title: input.title, documents: 1, requirements: 0, turns: 0 });

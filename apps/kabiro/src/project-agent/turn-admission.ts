@@ -6,8 +6,8 @@ import {
   conversationEntry,
   requirementApproval,
   requirementRevision,
-  technicalDesignRevision,
   ticketConversation,
+  ticketRevision,
 } from "#db/schema";
 import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/conversation/agent-turn";
 import {
@@ -59,10 +59,12 @@ export async function hasCurrentTechnicalDesign(
       .where(eq(ticketConversation.ticketId, ticketID))
       .limit(1),
     database.db
-      .select({ requirementRevisionId: technicalDesignRevision.requirementRevisionId })
-      .from(technicalDesignRevision)
-      .where(eq(technicalDesignRevision.ticketId, ticketID))
-      .orderBy(desc(technicalDesignRevision.ordinal))
+      .select({ requirementRevisionId: ticketRevision.requirementRevisionId })
+      .from(ticketRevision)
+      .where(
+        and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")),
+      )
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
   ]);
   return (
@@ -156,12 +158,12 @@ async function resolveTechnicalPlanningBase(
   const db = drizzleTransaction(transaction);
   const [latest] = await db
     .select({
-      id: technicalDesignRevision.id,
-      requirementRevisionId: technicalDesignRevision.requirementRevisionId,
+      id: ticketRevision.id,
+      requirementRevisionId: ticketRevision.requirementRevisionId,
     })
-    .from(technicalDesignRevision)
-    .where(eq(technicalDesignRevision.ticketId, ticketID))
-    .orderBy(desc(technicalDesignRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [scope] = await db
     .select({ id: requirementApproval.id })

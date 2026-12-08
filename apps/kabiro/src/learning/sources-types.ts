@@ -1,9 +1,9 @@
+import type { createDatabase, drizzleTransaction } from "#db/client";
 import {
   type LearningCase,
   type LearningTarget,
   learningCase,
 } from "#domain/conversation/learning";
-import type { createDatabase, drizzleTransaction } from "#db/client";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
 export type LearningDrizzle = ReturnType<typeof drizzleTransaction>;

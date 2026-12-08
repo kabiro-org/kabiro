@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
   auditEvent,
+  developmentWorkspace,
   operation,
   project,
-  substrateSource,
   workspaceSharedDocument,
 } from "#db/schema";
 import type { SetupInspectionOutput } from "#domain/project/setup";
@@ -123,17 +123,16 @@ async function fixture() {
       branch: "main",
     };
     const seedConfirmedAt = new Date();
-    await f.database.db.insert(substrateSource).values({
-      workspaceId: f.workspaceID,
-      actorUid: null,
-      owner: "service",
-      seed,
-      serviceBase: seed.id,
-    });
     await f.database.db
-      .update(substrateSource)
-      .set({ seedConfirmedAt })
-      .where(eq(substrateSource.workspaceId, f.workspaceID));
+      .update(developmentWorkspace)
+      .set({
+        sourceActorUid: null,
+        sourceOwner: "service",
+        sourceSeed: seed,
+        sourceServiceBase: seed.id,
+        sourceSeedConfirmedAt: seedConfirmedAt,
+      })
+      .where(eq(developmentWorkspace.id, f.workspaceID));
     const lease: SubstrateSourceLease = {
       workspaceID: f.workspaceID,
       actorUID: null,
@@ -263,7 +262,7 @@ test.each(["initial", "after Stop"] as const)(
 run(
   "Source seeded before setup confirmation gains only missing approved files and retains README edits",
   async (f) => {
-    const before = await f.database.db.select().from(substrateSource);
+    const before = await f.database.db.select().from(developmentWorkspace);
     const id = await inspection(f, { state: "proposal" }, false);
     f.source.files.set("README.md", "Human edit saved after Source was seeded — keep me.\n");
     await f.database.db.insert(workspaceSharedDocument).values({
@@ -304,7 +303,7 @@ run(
       { operation: "read", body: { path: systemPath } },
       { operation: "read", body: { path: templatePath } },
     ]);
-    expect(await f.database.db.select().from(substrateSource)).toEqual(before);
+    expect(await f.database.db.select().from(developmentWorkspace)).toEqual(before);
     expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
   },
 );

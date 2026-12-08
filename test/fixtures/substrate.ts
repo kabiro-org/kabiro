@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { runtimeIdentity } from "#domain/runtime/identity";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agent/runtime-shutdown";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
@@ -190,8 +190,12 @@ export async function substrateFixture(
       actorUID: string,
       sql: DatabaseTransaction | typeof database.client = database.client,
     ) {
-      await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid)
-        VALUES(${workspaceID},${actorUID})`;
+      const updated = await sql`UPDATE kabiro.development_workspace
+        SET source_owner='actor',source_actor_uid=${actorUID}
+        WHERE id=${workspaceID} AND source_owner IS NULL
+        RETURNING id`;
+      if (updated.length !== 1)
+        throw new Error("Source lease already admitted or workspace missing");
     },
     execution(call?: SubstrateCall, sources?: SubstrateSourceHandoff) {
       return createSubstrateExecution(

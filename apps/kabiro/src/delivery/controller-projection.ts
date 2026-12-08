@@ -1,17 +1,23 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   and,
   asc,
   count,
+  DrizzleQueryError,
   desc,
   eq,
   exists,
+  inArray,
   isNotNull,
   ne,
   notInArray,
   or,
   sql as query,
 } from "drizzle-orm";
+import type { createDatabase, drizzleTransaction } from "#db/client";
 import {
+  agentTurn,
+  auditEvent,
   candidateReview,
   changeCommitOperation,
   change as changeTable,
@@ -21,8 +27,118 @@ import {
   ticket,
   verification as verificationTable,
 } from "#db/schema";
+import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../agent/api";
-import type { Database, DrizzleDB } from "./controller-types";
+import { CommandError } from "../command-error";
+import type { RuntimeAttemptView } from "../runtime/types";
+import type { createDeliveryCoordination } from "./coordination";
+import type { createChangeIntegration } from "./integration";
+import type { createDeliveryVerification } from "./verification";
+
+export type Database = ReturnType<typeof createDatabase>;
+export type DrizzleDB = ReturnType<typeof drizzleTransaction>;
+export type ForgeClient = ReturnType<typeof createForgejoClient>;
+export type DeliveryIntegration = Pick<ReturnType<typeof createChangeIntegration>, "reconcile">;
+export type DeliveryCoordination = ReturnType<typeof createDeliveryCoordination>;
+export type DeliveryVerificationChecks = ReturnType<typeof createDeliveryVerification>;
+
+export type RuntimeController = {
+  startVerification(verificationID: string, userID: string): Promise<RuntimeAttemptView | null>;
+  startStagingReplacement(promotionID: string, userID: string): Promise<RuntimeAttemptView | null>;
+  pause(attemptID: string): Promise<RuntimeAttemptView | null>;
+  stop(attemptID: string): Promise<RuntimeAttemptView | null>;
+};
+
+export type AgentController = {
+  review?(changeID: string, reviewID: string, userID: string): Promise<unknown>;
+  prompt(
+    changeID: string,
+    text: string,
+    userID: string,
+    commandID: string,
+    repair?: boolean,
+  ): Promise<unknown>;
+};
+
+export function bounded(value: string, limit = 2_000): string {
+  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+}
+
+export function failureMessage(cause: unknown, fallback: string): string {
+  // Drizzle's wrapper includes SQL parameters. Persist the original driver
+  // message as before, never runner credentials or other query inputs.
+  if (cause instanceof DrizzleQueryError) return failureMessage(cause.cause, fallback);
+  return bounded(cause instanceof Error ? cause.message : fallback);
+}
+
+export async function hasActiveAgentTurn(db: DrizzleDB, changeID: string): Promise<boolean> {
+  const [work] = await db
+    .select({ id: agentTurn.id })
+    .from(agentTurn)
+    .where(
+      and(
+        eq(agentTurn.changeId, changeID),
+        inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+      ),
+    );
+  return Boolean(work);
+}
+
+export async function replayPolicyCommand(
+  db: DrizzleDB,
+  params: {
+    commandID: string;
+    scope: string;
+    userID: string;
+    input: Record<string, unknown>;
+    conflictMessage: string;
+  },
+): Promise<boolean> {
+  const dedupeKey = `usage.policy_command:${params.commandID}`;
+  const [replay] = await db
+    .select({
+      scope: auditEvent.scopeId,
+      actor: auditEvent.actorId,
+      input: query<Record<string, unknown>>`${auditEvent.payload}->'input'`,
+    })
+    .from(auditEvent)
+    .where(eq(auditEvent.dedupeKey, dedupeKey));
+  if (!replay) return false;
+  if (
+    replay.scope !== params.scope ||
+    replay.actor !== params.userID ||
+    !isDeepStrictEqual(replay.input, params.input)
+  )
+    throw new CommandError("conflict", params.conflictMessage);
+  return true;
+}
+
+export async function recordPolicyCommand(
+  db: DrizzleDB,
+  params: {
+    commandID: string;
+    scope: string;
+    userID: string;
+    input: Record<string, unknown>;
+    result: Record<string, unknown>;
+  },
+) {
+  await db.insert(auditEvent).values({
+    id: params.commandID,
+    kind: "usage.policy_command",
+    scopeType: "execution_policy",
+    scopeId: params.scope,
+    actorId: params.userID,
+    dedupeKey: `usage.policy_command:${params.commandID}`,
+    payload: {
+      commandId: params.commandID,
+      scope: params.scope,
+      actorId: params.userID,
+      input: params.input,
+      result: params.result,
+    },
+  });
+}
 
 export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
   const failedVerifications = db

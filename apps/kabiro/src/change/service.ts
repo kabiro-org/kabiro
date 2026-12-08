@@ -8,10 +8,9 @@ import {
   conversationEntry,
   requirementApproval,
   requirementRevision,
-  technicalDesignRevision,
   ticket,
   ticketConversation,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import type { implementationInput } from "#domain/change/implementation";
 import { sourceCitationInput } from "#domain/conversation/conversation";
@@ -94,47 +93,41 @@ export function createTicketService(options: {
         .orderBy(desc(requirementRevision.ordinal));
       const documentRevisions = await db
         .select({
-          id: ticketDocumentRevision.id,
-          ordinal: ticketDocumentRevision.ordinal,
-          title: ticketDocumentRevision.title,
-          description: ticketDocumentRevision.description,
-          canonicalContent: ticketDocumentRevision.canonicalContent,
-          contentDigest: ticketDocumentRevision.contentDigest,
-          requirementRevisionId: ticketDocumentRevision.requirementRevisionId,
-          createdAt: ticketDocumentRevision.createdAt,
+          id: ticketRevision.id,
+          ordinal: ticketRevision.ordinal,
+          title: sql<string>`coalesce(${ticketRevision.meta}->>'title', '')`,
+          description: sql<string>`coalesce(${ticketRevision.meta}->>'description', '')`,
+          canonicalContent: ticketRevision.canonicalContent,
+          contentDigest: ticketRevision.contentDigest,
+          requirementRevisionId: ticketRevision.requirementRevisionId,
+          createdAt: ticketRevision.createdAt,
           author: authUser.name,
-          authorKind: ticketDocumentRevision.authorKind,
-          proposalEntryId: ticketDocumentRevision.proposalEntryId,
+          authorKind: ticketRevision.authorKind,
+          proposalEntryId: ticketRevision.proposalEntryId,
           approvalId: requirementApproval.id,
           monitoringIncidentId: requirementApproval.monitoringIncidentId,
         })
-        .from(ticketDocumentRevision)
-        .leftJoin(authUser, eq(authUser.id, ticketDocumentRevision.createdBy))
+        .from(ticketRevision)
+        .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
         .leftJoin(
           requirementApproval,
           and(
-            eq(
-              requirementApproval.requirementRevisionId,
-              ticketDocumentRevision.requirementRevisionId,
-            ),
+            eq(requirementApproval.requirementRevisionId, ticketRevision.requirementRevisionId),
             exists(
               db
                 .select({ id: requirementRevision.id })
                 .from(requirementRevision)
                 .where(
                   and(
-                    eq(requirementRevision.id, ticketDocumentRevision.requirementRevisionId),
-                    eq(
-                      requirementRevision.canonicalContent,
-                      ticketDocumentRevision.canonicalContent,
-                    ),
+                    eq(requirementRevision.id, ticketRevision.requirementRevisionId),
+                    eq(requirementRevision.canonicalContent, ticketRevision.canonicalContent),
                   ),
                 ),
             ),
           ),
         )
-        .where(eq(ticketDocumentRevision.ticketId, ticketID))
-        .orderBy(desc(ticketDocumentRevision.ordinal));
+        .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
+        .orderBy(desc(ticketRevision.ordinal));
       const [origin] = await db
         .select({ id: ticket.id, title: ticket.title })
         .from(auditEvent)
@@ -168,9 +161,14 @@ export function createTicketService(options: {
             eq(conversationEntry.kind, "requirement"),
             notExists(
               db
-                .select({ id: ticketDocumentRevision.id })
-                .from(ticketDocumentRevision)
-                .where(eq(ticketDocumentRevision.proposalEntryId, conversationEntry.id)),
+                .select({ id: ticketRevision.id })
+                .from(ticketRevision)
+                .where(
+                  and(
+                    eq(ticketRevision.kind, "document"),
+                    eq(ticketRevision.proposalEntryId, conversationEntry.id),
+                  ),
+                ),
             ),
             notExists(
               db
@@ -193,35 +191,40 @@ export function createTicketService(options: {
         (await access.canDevelop(userID, savedTicket.projectId));
       const developer = await access.canDevelop(userID, savedTicket.projectId);
       const [technical] = await db
-        .select({ id: technicalDesignRevision.id })
-        .from(technicalDesignRevision)
-        .where(eq(technicalDesignRevision.ticketId, ticketID))
+        .select({ id: ticketRevision.id })
+        .from(ticketRevision)
+        .where(
+          and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")),
+        )
         .limit(1);
       const technicalDesigns = developer
         ? await db
             .select({
-              id: technicalDesignRevision.id,
-              ordinal: technicalDesignRevision.ordinal,
-              requirementRevisionId: technicalDesignRevision.requirementRevisionId,
-              sourceCommit: technicalDesignRevision.sourceCommit,
-              canonicalContent: technicalDesignRevision.canonicalContent,
-              citations: technicalDesignRevision.citations,
-              diagramRenders: technicalDesignRevision.diagramRenders,
-              rendererVersion: technicalDesignRevision.rendererVersion,
-              authorKind: technicalDesignRevision.authorKind,
-              createdAt: technicalDesignRevision.createdAt,
+              id: ticketRevision.id,
+              ordinal: ticketRevision.ordinal,
+              requirementRevisionId: ticketRevision.requirementRevisionId,
+              sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
+              canonicalContent: ticketRevision.canonicalContent,
+              citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
+              diagramRenders: sql<unknown>`coalesce(${ticketRevision.meta}->'diagramRenders', '[]'::jsonb)`,
+              rendererVersion: sql<string>`coalesce(${ticketRevision.meta}->>'rendererVersion', '')`,
+              authorKind: ticketRevision.authorKind,
+              createdAt: ticketRevision.createdAt,
               approved: exists(
                 db
                   .select({ id: requirementApproval.id })
                   .from(requirementApproval)
-                  .where(
-                    eq(requirementApproval.technicalDesignRevisionId, technicalDesignRevision.id),
-                  ),
+                  .where(eq(requirementApproval.technicalDesignRevisionId, ticketRevision.id)),
               ),
             })
-            .from(technicalDesignRevision)
-            .where(eq(technicalDesignRevision.ticketId, ticketID))
-            .orderBy(desc(technicalDesignRevision.ordinal))
+            .from(ticketRevision)
+            .where(
+              and(
+                eq(ticketRevision.ticketId, ticketID),
+                eq(ticketRevision.kind, "technical_design"),
+              ),
+            )
+            .orderBy(desc(ticketRevision.ordinal))
         : [];
       const technicalPlanningPending = await database.client.begin((sql) =>
         technicalPlanningOutstandingIn(sql, ticketID, revisions[0]?.id ?? null),
@@ -265,24 +268,27 @@ export function createTicketService(options: {
       await access.requireDevelopment(userID, savedTicket.projectID);
       const [previous] = await database.db
         .select({
-          requirementRevisionId: technicalDesignRevision.requirementRevisionId,
-          sourceCommit: technicalDesignRevision.sourceCommit,
-          citations: technicalDesignRevision.citations,
-          planningTurnID: technicalDesignRevision.planningTurnId,
+          requirementRevisionId: ticketRevision.requirementRevisionId,
+          sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
+          citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
+          planningTurnID: ticketRevision.planningTurnId,
         })
-        .from(technicalDesignRevision)
+        .from(ticketRevision)
         .where(
           and(
-            eq(technicalDesignRevision.id, input.expectedRevisionId),
-            eq(technicalDesignRevision.ticketId, ticketID),
+            eq(ticketRevision.id, input.expectedRevisionId),
+            eq(ticketRevision.ticketId, ticketID),
+            eq(ticketRevision.kind, "technical_design"),
           ),
         );
-      if (!previous) throw new CommandError("conflict", "The technical design is unavailable.");
+      const requirementRevisionId = previous?.requirementRevisionId;
+      if (!previous || !requirementRevisionId)
+        throw new CommandError("conflict", "The technical design is unavailable.");
       const [document] = await database.db
-        .select({ id: ticketDocumentRevision.id })
-        .from(ticketDocumentRevision)
-        .where(eq(ticketDocumentRevision.ticketId, ticketID))
-        .orderBy(desc(ticketDocumentRevision.ordinal))
+        .select({ id: ticketRevision.id })
+        .from(ticketRevision)
+        .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
+        .orderBy(desc(ticketRevision.ordinal))
         .limit(1);
       const renders = await renderArchitectureDiagrams(input.content);
       await database.client.begin((sql) =>
@@ -294,7 +300,7 @@ export function createTicketService(options: {
           renders,
           citations: z.array(sourceCitationInput).parse(previous.citations),
           base: {
-            requirementRevisionId: previous.requirementRevisionId,
+            requirementRevisionId,
             sourceCommit: previous.sourceCommit,
             previousDesignId: input.expectedRevisionId,
             documentId: document?.id ?? null,

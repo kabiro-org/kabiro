@@ -6,7 +6,7 @@ import {
   project,
   requirementApproval,
   requirementRevision,
-  technicalDesignRevision,
+  ticketRevision,
   ticket as ticketTable,
 } from "#db/schema";
 import { changeIdentity } from "#domain/change/change";
@@ -88,11 +88,14 @@ async function verifyBaseScopeIn(
   implementation: ImplementationAdmission,
 ) {
   const [technicalScope] = await db
-    .select({ sourceCommit: technicalDesignRevision.sourceCommit })
+    .select({ sourceCommit: query<string>`${ticketRevision.meta}->>'sourceCommit'` })
     .from(requirementApproval)
     .innerJoin(
-      technicalDesignRevision,
-      eq(technicalDesignRevision.id, requirementApproval.technicalDesignRevisionId),
+      ticketRevision,
+      and(
+        eq(ticketRevision.id, requirementApproval.technicalDesignRevisionId),
+        eq(ticketRevision.kind, "technical_design"),
+      ),
     )
     .where(eq(requirementApproval.id, approvalID));
   if (technicalScope && technicalScope.sourceCommit !== baseHeadSha)

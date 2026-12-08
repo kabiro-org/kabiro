@@ -391,10 +391,10 @@ if (process.argv.includes("--serve")) {
         const [source] =
           role === "parent"
             ? await database.client<{ id: string }[]>`
-          SELECT source.workspace_id AS id FROM kabiro.substrate_source source
-          JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=source.workspace_id
-          WHERE attempt.id=${attemptID} AND source.actor_uid=${headers["x-kabiro-runtime-actor-uid"]}
-            AND source.owner='actor' AND source.writable`
+          SELECT workspace.id FROM kabiro.development_workspace workspace
+          JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=workspace.id
+          WHERE attempt.id=${attemptID} AND workspace.source_actor_uid=${headers["x-kabiro-runtime-actor-uid"]}
+            AND workspace.source_owner='actor' AND workspace.source_writable`
             : [];
         // Process readiness precedes its asynchronous native recovery. Like a
         // real Connector, retry only this transport upgrade until the original
@@ -474,11 +474,10 @@ if (process.argv.includes("--serve")) {
                 state: string;
               }[]
             >`SELECT attempt.id AS "attemptID",writer.writer_epoch::float8 AS epoch,writer.writer_state AS state
-          FROM kabiro.substrate_source source JOIN kabiro.runtime_attempt attempt
-            ON attempt.workspace_id=source.workspace_id AND attempt.actor_uid=source.actor_uid
-          JOIN kabiro.development_workspace workspace ON workspace.id=source.workspace_id
+          FROM kabiro.development_workspace workspace JOIN kabiro.runtime_attempt attempt
+            ON attempt.workspace_id=workspace.id AND attempt.actor_uid=workspace.source_actor_uid
           JOIN kabiro.change writer ON writer.id=workspace.change_id
-          WHERE source.workspace_id=${path[1] ?? ""} AND source.owner='actor' AND source.writable
+          WHERE workspace.id=${path[1] ?? ""} AND workspace.source_owner='actor' AND workspace.source_writable
             AND attempt.id=${connection.attemptID}
             AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
             AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`

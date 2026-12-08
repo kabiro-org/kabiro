@@ -188,18 +188,20 @@ test.each([
         const source = await sources.lease(f.workspaceID, tx);
         if (!source?.seed) throw Error("Owned initial Source seed missing");
         const id = uid();
-        await tx`UPDATE kabiro.substrate_source SET seed_confirmed_at=now() WHERE workspace_id=${f.workspaceID}`;
-        await tx`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${id} WHERE workspace_id=${f.workspaceID}`;
-        await tx`UPDATE kabiro.substrate_source SET generation=1,checkpoint=${JSON.stringify({
-          id,
-          workspaceID: f.workspaceID,
-          actorUID: null,
-          seedID: source.seed.id,
-          writerEpoch: 2,
-          generation: 1,
-          bundle: { version: 1, bytes: 1, sha256: "a".repeat(64), chunks: ["a".repeat(64)] },
-        })}::jsonb WHERE workspace_id=${f.workspaceID}`;
-        await tx`UPDATE kabiro.substrate_source SET owner='actor',actor_uid=${actor.metadata.uid},writable=true,writer_epoch=3,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+        await tx`UPDATE kabiro.development_workspace SET source_seed_confirmed_at=now() WHERE id=${f.workspaceID}`;
+        await tx`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${id} WHERE id=${f.workspaceID}`;
+        await tx`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(
+          {
+            id,
+            workspaceID: f.workspaceID,
+            actorUID: null,
+            seedID: source.seed.id,
+            writerEpoch: 2,
+            generation: 1,
+            bundle: { version: 1, bytes: 1, sha256: "a".repeat(64), chunks: ["a".repeat(64)] },
+          },
+        )}::jsonb WHERE id=${f.workspaceID}`;
+        await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actor.metadata.uid},source_writable=true,source_writer_epoch=3,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
         const resume = await intendActorRPCIn(tx, f.attemptID, "resume", null, actor);
         await dispatchActorRPCIn(tx, f.attemptID, resume);
         actor.metadata.version = "3";
@@ -370,7 +372,7 @@ test.each([
       if (scenario === "bound-input")
         await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${repair.id}`;
       if (scenario === "frozen-source")
-        await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=4,checkpoint_id=${uid()} WHERE workspace_id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=4,source_checkpoint_id=${uid()} WHERE id=${f.workspaceID}`;
       const writers = createChangeWriterController({
         database: f.database,
         runtime,

@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, exists, sql as expression, notExists } from "drizzle-orm";
 import type { z } from "zod";
-import type { sourceCitationInput } from "#domain/conversation/conversation";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   requirementApproval,
   requirementRevision,
-  technicalDesignRevision,
   ticket,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
+import type { sourceCitationInput } from "#domain/conversation/conversation";
 import { requirementContentInput } from "#domain/requirement/content";
 import {
   type TechnicalDesignContent,
@@ -46,15 +45,16 @@ export async function technicalPlanningOutstandingIn(
     .where(
       notExists(
         db
-          .select({ id: technicalDesignRevision.id })
-          .from(technicalDesignRevision)
+          .select({ id: ticketRevision.id })
+          .from(ticketRevision)
           .where(
             and(
-              eq(technicalDesignRevision.ticketId, ticketID),
+              eq(ticketRevision.ticketId, ticketID),
+              eq(ticketRevision.kind, "technical_design"),
               requirementRevisionID
-                ? eq(technicalDesignRevision.requirementRevisionId, requirementRevisionID)
+                ? eq(ticketRevision.requirementRevisionId, requirementRevisionID)
                 : expression`false`,
-              eq(technicalDesignRevision.planningTurnId, request.id),
+              eq(ticketRevision.planningTurnId, request.id),
             ),
           ),
       ),
@@ -103,18 +103,20 @@ export async function saveTechnicalDesignIn(
   const digest = createHash("sha256").update(canonical).digest("hex");
   const [replay] = await db
     .select({
-      contentDigest: technicalDesignRevision.contentDigest,
-      userID: technicalDesignRevision.createdBy,
-      ticketID: technicalDesignRevision.ticketId,
-      previousID: technicalDesignRevision.previousRevisionId,
-      productID: technicalDesignRevision.requirementRevisionId,
-      sourceCommit: technicalDesignRevision.sourceCommit,
-      requestID: technicalDesignRevision.planningTurnId,
+      kind: ticketRevision.kind,
+      contentDigest: ticketRevision.contentDigest,
+      userID: ticketRevision.createdBy,
+      ticketID: ticketRevision.ticketId,
+      previousID: ticketRevision.previousRevisionId,
+      productID: ticketRevision.requirementRevisionId,
+      sourceCommit: expression<string | null>`${ticketRevision.meta}->>'sourceCommit'`,
+      requestID: ticketRevision.planningTurnId,
     })
-    .from(technicalDesignRevision)
-    .where(eq(technicalDesignRevision.id, input.id));
+    .from(ticketRevision)
+    .where(eq(ticketRevision.id, input.id));
   if (replay) {
     if (
+      replay.kind !== "technical_design" ||
       replay.contentDigest !== digest ||
       replay.userID !== input.userID ||
       replay.ticketID !== input.ticketID ||
@@ -134,18 +136,20 @@ export async function saveTechnicalDesignIn(
     .limit(1);
   const [document] = await db
     .select({
-      id: ticketDocumentRevision.id,
-      revisionID: ticketDocumentRevision.requirementRevisionId,
+      id: ticketRevision.id,
+      revisionID: ticketRevision.requirementRevisionId,
     })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, input.ticketID))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, input.ticketID), eq(ticketRevision.kind, "document")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [previous] = await db
-    .select({ id: technicalDesignRevision.id, ordinal: technicalDesignRevision.ordinal })
-    .from(technicalDesignRevision)
-    .where(eq(technicalDesignRevision.ticketId, input.ticketID))
-    .orderBy(desc(technicalDesignRevision.ordinal))
+    .select({ id: ticketRevision.id, ordinal: ticketRevision.ordinal })
+    .from(ticketRevision)
+    .where(
+      and(eq(ticketRevision.ticketId, input.ticketID), eq(ticketRevision.kind, "technical_design")),
+    )
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   if (
     savedTicket.admitted ||
@@ -172,21 +176,24 @@ export async function saveTechnicalDesignIn(
   }
   if (input.renders.length !== content.diagrams.length)
     throw new CommandError("conflict", "Every architecture diagram needs a rendering outcome.");
-  await db.insert(technicalDesignRevision).values({
+  await db.insert(ticketRevision).values({
     id: input.id,
     ticketId: input.ticketID,
+    kind: "technical_design",
     requirementRevisionId: input.base.requirementRevisionId,
     previousRevisionId: input.base.previousDesignId,
     ordinal: (previous?.ordinal ?? 0) + 1,
-    sourceCommit: input.base.sourceCommit,
     canonicalContent: canonical,
     contentDigest: digest,
-    citations: input.citations,
-    diagramRenders: input.renders,
-    rendererVersion: diagramRendererVersion,
     createdBy: input.userID,
     authorKind: input.turnID ? "ai" : "human",
     turnId: input.turnID ?? null,
     planningTurnId: input.base.requestId ?? null,
+    meta: {
+      sourceCommit: input.base.sourceCommit,
+      citations: input.citations,
+      diagramRenders: input.renders,
+      rendererVersion: diagramRendererVersion,
+    },
   });
 }

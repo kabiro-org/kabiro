@@ -1,6 +1,7 @@
 import { createEffect, createSignal, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
 import { APIRequestError } from "../api-client";
+import { formatDate, type TranslationKey, t } from "../i18n/client";
 import {
   createReleaseAccess,
   endProjectPublication,
@@ -12,16 +13,66 @@ import {
 } from "../server-functions/releases";
 import { serverCall } from "../server-functions/result";
 import { observeKabiroRead } from "../zero/reads";
-import type {
-  AccessCommand,
-  ReleaseCommandState,
-  ReleaseDialog,
-  ReleasePanel,
-} from "./settings-types";
+
+export type Release = ReleaseSettingsView["releases"][number];
+export type ReleaseGrant = ReleaseSettingsView["access"][number];
+
+export type ReleaseDialog =
+  | { kind: "none" }
+  | {
+      kind: "confirm-publish";
+      version: string;
+      commitSHA: string;
+      notes: string;
+      commandID: string;
+    }
+  | { kind: "confirm-end"; releaseID: string }
+  | { kind: "confirm-rotate"; grantID: string; commandID: string }
+  | { kind: "confirm-revoke"; grantID: string }
+  | { kind: "show-credential"; username: string; token: string | null; revealed: boolean };
+
+type ReleaseCommandState =
+  | { kind: "idle" }
+  | { kind: "busy" }
+  | { kind: "error"; message: string }
+  | { kind: "notice"; message: string };
+
+type AccessCommand = { commandID: string; name: string; scope: "git" | "packages" };
+
+const stateLabelKeys: Record<Release["state"], TranslationKey> = {
+  pending: "settingsOps.releaseStatePending",
+  dispatching: "settingsOps.releaseStateDispatching",
+  running: "settingsOps.releaseStateRunning",
+  checking: "settingsOps.releaseStateChecking",
+  publishing: "settingsOps.releaseStatePublishing",
+  published: "settingsOps.releaseStatePublished",
+  failed: "settingsOps.releaseStateFailed",
+  uncertain: "settingsOps.releaseStateUncertain",
+};
+
+export const releaseStatus = (release: Release) => {
+  const status = t(stateLabelKeys[release.state]);
+  return release.endedAt ? t("settingsOps.releaseStatusEnded", { status }) : status;
+};
+
+export const releaseDateLabel = (value: string) =>
+  formatDate(value, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+export function focusDecision(trigger: HTMLElement) {
+  const entry = trigger.closest("li, dialog");
+  queueMicrotask(() => {
+    const decision = entry?.querySelector<HTMLElement>(".release-confirmation");
+    decision?.querySelector<HTMLElement>("h4")?.focus();
+    decision?.scrollIntoView({ block: "nearest" });
+  });
+}
 
 export function createReleaseSettingsState(props: { projectID: string; active: boolean }) {
   const [view, setView] = createSignal<ReleaseSettingsView>();
-  const [panel, setPanel] = createSignal<ReleasePanel>("versions");
   const [version, setVersion] = createSignal("");
   const [notes, setNotes] = createSignal("");
   const [name, setName] = createSignal("");
@@ -96,7 +147,6 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       accessCommand = undefined;
       if (shownProject !== projectID) {
         shownProject = projectID;
-        setPanel("versions");
         setView(undefined);
         setVersion("");
         setNotes("");
@@ -141,11 +191,9 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         ? "This version is already reserved. Choose a new version."
         : "";
 
-  // Only the empty version is explained here; every other blocker has its own message.
-  const versionHint = () =>
+  const publishReady = () =>
     Boolean(
-      !version() &&
-        view()?.canPublish &&
+      view()?.canPublish &&
         view()?.candidateSHA &&
         !loadError() &&
         !view()?.configurationError &&
@@ -153,23 +201,9 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         !activePublication(),
     );
 
-  const canReview = () =>
-    Boolean(
-      view()?.canPublish &&
-        view()?.candidateSHA &&
-        !loadError() &&
-        !view()?.configurationError &&
-        (!view()?.contract || view()?.configured) &&
-        !activePublication() &&
-        version() &&
-        !versionError(),
-    );
-
-  function choosePanel(value: ReleasePanel) {
-    setPanel(value);
-    setDialog({ kind: "none" });
-    if (!busy()) setCommand({ kind: "idle" });
-  }
+  // Only the empty version is explained here; every other blocker has its own message.
+  const versionHint = () => Boolean(!version() && publishReady());
+  const canReview = () => Boolean(publishReady() && version() && !versionError());
 
   function refresh() {
     void runAction(async () => undefined);
@@ -283,7 +317,6 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
 
   return {
     view,
-    panel,
     version,
     setVersion,
     notes,
@@ -302,7 +335,6 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     versionError,
     versionHint,
     canReview,
-    choosePanel,
     refresh,
     reviewPublication,
     confirmPublish,

@@ -423,13 +423,13 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     });
   }
 
-  async function rotateAccess(userID: string, projectID: string, id: string, commandID: string) {
-    await access.requireProject(userID, projectID, true);
-    await access.requireDevelopment(userID, projectID);
-    const [previousRow] = await database.db
-      .select({
-        payload: releaseAccessGrant.payload,
-      })
+  async function requireExternalGrant(
+    db: ReturnType<typeof drizzleTransaction> | ReleaseDatabase["db"],
+    projectID: string,
+    id: string,
+  ) {
+    const [grant] = await db
+      .select({ id: releaseAccessGrant.id, payload: releaseAccessGrant.payload })
       .from(releaseAccessGrant)
       .where(
         and(
@@ -438,7 +438,14 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
           query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
         ),
       );
-    if (!previousRow) throw new CommandError("not-found", "Machine access not found");
+    if (!grant) throw new CommandError("not-found", "Machine access not found");
+    return grant;
+  }
+
+  async function rotateAccess(userID: string, projectID: string, id: string, commandID: string) {
+    await access.requireProject(userID, projectID, true);
+    await access.requireDevelopment(userID, projectID);
+    const previousRow = await requireExternalGrant(database.db, projectID, id);
     const previous = {
       name: String(previousRow.payload["name"] ?? ""),
       scope: previousRow.payload["scope"] as "git" | "packages",
@@ -449,17 +456,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   async function revokeAccess(userID: string, projectID: string, id: string) {
     return lock(projectID, async (sql) => {
       await authorize(sql, userID, projectID, true);
-      const [grant] = await drizzleTransaction(sql)
-        .select({ id: releaseAccessGrant.id })
-        .from(releaseAccessGrant)
-        .where(
-          and(
-            eq(releaseAccessGrant.id, id),
-            eq(releaseAccessGrant.projectId, projectID),
-            query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
-          ),
-        );
-      if (!grant) throw new CommandError("not-found", "Machine access not found");
+      await requireExternalGrant(drizzleTransaction(sql), projectID, id);
       await revoke(id);
     });
   }

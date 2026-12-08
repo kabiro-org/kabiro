@@ -22,7 +22,6 @@ import {
   operation as operationTable,
   runtimeAttempt,
   substrateProvision,
-  substrateSource,
 } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import {
@@ -103,27 +102,27 @@ async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: 
   const [retained] =
     ctx.workspaceID && ctx.sources && prior.actorUID
       ? await drizzleTransaction(sql)
-          .select({ workspaceID: substrateSource.workspaceId })
-          .from(substrateSource)
+          .select({ workspaceID: developmentWorkspace.id })
+          .from(developmentWorkspace)
           .innerJoin(
             substrateProvision,
             and(
-              eq(substrateProvision.ownerId, substrateSource.workspaceId),
+              eq(substrateProvision.ownerId, developmentWorkspace.id),
               eq(substrateProvision.kind, "workspace"),
               eq(substrateProvision.generation, ctx.config.generation),
             ),
           )
           .where(
             and(
-              eq(substrateSource.workspaceId, ctx.workspaceID),
-              eq(substrateSource.owner, "service"),
-              eq(substrateSource.writable, true),
+              eq(developmentWorkspace.id, ctx.workspaceID),
+              eq(developmentWorkspace.sourceOwner, "service"),
+              eq(developmentWorkspace.sourceWritable, true),
               or(
                 and(
-                  eq(substrateSource.actorUid, prior.actorUID),
-                  isNotNull(substrateSource.checkpoint),
+                  eq(developmentWorkspace.sourceActorUid, prior.actorUID),
+                  isNotNull(developmentWorkspace.sourceCheckpoint),
                 ),
-                expression`${prior.sourceProtocol === "2"} AND ${substrateSource.serviceBase} IS NOT NULL`,
+                expression`${prior.sourceProtocol === "2"} AND ${developmentWorkspace.sourceServiceBase} IS NOT NULL`,
               ),
             ),
           )
@@ -340,20 +339,20 @@ export function getExecution(ctx: SubstrateExecContext) {
     }
     let sourceHandoff: "pending" | "confirmed-same-node" = "pending";
     const [source] = await drizzleTransaction(sql)
-      .select({ workspaceID: substrateSource.workspaceId })
-      .from(substrateSource)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.workspaceId, substrateSource.workspaceId))
+      .select({ workspaceID: developmentWorkspace.id })
+      .from(developmentWorkspace)
+      .innerJoin(runtimeAttempt, eq(runtimeAttempt.workspaceId, developmentWorkspace.id))
       .where(
         and(
           eq(runtimeAttempt.id, ctx.attemptID),
           eq(runtimeAttempt.state, "paused"),
           isNull(runtimeAttempt.stopIntendedAt),
-          eq(substrateSource.actorUid, actor.metadata.uid),
-          eq(substrateSource.owner, "service"),
-          eq(substrateSource.writable, true),
-          gt(substrateSource.generation, 0),
-          isNotNull(substrateSource.serviceBase),
-          expression`${substrateSource.checkpoint}->>'actorUID'=${actor.metadata.uid}`,
+          eq(developmentWorkspace.sourceActorUid, actor.metadata.uid),
+          eq(developmentWorkspace.sourceOwner, "service"),
+          eq(developmentWorkspace.sourceWritable, true),
+          gt(developmentWorkspace.sourceGeneration, 0),
+          isNotNull(developmentWorkspace.sourceServiceBase),
+          expression`${developmentWorkspace.sourceCheckpoint}->>'actorUID'=${actor.metadata.uid}`,
         ),
       );
     if (source && actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint) {
@@ -405,8 +404,8 @@ export async function stoppedWorkRetainedIn(
     .select({
       id: runtimeAttempt.id,
       state: runtimeAttempt.state,
-      sourceOwner: substrateSource.owner,
-      sourceActorUID: substrateSource.actorUid,
+      sourceOwner: developmentWorkspace.sourceOwner,
+      sourceActorUID: developmentWorkspace.sourceActorUid,
     })
     .from(runtimeAttempt)
     .innerJoin(
@@ -436,7 +435,6 @@ export async function stoppedWorkRetainedIn(
         isNotNull(agentTurn.codingPromptId),
       ),
     )
-    .innerJoin(substrateSource, eq(substrateSource.workspaceId, developmentWorkspace.id))
     .where(
       and(
         eq(runtimeAttempt.id, ctx.attemptID),
@@ -458,19 +456,19 @@ export async function stoppedWorkRetainedIn(
         eq(change.sessionStopId, stopID),
         isNotNull(change.sessionNativeSessionConfirmedAt),
         inArray(agentTurn.state, ["failed", "stopped", "completed"]),
-        eq(substrateSource.writable, true),
-        gt(substrateSource.generation, 0),
-        isNull(substrateSource.checkpointId),
+        eq(developmentWorkspace.sourceWritable, true),
+        gt(developmentWorkspace.sourceGeneration, 0),
+        isNull(developmentWorkspace.sourceCheckpointId),
         or(
           and(
-            eq(substrateSource.owner, "actor"),
+            eq(developmentWorkspace.sourceOwner, "actor"),
             isNotNull(runtimeAttempt.readyAt),
-            isNotNull(substrateSource.seedConfirmedAt),
+            isNotNull(developmentWorkspace.sourceSeedConfirmedAt),
           ),
           and(
-            eq(substrateSource.owner, "service"),
-            isNotNull(substrateSource.serviceBase),
-            isNotNull(substrateSource.checkpoint),
+            eq(developmentWorkspace.sourceOwner, "service"),
+            isNotNull(developmentWorkspace.sourceServiceBase),
+            isNotNull(developmentWorkspace.sourceCheckpoint),
           ),
         ),
         notExists(
@@ -516,20 +514,20 @@ export async function stoppedWorkRetainedIn(
   }
   requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
   const [source] = await db
-    .select({ workspaceID: substrateSource.workspaceId })
-    .from(substrateSource)
+    .select({ workspaceID: developmentWorkspace.id })
+    .from(developmentWorkspace)
     .where(
       and(
-        eq(substrateSource.workspaceId, ctx.workspaceID ?? expression`NULL`),
-        eq(substrateSource.actorUid, actor.metadata.uid),
-        eq(substrateSource.owner, "service"),
-        eq(substrateSource.writable, true),
-        isNotNull(substrateSource.serviceBase),
-        gt(substrateSource.generation, 0),
-        expression`${substrateSource.checkpoint}->>'actorUID'=${actor.metadata.uid}`,
-        expression`${substrateSource.checkpoint}->>'workspaceID'=${substrateSource.workspaceId}::text`,
-        expression`(${substrateSource.checkpoint}->>'generation')::bigint=${substrateSource.generation}`,
-        expression`(${substrateSource.checkpoint}->>'writerEpoch')::bigint<${substrateSource.writerEpoch}`,
+        eq(developmentWorkspace.id, ctx.workspaceID ?? expression`NULL`),
+        eq(developmentWorkspace.sourceActorUid, actor.metadata.uid),
+        eq(developmentWorkspace.sourceOwner, "service"),
+        eq(developmentWorkspace.sourceWritable, true),
+        isNotNull(developmentWorkspace.sourceServiceBase),
+        gt(developmentWorkspace.sourceGeneration, 0),
+        expression`${developmentWorkspace.sourceCheckpoint}->>'actorUID'=${actor.metadata.uid}`,
+        expression`${developmentWorkspace.sourceCheckpoint}->>'workspaceID'=${developmentWorkspace.id}::text`,
+        expression`(${developmentWorkspace.sourceCheckpoint}->>'generation')::bigint=${developmentWorkspace.sourceGeneration}`,
+        expression`(${developmentWorkspace.sourceCheckpoint}->>'writerEpoch')::bigint<${developmentWorkspace.sourceWriterEpoch}`,
       ),
     );
   return Boolean(source);
@@ -608,25 +606,19 @@ async function recoverRunningExecutionIn(
               db
                 .select({ workspaceID: developmentWorkspace.id })
                 .from(developmentWorkspace)
-                .innerJoin(
-                  substrateSource,
-                  and(
-                    eq(substrateSource.workspaceId, developmentWorkspace.id),
-                    eq(runtimeAttempt.actorUid, substrateSource.actorUid),
-                  ),
-                )
                 .where(
                   and(
                     eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
                     eq(developmentWorkspace.kind, "personal"),
-                    eq(substrateSource.owner, "actor"),
+                    eq(runtimeAttempt.actorUid, developmentWorkspace.sourceActorUid),
+                    eq(developmentWorkspace.sourceOwner, "actor"),
                     or(
                       and(isNull(runtimeAttempt.readyAt), isNotNull(runtimeAttempt.failure)),
                       and(
                         eq(runtimeAttempt.state, "pausing"),
                         isNotNull(runtimeAttempt.readyAt),
-                        eq(substrateSource.writable, false),
-                        isNotNull(substrateSource.checkpointId),
+                        eq(developmentWorkspace.sourceWritable, false),
+                        isNotNull(developmentWorkspace.sourceCheckpointId),
                       ),
                     ),
                   ),
@@ -816,14 +808,14 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
       const [cleanup] = await db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .innerJoin(substrateSource, eq(substrateSource.workspaceId, runtimeAttempt.workspaceId))
+        .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
         .where(
           and(
             eq(runtimeAttempt.id, ctx.attemptID),
             eq(runtimeAttempt.state, "stopping"),
             isNotNull(runtimeAttempt.stopIntendedAt),
-            eq(substrateSource.actorUid, actorUID),
-            eq(substrateSource.owner, "actor"),
+            eq(developmentWorkspace.sourceActorUid, actorUID),
+            eq(developmentWorkspace.sourceOwner, "actor"),
             noNewerWorkspaceAttempt(db),
           ),
         );

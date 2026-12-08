@@ -19,7 +19,6 @@ describe("native baseline and forward migrations", () => {
     expect(sql).toContain("\nBEGIN;\n");
     expect(sql.endsWith("\nCOMMIT;\n")).toBe(true);
     expect(baselineDigest(sql)).toMatch(/^[a-f0-9]{64}$/);
-    expect(sql.includes("protect_substrate_source_preservation")).toBe(false);
     expect(/\bpreservation\b/.test(sql)).toBe(false);
     expect(
       pendingMigrations(

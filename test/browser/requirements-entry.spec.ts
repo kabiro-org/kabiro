@@ -136,7 +136,7 @@ for (const idea of [false, true])
       .poll(
         async () =>
           (
-            await database.client`SELECT id FROM kabiro.ticket_document_revision WHERE ticket_id=${ticketID} AND author_kind='human'`
+            await database.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='document' AND author_kind='human'`
           ).length,
       )
       .toBeGreaterThan(0);

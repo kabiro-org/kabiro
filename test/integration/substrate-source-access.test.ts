@@ -192,7 +192,8 @@ test.each(["active", "delivered"] as const)(
           WHERE id=${f.changeID}`;
         const before =
           await f.sql`SELECT id,writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change ORDER BY id`;
-        const lease = await f.sql`SELECT * FROM kabiro.substrate_source`;
+        const lease =
+          await f.sql`SELECT id,source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace ORDER BY id`;
         const actorUID = f.actor()?.metadata.uid;
         await expect(f.runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(
           /Ticket execution|commissioned Ticket writer/,
@@ -209,7 +210,9 @@ test.each(["active", "delivered"] as const)(
         expect(
           await f.sql`SELECT id,writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change ORDER BY id`,
         ).toEqual(before);
-        expect(await f.sql`SELECT * FROM kabiro.substrate_source`).toEqual(lease);
+        expect(
+          await f.sql`SELECT id,source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace ORDER BY id`,
+        ).toEqual(lease);
         expect(await f.sql`SELECT id FROM kabiro.agent_turn`).toHaveLength(
           state === "delivered" ? 1 : 0,
         );
@@ -303,7 +306,7 @@ test.each([
           WHERE id=${f.changeID}`;
       }
       if (scenario === "source-frozen") {
-        await f.sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=writer_epoch+1,checkpoint_id=${uid()} WHERE workspace_id=${f.workspaceID}`;
+        await f.sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=source_writer_epoch+1,source_checkpoint_id=${uid()} WHERE id=${f.workspaceID}`;
       }
       if (scenario === "never-ready")
         await f.sql`UPDATE kabiro.runtime_attempt SET ready_at=NULL WHERE id=${f.attemptID}`;
@@ -318,7 +321,8 @@ test.each([
       if (!actor) throw Error("Retained fixture Actor is missing");
       if (scenario === "foreign-actor") actor.metadata.uid = uid();
       if (scenario === "stale-native-version") actor.metadata.version = "1";
-      const lease = await f.sql`SELECT * FROM kabiro.substrate_source`;
+      const lease =
+        await f.sql`SELECT id,source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace ORDER BY id`;
       await expect(f.runtime.resumeForSource(f.attemptID, f.userID)).rejects.toThrow(
         scenario === "foreign-actor"
           ? "Native Actor differs from its immutable create binding"
@@ -329,7 +333,9 @@ test.each([
       expect(f.resumes()).toBe(1);
       expect(f.creates()).toBe(1);
       expect(f.requests).toEqual([]);
-      expect(await f.sql`SELECT * FROM kabiro.substrate_source`).toEqual(lease);
+      expect(
+        await f.sql`SELECT id,source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace ORDER BY id`,
+      ).toEqual(lease);
     }),
   30_000,
 );
@@ -653,8 +659,10 @@ async function mutationFixture(
   }[] = [];
   source.available = async () => true;
   source.forward = async (_workspace, _attempt, operation, request, tx) => {
-    const [lease] = await tx<{ owner: string }[]>`SELECT owner FROM kabiro.substrate_source
-      WHERE workspace_id=${f.workspaceID}`;
+    const [lease] = await tx<
+      { owner: string }[]
+    >`SELECT source_owner AS owner FROM kabiro.development_workspace
+      WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`;
     if (!lease) throw new Error("Owned Source lease missing");
     const input = operation === "events" ? {} : ((await request.json()) as Record<string, unknown>);
     calls.push({
@@ -686,8 +694,8 @@ async function mutationFixture(
           revision: "a".repeat(40),
           branch: f.branch,
         };
-        await tx`INSERT INTO kabiro.substrate_source(workspace_id,owner,service_base,seed)
-          VALUES(${f.workspaceID},'service',${seed.id},${JSON.stringify(seed)}::text::jsonb)`;
+        await tx`UPDATE kabiro.development_workspace SET source_owner='service',source_service_base=${seed.id},source_seed=${JSON.stringify(seed)}::text::jsonb
+          WHERE id=${f.workspaceID} AND source_owner IS NULL`;
         return;
       }
       const snapshotID = uid();
@@ -718,12 +726,12 @@ async function mutationFixture(
       await tx`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
       await f.admitActorSource(actorUID, tx);
       const id = uid();
-      await tx`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${id} WHERE workspace_id=${f.workspaceID}`;
-      await tx`UPDATE kabiro.substrate_source SET generation=1,
-        checkpoint=${JSON.stringify({ id, workspaceID: f.workspaceID, actorUID, generation: 1, writerEpoch: 2 })}::text::jsonb
-        WHERE workspace_id=${f.workspaceID}`;
-      await tx`UPDATE kabiro.substrate_source SET owner='service',writable=true,writer_epoch=3,
-        service_base=checkpoint_id,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+      await tx`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${id} WHERE id=${f.workspaceID}`;
+      await tx`UPDATE kabiro.development_workspace SET source_generation=1,
+        source_checkpoint=${JSON.stringify({ id, workspaceID: f.workspaceID, actorUID, generation: 1, writerEpoch: 2 })}::text::jsonb
+        WHERE id=${f.workspaceID}`;
+      await tx`UPDATE kabiro.development_workspace SET source_owner='service',source_writable=true,source_writer_epoch=3,
+        source_service_base=source_checkpoint_id,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
       await tx`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${f.attemptID}`;
       if (state === "stopped") {
         await tx`UPDATE kabiro.runtime_attempt SET stop_intended_at=now(),delete_intended_at=now(),deleted_at=now() WHERE id=${f.attemptID}`;
@@ -755,11 +763,11 @@ async function mutationFixture(
       async resume() {
         await sql.begin(async (tx) => {
           const id = uid();
-          await tx`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=4,checkpoint_id=${id} WHERE workspace_id=${f.workspaceID}`;
-          await tx`UPDATE kabiro.substrate_source SET generation=2,
-            checkpoint=${JSON.stringify({ id, workspaceID: f.workspaceID, actorUID, generation: 2, writerEpoch: 4 })}::text::jsonb
-            WHERE workspace_id=${f.workspaceID}`;
-          await tx`UPDATE kabiro.substrate_source SET owner='actor',writable=true,writer_epoch=5,checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+          await tx`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=4,source_checkpoint_id=${id} WHERE id=${f.workspaceID}`;
+          await tx`UPDATE kabiro.development_workspace SET source_generation=2,
+            source_checkpoint=${JSON.stringify({ id, workspaceID: f.workspaceID, actorUID, generation: 2, writerEpoch: 4 })}::text::jsonb
+            WHERE id=${f.workspaceID}`;
+          await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_writable=true,source_writer_epoch=5,source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
           await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
         });
       },
@@ -822,7 +830,7 @@ test.each(["read", "list"])(
         await f.resume();
         await f.sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
         const before = [
-          ...(await f.sql`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
+          ...(await f.sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
         ];
         expect((await controller.get(f.workspaceID, f.userID)).state).toBe("paused");
         expect(
@@ -831,7 +839,7 @@ test.each(["read", "list"])(
         ).toBe(200);
         expect(wakes).toBe(1);
         expect([
-          ...(await f.sql`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`),
+          ...(await f.sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`),
         ]).toEqual(before);
         expect(
           (await f.sql`SELECT state FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`)[0]?.[

@@ -1,4 +1,5 @@
-import { and, eq, sql as query } from "drizzle-orm";
+import { timingSafeEqual } from "node:crypto";
+import { and, eq, inArray, isNull, sql as query, type SQL } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import {
   operation as operationTable,
@@ -11,6 +12,7 @@ import {
   releaseArtifact,
   releasePackageOwner,
 } from "#domain/project/release";
+import { runtimePublicationToken } from "#domain/runtime/identity";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -54,14 +56,11 @@ function matchesDispatchedRun(value: DispatchedRunCandidate, attemptID: string, 
   }
 }
 
-function assertObservedRunMatches(
+function matchesObservedWorkflowRun(
   observed: ObservedPublicationRun | null | undefined,
   row: ReleaseRow,
   owner: string,
-): asserts observed is ObservedPublicationRun {
-  const mismatch = new Error(
-    "Publication run identity differs from its admitted commit and inputs",
-  );
+): observed is ObservedPublicationRun {
   if (
     !observed ||
     observed.id !== row.runID ||
@@ -70,14 +69,40 @@ function assertObservedRunMatches(
     observed.workflow_id !== "kabiro-release.yml" ||
     observed.trigger_user.login !== owner
   )
-    throw mismatch;
+    return false;
   const inputs = JSON.parse(observed.event_payload).inputs;
-  if (
-    inputs?.kabiro_release_id !== row.attemptID ||
-    inputs?.version !== row.version ||
-    inputs?.package_owner !== releasePackageOwner(row.projectID)
-  )
-    throw mismatch;
+  return (
+    inputs?.kabiro_release_id === row.attemptID &&
+    inputs?.version === row.version &&
+    inputs?.package_owner === releasePackageOwner(row.projectID)
+  );
+}
+
+function assertObservedRunMatches(
+  observed: ObservedPublicationRun | null | undefined,
+  row: ReleaseRow,
+  owner: string,
+): asserts observed is ObservedPublicationRun {
+  if (!matchesObservedWorkflowRun(observed, row, owner))
+    throw new Error("Publication run identity differs from its admitted commit and inputs");
+}
+
+async function updateAttemptPayload(
+  db: DrizzleTx,
+  attemptID: string,
+  payload: SQL,
+  extraWhere?: SQL,
+) {
+  await db
+    .update(operationTable)
+    .set({ payload, updatedAt: query`now()` })
+    .where(
+      and(
+        eq(operationTable.id, attemptID),
+        eq(operationTable.kind, "releases.attempt"),
+        extraWhere,
+      ),
+    );
 }
 
 async function resolveDispatchedRun(
@@ -113,19 +138,12 @@ async function dispatchPublicationRun(
 ) {
   await publication.protectReleaseTags(repository);
   await state(row, "dispatching");
-  await db
-    .update(operationTable)
-    .set({
-      payload: query`jsonb_set(${operationTable.payload}, '{dispatchIntendedAt}', to_jsonb(now()))`,
-      updatedAt: query`now()`,
-    })
-    .where(
-      and(
-        eq(operationTable.id, row.attemptID),
-        eq(operationTable.kind, "releases.attempt"),
-        query<boolean>`(${operationTable.payload}->>'dispatchIntendedAt') IS NULL`,
-      ),
-    );
+  await updateAttemptPayload(
+    db,
+    row.attemptID,
+    query`jsonb_set(${operationTable.payload}, '{dispatchIntendedAt}', to_jsonb(now()))`,
+    query<boolean>`(${operationTable.payload}->>'dispatchIntendedAt') IS NULL`,
+  );
   const admitted = await sql.begin(async (tx) => {
     await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
     return publication.dispatch(
@@ -155,13 +173,11 @@ async function ensurePublicationRun(
   if (!row.runID) {
     await dispatchPublicationRun(sql, db, publication, repository, row, state);
   }
-  await db
-    .update(operationTable)
-    .set({
-      payload: query`jsonb_set(${operationTable.payload}, '{runId}', to_jsonb(${row.runID}::bigint))`,
-      updatedAt: query`now()`,
-    })
-    .where(and(eq(operationTable.id, row.attemptID), eq(operationTable.kind, "releases.attempt")));
+  await updateAttemptPayload(
+    db,
+    row.attemptID,
+    query`jsonb_set(${operationTable.payload}, '{runId}', to_jsonb(${row.runID}::bigint))`,
+  );
   return true;
 }
 
@@ -191,13 +207,11 @@ async function ensurePublicationJob(
   if (jobs.length !== 1 || !job)
     throw new Error("Publication job identity is missing or ambiguous");
   row.jobHandle = job.handle;
-  await db
-    .update(operationTable)
-    .set({
-      payload: query`jsonb_set(${operationTable.payload}, '{jobHandle}', to_jsonb(${row.jobHandle}::text))`,
-      updatedAt: query`now()`,
-    })
-    .where(and(eq(operationTable.id, row.attemptID), eq(operationTable.kind, "releases.attempt")));
+  await updateAttemptPayload(
+    db,
+    row.attemptID,
+    query`jsonb_set(${operationTable.payload}, '{jobHandle}', to_jsonb(${row.jobHandle}::text))`,
+  );
   return true;
 }
 
@@ -212,17 +226,15 @@ async function ensureEphemeralRunner(
   row.runnerID = runner.id;
   row.runnerUUID = runner.uuid;
   row.runnerToken = runner.token;
-  await db
-    .update(operationTable)
-    .set({
-      payload: query`${operationTable.payload} || jsonb_build_object(
-        'runnerId', ${runner.id}::bigint,
-        'runnerUuid', ${runner.uuid}::text,
-        'runnerToken', ${runner.token}::text
-      )`,
-      updatedAt: query`now()`,
-    })
-    .where(and(eq(operationTable.id, row.attemptID), eq(operationTable.kind, "releases.attempt")));
+  await updateAttemptPayload(
+    db,
+    row.attemptID,
+    query`${operationTable.payload} || jsonb_build_object(
+      'runnerId', ${runner.id}::bigint,
+      'runnerUuid', ${runner.uuid}::text,
+      'runnerToken', ${runner.token}::text
+    )`,
+  );
 }
 
 async function advanceActivePublication(
@@ -470,4 +482,176 @@ export function createReleaseReconciler(
   }
 
   return { reconcileOne };
+}
+
+export function createReleaseCredentialsEndpoint(
+  options: ReleaseControllerOptions,
+  grants: ReleaseAccessGrants,
+) {
+  const { database, publication, secrets } = options;
+  const { authorize, grantIntent, lock, project, provisionGrant, record } = grants;
+
+  function isActiveAttemptRow(
+    row: ReleaseRow | undefined,
+    attemptID: string,
+  ): row is ReleaseRow & {
+    runID: NonNullable<ReleaseRow["runID"]>;
+    jobHandle: NonNullable<ReleaseRow["jobHandle"]>;
+    runtimeAttemptID: NonNullable<ReleaseRow["runtimeAttemptID"]>;
+    contract: NonNullable<ReleaseRow["contract"]>;
+  } {
+    return Boolean(
+      row &&
+        row.attemptID === attemptID &&
+        row.runID &&
+        row.dispatchIntended &&
+        row.jobHandle &&
+        row.state === "running" &&
+        !row.ended &&
+        row.runtimeAttemptID &&
+        row.contract,
+    );
+  }
+
+  async function assertVersionNotPublished(
+    projectID: string,
+    version: string,
+    contract: NonNullable<ReleaseRow["contract"]>,
+  ) {
+    const owner = releasePackageOwner(projectID);
+    for (const name of [...contract.images, ...(contract.chart ? [contract.chart] : [])]) {
+      if (await publication.versionExists(owner, name, version))
+        throw new CommandError(
+          "conflict",
+          "This version already contains artifacts. Publish a new version instead of overwriting them.",
+        );
+    }
+    for (const file of contract.files) {
+      if (await publication.versionExists(owner, file.name, version, "generic"))
+        throw new CommandError(
+          "conflict",
+          "This version already contains files. Publish a new version instead of overwriting them.",
+        );
+    }
+  }
+
+  async function credentials(request: Request, attemptID: string) {
+    const supplied = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    const expected = runtimePublicationToken(options.signingKey, attemptID);
+    const suppliedBytes = Buffer.from(supplied),
+      expectedBytes = Buffer.from(expected);
+    if (
+      request.method !== "POST" ||
+      suppliedBytes.length !== expectedBytes.length ||
+      !timingSafeEqual(suppliedBytes, expectedBytes)
+    )
+      return new Response(null, { status: 403 });
+    const [link] = await database.db
+      .select({ releaseID: operationTable.scopeId })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.id, attemptID),
+          eq(operationTable.kind, "releases.attempt"),
+          eq(operationTable.scopeType, "project_release"),
+        ),
+      );
+    if (!link) return new Response(null, { status: 403 });
+    // The same cross-process lock fences both credential issuance and End attempt.
+    return lock(link.releaseID, async (sql) => {
+      const db = drizzleTransaction(sql);
+      const row = await record(link.releaseID);
+      if (!isActiveAttemptRow(row, attemptID)) return new Response(null, { status: 409 });
+      await authorize(sql, row.createdBy, row.projectID);
+      const [runtime] = await db
+        .select({ id: runtimeAttempt.id })
+        .from(runtimeAttempt)
+        .where(
+          and(
+            eq(runtimeAttempt.id, row.runtimeAttemptID),
+            inArray(runtimeAttempt.state, ["starting", "ready"]),
+            isNull(runtimeAttempt.stopIntendedAt),
+            eq(runtimeAttempt.isolatedKind, "publication"),
+          ),
+        );
+      const context = await project(row.projectID);
+      const actual = await publication.run(context.repository, row.runID);
+      if (
+        !runtime ||
+        !matchesObservedWorkflowRun(actual, row, context.repository.owner) ||
+        !(await publication.attestTask(context.repository, row.jobHandle, actual))
+      )
+        return new Response(null, { status: 403 });
+      let [grant] = await db
+        .select({ id: releaseAccessGrant.id })
+        .from(releaseAccessGrant)
+        .where(
+          and(
+            query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
+            query<boolean>`${releaseAccessGrant.payload}->>'scope' = 'publish'`,
+            inArray(releaseAccessGrant.state, ["pending", "active"]),
+          ),
+        );
+      if (!grant) {
+        grant = { id: crypto.randomUUID() };
+        await grantIntent(
+          sql,
+          row.projectID,
+          row.createdBy,
+          grant.id,
+          `Release ${row.version}`,
+          "publish",
+          row.id,
+        );
+      }
+      let credential = await secrets.read(`release-publish/${row.projectID}/${grant.id}`);
+      if (!credential?.token) {
+        // A retry must not silently replace content already published under this version.
+        await assertVersionNotPublished(row.projectID, row.version, row.contract);
+        const account = await provisionGrant(grant.id);
+        const token = await sql.begin(async (tx) => {
+          await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);
+          return publication.issueToken(
+            context.repository,
+            account.username,
+            account.password,
+            "publish",
+            grant.id,
+          );
+        });
+        credential = {
+          username: account.username,
+          password: account.password,
+          token: token.sha1,
+        };
+        await secrets.create(`release-publish/${row.projectID}/${grant.id}`, credential);
+        await db
+          .update(releaseAccessGrant)
+          .set({
+            payload: query`jsonb_set(${releaseAccessGrant.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
+            updatedAt: query`now()`,
+          })
+          .where(eq(releaseAccessGrant.id, grant.id));
+      }
+      // Recover a lost DB acknowledgement after the immutable secret was sealed.
+      await db
+        .update(releaseAccessGrant)
+        .set({
+          state: "active",
+          activeKey: `releases.access.publish:${row.id}`,
+          updatedAt: query`now()`,
+        })
+        .where(eq(releaseAccessGrant.id, grant.id));
+      return Response.json(
+        {
+          username: credential.username,
+          token: credential.token,
+          packageOwner: releasePackageOwner(row.projectID),
+        },
+        { headers: { "cache-control": "no-store" } },
+      );
+    });
+  }
+
+  return { credentials };
 }

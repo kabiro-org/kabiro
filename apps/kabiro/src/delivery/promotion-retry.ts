@@ -1,9 +1,10 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { auditEvent, change as changeTable, project, stagingPromotion, ticket } from "#db/schema";
+import { change as changeTable, project, stagingPromotion, ticket } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { recordPolicyCommand, replayPolicyCommand } from "./controller-projection";
 
 // Persist a new Promotion, never reset the failed operation or repeat merge.
 // The command's identity is also the new immutable Promotion identity.
@@ -55,26 +56,17 @@ export async function retryPromotion(
     if (!change) throw new CommandError("not-found", "Change not found");
     await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
     const scope = `promotion-retry:${changeID}`;
-    const dedupeKey = `usage.policy_command:${commandID}`;
     const input = { changeID, promotionID };
-    const [replay] = await db
-      .select({
-        scope: auditEvent.scopeId,
-        actor: auditEvent.actorId,
-        input: query<typeof input>`${auditEvent.payload}->'input'`,
+    if (
+      await replayPolicyCommand(db, {
+        commandID,
+        scope,
+        userID,
+        input,
+        conflictMessage: "Promotion retry changed target",
       })
-      .from(auditEvent)
-      .where(eq(auditEvent.dedupeKey, dedupeKey));
-    if (replay) {
-      if (
-        replay.scope !== scope ||
-        replay.actor !== userID ||
-        replay.input.changeID !== changeID ||
-        replay.input.promotionID !== promotionID
-      )
-        throw new CommandError("conflict", "Promotion retry changed target");
+    )
       return false;
-    }
     const [previous] = await sql<
       {
         id: string;
@@ -124,21 +116,12 @@ export async function retryPromotion(
       );
     if (headSHA !== previous.commitSHA)
       throw new CommandError("conflict", "The default branch changed after this merge.");
-    const result = { promotionID: commandID };
-    await db.insert(auditEvent).values({
-      id: commandID,
-      kind: "usage.policy_command",
-      scopeType: "execution_policy",
-      scopeId: scope,
-      actorId: userID,
-      dedupeKey,
-      payload: {
-        commandId: commandID,
-        scope,
-        actorId: userID,
-        input,
-        result,
-      },
+    await recordPolicyCommand(db, {
+      commandID,
+      scope,
+      userID,
+      input,
+      result: { promotionID: commandID },
     });
     const nextOrdinal = previous.ordinal + 1;
     await db.insert(stagingPromotion).values({

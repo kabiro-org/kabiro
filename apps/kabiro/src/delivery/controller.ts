@@ -12,28 +12,26 @@ import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../access/api";
 import { publishWorkspaceCandidate } from "../agent/api";
 import type { BroadcastPhraser } from "../conversations/api";
-import { approveDelivery } from "./controller-approval";
 import { ensurePullRequest, reconcileMerge, recoverDeliveryOperations } from "./controller-pr";
 import {
+  type AgentController,
   countFailedCorrections,
+  type Database,
+  type DeliveryIntegration,
+  failureMessage,
   getDeliveryView,
   hasOpenReviewThread,
   isChangeBlockedForDelivery,
   listReconcilableChanges,
+  type RuntimeController,
   readDeliveryChange,
 } from "./controller-projection";
 import {
+  approveDelivery,
   ensureCandidateReview,
   resumeDeliveryChecks,
   retryCandidateReview,
 } from "./controller-review";
-import {
-  type AgentController,
-  type Database,
-  type DeliveryIntegration,
-  failureMessage,
-  type RuntimeController,
-} from "./controller-types";
 import { createDeliveryCoordination } from "./coordination";
 import { createDeliveryPromotion } from "./promotion";
 import { retryPromotion } from "./promotion-retry";

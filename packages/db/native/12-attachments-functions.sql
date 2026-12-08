@@ -25,9 +25,10 @@ BEGIN
   IF TG_TABLE_NAME='knowledge_revision' THEN
     SELECT project_id INTO project FROM kabiro.knowledge_page WHERE id=NEW.page_id;
     reference_kind := 'knowledge'; target := NEW.id; content := NEW.body;
-  ELSIF TG_TABLE_NAME='ticket_document_revision' THEN
+  ELSIF TG_TABLE_NAME='ticket_revision' THEN
+    IF NEW.kind <> 'document' THEN RETURN NEW; END IF;
     SELECT project_id INTO project FROM kabiro.ticket WHERE id=NEW.ticket_id;
-    reference_kind := 'ticket'; target := NEW.id; content := NEW.description || COALESCE(NEW.canonical_content,'');
+    reference_kind := 'ticket'; target := NEW.id; content := COALESCE(NEW.meta->>'description','') || COALESCE(NEW.canonical_content,'');
   ELSIF TG_TABLE_NAME='requirement_revision' THEN
     SELECT project_id INTO project FROM kabiro.ticket WHERE id=NEW.ticket_id;
     reference_kind := 'requirement'; target := NEW.id; content := NEW.canonical_content;

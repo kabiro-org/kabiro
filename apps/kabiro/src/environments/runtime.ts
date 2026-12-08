@@ -3,10 +3,10 @@ import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  developmentWorkspace,
   operation as operationTable,
   projectEnvironment,
   runtimeAttempt,
-  substrateSource,
 } from "#db/schema";
 import {
   type EnvironmentBundle,
@@ -134,15 +134,15 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
       generation: attempt.generation,
       parentHash: attempt.parentConnectorTokenHash,
       workspaceID: attempt.workspaceId,
-      sourceCommitted: expression<boolean>`(${substrateSource.owner}='actor'
-        AND ${substrateSource.writable}
-        AND ${substrateSource.actorUid}=${attempt.actorUid}
+      sourceCommitted: expression<boolean>`(${developmentWorkspace.sourceOwner}='actor'
+        AND ${developmentWorkspace.sourceWritable}
+        AND ${developmentWorkspace.sourceActorUid}=${attempt.actorUid}
         AND ${attempt.deleteIntendedAt} IS NULL AND ${attempt.deletedAt} IS NULL)`,
       verification: expression<boolean>`COALESCE(${attempt.isolatedKind}='verification',false)`,
       environmentPayload: attempt.environmentIntent,
     })
     .from(attempt)
-    .leftJoin(substrateSource, eq(substrateSource.workspaceId, attempt.workspaceId))
+    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, attempt.workspaceId))
     .where(
       and(
         eq(attempt.id, attemptID),

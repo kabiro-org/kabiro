@@ -695,7 +695,7 @@ process.exit(exit);
     const originalProvision =
       await sql`SELECT resources FROM kabiro.substrate_provision WHERE owner_id=${workspaceID} AND kind='workspace'`;
     const readLease = () =>
-      sql`SELECT actor_uid,owner,writer_epoch,writable,generation,checkpoint_id,checkpoint,service_base,seed,seed_confirmed_at FROM kabiro.substrate_source WHERE workspace_id=${workspaceID}`;
+      sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${workspaceID}`;
     const leaseBeforePause = await readLease();
     const pauseRequestID = uid();
     const suspendsBeforePause = await dispatchCount("SuspendActor");

@@ -12,8 +12,8 @@ import {
   requirementApproval,
   requirementRevision,
   reviewFeedback,
-  technicalDesignRevision,
   ticket,
+  ticketRevision,
   verification,
 } from "#db/schema";
 import { CommandError } from "../command-error";
@@ -177,19 +177,21 @@ async function readTicketDetails(ctx: ExternalToolContext, ticketID: string) {
       .limit(1),
     db
       .select({
-        id: technicalDesignRevision.id,
-        ordinal: technicalDesignRevision.ordinal,
-        requirementRevisionID: technicalDesignRevision.requirementRevisionId,
-        sourceCommit: technicalDesignRevision.sourceCommit,
-        canonicalContent: technicalDesignRevision.canonicalContent,
-        contentDigest: technicalDesignRevision.contentDigest,
-        citations: technicalDesignRevision.citations,
-        authorKind: technicalDesignRevision.authorKind,
-        createdAt: technicalDesignRevision.createdAt,
+        id: ticketRevision.id,
+        ordinal: ticketRevision.ordinal,
+        requirementRevisionID: ticketRevision.requirementRevisionId,
+        sourceCommit: query<string>`${ticketRevision.meta}->>'sourceCommit'`,
+        canonicalContent: ticketRevision.canonicalContent,
+        contentDigest: ticketRevision.contentDigest,
+        citations: query<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
+        authorKind: ticketRevision.authorKind,
+        createdAt: ticketRevision.createdAt,
       })
-      .from(technicalDesignRevision)
-      .where(eq(technicalDesignRevision.ticketId, ticketID))
-      .orderBy(desc(technicalDesignRevision.ordinal))
+      .from(ticketRevision)
+      .where(
+        and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "technical_design")),
+      )
+      .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
     db
       .select({

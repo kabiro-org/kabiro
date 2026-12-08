@@ -1,11 +1,12 @@
 import { eq, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { auditEvent, verification } from "#db/schema";
+import { verification } from "#db/schema";
 import { verificationDiagnosisInput } from "#domain/conversation/verification";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import { submittedCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
+import { recordPolicyCommand, replayPolicyCommand } from "./controller-projection";
 
 // Retry only a queued workflow whose environment failed before accepting work.
 // Forgejo still owns the original run; this does not retry executed checks.
@@ -22,27 +23,17 @@ export async function retryVerificationBootstrap(
     const writer = await lockChangeWriterIn(sql, changeID);
     await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
     const scope = `checks-bootstrap-retry:${changeID}`;
-    const dedupeKey = `usage.policy_command:${commandID}`;
     const input = { changeID, verificationID, runtimeAttemptID };
-    const [replay] = await db
-      .select({
-        scope: auditEvent.scopeId,
-        actor: auditEvent.actorId,
-        input: query<typeof input>`${auditEvent.payload}->'input'`,
+    if (
+      await replayPolicyCommand(db, {
+        commandID,
+        scope,
+        userID,
+        input,
+        conflictMessage: "Checks retry changed target",
       })
-      .from(auditEvent)
-      .where(eq(auditEvent.dedupeKey, dedupeKey));
-    if (replay) {
-      if (
-        replay.scope !== scope ||
-        replay.actor !== userID ||
-        replay.input.changeID !== changeID ||
-        replay.input.verificationID !== verificationID ||
-        replay.input.runtimeAttemptID !== runtimeAttemptID
-      )
-        throw new CommandError("conflict", "Checks retry changed target");
+    )
       return false;
-    }
     const [candidate] = await sql<
       {
         diagnosis: unknown;
@@ -87,28 +78,19 @@ export async function retryVerificationBootstrap(
       );
     // Keep the failed outcome and its exact Runtime identity with the explicit
     // decision before releasing the Verification's pending bootstrap reference.
-    const result = {
-      verificationID,
-      runtimeAttemptID,
-      actionRunID: candidate.actionRunID,
-      state: "failed",
-      summary: candidate.summary,
-      diagnosis: diagnosis.data,
-      completedAt: candidate.completedAt,
-    };
-    await db.insert(auditEvent).values({
-      id: commandID,
-      kind: "usage.policy_command",
-      scopeType: "execution_policy",
-      scopeId: scope,
-      actorId: userID,
-      dedupeKey,
-      payload: {
-        commandId: commandID,
-        scope,
-        actorId: userID,
-        input,
-        result,
+    await recordPolicyCommand(db, {
+      commandID,
+      scope,
+      userID,
+      input,
+      result: {
+        verificationID,
+        runtimeAttemptID,
+        actionRunID: candidate.actionRunID,
+        state: "failed",
+        summary: candidate.summary,
+        diagnosis: diagnosis.data,
+        completedAt: candidate.completedAt,
       },
     });
     await db

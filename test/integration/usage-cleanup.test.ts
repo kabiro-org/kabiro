@@ -150,7 +150,7 @@ test.each([
         await database.client`SELECT id FROM kabiro.development_workspace WHERE change_id=${f.changeID}`,
       ).toHaveLength(1);
       expect(
-        await database.client`SELECT workspace_id FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`,
+        await database.client`SELECT id FROM kabiro.development_workspace WHERE id=${f.workspaceID} AND source_owner IS NOT NULL`,
       ).toHaveLength(1);
     } finally {
       await f.dispose();

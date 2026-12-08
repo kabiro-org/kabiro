@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { substrateSource } from "#db/schema";
+import { developmentWorkspace } from "#db/schema";
 import type { EnvironmentBundle } from "#domain/project/environment";
 import { runtimeProjectEntryToken } from "#domain/runtime/identity";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
@@ -87,15 +87,15 @@ async function admitNativeWorkspaceSource(
   await substrateWorkspaceGrantIn(database, sql, workspaceID, principal);
   const [source] = await db
     .select({
-      owner: substrateSource.owner,
-      actorUID: substrateSource.actorUid,
-      writable: substrateSource.writable,
-      epoch: substrateSource.writerEpoch,
+      owner: developmentWorkspace.sourceOwner,
+      actorUID: developmentWorkspace.sourceActorUid,
+      writable: developmentWorkspace.sourceWritable,
+      epoch: developmentWorkspace.sourceWriterEpoch,
     })
-    .from(substrateSource)
-    .where(eq(substrateSource.workspaceId, workspaceID))
+    .from(developmentWorkspace)
+    .where(eq(developmentWorkspace.id, workspaceID))
     .for("share");
-  if (!source || source.owner === "service")
+  if (!source?.owner || source.owner === "service")
     return { ok: false, response: pendingSourceResponse() };
   if (source.actorUID !== actorUID || !source.writable) {
     return { ok: false, response: forbiddenResponse() };

@@ -214,10 +214,10 @@ test("Source-only startup rejects a full bundle checksum mismatch even when ever
     await f.database.client.begin(async (sql) => {
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,parent_connector_token_hash,create_intended_at,created_by,atespace,actor_name,binding_intent,actor_uid,create_attempted_at)
         VALUES(${f.attemptID},${f.projectID},${f.workspaceID},1,${"a".repeat(40)},'create-intended',${"b".repeat(64)},now(),${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
-      await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid)
-        VALUES(${f.workspaceID},${actorUID})`;
-      await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${saved.id} WHERE workspace_id=${f.workspaceID}`;
-      await sql`UPDATE kabiro.substrate_source SET generation=1,checkpoint=${JSON.stringify(saved)}::text::jsonb WHERE workspace_id=${f.workspaceID}`;
+      await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID}
+        WHERE id=${f.workspaceID} AND source_owner IS NULL`;
+      await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${saved.id} WHERE id=${f.workspaceID}`;
+      await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(saved)}::text::jsonb WHERE id=${f.workspaceID}`;
     });
     const descriptions = sourceCheckpointObjects(saved);
     await objects.put(

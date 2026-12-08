@@ -500,8 +500,8 @@ test("technical-design and failed Coding attention follows current revisions, pa
       SELECT ${revID},${tid},1,canonical_content,content_digest,created_by FROM kabiro.requirement_revision WHERE id=${o.revisionID}`;
     const design = async (id: string, ordinal: number, basis: string, prev: string | null) => {
       const content = `Owned design ${ordinal}`;
-      await db.client`INSERT INTO kabiro.technical_design_revision(id,ticket_id,requirement_revision_id,previous_revision_id,ordinal,source_commit,canonical_content,content_digest,renderer_version,created_by,author_kind)
-        VALUES(${id},${tid},${basis},${prev},${ordinal},${"a".repeat(40)},${content},${createHash("sha256").update(content).digest("hex")},'owned-inbox-test',${o.userID},'human')`;
+      await db.client`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,requirement_revision_id,previous_revision_id,ordinal,canonical_content,content_digest,meta,created_by,author_kind)
+        VALUES(${id},${tid},'technical_design',${basis},${prev},${ordinal},${content},${createHash("sha256").update(content).digest("hex")},${JSON.stringify({ sourceCommit: "a".repeat(40), citations: [], diagramRenders: [], rendererVersion: "owned-inbox-test" })}::jsonb,${o.userID},'human')`;
     };
     await design(desID, 1, revID, null);
     expect(await h.find(o.userID, `design:${desID}`)).toMatchObject({
@@ -535,7 +535,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
       VALUES(${uid()},${tid},${rev2},${d3},${o.userID})`;
     expect(await h.has(o.userID, `design:${d3}`)).toBe(false);
     expect(
-      await db.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${tid}`,
+      await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${tid} AND kind='technical_design'`,
     ).toHaveLength(3);
 
     const ctx = uid();

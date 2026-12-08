@@ -8,7 +8,7 @@ import {
   requirementRevision,
   ticket,
   ticketConversation,
-  ticketDocumentRevision,
+  ticketRevision,
 } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import type { AgentTurnRecord } from "../agent/turn-record";
@@ -146,10 +146,10 @@ async function ticketSourcesIn(
     .from(requirementRevision)
     .where(requirementId ? eq(requirementRevision.id, requirementId) : expression`false`);
   const latestDocument = db
-    .select({ content: ticketDocumentRevision.canonicalContent })
-    .from(ticketDocumentRevision)
-    .where(eq(ticketDocumentRevision.ticketId, ticket.id))
-    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .select({ content: ticketRevision.canonicalContent })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticket.id), eq(ticketRevision.kind, "document")))
+    .orderBy(desc(ticketRevision.ordinal))
     .limit(1);
   const [selectedTicket] = await db
     .select({

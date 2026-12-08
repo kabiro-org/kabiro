@@ -117,7 +117,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       await tx`UPDATE kabiro.change SET runtime_attempt_id=${owned.attemptID} WHERE id=${owned.changeID}`;
     });
     const source = createSubstrateSources(owned.database, hub);
-    await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${workspace.id},${actorUID})`;
+    await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${workspace.id} AND source_owner IS NULL`;
     sources = createWorkspaceSourceController(owned.database, hub, source);
     await sources.ensure(workspace.id, owned.userID);
     await eventually(

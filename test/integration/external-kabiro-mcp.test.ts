@@ -897,13 +897,14 @@ test(
       const [reqRow] = await sql<{ id: string }[]>`
       SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${f.ticketID} ORDER BY ordinal DESC LIMIT 1`;
       if (!reqRow) throw new Error("Missing seeded requirement revision");
-      await sql`INSERT INTO kabiro.technical_design_revision(
-      id, ticket_id, requirement_revision_id, ordinal, source_commit, canonical_content,
-      content_digest, citations, diagram_renders, renderer_version, created_by, author_kind
+      await sql`INSERT INTO kabiro.ticket_revision(
+      id, ticket_id, kind, requirement_revision_id, ordinal, canonical_content,
+      content_digest, meta, created_by, author_kind
     ) VALUES (
-      ${uid()}, ${f.ticketID}, ${reqRow.id}, 1, ${sha("a")}, ${designContent},
-      ${createHash("sha256").update(designContent).digest("hex")}, '[]'::jsonb, '[]'::jsonb,
-      'v1', ${f.userID}, 'human'
+      ${uid()}, ${f.ticketID}, 'technical_design', ${reqRow.id}, 1, ${designContent},
+      ${createHash("sha256").update(designContent).digest("hex")},
+      ${JSON.stringify({ sourceCommit: sha("a"), citations: [], diagramRenders: [], rendererVersion: "v1" })}::jsonb,
+      ${f.userID}, 'human'
     )`;
       const wikiBody = "Kabiro uses native Substrate Actors and exact-commit verification.";
       const pageID = await seedWikiPage(

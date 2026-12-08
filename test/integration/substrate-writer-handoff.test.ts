@@ -112,10 +112,10 @@ test.each(["complete", "stop-during-cleanup", "committed-stopped"] as const)(
           generation: 1,
           bundle: { version: 1, bytes: 1, sha256: "a".repeat(64), chunks: ["a".repeat(64)] },
         };
-        await sql`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${f.workspaceID},${initial.metadata.uid})`;
-        await sql`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${sourceID} WHERE workspace_id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.substrate_source SET generation=1,checkpoint=${JSON.stringify(sourceCheckpoint)}::jsonb WHERE workspace_id=${f.workspaceID}`;
-        await sql`UPDATE kabiro.substrate_source SET owner='service',writable=true,writer_epoch=3,service_base=${sourceID},checkpoint_id=NULL WHERE workspace_id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${initial.metadata.uid} WHERE id=${f.workspaceID} AND source_owner IS NULL`;
+        await sql`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${sourceID} WHERE id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.development_workspace SET source_generation=1,source_checkpoint=${JSON.stringify(sourceCheckpoint)}::jsonb WHERE id=${f.workspaceID}`;
+        await sql`UPDATE kabiro.development_workspace SET source_owner='service',source_writable=true,source_writer_epoch=3,source_service_base=${sourceID},source_checkpoint_id=NULL WHERE id=${f.workspaceID}`;
       });
       const turns = createAgentTurnStore(f.database);
       const [approval] = await db<{ revision: string }[]>`

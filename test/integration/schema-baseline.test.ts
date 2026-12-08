@@ -642,7 +642,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     expect(
       await sql`
       SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='kabiro'
-        AND (column_name LIKE '%kabirobox%' OR (table_name='substrate_source' AND column_name='preservation')
+        AND (column_name LIKE '%kabirobox%' OR column_name='preservation'
           OR (table_name IN ('runtime_attempt','development_workspace')
           AND column_name IN ('kubernetes_namespace','namespace_uid','pod_uid','claim_uid',
             'volume_name','cleanup_job_name','cleanup_job_uid')))`,
@@ -654,7 +654,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       SELECT pg_get_functiondef(oid) AS definition FROM scoped`;
     expect(
       functions.filter(({ definition }) =>
-        /kabirobox|execution_slot|workspace_source|runtime_artifact_intent|verification_compute_placement|protect_execution_template_initial_health|protect_substrate_source_preservation|project_image_preparation|substrate_prebuild|image_build_is_public|\bprebuild\b/i.test(
+        /kabirobox|execution_slot|workspace_source|runtime_artifact_intent|verification_compute_placement|protect_execution_template_initial_health|project_image_preparation|substrate_prebuild|image_build_is_public|\bprebuild\b/i.test(
           definition,
         ),
       ),
@@ -702,9 +702,9 @@ test("fresh concurrent initialization and repeated startup preserve the native s
           ${"b".repeat(64)},now(),${actorID},
           ${`fa-${attemptID.replaceAll("-", "")}`},${`runtime-${attemptID.replaceAll("-", "")}`},'{}',${actorUID},now())`;
       await tx`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await tx`INSERT INTO kabiro.substrate_source(workspace_id,actor_uid) VALUES(${workspaceID},${actorUID})`;
-      await tx`UPDATE kabiro.substrate_source SET writable=false,writer_epoch=2,checkpoint_id=${crypto.randomUUID()}
-        WHERE workspace_id=${workspaceID}`;
+      await tx`UPDATE kabiro.development_workspace SET source_owner='actor',source_actor_uid=${actorUID} WHERE id=${workspaceID} AND source_owner IS NULL`;
+      await tx`UPDATE kabiro.development_workspace SET source_writable=false,source_writer_epoch=2,source_checkpoint_id=${crypto.randomUUID()}
+        WHERE id=${workspaceID}`;
       await tx`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
         VALUES(${ticketID},${projectID},'Approved saved requirement',${actorID})`;
       const content = '{"summary":"Keep this approval pinned"}';
@@ -718,7 +718,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
       UNION ALL SELECT 'provision',to_jsonb(p) FROM kabiro.substrate_provision p
       UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a
-      UNION ALL SELECT 'source',to_jsonb(s) FROM kabiro.substrate_source s
       UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.requirement_revision r
       UNION ALL SELECT 'approval',to_jsonb(a) FROM kabiro.requirement_approval a
       UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.installation_setting s WHERE s.key='attachment_storage'

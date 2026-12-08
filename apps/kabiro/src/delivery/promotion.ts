@@ -14,6 +14,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import { reportFailure } from "../failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
+import { bounded } from "./controller-projection";
 
 type PromotionChange = {
   id: string;
@@ -35,7 +36,6 @@ export function createDeliveryPromotion(
 ) {
   type CleanupFlag = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
   const completedCleanupByPromotion = new Map<string, Set<CleanupFlag>>();
-  const bounded = (value: string) => (value.length <= 2000 ? value : `${value.slice(0, 1999)}…`);
   async function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
     // The native view selects the current immutable promotion attempt.
     const rows = await database.db

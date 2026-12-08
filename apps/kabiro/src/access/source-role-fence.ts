@@ -45,6 +45,8 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
     FROM kabiro.runtime_attempt a
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
       AND w.change_id=a.change_id AND w.kind='ticket'
+      AND w.source_actor_uid=a.actor_uid AND w.source_owner='actor'
+      AND w.source_writable AND w.source_checkpoint_id IS NULL
     JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
       AND c.project_id=a.project_id AND c.state='active' AND c.cancel_requested_at IS NULL
       AND c.writer_state='agent-preparing'
@@ -62,8 +64,6 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
       AND previous.coding_prompt_id IS NOT NULL
       AND previous.coding_runtime_attempt_id=a.id AND previous.coding_session_id=c.opencode_session_id
       AND previous.coding_prompt_id<>turn.coding_prompt_id
-    JOIN kabiro.substrate_source source ON source.workspace_id=w.id AND source.actor_uid=a.actor_uid
-      AND source.owner='actor' AND source.writable AND source.checkpoint_id IS NULL
     WHERE a.id=${attemptID} AND a.state IN ('paused','starting','ready')
       AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
       AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL
@@ -203,21 +203,20 @@ export async function initialSourceRoleIn(
       AND provision.kind='workspace' AND provision.generation=a.generation
       AND jsonb_typeof(provision.resources->'template'->'value')='object'
       AND provision.intent#>>'{configuration,deployment}'='fresh-workspaces'
-    JOIN kabiro.substrate_source source ON source.workspace_id=workspace.id
-      AND source.actor_uid=a.actor_uid AND source.owner='actor' AND source.writable
-      AND source.checkpoint_id IS NULL AND source.seed_confirmed_at IS NOT NULL
-      AND source.service_base::text=source.seed->>'id'
-      AND source.seed->>'workspaceID'=workspace.id::text
-      AND source.seed->>'projectID'=a.project_id::text AND source.seed->>'revision'=a.revision
-      AND source.seed->>'repositoryURL'=provision.intent->>'repositoryURL'
-      AND source.seed->>'branch'=provision.intent->>'branch'
-      AND source.checkpoint->>'workspaceID'=workspace.id::text
-      AND source.checkpoint->'actorUID'='null'::jsonb
-      AND source.checkpoint->'seedID'=source.seed->'id'
-      AND source.generation>0
-      AND (source.checkpoint->>'generation')::bigint=source.generation
-      AND (source.checkpoint->>'writerEpoch')::bigint+1=source.writer_epoch
     WHERE workspace.id=${workspaceID} AND a.id=${attemptID}
+      AND workspace.source_actor_uid=a.actor_uid AND workspace.source_owner='actor' AND workspace.source_writable
+      AND workspace.source_checkpoint_id IS NULL AND workspace.source_seed_confirmed_at IS NOT NULL
+      AND workspace.source_service_base::text=workspace.source_seed->>'id'
+      AND workspace.source_seed->>'workspaceID'=workspace.id::text
+      AND workspace.source_seed->>'projectID'=a.project_id::text AND workspace.source_seed->>'revision'=a.revision
+      AND workspace.source_seed->>'repositoryURL'=provision.intent->>'repositoryURL'
+      AND workspace.source_seed->>'branch'=provision.intent->>'branch'
+      AND workspace.source_checkpoint->>'workspaceID'=workspace.id::text
+      AND workspace.source_checkpoint->'actorUID'='null'::jsonb
+      AND workspace.source_checkpoint->'seedID'=workspace.source_seed->'id'
+      AND workspace.source_generation>0
+      AND (workspace.source_checkpoint->>'generation')::bigint=workspace.source_generation
+      AND (workspace.source_checkpoint->>'writerEpoch')::bigint+1=workspace.source_writer_epoch
       AND a.state='starting' AND a.ready_at IS NULL
       AND a.failure IS NULL AND a.stop_intended_at IS NULL
       AND a.actor_uid IS NOT NULL AND a.create_attempted_at IS NOT NULL

@@ -1,8 +1,8 @@
 import { and, eq, gt, notExists, sql as typedSQL } from "drizzle-orm";
 import type { Sql, TransactionSql } from "postgres";
-import { learningReviewWindowMs } from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import { auditEvent, learningReview } from "#db/schema";
+import { learningReviewWindowMs } from "#domain/conversation/learning";
 
 export type ReviewRequest = {
   id: string;

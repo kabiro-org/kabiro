@@ -195,7 +195,7 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
         await sql`UPDATE kabiro.agent_turn SET state='uncertain',owner_token=NULL,owner_expires_at=NULL WHERE id=${turn.id}`;
       }
       const source =
-        await sql`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`;
+        await sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`;
       const writer =
         await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`;
       const lifecycle = createWorkspaceLifecycle(f.database, runtime);
@@ -230,7 +230,7 @@ test.each(["idle", "working", "uncertain-turn"] as const)(
         await sql`SELECT writer_state,writer_epoch,writer_user_id,writer_turn_id,writer_fence_attempt_id,writer_fence_required,writer_requested_by,writer_request_id,writer_handoff_kind,writer_updated_at FROM kabiro.change WHERE id=${f.changeID}`,
       ).toEqual(writer);
       expect(
-        await sql`SELECT * FROM kabiro.substrate_source WHERE workspace_id=${f.workspaceID}`,
+        await sql`SELECT source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace WHERE id=${f.workspaceID}`,
       ).toEqual(source);
       const [retained] =
         await sql`SELECT stop_intended_at,delete_intended_at,deleted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;

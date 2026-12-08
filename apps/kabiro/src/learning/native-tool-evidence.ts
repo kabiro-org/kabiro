@@ -4,17 +4,6 @@ import { candidateReviewToolCatalogue } from "#domain/conversation/candidate-rev
 import type { LearningCase } from "#domain/conversation/learning";
 import { readNativeSessionArchive } from "../agent/api";
 import { objectDigest, type PrivateObjects } from "../storage/objects";
-import {
-  ArchiveReadLimit,
-  archiveLimits,
-  asRecord,
-  boundedArchiveObjects,
-} from "./native-tool-archive";
-import {
-  type DiscoveryCategory,
-  extractReadDiscovery,
-  extractShellDiscovery,
-} from "./native-tool-discovery";
 
 export const nativeToolEvidenceMaximumBytes = 4_000;
 export type SavedNativeToolArchive = {
@@ -28,6 +17,274 @@ export type SavedNativeToolArchive = {
   sha256: string;
   producerVersion: string;
 };
+
+type DiscoveryCategory = "port-discovery" | "process-discovery" | "config-discovery";
+type DiscoveryCounters = {
+  classifiedShellCalls: number;
+  oversizedShellInputs: number;
+  unavailableMethodInputs: number;
+};
+
+const archiveLimits = {
+  bytes: 2 * 1024 ** 2,
+  chunks: 2,
+  manifestBytes: 64 * 1024,
+  deadlineMS: 5_000,
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+class ArchiveReadLimit extends Error {
+  constructor(readonly reason: "archive-size-limit" | "archive-time-limit") {
+    super(reason);
+  }
+}
+
+function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  void reader.cancel().catch(() => {});
+}
+
+async function awaitWithinDeadline<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
+  if (signal.aborted) throw new ArchiveReadLimit("archive-time-limit");
+  return new Promise<T>((resolve, reject) => {
+    const expired = () => reject(new ArchiveReadLimit("archive-time-limit"));
+    signal.addEventListener("abort", expired, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", expired);
+        resolve(value);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", expired);
+        reject(cause);
+      },
+    );
+  });
+}
+
+async function openArchiveStream(
+  objects: PrivateObjects,
+  key: string,
+  signal: AbortSignal,
+  maximum: number,
+): Promise<ReadableStream<Uint8Array>> {
+  // Stream rather than calling read(), whose storage bound is 125 MiB.
+  // The adapter bounds connection establishment at 30s and has no caller
+  // abort input. Cancel late headers immediately after our deadline; never
+  // continue downloading or begin another object after that deadline.
+  const opened = objects.open(key).then((response) => {
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => {});
+      throw new ArchiveReadLimit("archive-time-limit");
+    }
+    return response;
+  });
+  const response = await awaitWithinDeadline(signal, opened);
+  const declared = response.headers.get("content-length");
+  if (declared !== null && Number(declared) > maximum) {
+    void response.body?.cancel().catch(() => {});
+    throw new ArchiveReadLimit("archive-size-limit");
+  }
+  if (!response.ok || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("Saved archive object is unavailable");
+  }
+  return response.body;
+}
+
+async function readStreamWithinLimit(
+  body: ReadableStream<Uint8Array>,
+  readers: Set<ReadableStreamDefaultReader<Uint8Array>>,
+  signal: AbortSignal,
+  maximum: number,
+): Promise<Uint8Array> {
+  const reader = body.getReader();
+  readers.add(reader);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await awaitWithinDeadline(signal, reader.read());
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > maximum) throw new ArchiveReadLimit("archive-size-limit");
+      chunks.push(chunk.value);
+    }
+  } finally {
+    readers.delete(reader);
+    cancelReader(reader);
+    reader.releaseLock();
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+function assertManifestWithinLimits(bytes: Uint8Array) {
+  const value = asRecord(JSON.parse(new TextDecoder().decode(bytes)));
+  const exceedsBytes = typeof value["bytes"] === "number" && value["bytes"] > archiveLimits.bytes;
+  const exceedsChunks =
+    Array.isArray(value["chunks"]) && value["chunks"].length > archiveLimits.chunks;
+  if (exceedsBytes || exceedsChunks) throw new ArchiveReadLimit("archive-size-limit");
+}
+
+function boundedArchiveObjects(objects: PrivateObjects) {
+  const abort = new AbortController();
+  const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
+  abort.signal.addEventListener("abort", () => {
+    for (const reader of readers) cancelReader(reader);
+  });
+  const timer = setTimeout(() => abort.abort(), archiveLimits.deadlineMS);
+  let reads = 0;
+  let payloadBytes = 0;
+  return {
+    close() {
+      clearTimeout(timer);
+      abort.abort();
+    },
+    objects: {
+      ...objects,
+      async read(key: string) {
+        if (abort.signal.aborted) throw new ArchiveReadLimit("archive-time-limit");
+        const manifest = ++reads === 1;
+        if (reads > archiveLimits.chunks + 1) throw new ArchiveReadLimit("archive-size-limit");
+        const maximum = manifest
+          ? archiveLimits.manifestBytes
+          : Math.min(1024 ** 2, archiveLimits.bytes - payloadBytes);
+        const body = await openArchiveStream(objects, key, abort.signal, maximum);
+        const bytes = await readStreamWithinLimit(body, readers, abort.signal, maximum);
+        if (manifest) assertManifestWithinLimits(bytes);
+        else payloadBytes += bytes.byteLength;
+        return bytes;
+      },
+    },
+  };
+}
+
+const configurationFiles = new Set([
+  "actor-template.json",
+  "system.json",
+  "package.json",
+  "tsconfig.json",
+  "jsconfig.json",
+  ".env",
+  ".env.local",
+  ".env.development",
+  ".env.production",
+  "vite.config.ts",
+  "vite.config.js",
+  "vite.config.mts",
+  "vite.config.mjs",
+  "compose.yaml",
+  "compose.yml",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "Dockerfile",
+]);
+
+function configurationPath(path: string) {
+  return configurationFiles.has(path.slice(path.lastIndexOf("/") + 1));
+}
+
+function discovery(command: string): DiscoveryCategory | null {
+  // Finite simple-command hints, never a shell parser. In particular do not
+  // interpret quoting, expansion, pipelines, redirection or command sequences.
+  if (!/^[\t A-Za-z0-9_./:=,+%@-]+$/.test(command)) return null;
+  const executable = command.match(
+    /^\s*(?:\/(?:usr\/)?s?bin\/)?(ss|netstat|lsof|ps|pgrep|cat)(?=\s|$)/,
+  )?.[1];
+  if (executable === "ps" || executable === "pgrep") return "process-discovery";
+  if (
+    executable === "ss" ||
+    executable === "netstat" ||
+    (executable === "lsof" && /\s-[a-zA-Z]*i(?:TCP|UDP|\b)/.test(command))
+  )
+    return "port-discovery";
+  if (executable === "cat") {
+    const args = command.trim().split(/\s+/).slice(1);
+    if (args[0] === "--") args.shift();
+    if (args.length === 1 && args[0] && !args[0].startsWith("-") && configurationPath(args[0]))
+      return "config-discovery";
+  }
+  return null;
+}
+
+function isValidShellOptions(
+  workdir: unknown,
+  timeout: unknown,
+  background: unknown,
+  commandCharacters: number,
+) {
+  if (workdir !== undefined && (typeof workdir !== "string" || workdir.length > commandCharacters))
+    return false;
+  if (
+    timeout !== undefined &&
+    (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 0)
+  )
+    return false;
+  return background === undefined || typeof background === "boolean";
+}
+
+function extractShellDiscovery(
+  tool: string,
+  input: Record<string, unknown>,
+  coverage: DiscoveryCounters,
+  commandCharacters: number,
+) {
+  const command = input["command"];
+  if (typeof command !== "string") {
+    coverage.unavailableMethodInputs++;
+    return null;
+  }
+  if (command.length > commandCharacters) {
+    coverage.oversizedShellInputs++;
+    return null;
+  }
+  const workdir = input["workdir"];
+  const timeout = input["timeout"];
+  const background = input["background"];
+  if (!isValidShellOptions(workdir, timeout, background, commandCharacters)) {
+    coverage.unavailableMethodInputs++;
+    return null;
+  }
+  const category = discovery(command);
+  if (category) coverage.classifiedShellCalls++;
+  return { category, key: JSON.stringify([tool, command, workdir, timeout, background]) };
+}
+
+function isValidReadBound(value: unknown) {
+  return (
+    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 1)
+  );
+}
+
+function extractReadDiscovery(
+  tool: string,
+  input: Record<string, unknown>,
+  coverage: DiscoveryCounters,
+  commandCharacters: number,
+) {
+  const path = input["path"];
+  const offset = input["offset"];
+  const limit = input["limit"];
+  const invalid =
+    typeof path !== "string" ||
+    path.length > commandCharacters ||
+    !isValidReadBound(offset) ||
+    !isValidReadBound(limit) ||
+    (typeof limit === "number" && limit > 2_000);
+  if (invalid) {
+    coverage.unavailableMethodInputs++;
+    return null;
+  }
+  return {
+    category: configurationPath(path) ? ("config-discovery" as const) : null,
+    key: JSON.stringify([tool, path, offset, limit]),
+  };
+}
+
 type Evidence = LearningCase["evidence"][number];
 const limits = { messages: 256, parts: 2_048, commandCharacters: 4_096, equivalenceGroups: 8 };
 const toolNames = new Set([

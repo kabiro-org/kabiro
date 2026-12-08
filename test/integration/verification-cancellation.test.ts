@@ -220,7 +220,9 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
       await sql`UPDATE kabiro.project SET repository_url=${repository.href} WHERE id=${owned.projectID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${owned.attemptID}`;
       await sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${owned.attemptID},opencode_session_id='ses_owned_cancelled_admission',session_state='committed',session_native_session_confirmed_at=now(),session_created_by=${owned.userID},session_created_at=now(),session_updated_at=now() WHERE id=${owned.changeID}`;
-      const sources = [...(await sql`SELECT * FROM kabiro.substrate_source`)];
+      const sources = [
+        ...(await sql`SELECT id,source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace ORDER BY id`),
+      ];
       owned.calls.splice(0);
       const verificationID = uid();
       await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,runner_uuid,runner_token,action_run_id,runner_job_handle,created_by)
@@ -243,7 +245,9 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
         await sql`SELECT id FROM kabiro.runtime_attempt WHERE verification_id=${verificationID}`,
       ).toHaveLength(0);
       expect(owned.calls).toHaveLength(0);
-      expect([...(await sql`SELECT * FROM kabiro.substrate_source`)]).toEqual(sources);
+      expect([
+        ...(await sql`SELECT id,source_actor_uid,source_owner,source_writer_epoch,source_writable,source_generation,source_checkpoint_id,source_checkpoint,source_service_base,source_seed,source_seed_confirmed_at FROM kabiro.development_workspace ORDER BY id`),
+      ]).toEqual(sources);
       expect(
         (await sql`SELECT state FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`)[0]?.[
           "state"

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, sql as expression, isNull } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { substrateSource } from "#db/schema";
+import { developmentWorkspace } from "#db/schema";
 import { CommandError } from "../command-error";
 import { objectDigest, type PrivateObjects } from "../storage/objects";
 import { initialSourceActorIn } from "./source-initialization";
@@ -49,18 +49,18 @@ export async function freezeSourceLease(
   if (row.writable) {
     const id = crypto.randomUUID();
     await drizzleTransaction(sql)
-      .update(substrateSource)
+      .update(developmentWorkspace)
       .set({
-        writerEpoch: expression`${substrateSource.writerEpoch}+1`,
-        writable: false,
-        checkpointId: id,
+        sourceWriterEpoch: expression`${developmentWorkspace.sourceWriterEpoch}+1`,
+        sourceWritable: false,
+        sourceCheckpointId: id,
       })
       .where(
         and(
-          eq(substrateSource.workspaceId, workspaceID),
-          eq(substrateSource.owner, owner),
-          eq(substrateSource.writerEpoch, row.writerEpoch),
-          eq(substrateSource.writable, true),
+          eq(developmentWorkspace.id, workspaceID),
+          eq(developmentWorkspace.sourceOwner, owner),
+          eq(developmentWorkspace.sourceWriterEpoch, row.writerEpoch),
+          eq(developmentWorkspace.sourceWritable, true),
         ),
       );
     row = await readSourceLease(workspaceID, sql);
@@ -163,18 +163,18 @@ export async function confirmSourceCheckpoint(
   )
     throw new Error("Source manifest confirmation failed");
   const result = await drizzleTransaction(sql)
-    .update(substrateSource)
-    .set({ generation: saved.generation, checkpoint: saved })
+    .update(developmentWorkspace)
+    .set({ sourceGeneration: saved.generation, sourceCheckpoint: saved })
     .where(
       and(
-        eq(substrateSource.workspaceId, state.workspaceID),
-        eq(substrateSource.writerEpoch, state.writerEpoch),
-        eq(substrateSource.owner, state.owner),
-        eq(substrateSource.writable, false),
-        eq(substrateSource.checkpointId, saved.id),
+        eq(developmentWorkspace.id, state.workspaceID),
+        eq(developmentWorkspace.sourceWriterEpoch, state.writerEpoch),
+        eq(developmentWorkspace.sourceOwner, state.owner),
+        eq(developmentWorkspace.sourceWritable, false),
+        eq(developmentWorkspace.sourceCheckpointId, saved.id),
       ),
     )
-    .returning({ workspaceID: substrateSource.workspaceId });
+    .returning({ workspaceID: developmentWorkspace.id });
   if (result.length !== 1)
     throw new CommandError("conflict", "Source confirmation lost its writer fence");
   const confirmed = await readSourceLease(state.workspaceID, sql);
@@ -196,28 +196,29 @@ export async function transferSourceOwner(
     throw new CommandError("conflict", "Source generation is not confirmed");
   revoke(state.workspaceID);
   const result = await drizzleTransaction(sql)
-    .update(substrateSource)
+    .update(developmentWorkspace)
     .set({
-      owner,
-      actorUid: actorUID,
-      writerEpoch: expression`${substrateSource.writerEpoch}+1`,
-      writable: true,
-      checkpointId: null,
-      serviceBase: owner === "service" ? state.checkpointID : substrateSource.serviceBase,
+      sourceOwner: owner,
+      sourceActorUid: actorUID,
+      sourceWriterEpoch: expression`${developmentWorkspace.sourceWriterEpoch}+1`,
+      sourceWritable: true,
+      sourceCheckpointId: null,
+      sourceServiceBase:
+        owner === "service" ? state.checkpointID : developmentWorkspace.sourceServiceBase,
     })
     .where(
       and(
-        eq(substrateSource.workspaceId, state.workspaceID),
+        eq(developmentWorkspace.id, state.workspaceID),
         state.actorUID === null
-          ? isNull(substrateSource.actorUid)
-          : eq(substrateSource.actorUid, state.actorUID),
-        eq(substrateSource.owner, state.owner),
-        eq(substrateSource.writerEpoch, state.writerEpoch),
-        eq(substrateSource.writable, false),
-        eq(substrateSource.checkpointId, state.checkpointID),
+          ? isNull(developmentWorkspace.sourceActorUid)
+          : eq(developmentWorkspace.sourceActorUid, state.actorUID),
+        eq(developmentWorkspace.sourceOwner, state.owner),
+        eq(developmentWorkspace.sourceWriterEpoch, state.writerEpoch),
+        eq(developmentWorkspace.sourceWritable, false),
+        eq(developmentWorkspace.sourceCheckpointId, state.checkpointID),
       ),
     )
-    .returning({ workspaceID: substrateSource.workspaceId });
+    .returning({ workspaceID: developmentWorkspace.id });
   if (result.length !== 1)
     throw new CommandError("conflict", "Source owner transfer lost its epoch");
 }
@@ -271,7 +272,7 @@ export async function requireSourceRecipient(
 export async function hasUngrantedStop(workspaceID: string, actorUID: string, sql: SourceSQL) {
   const [attempt] = await sql<{ id: string }[]>`
     SELECT a.id FROM kabiro.runtime_attempt a
-    JOIN kabiro.substrate_source s ON s.workspace_id=a.workspace_id AND s.owner='service'
+    JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.source_owner='service'
     WHERE a.workspace_id=${workspaceID} AND a.stop_intended_at IS NOT NULL
       AND a.actor_uid=${actorUID} AND a.binding_intent->>'sourceRestoreProtocol'='2'
       AND a.create_attempted_at IS NOT NULL AND NOT a.create_rejected
@@ -300,18 +301,18 @@ export async function cancelFrozenServiceImport(
   await hosts.stopHost(workspaceID);
   revoke(workspaceID);
   await drizzleTransaction(sql)
-    .update(substrateSource)
+    .update(developmentWorkspace)
     .set({
-      writable: true,
-      writerEpoch: expression`${substrateSource.writerEpoch}+1`,
-      checkpointId: null,
+      sourceWritable: true,
+      sourceWriterEpoch: expression`${developmentWorkspace.sourceWriterEpoch}+1`,
+      sourceCheckpointId: null,
     })
     .where(
       and(
-        eq(substrateSource.workspaceId, workspaceID),
-        eq(substrateSource.owner, "service"),
-        eq(substrateSource.writerEpoch, state.writerEpoch),
-        eq(substrateSource.writable, false),
+        eq(developmentWorkspace.id, workspaceID),
+        eq(developmentWorkspace.sourceOwner, "service"),
+        eq(developmentWorkspace.sourceWriterEpoch, state.writerEpoch),
+        eq(developmentWorkspace.sourceWritable, false),
       ),
     );
 }
