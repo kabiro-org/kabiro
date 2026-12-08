@@ -21,6 +21,7 @@ import { projectAuthorityIn } from "../access/authority";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../access/change-writer";
 import { freezeFeedbackAttachmentsIn } from "../attachments/api";
 import { CommandError } from "../command-error";
+import { storeTextBlob } from "../storage/objects";
 import { createAgentTurnStore } from "./turn-store";
 
 type ReviewChangeRow = {
@@ -147,12 +148,16 @@ async function persistAdmittedReviewIntentIn(
     comments: evidence,
   });
   const policy = buildReviewPolicyText(change);
+  const storedPromptText = await storeTextBlob(
+    "turn-intents",
+    `${policy}\n\n${buildBrowserInstructions(recordID)}`,
+  );
   await db
     .update(agentTurn)
     .set({
       codingSessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
       codingPromptId: `msg_kabiro_${recordID.replaceAll("-", "")}`,
-      codingPromptText: `${policy}\n\n${buildBrowserInstructions(recordID)}`,
+      codingPromptText: storedPromptText,
       codingBootstrap: true,
       codingSessionTitle: `Review: ${change.title}`.slice(0, 200),
       codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,

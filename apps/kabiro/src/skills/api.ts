@@ -4,7 +4,6 @@ export {
   nativeInputSkills,
   nativeSkillId,
   nativeSkillManifest,
-  nativeSkillManifestInput,
   observedNativeSkillIds,
   skillAdvertisement,
 } from "./native";

@@ -166,11 +166,10 @@ test.each(["version", "revision", "state"] as const)(
               FROM kabiro.knowledge_page WHERE id=${row.id}`;
               Object.assign(row, fixtureValue(saved, "published page"));
               expect(row.generatedBody).toBe("Current generated overview.");
-              const [rev] = await db.client<{ body: string; generated: string }[]>`
-              SELECT body,generated_body AS generated FROM kabiro.knowledge_revision WHERE id=${row.revisionId}`;
+              const [rev] = await db.client<{ body: string }[]>`
+              SELECT body FROM kabiro.knowledge_revision WHERE id=${row.revisionId}`;
               expect(rev).toEqual({
                 body: checked.pages[0]?.body ?? "",
-                generated: "Current generated overview.",
               });
               const next = output("A later generated overview.");
               expect(prepare(next).pages[0]?.body).toBe(`A later generated overview.\n\n${note}`);
@@ -182,8 +181,8 @@ test.each(["version", "revision", "state"] as const)(
                 if (drift === "version") row.version++;
                 else {
                   row.revisionId = uid();
-                  await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-                  VALUES(${row.revisionId},${row.id},5,'human',${row.title},${row.body},${row.generatedBody},${commit},${userID})`;
+                  await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+                  VALUES(${row.revisionId},${row.id},5,'human',${row.title},${row.body},${commit},${userID})`;
                 }
                 await db.client`UPDATE kabiro.knowledge_page SET current_body=${row.body},version=${row.version},current_revision_id=${row.revisionId} WHERE id=${row.id}`;
               }
@@ -208,8 +207,8 @@ test.each(["version", "revision", "state"] as const)(
         for (const page of [row, inline]) {
           await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,version,source_commit_sha,created_by)
           VALUES(${page.id},${projectID},${page.slug},${page.title},${page.body},${page.generatedBody},${page.version},${"a".repeat(40)},${userID})`;
-          await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-          VALUES(${page.revisionId},${page.id},3,'human',${page.title},${page.body},${page.generatedBody},${"a".repeat(40)},${userID})`;
+          await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+          VALUES(${page.revisionId},${page.id},3,'human',${page.title},${page.body},${"a".repeat(40)},${userID})`;
           await db.client`UPDATE kabiro.knowledge_page SET current_revision_id=${page.revisionId} WHERE id=${page.id}`;
         }
         await db.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)

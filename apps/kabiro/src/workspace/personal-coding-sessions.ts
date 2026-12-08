@@ -18,6 +18,7 @@ import { workspaceAuthorityIn } from "../access/workspace";
 import type { createOpenCodeClient } from "../agent/api";
 import { CommandError } from "../command-error";
 import type { createModelSettingsController } from "../models/api";
+import { readJsonBlob, storeJsonBlob } from "../storage/objects";
 import type {
   PersonalCodingDirtyFile,
   PersonalCodingMessage,
@@ -153,7 +154,7 @@ function projectMessages(
   return out.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)).slice(-50);
 }
 
-export function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
+function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(
@@ -166,6 +167,10 @@ export function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
         typeof (item as { text?: unknown }).text === "string",
     )
     .slice(-50);
+}
+
+export async function readCachedMessages(raw: unknown): Promise<PersonalCodingMessage[]> {
+  return parseCachedMessages(await readJsonBlob(raw));
 }
 
 export function deriveSessionTitle(text: string, focus?: StudioFocus): string {
@@ -354,6 +359,7 @@ export async function syncSessionMessages(
     markIdle?: boolean;
     initialCheckpoint?: string | null;
     skipIfUnchanged?: boolean;
+    persist?: boolean;
   } = {},
 ): Promise<{ messages: PersonalCodingMessage[]; checkpoint: string | null }> {
   const fallbackCheckpoint = options.initialCheckpoint ?? null;
@@ -372,19 +378,21 @@ export async function syncSessionMessages(
     const changed =
       !options.skipIfUnchanged ||
       live.length !== cached.length ||
-      nextCheckpoint !== fallbackCheckpoint;
-    if (live.length > 0 || options.markIdle) {
-      if (changed || options.markIdle) {
-        await database.db
-          .update(workspaceCodingSession)
-          .set({
-            ...(options.markIdle ? { state: "idle", activePromptId: null } : {}),
-            cachedMessages: nextCached as unknown as Array<Record<string, unknown>>,
-            ...(nextCheckpoint ? { lastCheckpointTree: nextCheckpoint } : {}),
-            updatedAt: query`now()`,
-          })
-          .where(eq(workspaceCodingSession.id, rowID));
-      }
+      nextCheckpoint !== fallbackCheckpoint ||
+      live.at(-1)?.text !== cached.at(-1)?.text ||
+      live.at(-1)?.tools.length !== cached.at(-1)?.tools.length;
+    const shouldPersist = options.persist !== false || Boolean(options.markIdle);
+    if (shouldPersist && (live.length > 0 || options.markIdle) && (changed || options.markIdle)) {
+      const storedMessages = await storeJsonBlob("workspace-coding-messages", nextCached);
+      await database.db
+        .update(workspaceCodingSession)
+        .set({
+          ...(options.markIdle ? { state: "idle", activePromptId: null } : {}),
+          cachedMessages: storedMessages as unknown as Array<Record<string, unknown>>,
+          ...(nextCheckpoint ? { lastCheckpointTree: nextCheckpoint } : {}),
+          updatedAt: query`now()`,
+        })
+        .where(eq(workspaceCodingSession.id, rowID));
     }
     return { messages: nextCached, checkpoint: nextCheckpoint };
   } catch {
@@ -450,7 +458,6 @@ export function createPersonalCodingStream(
     deadline: ReturnType<typeof setTimeout>,
     previousCached: readonly PersonalCodingMessage[],
   ) {
-    let lastSyncAt = 0;
     let cached = [...previousCached];
     const client = clientFor(attemptID);
     try {
@@ -464,11 +471,6 @@ export function createPersonalCodingStream(
             })
           ).messages;
           break;
-        }
-        if (Date.now() - lastSyncAt >= 450) {
-          cached = (await syncSessionMessages(database, client, rowID, opencodeSessionID, cached))
-            .messages;
-          lastSyncAt = Date.now();
         }
       }
     } catch {
@@ -516,6 +518,7 @@ export async function upsertCodingSession(
     nextCached: PersonalCodingMessage[];
   },
 ) {
+  const storedMessages = await storeJsonBlob("workspace-coding-messages", params.nextCached);
   const fields = {
     runtimeAttemptId: params.attemptID,
     opencodeSessionId: params.sessionID,
@@ -526,7 +529,7 @@ export async function upsertCodingSession(
     modelConnection: params.modelConnection,
     lastError: null,
     lastCheckpointTree: params.promptID,
-    cachedMessages: params.nextCached as unknown as Array<Record<string, unknown>>,
+    cachedMessages: storedMessages as unknown as Array<Record<string, unknown>>,
   };
   if (params.existing)
     await database.db

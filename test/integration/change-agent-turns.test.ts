@@ -328,7 +328,7 @@ ownedTest(
           { kind: "change-start", commandId: commandID },
         );
         const [intent] =
-          await tx`SELECT id AS turn_id,change_id,coding_session_id AS session_id,coding_prompt_id AS prompt_id,coding_bootstrap AS bootstrap,coding_skill_manifest AS skill_manifest
+          await tx`SELECT id AS turn_id,change_id,coding_session_id AS session_id,coding_prompt_id AS prompt_id,coding_bootstrap AS bootstrap
             FROM kabiro.agent_turn WHERE id=${accepted.turn.id} AND coding_prompt_id IS NOT NULL`;
         expect(intent).toMatchObject({
           turn_id: accepted.turn.id,
@@ -336,7 +336,6 @@ ownedTest(
           prompt_id: `msg_kabiro_${accepted.turn.id.replaceAll("-", "")}`,
           bootstrap: true,
         });
-        expect(intent?.["skill_manifest"]).not.toBeNull();
         expect(
           (
             await tx`SELECT writer_state AS state,writer_turn_id AS turn_id FROM kabiro.change WHERE id=${owned.changeID}`

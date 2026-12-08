@@ -3,6 +3,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, conversationContext, conversationEntry, ticketConversation } from "#db/schema";
 import type { ConversationMode } from "#domain/conversation/conversation";
 import { CommandError } from "../command-error";
+import { readJsonBlob, storeJsonBlob } from "../storage/objects";
 
 function contextByIdWhere(conversationID: string, contextID: string) {
   return and(
@@ -14,6 +15,12 @@ function contextByIdWhere(conversationID: string, contextID: string) {
 // JSON null is a retained archive value, distinct from SQL NULL and the default transcript.
 function jsonbArchiveValue(value: unknown, fallback: unknown) {
   return value === null ? sql<unknown>`'null'::jsonb` : (value ?? fallback);
+}
+
+async function storedTranscriptValue(value: unknown, fallback: unknown) {
+  if (value === null) return sql<unknown>`'null'::jsonb`;
+  if (value === undefined) return fallback;
+  return storeJsonBlob("conversation-transcripts", value);
 }
 
 export async function contextIn(
@@ -101,7 +108,10 @@ export async function contextTranscriptIn(
       ),
     )
     .limit(1);
-  return archive as { transcript: Record<string, unknown> } | undefined;
+  if (!archive) return undefined;
+  return {
+    transcript: (await readJsonBlob(archive.transcript)) as Record<string, unknown>,
+  };
 }
 
 type ContextCommand = {
@@ -156,13 +166,14 @@ type ContextInsert = {
 
 /** All context kinds allocate history ordinals under the same Conversation row lock. */
 export async function insertContextIn(transaction: DatabaseTransaction, context: ContextInsert) {
+  const coding = context.kind === "coding" ? context : undefined;
+  const transcript = await storedTranscriptValue(coding?.archive?.transcript, []);
   const db = drizzleTransaction(transaction);
   await db
     .select({ id: ticketConversation.id })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, context.conversationID))
     .for("update");
-  const coding = context.kind === "coding" ? context : undefined;
   const ordinal = db
     .select({ next: sql<number>`COALESCE(MAX(${conversationContext.ordinal}),0)+1` })
     .from(conversationContext)
@@ -181,7 +192,7 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
     previousContextId: coding?.previousContextID ?? null,
     original: coding?.original ?? false,
     archivedSession: jsonbArchiveValue(coding?.archive?.session, null),
-    transcript: jsonbArchiveValue(coding?.archive?.transcript, []),
+    transcript,
   });
 }
 
@@ -191,11 +202,12 @@ export async function archiveContextIn(
   contextID: string,
   archive: { session: unknown; transcript: unknown },
 ) {
+  const transcript = await storedTranscriptValue(archive.transcript, undefined);
   const [saved] = await drizzleTransaction(transaction)
     .update(conversationContext)
     .set({
       archivedSession: jsonbArchiveValue(archive.session, undefined),
-      transcript: jsonbArchiveValue(archive.transcript, undefined),
+      transcript,
     })
     .where(contextByIdWhere(conversationID, contextID))
     .returning({ id: conversationContext.id });

@@ -32,7 +32,6 @@ export async function editKnowledgeIn(
       body: knowledgePage.currentBody,
       revisionId: knowledgePage.currentRevisionId,
       version: knowledgePage.version,
-      generatedBody: knowledgePage.generatedBody,
       commitSha: knowledgePage.sourceCommitSha,
       citations: knowledgePage.citations,
     })
@@ -63,7 +62,6 @@ export async function editKnowledgeIn(
     kind: "human",
     title: value.title,
     body: value.body,
-    generatedBody: page.generatedBody,
     sourceCommitSha: page.commitSha,
     citations: page.citations,
     createdBy: userID,

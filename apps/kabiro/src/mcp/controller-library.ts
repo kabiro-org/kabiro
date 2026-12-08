@@ -25,6 +25,7 @@ import {
   libraryCoversIn,
   saveLibraryCoverIn,
 } from "../library-covers/api";
+import { type BlobRef, readJsonBlob } from "../storage/objects";
 
 export function canonicalMCPJSON(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalMCPJSON).join(",")}]`;
@@ -178,7 +179,7 @@ export async function connectionIn(sql: DatabaseTransaction, id: string): Promis
     version: connection.version,
     secretKey: connection.secretKey,
     credentialEpoch: connection.credentialEpoch,
-    tools: connection.tools as MCPTool[],
+    tools: await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[]),
     allowedTools: connection.allowedTools as MCPConnection["allowedTools"],
     authorizedBy: connection.authorizedBy,
     projectGrants: (connection.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>,
@@ -314,6 +315,10 @@ export async function viewMCPLibraryIn(
       editable ||
       entry.projectId === projectId ||
       (projectId !== undefined && grants.includes(projectId));
+    const resolvedTools =
+      connection && visible
+        ? await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
+        : null;
     result.push({
       id: entry.id,
       scope: entry.scope,
@@ -323,9 +328,10 @@ export async function viewMCPLibraryIn(
       editable,
       revisions: revisions.map((revision) => mcpRevision.parse(revision)),
       connection:
-        connection && visible
+        connection && visible && resolvedTools
           ? {
               ...connection,
+              tools: resolvedTools,
               allowedTools: (connection.allowedTools as MCPConnection["allowedTools"]).map(
                 (tool) => tool.name,
               ),

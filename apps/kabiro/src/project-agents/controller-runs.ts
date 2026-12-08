@@ -20,6 +20,7 @@ import {
   findWorkspaceRepoMatch,
   type ProjectAgentsContext,
   prepareAgentExecution,
+  readAgentKnowledgeDocs,
   recordAgentRun,
   requireProjectAgent,
   toRunView,
@@ -114,12 +115,13 @@ async function buildSubAgentToolBindings(
             : typeof args["message"] === "string"
               ? args["message"]
               : JSON.stringify(args);
+        const knowledgeDocs = await readAgentKnowledgeDocs(sub.knowledgeDocs);
         const subResult = await executeProjectAgentChat({
           agentId: sub.id,
           name: sub.name,
           instructions: sub.instructions,
           skills: sub.skills ?? [],
-          knowledgeDocs: sub.knowledgeDocs ?? [],
+          knowledgeDocs,
           modelId: sub.modelId || defaultModelId,
           temperature: sub.temperature,
           memoryEnabled: false,

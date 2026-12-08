@@ -33,6 +33,7 @@ import {
   maxCalibrationGrades,
 } from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
+import { readLearningCaseSnapshot, readLearningReviewInput } from "./blobs";
 import {
   caseVisibility,
   type LearningAccess,
@@ -594,8 +595,21 @@ export async function loadLearningView(
             projectId,
           )
         : null;
+      const subsequent = row.subsequent as {
+        sampled: number;
+        reviewed: number;
+        problems: number;
+        cases: Array<{ source: unknown; reviewId: string | null; verdict: unknown }>;
+      };
+      const subsequentCases = await Promise.all(
+        (subsequent?.cases ?? []).map(async (item) => ({
+          ...item,
+          source: await readLearningCaseSnapshot(item.source),
+        })),
+      );
       return {
         ...row,
+        subsequent: { ...subsequent, cases: subsequentCases },
         canRevert: Boolean(auth?.ok && row["state"] === "applied"),
         targetLabel: auth?.ok ? auth.label : null,
         targetScope: auth?.ok ? auth.scope : null,
@@ -603,6 +617,14 @@ export async function loadLearningView(
         revertedAt: row.revertedAt ? new Date(row.revertedAt).toISOString() : null,
       };
     }),
+  );
+  const resolvedReviews = await Promise.all(
+    reviews.map(async (row) => ({
+      ...row,
+      cases: await readLearningReviewInput(row["cases"]),
+      createdAt: new Date(row["createdAt"] as Date).toISOString(),
+      completedAt: row["completedAt"] ? new Date(row["completedAt"] as Date).toISOString() : null,
+    })),
   );
   const comparisons = await loadComparisonsForView(db, projectId, reviewVisible);
   const fresh = await resolveLearningRights(database, userId, projectId, personal, access);
@@ -621,11 +643,7 @@ export async function loadLearningView(
     canManage: Boolean(projectId && (personal || permitted.manager)),
     version: policy?.version ?? 0,
     ...metrics,
-    reviews: reviews.map((row) => ({
-      ...row,
-      createdAt: new Date(row["createdAt"] as Date).toISOString(),
-      completedAt: row["completedAt"] ? new Date(row["completedAt"] as Date).toISOString() : null,
-    })),
+    reviews: resolvedReviews,
     proposals: proposalViews.map((proposal) => {
       const trial = comparisons.find(
         (item) => item["proposalId"] === proposal["id"] && item["phase"] === "adopt",

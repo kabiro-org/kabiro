@@ -20,6 +20,7 @@ import {
 import { projectAuthorityIn } from "../access/authority";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
+import { readJsonBlob, storeJsonBlob } from "../storage/objects";
 import type { ConvertedAttachment } from "./conversion";
 import { type AttachmentObjects, attachmentDigest } from "./objects";
 
@@ -154,31 +155,22 @@ async function recordTurnContextIn(
   content: string,
   ignoreConflict: boolean,
 ) {
-  const entry = JSON.stringify({ [source]: content });
-  if (ignoreConflict) {
-    await db
-      .update(agentTurn)
-      .set({
-        attachmentContexts: expression<
-          Record<string, string>
-        >`CASE WHEN ${agentTurn.attachmentContexts} ? ${source} THEN ${agentTurn.attachmentContexts} ELSE ${agentTurn.attachmentContexts} || ${entry}::jsonb END`,
-      })
-      .where(eq(agentTurn.id, turnId));
-    return;
-  }
-  const updated = await db
-    .update(agentTurn)
-    .set({
-      attachmentContexts: expression<
-        Record<string, string>
-      >`${agentTurn.attachmentContexts} || ${entry}::jsonb`,
-    })
-    .where(
-      and(eq(agentTurn.id, turnId), expression`NOT (${agentTurn.attachmentContexts} ? ${source})`),
-    )
-    .returning({ id: agentTurn.id });
-  if (updated.length !== 1)
+  const [row] = await db
+    .select({ attachmentContexts: agentTurn.attachmentContexts })
+    .from(agentTurn)
+    .where(eq(agentTurn.id, turnId))
+    .for("update");
+  if (!row) {
+    if (ignoreConflict) return;
     throw new CommandError("conflict", "Turn attachment context already recorded");
+  }
+  const current = await readJsonBlob<Record<string, string>>(row.attachmentContexts);
+  if (Object.hasOwn(current, source)) {
+    if (ignoreConflict) return;
+    throw new CommandError("conflict", "Turn attachment context already recorded");
+  }
+  const stored = await storeJsonBlob("turn-attachments", { ...current, [source]: content });
+  await db.update(agentTurn).set({ attachmentContexts: stored }).where(eq(agentTurn.id, turnId));
 }
 
 type ContextSource = { label: string; content: string };
@@ -241,7 +233,9 @@ async function reviewInheritedSourcesIn(
     .select({ attachmentContexts: agentTurn.attachmentContexts })
     .from(agentTurn)
     .where(eq(agentTurn.id, expression<string>`COALESCE((${exactTurn}),(${precedingTurn}))`));
-  const contexts = inherited?.attachmentContexts ?? {};
+  const contexts = inherited?.attachmentContexts
+    ? await readJsonBlob<Record<string, string>>(inherited.attachmentContexts)
+    : {};
   const sources: ContextSource[] = [];
   for (const key of ATTACHMENT_CONTEXT_SOURCES) {
     const content = contexts[key];
@@ -278,7 +272,9 @@ async function changeInheritedSourcesIn(
     .select({ attachmentContexts: agentTurn.attachmentContexts })
     .from(agentTurn)
     .where(eq(agentTurn.id, expression<string>`(${previousTurn})`));
-  const contexts = inherited?.attachmentContexts ?? {};
+  const contexts = inherited?.attachmentContexts
+    ? await readJsonBlob<Record<string, string>>(inherited.attachmentContexts)
+    : {};
   const sources: ContextSource[] = [];
   for (const key of ATTACHMENT_CONTEXT_SOURCES) {
     const content = contexts[key];
@@ -474,7 +470,9 @@ export async function attachmentContextIn(sql: DatabaseTransaction, turnID: stri
     .select({ attachmentContexts: agentTurn.attachmentContexts })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnID));
-  const contexts = row?.attachmentContexts ?? {};
+  const contexts = row?.attachmentContexts
+    ? await readJsonBlob<Record<string, string>>(row.attachmentContexts)
+    : {};
   const contents = ATTACHMENT_CONTEXT_SOURCES.flatMap((key) =>
     contexts[key] !== undefined ? [contexts[key]] : [],
   );

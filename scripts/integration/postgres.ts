@@ -543,11 +543,11 @@ try {
     `;
     await transaction`
       INSERT INTO kabiro.knowledge_revision(
-        id, page_id, ordinal, kind, title, body, generated_body,
+        id, page_id, ordinal, kind, title, body,
         source_commit_sha, citations, generation_id, created_by
       ) VALUES (
         ${knowledgeRevisionID}, ${pageID}, 1, 'generated', 'Overview', '# Overview',
-        '# Overview', ${sourceCommitSHA}, ${citations}::jsonb, ${generationID}, ${userID}
+        ${sourceCommitSHA}, ${citations}::jsonb, ${generationID}, ${userID}
       )
     `;
     await transaction`

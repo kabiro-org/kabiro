@@ -27,12 +27,6 @@ export function nativeInputSkills(
   );
   return [...selected.values()].map((revision) => ({ id: nativeSkillId(revision) }));
 }
-export const nativeSkillManifestInput = z.object({
-  digest: z.string().regex(/^[a-f0-9]{64}$/),
-  files: z.array(
-    z.object({ path: z.string(), body: z.string(), digest: z.string(), executable: z.boolean() }),
-  ),
-});
 export function nativeSkillManifest(revisions: SkillRevision[]) {
   const files = revisions.flatMap((revision) => {
     const content = revision.content;

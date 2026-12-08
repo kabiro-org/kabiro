@@ -18,6 +18,13 @@ import type { createMCPConnections } from "../mcp/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import type { RuntimeHub } from "../runtime/api";
+import {
+  type BlobRef,
+  readJsonBlob,
+  readTextBlob,
+  storeJsonBlob,
+  storeTextBlob,
+} from "../storage/objects";
 import type { createWorkspaceCommands } from "../workspace/api";
 import type { createWorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
@@ -28,6 +35,74 @@ export type AgentRow = typeof projectAgent.$inferSelect;
 export type EvalRow = typeof projectAgentEval.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
 type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
+
+async function storeJsonColumn<T>(namespace: string, value: T): Promise<T> {
+  // Drizzle types jsonb columns as their domain shape while runtime storage may
+  // persist an S3 BlobRef envelope that readJsonColumn transparently decodes.
+  const stored: BlobRef | T = await storeJsonBlob(namespace, value);
+  return stored as unknown as T;
+}
+
+async function readJsonColumn<T>(stored: T | null | undefined, fallback: T): Promise<T> {
+  if (stored === null || stored === undefined) return fallback;
+  return readJsonBlob<T>(stored as BlobRef | T);
+}
+
+export function storeAgentKnowledgeDocs(
+  docs: AgentRow["knowledgeDocs"],
+): Promise<AgentRow["knowledgeDocs"]> {
+  return storeJsonColumn("agent-knowledge", docs);
+}
+
+export function readAgentKnowledgeDocs(
+  stored: AgentRow["knowledgeDocs"] | null | undefined,
+): Promise<AgentRow["knowledgeDocs"]> {
+  return readJsonColumn(stored, []);
+}
+
+export function storeAgentRevisions(
+  revisions: AgentRow["revisions"],
+): Promise<AgentRow["revisions"]> {
+  return storeJsonColumn("agent-revisions", revisions);
+}
+
+function readAgentRevisions(
+  stored: AgentRow["revisions"] | null | undefined,
+): Promise<AgentRow["revisions"]> {
+  return readJsonColumn(stored, []);
+}
+
+export function storeAgentRunSteps(steps: RunRow["steps"]): Promise<RunRow["steps"]> {
+  return storeJsonColumn("agent-run-steps", steps);
+}
+
+function readAgentRunSteps(stored: RunRow["steps"] | null | undefined): Promise<RunRow["steps"]> {
+  return readJsonColumn(stored, []);
+}
+
+export function storeAgentRunOutput(outputText: string): Promise<string> {
+  return storeTextBlob("agent-run-output", outputText);
+}
+
+function readAgentRunOutput(stored: string): Promise<string> {
+  return readTextBlob(stored);
+}
+
+export async function hydrateAgentRow(row: AgentRow): Promise<AgentRow> {
+  const [knowledgeDocs, revisions] = await Promise.all([
+    readAgentKnowledgeDocs(row.knowledgeDocs),
+    readAgentRevisions(row.revisions),
+  ]);
+  return { ...row, knowledgeDocs, revisions };
+}
+
+export async function hydrateRunRow(row: RunRow): Promise<RunRow> {
+  const [outputText, steps] = await Promise.all([
+    readAgentRunOutput(row.outputText),
+    readAgentRunSteps(row.steps),
+  ]);
+  return { ...row, outputText, steps };
+}
 
 export type ProjectAgentsControllerDependencies = {
   database: ReturnType<typeof createDatabase>;
@@ -123,7 +198,7 @@ export async function requireProjectAgent(
     .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
   const [row] = await (options?.lock ? base.for("update") : base);
   if (!row) throw new CommandError("not-found", options?.notFoundMessage ?? "Agent not found.");
-  return row;
+  return hydrateAgentRow(row);
 }
 
 export function uniqueAgentSlug(baseSlug: string, existingSlugs: ReadonlySet<string>): string {
@@ -322,15 +397,21 @@ export async function recordAgentRun(
     createdAt?: Date;
   },
 ): Promise<RunRow | undefined> {
+  const [storedOutputText, storedSteps] = await Promise.all([
+    storeAgentRunOutput(values.outputText),
+    storeAgentRunSteps(values.steps),
+  ]);
   const [saved] = await db
     .insert(projectAgentRun)
     .values({
       id: crypto.randomUUID(),
       ...values,
+      outputText: storedOutputText,
+      steps: storedSteps,
       createdAt: values.createdAt ?? new Date(),
     })
     .returning();
-  return saved;
+  return saved ? { ...saved, outputText: values.outputText, steps: values.steps } : undefined;
 }
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

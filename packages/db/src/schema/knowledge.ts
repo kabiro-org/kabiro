@@ -27,7 +27,6 @@ export const knowledgeRevision = kabiroSchema.table(
     kind: knowledgeRevisionKind("kind").notNull(),
     title: text("title").notNull(),
     body: text("body").notNull(),
-    generatedBody: text("generated_body").notNull(),
     sourceCommitSha: text("source_commit_sha").notNull(),
     citations: jsonb("citations").default([]).notNull(),
     generationId: uuid("generation_id"),
@@ -55,10 +54,6 @@ export const knowledgeRevision = kabiroSchema.table(
     check(
       "knowledge_revision_body_check",
       sql`(length(${table.body}) >= 1) AND (length(${table.body}) <= 120000)`,
-    ),
-    check(
-      "knowledge_revision_generated_body_check",
-      sql`(length(${table.generatedBody}) >= 1) AND (length(${table.generatedBody}) <= 120000)`,
     ),
     check("knowledge_revision_ordinal_check", sql`${table.ordinal} > 0`),
     check(

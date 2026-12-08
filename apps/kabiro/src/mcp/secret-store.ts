@@ -9,6 +9,7 @@ import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { libraryItem, operation } from "#db/schema";
 import { CommandError } from "../command-error";
+import { storeJsonBlob } from "../storage/objects";
 import type { createMCPLibrary } from "./controller";
 import type { MCPSecrets } from "./secrets";
 
@@ -108,11 +109,12 @@ export async function markConnectionReview(
   currentState: "authorizing" | "ready",
   options?: { clearAllowed?: boolean; touchUpdatedAt?: boolean },
 ) {
+  const storedTools = await storeJsonBlob("mcp-tools", tools);
   await db
     .update(libraryItem)
     .set({
       connectionState: "review",
-      tools,
+      tools: storedTools,
       ...(options?.clearAllowed ? { allowedTools: [] } : {}),
       connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
       ...(options?.touchUpdatedAt ? { connectionUpdatedAt: expression<Date>`now()` } : {}),

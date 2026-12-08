@@ -26,7 +26,6 @@ import {
   LearningResultRejected,
   learningBatchDue,
   learningBatchSize,
-  learningCase,
   learningRubric,
   legacyWikiCallPattern,
   maxCalibrationGrades,
@@ -43,6 +42,7 @@ import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
 import { createLearningAutomation } from "./automation";
+import { readLearningCaseSnapshot, storeLearningReviewInput } from "./blobs";
 import { calibrationCases, calibrationPassed } from "./calibration";
 import { reviewWork } from "./judge";
 import { workReviewInstructions } from "./judge-contract";
@@ -232,6 +232,7 @@ async function persistAdmittedReview(params: {
   const { db, scope, actorId, kind, modelId, reference, judgeKey, cases, admittedCases } = params;
   const id = crypto.randomUUID();
   const token = crypto.randomUUID();
+  const storedInput = await storeLearningReviewInput(kind, admittedCases);
   await db.insert(learningReview).values({
     id,
     projectId: scope.projectId,
@@ -244,7 +245,7 @@ async function persistAdmittedReview(params: {
     modelConnection: reference ?? null,
     judgeKey,
     state: "running",
-    input: admittedCases,
+    input: storedInput,
     inputDigest: hash(admittedCases),
     ownerToken: token,
     ownerExpiresAt: typedSQL`now()+interval '2 minutes'`,
@@ -280,7 +281,7 @@ async function admitInTransaction(params: {
   if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
   if (await hasRunningReviewForGroup(db, scope)) return null;
   const rows = await loadPendingCasesForGroup(db, scope, request?.cases ?? learningBatchSize);
-  const cases = rows.map((row) => learningCase.parse(row.snapshot));
+  const cases = await Promise.all(rows.map((row) => readLearningCaseSnapshot(row.snapshot)));
   if (request ? !cases.length : !learningBatchDue(cases)) return null;
   fitCasesToPacketBudget(cases);
   const managerOnly = cases.some((item) => item.activity === "setup");

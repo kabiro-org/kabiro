@@ -90,8 +90,8 @@ test("document titles share their action row and remain editable, wrapping and k
         VALUES(${projectID},${slug},'Header layout','https://example.invalid/owned-headers.git','main','.kabiro/actor-template.json',${session.user.id})`;
       await sql`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
         VALUES(${pageID},${projectID},'onboarding','Onboarding guide','Saved guidance.','Saved guidance.',${"a".repeat(40)},${session.user.id})`;
-      await sql`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-        VALUES(${revisionID},${pageID},1,'human','Onboarding guide','Saved guidance.','Saved guidance.',${"a".repeat(40)},${session.user.id})`;
+      await sql`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+        VALUES(${revisionID},${pageID},1,'human','Onboarding guide','Saved guidance.',${"a".repeat(40)},${session.user.id})`;
       await sql`UPDATE kabiro.knowledge_page SET current_revision_id=${revisionID} WHERE id=${pageID}`;
     });
     const generationID = crypto.randomUUID();

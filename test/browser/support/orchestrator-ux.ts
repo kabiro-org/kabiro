@@ -133,8 +133,8 @@ export async function seedLinearCraftProject(database: Database, userID: string)
       VALUES (${wikiPageID}, ${projectID}, 'architecture-notes', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
     `;
     await sql`
-      INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind, title, body, generated_body, source_commit_sha, created_by)
-      VALUES (${wikiRevisionID}, ${wikiPageID}, 1, 'human', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
+      INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind, title, body, source_commit_sha, created_by)
+      VALUES (${wikiRevisionID}, ${wikiPageID}, 1, 'human', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
     `;
     await sql`
       UPDATE kabiro.knowledge_page SET current_revision_id = ${wikiRevisionID} WHERE id = ${wikiPageID}

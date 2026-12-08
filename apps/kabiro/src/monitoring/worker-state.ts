@@ -3,6 +3,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { monitoringIncident } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { InputClarification } from "../project-agent/api";
+import { readTextBlob } from "../storage/objects";
 import { ACTIVE_INCIDENT_STATES, monitoringAuthorityIn } from "./authority";
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -40,6 +41,10 @@ export const incidentColumns = {
   ticketId: monitoringIncident.ticketId,
   diagnosis: query<InputClarification | null>`${monitoringIncident.diagnosis}`,
 };
+
+export function readIncidentContext(stored: string): Promise<string> {
+  return readTextBlob(stored);
+}
 
 export const monitoringUsageId = (id: string) => `monitoring:${id}`;
 

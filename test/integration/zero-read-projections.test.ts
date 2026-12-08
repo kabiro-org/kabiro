@@ -240,8 +240,8 @@ test("bounded planning reads retain history search and subscribe to only the sel
       (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
       VALUES(${page},${project},'invoice','Invoice','Selected page body','Selected page body',${"a".repeat(40)},${user})`;
     await database.client`INSERT INTO kabiro.knowledge_revision
-      (id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-      VALUES(${revision},${page},1,'generated','Invoice','Selected page body','Selected page body',${"a".repeat(40)},${user})`;
+      (id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+      VALUES(${revision},${page},1,'generated','Invoice','Selected page body',${"a".repeat(40)},${user})`;
     await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${revision} WHERE id=${page}`;
     const outline = await zero.run(
       zeroQueries.knowledge.outline.fn({ args: { projectId: project }, ctx }),

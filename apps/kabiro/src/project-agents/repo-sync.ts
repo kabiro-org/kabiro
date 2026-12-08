@@ -20,8 +20,11 @@ import { readPersonalWorkspaceOverlay } from "../workspace/api";
 import {
   appendAgentRevision,
   findRepoAgentMatch,
+  hydrateAgentRow,
   insertAgentEvalRow,
   requireProjectAgent,
+  storeAgentKnowledgeDocs,
+  storeAgentRevisions,
   stripModelProvider,
   uniqueAgentSlug,
 } from "./controller-views";
@@ -155,7 +158,7 @@ export function createProjectAgentRepoSync(dependencies: {
     const existing = existingRows.find(
       (row) => row.slug === slugifyAgentName(target.id) || row.name === target.name,
     );
-    if (existing) return toAgentView(existing);
+    if (existing) return toAgentView(await hydrateAgentRow(existing));
 
     const now = new Date();
     const slug = uniqueAgentSlug(
@@ -164,6 +167,12 @@ export function createProjectAgentRepoSync(dependencies: {
     );
     const modelId = stripModelProvider(target.model);
     const instructions = target.instructions || target.instructionsPreview;
+    const assets = mapRepoAssets(target, now);
+    const initialRevisions = appendAgentRevision([], instructions, modelId, { now });
+    const [storedKnowledgeDocs, storedRevisions] = await Promise.all([
+      storeAgentKnowledgeDocs(assets.knowledgeDocs),
+      storeAgentRevisions(initialRevisions),
+    ]);
 
     const created = await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
@@ -181,8 +190,9 @@ export function createProjectAgentRepoSync(dependencies: {
           memoryEnabled: true,
           mcpConnectionIds: [],
           subAgentIds: [],
-          ...mapRepoAssets(target, now),
-          revisions: appendAgentRevision([], instructions, modelId, { now }),
+          ...assets,
+          knowledgeDocs: storedKnowledgeDocs,
+          revisions: storedRevisions,
           createdBy: userID,
           createdAt: now,
           updatedAt: now,
@@ -202,7 +212,11 @@ export function createProjectAgentRepoSync(dependencies: {
       return inserted;
     });
 
-    return toAgentView(created);
+    return toAgentView({
+      ...created,
+      knowledgeDocs: assets.knowledgeDocs,
+      revisions: initialRevisions,
+    });
   }
 
   async function syncFromRepo(projectID: string, agentID: string): Promise<ProjectAgentView> {
@@ -216,6 +230,17 @@ export function createProjectAgentRepoSync(dependencies: {
     const now = new Date();
     const nextModelId = stripModelProvider(match.model) ?? existing.modelId;
     const nextInstructions = match.instructions || match.instructionsPreview;
+    const assets = mapRepoAssets(match, now);
+    const nextRevisions = appendAgentRevision(
+      existing.revisions ?? [],
+      nextInstructions,
+      nextModelId,
+      { force: true, now },
+    );
+    const [storedKnowledgeDocs, storedRevisions] = await Promise.all([
+      storeAgentKnowledgeDocs(assets.knowledgeDocs),
+      storeAgentRevisions(nextRevisions),
+    ]);
     const [updated] = await database.db
       .update(projectAgent)
       .set({
@@ -224,17 +249,19 @@ export function createProjectAgentRepoSync(dependencies: {
         instructions: nextInstructions,
         modelId: nextModelId,
         temperature: match.temperature ?? existing.temperature,
-        ...mapRepoAssets(match, now),
-        revisions: appendAgentRevision(existing.revisions ?? [], nextInstructions, nextModelId, {
-          force: true,
-          now,
-        }),
+        ...assets,
+        knowledgeDocs: storedKnowledgeDocs,
+        revisions: storedRevisions,
         updatedAt: now,
       })
       .where(eq(projectAgent.id, existing.id))
       .returning();
     if (!updated) throw new CommandError("conflict", "Failed to sync agent from repository.");
-    return toAgentView(updated);
+    return toAgentView({
+      ...updated,
+      knowledgeDocs: assets.knowledgeDocs,
+      revisions: nextRevisions,
+    });
   }
 
   async function publishToRepo(
@@ -331,15 +358,20 @@ export function createProjectAgentRepoSync(dependencies: {
     });
 
     const now = new Date();
+    const nextRevisions = appendAgentRevision(
+      existingRevisions,
+      agentRow.instructions,
+      agentRow.modelId,
+      { now },
+    );
+    const storedRevisions = await storeAgentRevisions(nextRevisions);
     const [updated] = await database.db
       .update(projectAgent)
       .set({
         publishedBranch: branchName,
         publishedPrUrl: pr.url,
         publishedAt: now,
-        revisions: appendAgentRevision(existingRevisions, agentRow.instructions, agentRow.modelId, {
-          now,
-        }),
+        revisions: storedRevisions,
         updatedAt: now,
       })
       .where(eq(projectAgent.id, agentRow.id))
@@ -347,7 +379,11 @@ export function createProjectAgentRepoSync(dependencies: {
     if (!updated) throw new CommandError("conflict", "Failed to record published agent state.");
 
     return {
-      agent: toAgentView(updated),
+      agent: toAgentView({
+        ...updated,
+        knowledgeDocs: agentRow.knowledgeDocs,
+        revisions: nextRevisions,
+      }),
       branch: branchName,
       prUrl: pr.url,
       filesWritten: files.map((f) => f.path),

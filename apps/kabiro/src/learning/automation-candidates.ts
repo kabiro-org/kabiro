@@ -26,7 +26,6 @@ import {
   type LearningCase,
   type LearningEdit,
   LearningResultRejected,
-  learningCase,
   learningProposal,
   learningResult,
 } from "#domain/conversation/learning";
@@ -41,6 +40,7 @@ import { CommandError } from "../command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { createUsageJournal } from "../usage/api";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
+import { readLearningReviewInput } from "./blobs";
 import type { reviewWork } from "./judge";
 import { relatedProposalEdit } from "./prior-proposals";
 import type { replayPlanning } from "./replay";
@@ -55,7 +55,7 @@ type LearningDrizzle = ReturnType<typeof drizzleTransaction>;
 type LearningProposalValue = z.output<typeof learningProposal>;
 type LearningEditValue = NonNullable<LearningProposalValue["edit"]>;
 type ReviewRow = {
-  input: unknown;
+  cases: LearningCase[];
   result: unknown;
   laterThanProposal: boolean;
   afterGrant: boolean;
@@ -459,7 +459,7 @@ function collectTrialPool(params: {
   let freshLinkedProblem = false;
   for (const review of reviews) {
     const result = learningResult.parse(review.result);
-    const cases = z.array(learningCase).parse(review.input);
+    const cases = review.cases;
     const linkedFindings = result.findings.filter((finding) => {
       if (finding.relatedProposalId !== row.proposalId) return false;
       try {
@@ -556,7 +556,15 @@ export async function admitTrial(
       );
     if (busy) return null;
     const baselineTarget = currentTarget(row, edit);
-    const reviews = await loadCompletedReviewsForTrial(db, row);
+    const rawReviews = await loadCompletedReviewsForTrial(db, row);
+    const reviews: ReviewRow[] = await Promise.all(
+      rawReviews.map(async (review) => ({
+        cases: await readLearningReviewInput(review.input),
+        result: review.result,
+        laterThanProposal: review.laterThanProposal,
+        afterGrant: review.afterGrant,
+      })),
+    );
     const { pool, freshLinkedProblem } = collectTrialPool({
       reviews,
       row,

@@ -24,6 +24,7 @@ import { freezeAttachmentContextIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 import { inputTicketAssignmentsIn, monitoringChangeAuthorityIn } from "../monitoring/authority";
+import { storeJsonBlob } from "../storage/objects";
 import {
   assertOutcomeSummary,
   currentAuthorityIn,
@@ -92,18 +93,20 @@ async function bindAdmittedTurnMcpIn(
       : []);
   if (inputSources.length) {
     const admitted = Object.fromEntries(
-      inputSources.map((source) => [
-        source.connectionId,
-        {
-          turnId: record.id,
-          connectionId: source.connectionId,
-          credentialEpoch: source.credentialEpoch,
-          revisionId: source.revisionId,
-          policyVersion: source.policyVersion,
-          tools: source.tools,
-          required: true,
-        },
-      ]),
+      await Promise.all(
+        inputSources.map(async (source) => [
+          source.connectionId,
+          {
+            turnId: record.id,
+            connectionId: source.connectionId,
+            credentialEpoch: source.credentialEpoch,
+            revisionId: source.revisionId,
+            policyVersion: source.policyVersion,
+            tools: await storeJsonBlob("mcp-assignments", source.tools),
+            required: true,
+          },
+        ]),
+      ),
     );
     await db
       .update(agentTurn)

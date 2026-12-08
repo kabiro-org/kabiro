@@ -49,7 +49,10 @@ export const agentTurn = kabiroSchema.table(
       .default({})
       .notNull(),
     attachmentContexts: jsonb("attachment_contexts")
-      .$type<Record<string, string>>()
+      .$type<
+        | Record<string, string>
+        | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" }
+      >()
       .default({})
       .notNull(),
     learningArtifacts: jsonb("learning_artifacts")
@@ -62,7 +65,6 @@ export const agentTurn = kabiroSchema.table(
     codingBootstrap: boolean("coding_bootstrap"),
     codingSessionTitle: text("coding_session_title"),
     codingRuntimeAttemptId: uuid("coding_runtime_attempt_id"),
-    codingSkillManifest: jsonb("coding_skill_manifest"),
     codingSkillAttachments: jsonb("coding_skill_attachments").default([]).notNull(),
     codingModelRequestEpoch: bigint("coding_model_request_epoch", { mode: "number" })
       .default(0)

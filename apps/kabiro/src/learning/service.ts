@@ -12,7 +12,6 @@ import {
 } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import {
-  learningCase,
   learningDecisionCommand,
   learningPolicyCommand,
   learningProposal,
@@ -27,6 +26,7 @@ import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
+import { readLearningReviewInput } from "./blobs";
 import {
   advisoryLock,
   type LearningAccess,
@@ -192,7 +192,7 @@ async function applyProposalEdit(
       "forbidden",
       "Explicitly release this exact private edit before changing shared guidance.",
     );
-  const cases = z.array(learningCase).parse(proposal.cases);
+  const cases = await readLearningReviewInput(proposal.cases);
   validateLearningResult(
     {
       cases: cases.map((item) => ({

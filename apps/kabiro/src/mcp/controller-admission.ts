@@ -18,6 +18,7 @@ import {
 } from "#domain/conversation/mcp-library";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { type BlobRef, isBlobRef, readJsonBlob, storeJsonBlob } from "../storage/objects";
 import {
   authorizeIn,
   connectionIn,
@@ -243,13 +244,14 @@ export async function admitMCPTurnIn(
     }
     const full = await connectionIn(sql, connection.id);
     await usableIn(sql, full, projectId, userId);
+    const approvedTools = selectApprovedTools(full.tools, full.allowedTools);
     const payload = {
       turnId,
       connectionId: full.id,
       credentialEpoch: full.credentialEpoch,
       revisionId: full.revisionId,
       policyVersion: full.version,
-      tools: selectApprovedTools(full.tools, full.allowedTools),
+      tools: await storeJsonBlob("mcp-assignments", approvedTools),
       required: choice.state === "required",
     };
     await drizzleTransaction(sql)
@@ -271,14 +273,26 @@ export async function listMCPTurnAssignments(
     .select({ admittedMcp: agentTurn.admittedMcp })
     .from(agentTurn)
     .where(eq(agentTurn.id, turnId));
-  return Object.entries(row?.admittedMcp ?? {})
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([connectionId, payload]) => ({
-      connectionId,
-      credentialEpoch: String(payload["credentialEpoch"] ?? ""),
-      revisionId: String(payload["revisionId"] ?? ""),
-      policyVersion: Number(payload["policyVersion"] ?? 0),
-      tools: Array.isArray(payload["tools"]) ? (payload["tools"] as MCPTool[]) : [],
-      required: Boolean(payload["required"]),
-    }));
+  const entries = Object.entries(row?.admittedMcp ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return Promise.all(
+    entries.map(async ([connectionId, rawPayload]) => {
+      const payload = await readJsonBlob<Record<string, unknown>>(
+        rawPayload as BlobRef | Record<string, unknown>,
+      );
+      const rawTools = payload["tools"];
+      const tools = isBlobRef(rawTools)
+        ? await readJsonBlob<MCPTool[]>(rawTools)
+        : Array.isArray(rawTools)
+          ? (rawTools as MCPTool[])
+          : [];
+      return {
+        connectionId,
+        credentialEpoch: String(payload["credentialEpoch"] ?? ""),
+        revisionId: String(payload["revisionId"] ?? ""),
+        policyVersion: Number(payload["policyVersion"] ?? 0),
+        tools,
+        required: Boolean(payload["required"]),
+      };
+    }),
+  );
 }

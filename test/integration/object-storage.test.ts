@@ -4,7 +4,16 @@ import { resolve } from "node:path";
 import { createAttachmentStore } from "../../apps/kabiro/src/attachments/store";
 import { createReviewMedia } from "../../apps/kabiro/src/review/media";
 import { requireObjectStorage } from "../../apps/kabiro/src/storage/bootstrap";
-import { objectDigest } from "../../apps/kabiro/src/storage/objects";
+import {
+  type BlobRef,
+  isBlobRef,
+  objectDigest,
+  objectStorageConfigured,
+  readJsonBlob,
+  readTextBlob,
+  storeJsonBlob,
+  storeTextBlob,
+} from "../../apps/kabiro/src/storage/objects";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";
@@ -139,5 +148,104 @@ test("a recording claims its content before external writes and rejects a differ
     release.resolve();
     await first?.catch(() => {});
     await f.dispose();
+  }
+});
+
+test("storeTextBlob and storeJsonBlob round-trip gzipped content-addressed blobs against an S3 server", async () => {
+  const bucket = "kabiro-blob-test";
+  const objects = new Map<string, { data: Uint8Array; contentType: string }>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const prefix = `/${bucket}/`;
+      if (!url.pathname.startsWith(prefix)) return new Response("Not Found", { status: 404 });
+      const key = decodeURIComponent(url.pathname.slice(prefix.length));
+      if (request.method === "GET") {
+        const entry = objects.get(key);
+        if (!entry) return new Response("Not Found", { status: 404 });
+        return new Response(new Uint8Array(entry.data).buffer, {
+          status: 200,
+          headers: {
+            "content-type": entry.contentType,
+            "content-length": String(entry.data.byteLength),
+          },
+        });
+      }
+      if (request.method === "PUT") {
+        if (request.headers.get("if-none-match") === "*" && objects.has(key))
+          return new Response("Precondition Failed", { status: 412 });
+        const data = new Uint8Array(await request.arrayBuffer());
+        objects.set(key, {
+          data,
+          contentType: request.headers.get("content-type") ?? "application/octet-stream",
+        });
+        return new Response(null, { status: 200 });
+      }
+      if (request.method === "DELETE") {
+        objects.delete(key);
+        return new Response(null, { status: 204 });
+      }
+      return new Response("Method Not Allowed", { status: 405 });
+    },
+  });
+  const envOverrides: Record<string, string> = {
+    KABIRO_OBJECT_S3_ENDPOINT: `http://127.0.0.1:${server.port}`,
+    KABIRO_OBJECT_S3_BUCKET: bucket,
+    KABIRO_OBJECT_S3_REGION: "garage",
+    KABIRO_OBJECT_S3_ACCESS_KEY_ID: "GKtestaccesskey00000000000000000000",
+    KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: "0".repeat(64),
+  };
+  const previous = new Map<string, string | undefined>();
+  for (const [name, value] of Object.entries(envOverrides)) {
+    previous.set(name, process.env[name]);
+    process.env[name] = value;
+  }
+  try {
+    expect(objectStorageConfigured()).toBe(true);
+
+    const textPayload =
+      "Retained S3 text blob content for real HTTP presigned round-trip.\n".repeat(40);
+    const storedText = await storeTextBlob("integration-text", textPayload);
+    expect(storedText.startsWith("s3blob:v1:")).toBe(true);
+    const textRef = JSON.parse(storedText.slice("s3blob:v1:".length)) as BlobRef;
+    expect(isBlobRef(textRef)).toBe(true);
+    expect(textRef.key).toMatch(/^kabiro-blobs\/v1\/integration-text\/[a-f0-9]{64}\.gz$/);
+    expect(objects.get(textRef.key)?.contentType).toBe("application/gzip");
+    expect(await readTextBlob(storedText)).toBe(textPayload);
+    expect(await storeTextBlob("integration-text", textPayload)).toBe(storedText);
+
+    const jsonPayload = {
+      tools: Array.from({ length: 15 }, (_, index) => ({
+        name: `mcp_tool_${index}`,
+        description: "MCP tool schema verified over presigned HTTP S3.",
+        inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+        digest: "a".repeat(64),
+        readOnlyHint: true,
+      })),
+    };
+    const storedJson = await storeJsonBlob("integration-json", jsonPayload);
+    expect(isBlobRef(storedJson)).toBe(true);
+    if (!isBlobRef(storedJson)) throw new Error("Expected BlobRef");
+    expect(storedJson.key).toMatch(/^kabiro-blobs\/v1\/integration-json\/[a-f0-9]{64}\.gz$/);
+    expect(objects.get(storedJson.key)?.contentType).toBe("application/gzip");
+    expect(await readJsonBlob<typeof jsonPayload>(storedJson)).toEqual(jsonPayload);
+    expect(await storeJsonBlob("integration-json", jsonPayload)).toEqual(storedJson);
+    expect(objects.size).toBe(2);
+
+    // Corrupting the S3 object fails integrity verification on read.
+    const existing = objects.get(storedJson.key);
+    if (!existing) throw new Error("Missing stored JSON object");
+    const tampered = existing.data.slice();
+    tampered[0] = (tampered[0] ?? 0) ^ 0xff;
+    objects.set(storedJson.key, { ...existing, data: tampered });
+    await expect(readJsonBlob(storedJson)).rejects.toThrow("integrity verification");
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    server.stop(true);
   }
 });

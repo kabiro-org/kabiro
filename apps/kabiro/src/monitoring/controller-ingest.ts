@@ -10,6 +10,7 @@ import {
 } from "#db/schema";
 import { slugifyAgentName } from "#domain/project/agents";
 import { CommandError } from "../command-error";
+import { type BlobRef, storeJsonBlob, storeTextBlob } from "../storage/objects";
 import { ACTIVE_INCIDENT_STATES } from "./authority";
 import {
   deriveDeployOtelToken,
@@ -195,6 +196,7 @@ async function ingestIncidentSignals(
       continue;
     }
 
+    const storedContext = await storeTextBlob("monitoring-context", signal.context);
     await db.insert(monitoringIncident).values({
       id: crypto.randomUUID(),
       hookId,
@@ -213,12 +215,17 @@ async function ingestIncidentSignals(
       payloadDigest,
       title: signal.title,
       reference: signal.reference,
-      context: signal.context,
+      context: storedContext,
     });
     accepted++;
   }
 
   return { accepted, duplicates, ignored };
+}
+
+async function storeTraceSteps(steps: OtelAgentTrace["steps"]): Promise<OtelAgentTrace["steps"]> {
+  const stored: BlobRef | OtelAgentTrace["steps"] = await storeJsonBlob("agent-run-steps", steps);
+  return stored as unknown as OtelAgentTrace["steps"];
 }
 
 async function ingestProductionTraces(
@@ -260,6 +267,10 @@ async function ingestProductionTraces(
     const matchedAgent = agents.find(
       (a) => a.slug === targetSlug || a.name.toLowerCase() === trace.entityName.toLowerCase(),
     );
+    const [storedOutputText, storedSteps] = await Promise.all([
+      storeTextBlob("agent-run-output", trace.outputText),
+      storeTraceSteps(trace.steps),
+    ]);
     await db.insert(projectAgentRun).values({
       id: crypto.randomUUID(),
       projectId,
@@ -274,13 +285,13 @@ async function ingestProductionTraces(
       entityName: matchedAgent?.name ?? trace.entityName,
       status: trace.status,
       inputText: trace.inputText,
-      outputText: trace.outputText,
+      outputText: storedOutputText,
       errorMessage: trace.errorMessage,
       modelId: trace.modelId,
       durationMs: trace.durationMs,
       inputTokens: trace.inputTokens,
       outputTokens: trace.outputTokens,
-      steps: trace.steps,
+      steps: storedSteps,
       createdBy: null,
     });
     existingTraceIds.add(trace.traceId);

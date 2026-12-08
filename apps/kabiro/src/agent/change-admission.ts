@@ -2,7 +2,7 @@ import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, requirementRevision, runtimeAttempt } from "#db/schema";
-import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
+import { type AgentTurnCommand, agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
 import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { claimAgentWriterIn } from "../access/change-writer";
@@ -11,9 +11,9 @@ import {
   createSkillController,
   nativeInputSkills,
   nativeSkillManifest,
-  nativeSkillManifestInput,
   skillAdvertisement,
 } from "../skills/api";
+import { readTextBlob, storeTextBlob } from "../storage/objects";
 import { buildGoalInstructions } from "./build-completion";
 import {
   type AdmissionDatabase,
@@ -90,17 +90,18 @@ async function recordAdmissionSideEffectsIn(
     buildBrowserInstructions(record.id),
     buildGoalInstructions(specification.acceptanceCriteria.length),
   ].join("\n\n");
+  const promptText = admittedSkills.length
+    ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
+    : instructions;
+  const storedPromptText = await storeTextBlob("turn-intents", promptText);
   await db
     .update(agentTurn)
     .set({
       codingSessionId: current.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
       codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
-      codingPromptText: admittedSkills.length
-        ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
-        : instructions,
+      codingPromptText: storedPromptText,
       codingBootstrap: input.kind === "change-start" || !current.nativeConfirmed,
       codingSessionTitle: current.title,
-      codingSkillManifest: nativeSkillManifest(admittedSkills),
       codingSkillAttachments: nativeInputSkills(
         userPrompt,
         admittedSkills,
@@ -180,7 +181,11 @@ async function saveTerminalCheckpoint(
   return allowed && saved;
 }
 
-async function readTurnDispatchIntent(database: AdmissionDatabase, turnID: string) {
+async function readTurnDispatchIntent(
+  database: AdmissionDatabase,
+  skills: ReturnType<typeof createSkillController>,
+  turnID: string,
+) {
   const [row] = await database.db
     .select({
       turnID: agentTurn.id,
@@ -191,7 +196,7 @@ async function readTurnDispatchIntent(database: AdmissionDatabase, turnID: strin
       bootstrap: agentTurn.codingBootstrap,
       title: agentTurn.codingSessionTitle,
       attemptID: agentTurn.codingRuntimeAttemptId,
-      skillManifest: agentTurn.codingSkillManifest,
+      authority: agentTurn.authority,
       skills: agentTurn.codingSkillAttachments,
       criteria: query<number>`jsonb_array_length(${requirementRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
     })
@@ -210,6 +215,12 @@ async function readTurnDispatchIntent(database: AdmissionDatabase, turnID: strin
     !row.title
   )
     throw new Error("Change Agent dispatch intent not found");
+  const authority = agentTurnAuthorityInput.parse(row.authority);
+  const [promptText, attachmentContext, admittedSkills] = await Promise.all([
+    readTextBlob(row.text),
+    database.client.begin((sql) => attachmentContextIn(sql, turnID)),
+    skills.load(authority.skillRevisionIds),
+  ]);
   return {
     turnID: row.turnID,
     changeID: row.changeID,
@@ -219,13 +230,8 @@ async function readTurnDispatchIntent(database: AdmissionDatabase, turnID: strin
     title: row.title,
     attemptID: row.attemptID,
     criteria: row.criteria,
-    text: [row.text, await database.client.begin((sql) => attachmentContextIn(sql, turnID))]
-      .filter(Boolean)
-      .join("\n\n"),
-    skillManifest:
-      row.skillManifest === null
-        ? nativeSkillManifest([])
-        : nativeSkillManifestInput.parse(row.skillManifest),
+    text: [promptText, attachmentContext].filter(Boolean).join("\n\n"),
+    skillManifest: nativeSkillManifest(admittedSkills),
     skills: z
       .array(z.object({ id: z.string() }).strict())
       .max(16)
@@ -309,6 +315,6 @@ export function createChangeAdmission(
       saveTerminalCheckpoint(turns, input, ownerToken, value),
     admit: (changeID: string, userID: string, input: ChangeAgentInput) =>
       database.client.begin((sql) => admitIn(sql, changeID, userID, input)),
-    intent: (turnID: string) => readTurnDispatchIntent(database, turnID),
+    intent: (turnID: string) => readTurnDispatchIntent(database, skills, turnID),
   };
 }

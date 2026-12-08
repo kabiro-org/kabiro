@@ -61,7 +61,6 @@ async function snapshot(database: Database, changeID: string, commandID: string)
         'session_title',turn.coding_session_title,
         'runtime_attempt_id',turn.coding_runtime_attempt_id,
         'created_at',turn.coding_intent_created_at,
-        'skill_manifest',turn.coding_skill_manifest,
         'skill_attachments',turn.coding_skill_attachments,
         'model_request_epoch',turn.coding_model_request_epoch,
         'terminal_outcome',turn.coding_terminal_outcome

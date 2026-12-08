@@ -13,6 +13,11 @@ import {
 } from "#domain/project/agents";
 import { CommandError } from "../command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
+import {
+  readAgentKnowledgeDocs,
+  storeAgentRunOutput,
+  storeAgentRunSteps,
+} from "./controller-views";
 import { executeProjectAgentChat } from "./runtime";
 import type { WorkspaceStepExecutor } from "./workflow-workspace-exec";
 
@@ -164,12 +169,13 @@ async function runAgentNode(
         options.userID,
         matchedAgent.modelId,
       );
+      const knowledgeDocs = await readAgentKnowledgeDocs(matchedAgent.knowledgeDocs);
       const result = await executeProjectAgentChat({
         agentId: matchedAgent.id,
         name: matchedAgent.name,
         instructions: matchedAgent.instructions,
         skills: matchedAgent.skills ?? [],
-        knowledgeDocs: matchedAgent.knowledgeDocs ?? [],
+        knowledgeDocs,
         modelId: resolved.modelId,
         temperature: matchedAgent.temperature ?? null,
         memoryEnabled: false,
@@ -297,6 +303,14 @@ async function persistWorkflowRun(
       durationMs: s.durationMs ?? 10,
       outputPreview: s.outputPreview,
     }));
+  const outputText = (state.finalOutput || `Workflow ${options.workflow.name} finished.`).slice(
+    0,
+    4000,
+  );
+  const [storedOutputText, storedSteps] = await Promise.all([
+    storeAgentRunOutput(outputText),
+    storeAgentRunSteps(traceSteps),
+  ]);
   await options.database.db.insert(projectAgentRun).values({
     id: runId,
     projectId: options.projectID,
@@ -307,10 +321,10 @@ async function persistWorkflowRun(
     entityName: options.workflow.name,
     status,
     inputText: parsedInput.inputJson.slice(0, 2000),
-    outputText: (state.finalOutput || `Workflow ${options.workflow.name} finished.`).slice(0, 4000),
+    outputText: storedOutputText,
     errorMessage: status === "error" ? state.finalOutput.slice(0, 1000) : null,
     durationMs,
-    steps: traceSteps,
+    steps: storedSteps,
     createdBy: options.userID,
   });
 }

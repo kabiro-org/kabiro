@@ -33,8 +33,8 @@ test.each([
         VALUES(${projectID},${userID},'developer',${userID})`;
       await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
         VALUES(${pageID},${projectID},'overview','Overview',${base},${base},${"a".repeat(40)},${userID})`;
-      await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-        VALUES(${humanRevision},${pageID},1,'human','Overview',${human},${base},${"a".repeat(40)},${userID})`;
+      await database.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+        VALUES(${humanRevision},${pageID},1,'human','Overview',${human},${"a".repeat(40)},${userID})`;
       await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${humanRevision},
         current_body=${human},version=2 WHERE id=${pageID}`;
       const drafts = conflict

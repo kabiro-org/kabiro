@@ -38,6 +38,7 @@ import {
   type Incident,
   lockMonitoringProjectIn,
   monitoringUsageId,
+  readIncidentContext,
   requireOwnedDiagnosingIncidentIn,
   settleIncidentFailure,
 } from "./worker-state";
@@ -349,7 +350,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         ...authority,
         title: incident.title,
         reference: incident.reference,
-        context: incident.context,
+        context: await readIncidentContext(incident.context),
         modelId: admitted.modelId,
         connection,
         code: deps.code,

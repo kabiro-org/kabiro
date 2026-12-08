@@ -28,9 +28,9 @@ test("Build freezes only authorized active Project Knowledge in its exact dispat
           ${state}::kabiro.knowledge_page_state, ${owned.userID})`;
     }
     await owned.database.client`INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind,
-      title, body, generated_body, source_commit_sha, created_by) VALUES(${revisionID}, ${pageID}, 1,
+      title, body, source_commit_sha, created_by) VALUES(${revisionID}, ${pageID}, 1,
       'human', 'Starter preview', 'The starter preview uses the declared web App.',
-      'The starter preview uses the declared web App.', ${"a".repeat(40)}, ${owned.userID})`;
+      ${"a".repeat(40)}, ${owned.userID})`;
     await owned.database
       .client`UPDATE kabiro.knowledge_page SET current_revision_id = ${revisionID} WHERE id = ${pageID}`;
     const admission = createChangeAdmission(owned.database, buildModelID);

@@ -11,7 +11,15 @@ import {
   comparisonBefore,
   comparisonExample,
 } from "../../../../test/fixtures/learning-comparison";
+import { memoryPrivateObjects } from "../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../test/fixtures/value";
+import { isBlobRef } from "../storage/objects";
+import {
+  readLearningCaseSnapshot,
+  readLearningReviewInput,
+  storeLearningCaseSnapshot,
+  storeLearningReviewInput,
+} from "./blobs";
 import { calibrationCases, calibrationPassed } from "./calibration";
 
 let modelResult: LearningResult;
@@ -182,4 +190,55 @@ test("judge contract instructions and calibration thresholds hold", () => {
     ).rework = "avoidable";
     expect(calibrationPassed(validateLearningResult(res, calibrationCases))).toBe(false);
   }
+});
+
+test("learning blob helpers store compact calibration markers and S3-offloaded snapshots/inputs while preserving SQL query fields", async () => {
+  const objects = memoryPrivateObjects();
+
+  const calibrationMarker = await storeLearningReviewInput("calibration", calibrationCases, {
+    objects,
+  });
+  expect(calibrationMarker).toMatchObject({ kind: "calibration" });
+  expect(Buffer.byteLength(JSON.stringify(calibrationMarker))).toBeLessThan(128);
+  expect(objects.blobs.size).toBe(0);
+  expect(await readLearningReviewInput(calibrationMarker, { objects })).toEqual(calibrationCases);
+
+  const richCase = {
+    ...fixtureValue(example.cases[0], "c0"),
+    evidence: [
+      ...fixtureValue(example.cases[0], "c0").evidence,
+      {
+        id: "large:artifact",
+        kind: "artifact" as const,
+        body: "Repeated evidence payload for S3 compression. ".repeat(40).trim(),
+        truncated: false,
+      },
+    ],
+  };
+  const storedSnapshot = await storeLearningCaseSnapshot(richCase, { objects });
+  expect(storedSnapshot).toHaveProperty("targets", [{ target }]);
+  const snapshotData = (storedSnapshot as { data?: unknown }).data;
+  expect(isBlobRef(snapshotData)).toBe(true);
+  if (!isBlobRef(snapshotData)) throw new Error("Expected BlobRef");
+  expect(snapshotData.key).toMatch(/^kabiro-blobs\/v1\/learning-cases\/[a-f0-9]{64}\.gz$/);
+  expect(await readLearningCaseSnapshot(storedSnapshot, { objects })).toEqual(richCase);
+  expect(await readLearningCaseSnapshot(richCase, { objects })).toEqual(richCase);
+
+  const setupCase = { ...richCase, id: "case:setup", activity: "setup" };
+  const storedWorkInput = await storeLearningReviewInput("work", [richCase, setupCase], {
+    objects,
+  });
+  expect(Array.isArray(storedWorkInput)).toBe(true);
+  if (!Array.isArray(storedWorkInput)) throw new Error("Expected array");
+  expect(storedWorkInput[0]).toMatchObject({ id: richCase.id, activity: richCase.activity });
+  expect(storedWorkInput[1]).toEqual({ id: setupCase.id, activity: "setup" });
+  const inputRef = (storedWorkInput[0] as { $cases?: unknown }).$cases;
+  expect(isBlobRef(inputRef)).toBe(true);
+  if (!isBlobRef(inputRef)) throw new Error("Expected BlobRef");
+  expect(inputRef.key).toMatch(/^kabiro-blobs\/v1\/learning-review-inputs\/[a-f0-9]{64}\.gz$/);
+  expect(await readLearningReviewInput(storedWorkInput, { objects })).toEqual([
+    richCase,
+    setupCase,
+  ]);
+  expect(await readLearningReviewInput([richCase], { objects })).toEqual([richCase]);
 });

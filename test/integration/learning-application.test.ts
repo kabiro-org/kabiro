@@ -647,8 +647,8 @@ test("private Knowledge edits require release of the exact edit, preserve human 
       body = `${before}\n\nHuman note: preserve this paragraph.`;
     await db.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
       VALUES(${page},${o.projectID},'owned-guide','  Owned guide  ',${body},${before},${"a".repeat(40)},${o.userID})`;
-    await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-      VALUES(${base},${page},1,'human','  Owned guide  ',${body},${before},${"a".repeat(40)},${o.userID})`;
+    await db.client`INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+      VALUES(${base},${page},1,'human','  Owned guide  ',${body},${"a".repeat(40)},${o.userID})`;
     await db.client`UPDATE kabiro.knowledge_page SET current_revision_id=${base} WHERE id=${page}`;
     const edit: LearningEdit = {
       target: { kind: "knowledge", id: page, revisionId: base, version: 1, field: "body" },

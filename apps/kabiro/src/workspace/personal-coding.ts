@@ -19,11 +19,11 @@ import {
   loadPersonalSessions,
   newPromptID,
   newSessionID,
-  parseCachedMessages,
   parseDirtyFiles,
   personalCodingPromptInput,
   personalCodingShipInput,
   personalCodingViewInput,
+  readCachedMessages,
   readPersonalGitStatus,
   resolveCodingModel,
   resolveOpenCodeModelID,
@@ -95,7 +95,7 @@ async function readPersonalCodingView(
       workspaceState,
       state: activeRow?.state ?? "idle",
       lastError: activeRow?.lastError ?? null,
-      messages: activeRow ? parseCachedMessages(activeRow.cachedMessages) : [],
+      messages: activeRow ? await readCachedMessages(activeRow.cachedMessages) : [],
       dirtyFiles: [],
       branch: null,
       canUndoLast: Boolean(activeRow?.lastCheckpointTree),
@@ -103,7 +103,7 @@ async function readPersonalCodingView(
   }
 
   let state: "idle" | "working" | "failed" = activeRow?.state ?? "idle";
-  let messages = activeRow ? parseCachedMessages(activeRow.cachedMessages) : [];
+  let messages = activeRow ? await readCachedMessages(activeRow.cachedMessages) : [];
   let checkpoint = activeRow?.lastCheckpointTree ?? null;
   if (activeRow) {
     if (state === "working") {
@@ -119,7 +119,7 @@ async function readPersonalCodingView(
       activeRow.id,
       activeRow.opencodeSessionId,
       messages,
-      { initialCheckpoint: checkpoint, skipIfUnchanged: true },
+      { initialCheckpoint: checkpoint, skipIfUnchanged: true, persist: state !== "working" },
     );
     messages = synced.messages;
     checkpoint = synced.checkpoint;
@@ -195,7 +195,7 @@ async function promptPersonalCoding(
     mode: input.mode,
   });
 
-  const prevCached = existing ? parseCachedMessages(existing.cachedMessages) : [];
+  const prevCached = existing ? await readCachedMessages(existing.cachedMessages) : [];
   const nextCached = [
     ...prevCached,
     {
@@ -277,11 +277,21 @@ async function stopPersonalCodingSession(
       } catch (cause) {
         console.debug("personal-coding: interrupt ignored for idle session", cause);
       }
+      const prevCached = await readCachedMessages(session.cachedMessages);
+      await syncSessionMessages(
+        ctx.database,
+        ctx.clientFor(target.attemptID),
+        session.id,
+        session.opencodeSessionId,
+        prevCached,
+        { markIdle: true, initialCheckpoint: session.lastCheckpointTree },
+      );
+    } else {
+      await ctx.database.db
+        .update(workspaceCodingSession)
+        .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+        .where(eq(workspaceCodingSession.id, session.id));
     }
-    await ctx.database.db
-      .update(workspaceCodingSession)
-      .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-      .where(eq(workspaceCodingSession.id, session.id));
   }
   return readPersonalCodingView(ctx, userID, workspaceID, {
     space,

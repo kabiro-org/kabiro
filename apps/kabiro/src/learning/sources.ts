@@ -28,8 +28,13 @@ import {
 } from "#db/schema";
 import { type LearningCase, sampleLearningCase } from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
-import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
+import {
+  createPrivateObjects,
+  objectStorageConfigured,
+  type PrivateObjects,
+} from "../storage/objects";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
+import { storeLearningCaseSnapshot } from "./blobs";
 import { readNativeToolEvidence } from "./native-tool-evidence";
 import { collectTurnEvidence } from "./sources-turn";
 import {
@@ -510,10 +515,45 @@ async function learningSnapshot(database: LearningDatabase, operation: SourceOpe
   return collector.finalize(operation, metadata);
 }
 
+async function persistCollectedCase(
+  database: LearningDatabase,
+  snapshot: LearningCase,
+  reviewerId: string,
+  selected: boolean,
+  objects?: PrivateObjects,
+) {
+  let storedSnapshot: unknown = snapshot;
+  if (objects || objectStorageConfigured()) {
+    const authorized = await database.client.begin((sql) =>
+      authorizedForCaseIn(sql, reviewerId, snapshot),
+    );
+    if (!authorized) return;
+    storedSnapshot = await storeLearningCaseSnapshot(snapshot, objects ? { objects } : undefined);
+  }
+  await database.client.begin(async (sql) => {
+    if (!(await authorizedForCaseIn(sql, reviewerId, snapshot))) return;
+    await drizzleTransaction(sql)
+      .insert(savedCase)
+      .values({
+        id: snapshot.id,
+        projectId: snapshot.projectId,
+        ownerId: snapshot.ownerId,
+        reviewerId,
+        developerOnly: snapshot.developerOnly,
+        activity: snapshot.activity,
+        outcome: snapshot.outcome,
+        settledAt: new Date(snapshot.settledAt),
+        snapshot: storedSnapshot,
+        selected,
+      })
+      .onConflictDoNothing();
+  });
+}
+
 export async function collectLearningCases(
   database: LearningDatabase,
   cursor: LearningSourceCursor | null = null,
-  objects: PrivateObjects = createPrivateObjects(),
+  objects?: PrivateObjects,
 ) {
   // The journal is an index into retained product evidence, not a transcript lake.
   // Never wake a Sandbox or fetch native logs to perform retrospective review.
@@ -545,37 +585,18 @@ export async function collectLearningCases(
       snapshot.evidence = [];
       snapshot.targets = [];
     }
-    let nativeEvidence: LearningCase["evidence"][number] | undefined;
     if (selected && nativeTurnID) {
       const resolved = await resolveNativeToolEvidence(
         database,
         snapshot,
         nativeTurnID,
         reviewerId,
-        objects,
+        objects ?? createPrivateObjects(),
       );
       if (resolved.status === "skip") continue;
-      nativeEvidence = resolved.evidence;
+      snapshot.evidence.push(resolved.evidence);
     }
-    await database.client.begin(async (sql) => {
-      if (!(await authorizedForCaseIn(sql, reviewerId, snapshot))) return;
-      if (nativeEvidence) snapshot.evidence.push(nativeEvidence);
-      await drizzleTransaction(sql)
-        .insert(savedCase)
-        .values({
-          id: snapshot.id,
-          projectId: snapshot.projectId,
-          ownerId: snapshot.ownerId,
-          reviewerId,
-          developerOnly: snapshot.developerOnly,
-          activity: snapshot.activity,
-          outcome: snapshot.outcome,
-          settledAt: new Date(snapshot.settledAt),
-          snapshot,
-          selected,
-        })
-        .onConflictDoNothing();
-    });
+    await persistCollectedCase(database, snapshot, reviewerId, selected, objects);
   }
   const last = operations.findLast((operation) => !operation.wiki);
   // Keep PostgreSQL's microseconds. A JS Date rounds them away and can repeat

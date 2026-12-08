@@ -109,8 +109,8 @@ for (const touch of [false, true]) {
               VALUES(${id},${projectId},${`guide-${index}`},${title},${body},${body},${commit},${admin.id})
             `;
             await sql`
-              INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
-              VALUES(${revisionId},${id},1,'human',${title},${body},${body},${commit},${admin.id})
+              INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,source_commit_sha,created_by)
+              VALUES(${revisionId},${id},1,'human',${title},${body},${commit},${admin.id})
             `;
             await sql`
               UPDATE kabiro.knowledge_page SET current_revision_id=${revisionId} WHERE id=${id}

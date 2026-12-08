@@ -21,6 +21,7 @@ import {
   prepareAgentExecution,
   recordAgentRun,
   requireProjectAgent,
+  storeAgentRevisions,
   toEvalView,
   toRunView,
 } from "./controller-views";
@@ -187,9 +188,10 @@ async function stampLatestRevisionEvalSummary(
           evalTotal: evaluated.length,
         },
       ];
+  const storedRevisions = await storeAgentRevisions(stampedRevisions);
   await database.db
     .update(projectAgent)
-    .set({ revisions: stampedRevisions })
+    .set({ revisions: storedRevisions })
     .where(eq(projectAgent.id, agentRow.id));
 }
 

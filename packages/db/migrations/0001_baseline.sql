@@ -386,7 +386,6 @@ CREATE TABLE "kabiro"."agent_turn" (
 	"coding_bootstrap" boolean,
 	"coding_session_title" text,
 	"coding_runtime_attempt_id" uuid,
-	"coding_skill_manifest" jsonb,
 	"coding_skill_attachments" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"coding_model_request_epoch" bigint DEFAULT 0 NOT NULL,
 	"coding_terminal_outcome" jsonb,
@@ -881,7 +880,6 @@ CREATE TABLE "kabiro"."knowledge_revision" (
 	"kind" "kabiro"."knowledge_revision_kind" NOT NULL,
 	"title" text NOT NULL,
 	"body" text NOT NULL,
-	"generated_body" text NOT NULL,
 	"source_commit_sha" text NOT NULL,
 	"citations" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"generation_id" uuid,
@@ -890,7 +888,6 @@ CREATE TABLE "kabiro"."knowledge_revision" (
 	CONSTRAINT "knowledge_revision_id_page_id_key" UNIQUE("id","page_id"),
 	CONSTRAINT "knowledge_revision_page_id_ordinal_key" UNIQUE("page_id","ordinal"),
 	CONSTRAINT "knowledge_revision_body_check" CHECK ((length("kabiro"."knowledge_revision"."body") >= 1) AND (length("kabiro"."knowledge_revision"."body") <= 120000)),
-	CONSTRAINT "knowledge_revision_generated_body_check" CHECK ((length("kabiro"."knowledge_revision"."generated_body") >= 1) AND (length("kabiro"."knowledge_revision"."generated_body") <= 120000)),
 	CONSTRAINT "knowledge_revision_ordinal_check" CHECK ("kabiro"."knowledge_revision"."ordinal" > 0),
 	CONSTRAINT "knowledge_revision_source_commit_sha_check" CHECK ("kabiro"."knowledge_revision"."source_commit_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
 	CONSTRAINT "knowledge_revision_title_check" CHECK ((length(btrim("kabiro"."knowledge_revision"."title")) >= 1) AND (length(btrim("kabiro"."knowledge_revision"."title")) <= 200))
@@ -2464,5 +2461,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b5d8a6db151e20c992858425b0803ff999f920015df2b68d0d163e0259f44ad7');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'3fca3e6498feefe9cc069ee0a51bd4424e5a27c27069ab3aa3cad6d820510d06');
 COMMIT;

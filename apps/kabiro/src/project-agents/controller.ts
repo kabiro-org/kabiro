@@ -31,11 +31,15 @@ import { createRunOperations, createToolBindingsLoader } from "./controller-runs
 import {
   type AgentRow,
   appendAgentRevision,
+  hydrateAgentRow,
+  hydrateRunRow,
   normalizeKnowledgeMediaType,
   type ProjectAgentsContext,
   type ProjectAgentsControllerDependencies,
   requireProjectAgent,
   SUPPORTED_KNOWLEDGE_MEDIA_TYPES,
+  storeAgentKnowledgeDocs,
+  storeAgentRevisions,
   toAgentView,
   toEvalView,
   toRunView,
@@ -230,6 +234,11 @@ async function buildSnapshotImpl(
     findAwakeWorkspaceID(database, runtimeHub, projectID, userID),
   ]);
 
+  const [hydratedAgents, hydratedRuns] = await Promise.all([
+    Promise.all(agentsRows.map(hydrateAgentRow)),
+    Promise.all(runRows.map(hydrateRunRow)),
+  ]);
+
   return {
     projectId: projectID,
     defaultModelId: modelInfo.defaultModelId,
@@ -237,9 +246,9 @@ async function buildSnapshotImpl(
     canPublishToRepo: Boolean(forge && forgeOwner && (authority.develop || authority.manage)),
     hasMonitoringHook: hookRows.length > 0,
     workspaceAwake: Boolean(awakeWorkspaceID),
-    agents: agentsRows.map(toAgentView),
+    agents: hydratedAgents.map(toAgentView),
     evals: evalRows.map(toEvalView),
-    runs: runRows.map(toRunView),
+    runs: hydratedRuns.map(toRunView),
     mcpConnections: mcpOptions,
     mastraRoots: repoInfo.mastraRoots,
     repoTargetFolders: repoInfo.repoTargetFolders,
@@ -309,14 +318,16 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
   ): Promise<ProjectAgentView> {
     return database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const existing = await requireProjectAgent(db, projectID, agentID);
+      const existing = await requireProjectAgent(db, projectID, agentID, { lock: true });
+      const nextDocs = mutate(existing.knowledgeDocs ?? []);
+      const storedDocs = await storeAgentKnowledgeDocs(nextDocs);
       const [updated] = await db
         .update(projectAgent)
-        .set({ knowledgeDocs: mutate(existing.knowledgeDocs ?? []), updatedAt: new Date() })
+        .set({ knowledgeDocs: storedDocs, updatedAt: new Date() })
         .where(eq(projectAgent.id, existing.id))
         .returning();
       if (!updated) throw new CommandError("conflict", failMessage);
-      return toAgentView(updated);
+      return toAgentView({ ...updated, knowledgeDocs: nextDocs, revisions: existing.revisions });
     });
   }
 
@@ -330,6 +341,11 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     ): Promise<ProjectAgentView> {
       await requireMember(userID, projectID);
       const input = projectAgentCreateInput.parse(raw);
+      const now = new Date();
+      const initialRevisions = appendAgentRevision([], input.instructions, input.modelId ?? null, {
+        now,
+      });
+      const storedRevisions = await storeAgentRevisions(initialRevisions);
       return database.client.begin(async (sql) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-agent-create:${projectID}`}, 0))`;
         const db = drizzleTransaction(sql);
@@ -341,7 +357,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           slugifyAgentName(input.slug || input.name),
           new Set(existingRows.map((r) => r.slug)),
         );
-        const now = new Date();
         const [created] = await db
           .insert(projectAgent)
           .values({
@@ -359,14 +374,14 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             skills: input.skills,
             knowledgeDocs: [],
             capabilities: normalizeProjectAgentCapabilities(input.capabilities),
-            revisions: appendAgentRevision([], input.instructions, input.modelId ?? null, { now }),
+            revisions: storedRevisions,
             createdBy: userID,
             createdAt: now,
             updatedAt: now,
           })
           .returning();
         if (!created) throw new CommandError("conflict", "Failed to create agent.");
-        return toAgentView(created);
+        return toAgentView({ ...created, knowledgeDocs: [], revisions: initialRevisions });
       });
     },
     async updateAgent(
@@ -384,6 +399,8 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         const defined = Object.fromEntries(
           Object.entries(patch).filter(([, value]) => value !== undefined),
         );
+        const nextRevisions = computeNextRevisions(existing, input);
+        const storedRevisions = await storeAgentRevisions(nextRevisions);
         const [updated] = await db
           .update(projectAgent)
           .set({
@@ -391,13 +408,17 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             ...(capabilities !== undefined
               ? { capabilities: normalizeProjectAgentCapabilities(capabilities) }
               : {}),
-            revisions: computeNextRevisions(existing, input),
+            revisions: storedRevisions,
             updatedAt: new Date(),
           })
           .where(eq(projectAgent.id, existing.id))
           .returning();
         if (!updated) throw new CommandError("conflict", "Failed to update agent.");
-        return toAgentView(updated);
+        return toAgentView({
+          ...updated,
+          knowledgeDocs: existing.knowledgeDocs,
+          revisions: nextRevisions,
+        });
       });
     },
     async deleteAgent(userID: string, projectID: string, agentID: string) {

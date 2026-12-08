@@ -21,6 +21,7 @@ import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
 import type { RuntimeHub } from "../runtime/api";
+import { readTextBlob } from "../storage/objects";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const MAX_REPO_SCAN_CACHE = 32;
@@ -273,6 +274,14 @@ export function createSystemTopologyController(dependencies: {
         edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
       };
 
+      const hydratedIncidents = await Promise.all(
+        incidents.map(async (i) => ({
+          ...i,
+          context: await readTextBlob(i.context),
+          createdAt: i.createdAt.toISOString(),
+        })),
+      );
+
       return synthesizeSystemTopology({
         projectId: projectID,
         projectName: proj?.name ?? "Project",
@@ -293,10 +302,7 @@ export function createSystemTopologyController(dependencies: {
           subAgentIds: a.subAgentIds ?? [],
         })),
         productionRuns: prodRuns,
-        incidents: incidents.map((i) => ({
-          ...i,
-          createdAt: i.createdAt.toISOString(),
-        })),
+        incidents: hydratedIncidents,
         mcps,
         latestRelease,
       });

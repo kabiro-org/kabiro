@@ -168,3 +168,96 @@ export function createPrivateObjects(): PrivateObjects {
     },
   };
 }
+
+export type BlobRef = {
+  $blob: "s3";
+  key: string;
+  sha256: string;
+  bytes: number;
+  encoding: "gzip";
+};
+
+const TEXT_BLOB_PREFIX = "s3blob:v1:";
+const DEFAULT_BLOB_THRESHOLD = 512;
+
+export function isBlobRef(value: unknown): value is BlobRef {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as Record<string, unknown>)["$blob"] === "s3" &&
+    typeof (value as Record<string, unknown>)["key"] === "string" &&
+    typeof (value as Record<string, unknown>)["sha256"] === "string" &&
+    typeof (value as Record<string, unknown>)["bytes"] === "number" &&
+    (value as Record<string, unknown>)["encoding"] === "gzip"
+  );
+}
+
+async function putCompressedBlob(
+  namespace: string,
+  raw: Uint8Array<ArrayBuffer>,
+  objects: PrivateObjects,
+): Promise<BlobRef> {
+  const compressed = new Uint8Array(Bun.gzipSync(raw));
+  const sha256 = objectDigest(compressed);
+  const key = `kabiro-blobs/v1/${namespace}/${sha256}.gz`;
+  await objects.put(key, compressed, "application/gzip");
+  return { $blob: "s3", key, sha256, bytes: compressed.byteLength, encoding: "gzip" };
+}
+
+async function readCompressedBlob(ref: BlobRef, objects: PrivateObjects): Promise<Uint8Array> {
+  const compressed = new Uint8Array(await objects.read(ref.key));
+  if (compressed.byteLength !== ref.bytes || objectDigest(compressed) !== ref.sha256)
+    throw new CommandError("unavailable", "The stored blob failed integrity verification.");
+  return Bun.gunzipSync(compressed);
+}
+
+export async function storeTextBlob(
+  namespace: string,
+  text: string,
+  options?: { minBytes?: number; objects?: PrivateObjects },
+): Promise<string> {
+  if (!text || text.startsWith(TEXT_BLOB_PREFIX)) return text;
+  const raw = new TextEncoder().encode(text);
+  const threshold = options?.minBytes ?? DEFAULT_BLOB_THRESHOLD;
+  if (raw.byteLength < threshold) return text;
+  const objects = options?.objects ?? (objectStorageConfigured() ? createPrivateObjects() : null);
+  if (!objects) return text;
+  const ref = await putCompressedBlob(namespace, raw, objects);
+  return `${TEXT_BLOB_PREFIX}${JSON.stringify(ref)}`;
+}
+
+export async function readTextBlob(
+  stored: string,
+  options?: { objects?: PrivateObjects },
+): Promise<string> {
+  if (!stored.startsWith(TEXT_BLOB_PREFIX)) return stored;
+  const parsed: unknown = JSON.parse(stored.slice(TEXT_BLOB_PREFIX.length));
+  if (!isBlobRef(parsed))
+    throw new CommandError("unavailable", "The stored blob reference is invalid.");
+  const objects = options?.objects ?? createPrivateObjects();
+  return new TextDecoder().decode(await readCompressedBlob(parsed, objects));
+}
+
+export async function storeJsonBlob<T>(
+  namespace: string,
+  value: T,
+  options?: { minBytes?: number; objects?: PrivateObjects },
+): Promise<BlobRef | T> {
+  if (isBlobRef(value)) return value;
+  const raw = new TextEncoder().encode(JSON.stringify(value));
+  const threshold = options?.minBytes ?? DEFAULT_BLOB_THRESHOLD;
+  if (raw.byteLength < threshold) return value;
+  const objects = options?.objects ?? (objectStorageConfigured() ? createPrivateObjects() : null);
+  if (!objects) return value;
+  return putCompressedBlob(namespace, raw, objects);
+}
+
+export async function readJsonBlob<T>(
+  stored: BlobRef | T,
+  options?: { objects?: PrivateObjects },
+): Promise<T> {
+  if (!isBlobRef(stored)) return stored;
+  const objects = options?.objects ?? createPrivateObjects();
+  return JSON.parse(new TextDecoder().decode(await readCompressedBlob(stored, objects))) as T;
+}
