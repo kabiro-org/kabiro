@@ -1207,53 +1207,6 @@ test("proposal persistence failure rolls back review settlement without releasin
   );
 }, 60_000);
 
-test("legacy per-call Wiki cases stay retained but no longer count toward metrics or selection", async () => {
-  await reviewNowFixture(async ({ db, o, svc, calls, worker, fresh, get }) => {
-    const gen = uid();
-    const legacy = `wiki:${gen}:${uid()}`;
-    const snap = makeSource(legacy, o.projectID, {
-      activity: "wiki",
-      settledAt: new Date(Date.now() - 26 * 60 * 60_000).toISOString(),
-    });
-    await addCase(db, snap, o.userID, "wiki");
-    const old = { ...snap, id: `wiki:${gen}:${uid()}` };
-    const reviewed = await addReview(db, o.projectID, o.userID, "owned-legacy", {
-      input: [old],
-      result: {
-        cases: [
-          {
-            caseId: old.id,
-            fulfillment: "problem",
-            rework: "avoidable",
-            verification: "unknown",
-            explanation: "Legacy per-call review.",
-            evidenceIds: [],
-          },
-        ],
-        findings: [],
-        proposals: [],
-      },
-    });
-    await addCase(db, old, o.userID, "wiki", reviewed);
-    await fresh("current:wiki-generation");
-    const view = await get();
-    expect([
-      sumDays(view, "observed"),
-      sumDays(view, "reviewed"),
-      sumDays(view, "avoidable"),
-      sumDays(view, "reworkKnown"),
-    ]).toEqual([1, 0, 0, 0]);
-    expect(view.waiting).toBe(1);
-    expect(view.reviews).toHaveLength(1);
-    await expect(svc.reviewNow(o.userID, reviewNow(o.projectID, 6))).resolves.toEqual({ cases: 1 });
-    await sweep(worker, 4);
-    expect(calls).toEqual(["calibration", "work"]);
-    expect(
-      await db.client`SELECT id FROM kabiro.learning_case WHERE id=${legacy} AND batch_id IS NOT NULL`,
-    ).toHaveLength(0);
-  });
-}, 90_000);
-
 test("pausing private learning fences new retained evidence without changing shared Project authority", async () => {
   await withDb(async ({ db, o, setPol }) => {
     await setPol("personal", 0, false);

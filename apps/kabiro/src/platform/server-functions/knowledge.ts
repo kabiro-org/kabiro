@@ -1,8 +1,51 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { knowledgeEditInput } from "#domain/knowledge/knowledge";
+import {
+  knowledgePageIconInput,
+  moveKnowledgePageInput,
+  planningKnowledgeOutlineQueryInput,
+  planningKnowledgePageQueryInput,
+} from "../../planning/board/contracts";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
+
+export const getPlanningKnowledgeOutline = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string]) => args)
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) => {
+      const parsed = planningKnowledgeOutlineQueryInput.parse({ projectId: projectID });
+      return context.planning.listKnowledgeOutline(context.actorID, parsed.projectId);
+    }),
+  );
+
+export const getPlanningKnowledgePage = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string, pageID: string]) => args)
+  .handler(async ({ data: [projectID, pageID] }) =>
+    kabiroRead((context) => {
+      const parsed = planningKnowledgePageQueryInput.parse({
+        projectId: projectID,
+        pageId: pageID,
+      });
+      return context.planning.getKnowledgePage(context.actorID, parsed.projectId, parsed.pageId);
+    }),
+  );
+
+export const movePlanningKnowledgePage = createServerFn({ method: "POST" })
+  .validator((args: [input: z.input<typeof moveKnowledgePageInput>]) => args)
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.planning.moveKnowledgePage(context.actorID, moveKnowledgePageInput.parse(input)),
+    ),
+  );
+
+export const setPlanningKnowledgePageIcon = createServerFn({ method: "POST" })
+  .validator((args: [input: z.input<typeof knowledgePageIconInput>]) => args)
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.planning.setKnowledgePageIcon(context.actorID, knowledgePageIconInput.parse(input)),
+    ),
+  );
 
 export const getKnowledgeGeneration = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
@@ -89,6 +132,8 @@ export const getRepositoryDocument = createServerFn({ method: "POST" })
   );
 
 registerSharedReads(
+  getPlanningKnowledgeOutline,
+  getPlanningKnowledgePage,
   getKnowledgeGeneration,
   getKnowledgeSources,
   getKnowledgeHistory,

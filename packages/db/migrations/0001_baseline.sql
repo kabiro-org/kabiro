@@ -21,7 +21,7 @@ CREATE TYPE "kabiro"."runtime_attempt_state" AS ENUM('create-intended', 'startin
 CREATE TYPE "kabiro"."ticket_state" AS ENUM('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done');
 CREATE TYPE "kabiro"."verification_state" AS ENUM('pending', 'runner-starting', 'running', 'succeeded', 'failed', 'cancelled');
 CREATE TYPE "kabiro"."development_workspace_kind" AS ENUM('personal', 'ticket');
--- Native 00-extensions.sql.
+-- Native 01-extensions.sql.
 -- Install after the Drizzle-owned auth and kabiro schemas, before types, routines and tables.
 -- Compose functions before Drizzle tables/indexes/FKs, then native constraints/triggers/views/seeds.
 -- The composer owns BEGIN/COMMIT, search_path and the final schema_migration digest.
@@ -29,13 +29,13 @@ CREATE TYPE "kabiro"."development_workspace_kind" AS ENUM('personal', 'ticket');
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA kabiro;
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA kabiro;
 
--- Native 01-function-authoring.sql.
+-- Native 02-function-authoring.sql.
 -- Pre-table routines retain forward references to table row types and SQL relations.
 -- Run after schemas/extensions/enum types and before the *-functions.sql files.
 
 SET check_function_bodies = false;
 
--- Native 11-access-functions.sql.
+-- Native 03-access-functions.sql.
 -- Access routines. Run before Drizzle tables, with check_function_bodies disabled.
 
 CREATE FUNCTION kabiro.check_session_access() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -81,7 +81,7 @@ END $$;
 CREATE FUNCTION kabiro.initialize_account_access() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN INSERT INTO kabiro.account_access(user_id) VALUES (NEW.id); RETURN NEW; END $$;
 
--- Native 13-planning-functions.sql.
+-- Native 04-planning-functions.sql.
 -- Planning routines. Run before Drizzle tables, with check_function_bodies disabled.
 
 CREATE FUNCTION kabiro.guard_tree_hierarchy() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -138,7 +138,7 @@ CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector L
   SELECT setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(body, '')), 'B');
 $$;
 
--- Native 22-projections-functions.sql.
+-- Native 05-projections-functions.sql.
 -- Projections routines. Run before Drizzle tables, with check_function_bodies disabled.
 
 CREATE FUNCTION kabiro.invalidate_kabiro_reads() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -289,7 +289,7 @@ CREATE FUNCTION kabiro.notify_read_invalidation(project uuid, target_scope text,
   WHERE $3 IS NOT NULL AND ($1 = '00000000-0000-0000-0000-000000000000'::uuid OR EXISTS(SELECT 1 FROM kabiro.project WHERE id = $1));
 $$;
 
--- Native 29-function-validation.sql.
+-- Native 06-function-validation.sql.
 -- All pre-table routines are defined. Restore validation before Drizzle table/index/FK DDL.
 
 RESET check_function_bodies;
@@ -2214,13 +2214,13 @@ CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" USIN
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" USING btree ("user_id","created_at" DESC NULLS FIRST);
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::verification_state, 'runner-starting'::verification_state, 'running'::verification_state]));
 CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" USING btree ("workspace_id","space","updated_at" DESC NULLS LAST);
--- Native 40-deferred-foreign-keys.sql.
+-- Native 07-deferred-foreign-keys.sql.
 -- Run after Drizzle creates these named FKs. Change attributes without duplicating definitions.
 
 ALTER TABLE ONLY kabiro.knowledge_page
     ALTER CONSTRAINT knowledge_page_parent_project DEFERRABLE INITIALLY DEFERRED;
 
--- Native 51-access-triggers.sql.
+-- Native 08-access-triggers.sql.
 -- Access triggers. Run after all Drizzle tables, indexes and foreign keys.
 
 CREATE TRIGGER check_session_access BEFORE INSERT OR UPDATE ON auth.session FOR EACH ROW EXECUTE FUNCTION kabiro.check_session_access();
@@ -2229,14 +2229,14 @@ CREATE TRIGGER enqueue_account_revocation AFTER UPDATE ON kabiro.account_access 
 CREATE TRIGGER enqueue_membership_revocation AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership FOR EACH ROW EXECUTE FUNCTION kabiro.enqueue_access_revocation();
 CREATE TRIGGER enqueue_project_access AFTER INSERT ON kabiro.project FOR EACH ROW EXECUTE FUNCTION kabiro.enqueue_access_revocation();
 
--- Native 53-planning-triggers.sql.
+-- Native 09-planning-triggers.sql.
 -- Planning triggers. Run after all Drizzle tables, indexes and foreign keys.
 
 CREATE TRIGGER epic_hierarchy_guard BEFORE INSERT OR UPDATE OF id, project_id, parent_id ON kabiro.epic FOR EACH ROW EXECUTE FUNCTION kabiro.guard_tree_hierarchy('Epic', 'Epic hierarchy');
 CREATE TRIGGER knowledge_hierarchy_guard BEFORE INSERT OR UPDATE OF id, project_id, parent_id ON kabiro.knowledge_page FOR EACH ROW EXECUTE FUNCTION kabiro.guard_tree_hierarchy('Wiki page', 'Wiki pages');
 CREATE TRIGGER ticket_dependency_guard BEFORE INSERT OR UPDATE ON kabiro.ticket_dependency FOR EACH ROW EXECUTE FUNCTION kabiro.guard_ticket_dependency();
 
--- Native 62-projections-triggers.sql.
+-- Native 10-projections-triggers.sql.
 -- Projections triggers. Run after all Drizzle tables, indexes and foreign keys.
 
 -- Core read invalidation triggers (lock-free pg_notify via kabiro.invalidate_kabiro_reads).
@@ -2290,7 +2290,7 @@ CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.staging_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads('releases');
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.workspace_coding_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
--- Native 80-installation-seeds.sql.
+-- Native 11-installation-seeds.sql.
 -- Seed the two installation singletons after tables and native guards.
 -- schema_migration registration belongs to the composer and its final source digest.
 
@@ -2299,5 +2299,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'9eae64fc1ad87f4c68c69c96251f3a8ca022eb9cdab5b001dc24866d5221eb39');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'9451579d99779e16eb109f2e99ff6cfad0349a329962de9a3dec39188fcae531');
 COMMIT;

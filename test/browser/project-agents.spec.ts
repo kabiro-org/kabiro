@@ -176,7 +176,7 @@ test("Agents Studio Version Comparison Traces support Turn into test and Replay 
 
   // 2. Register an OTel monitoring hook and post real OTLP/HTTP JSON traces
   const savedHook = await serverCall(
-    browserFunction(page, "saveProjectInput", [
+    browserFunction(page, "saveProjectMonitoring", [
       projectID,
       {
         commandId: crypto.randomUUID(),

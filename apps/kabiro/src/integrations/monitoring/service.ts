@@ -16,7 +16,7 @@ function command<T>(input: unknown, schema: z.ZodType<T>): T {
   return schema.parse(input);
 }
 
-export function createInputService(
+export function createMonitoringService(
   controller: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">,
   access: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {

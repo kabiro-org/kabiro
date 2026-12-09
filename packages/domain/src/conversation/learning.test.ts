@@ -141,13 +141,6 @@ test("learning edits, calibration, reviewer bounds, sampling, batching, and comp
     L.learningBatchDue([{ ...yg, settledAt: new Date(now - 86_400_000).toISOString() }], now),
   ]).toEqual([false, false, true, true]);
 
-  const gen = "0ca311d7-90ad-4008-ade7-77ae942ff774";
-  const leg = new RegExp(L.legacyWikiCallPattern);
-  expect([
-    leg.test(`wiki:${gen}:1f16234b-0f1a-4f3e-8a39-0f4ad1b1b3a0`),
-    leg.test(`wiki:${gen}`),
-    leg.test("turn:15094104-4bad-4eb8-afd9-4cddccf60be8"),
-  ]).toEqual([true, false, false]);
   const cmd = {
     commandId: uid(),
     projectId: uid(),

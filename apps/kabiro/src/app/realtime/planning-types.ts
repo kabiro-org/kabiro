@@ -25,24 +25,28 @@ import type {
   updateEpicInput,
 } from "../../planning/board/contracts";
 import {
+  getPlanningKnowledgeOutline,
+  getPlanningKnowledgePage,
+  movePlanningKnowledgePage,
+  setPlanningKnowledgePageIcon,
+} from "../../platform/server-functions/knowledge";
+import {
+  getPlanningProjects,
+  setProjectBackground,
+} from "../../platform/server-functions/projects";
+import { serverCall } from "../../platform/server-functions/result";
+import {
   addPlanningTicketDependency,
   assignPlanningTicketEpic,
   createPlanningEpic,
   createPlanningTicket,
   findPlanningTickets,
   getPlanningBoard,
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-  getPlanningProjects,
   getPlanningTrash,
-  movePlanningKnowledgePage,
   movePlanningTicket,
   removePlanningTicketDependency,
-  setPlanningKnowledgePageIcon,
-  setProjectBackground,
   updatePlanningEpic,
-} from "../../platform/server-functions/planning";
-import { serverCall } from "../../platform/server-functions/result";
+} from "../../platform/server-functions/tickets";
 import type {
   PlanningMutationHandle,
   PlanningQueryCompleteness,

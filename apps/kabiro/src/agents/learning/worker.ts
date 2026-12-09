@@ -27,7 +27,6 @@ import {
   learningBatchDue,
   learningBatchSize,
   learningRubric,
-  legacyWikiCallPattern,
   maxCalibrationGrades,
 } from "#domain/conversation/learning";
 import { createUsageJournal } from "../../platform/usage/api";
@@ -76,10 +75,6 @@ async function loadPendingCasesForGroup(db: WorkerDrizzle, scope: Group, limit: 
         eq(caseTable.developerOnly, scope.developerOnly),
         eq(caseTable.selected, true),
         isNull(caseTable.batchId),
-        or(
-          ne(caseTable.activity, "wiki"),
-          typedSQL<boolean>`${caseTable.id} !~ ${legacyWikiCallPattern}`,
-        ),
         or(
           ne(caseTable.activity, "setup"),
           exists(
@@ -397,17 +392,7 @@ async function loadPendingGroups(database: Database, cursor: string) {
       key: groupKey,
     })
     .from(caseTable)
-    .where(
-      and(
-        eq(caseTable.selected, true),
-        isNull(caseTable.batchId),
-        or(
-          ne(caseTable.activity, "wiki"),
-          typedSQL<boolean>`${caseTable.id} !~ ${legacyWikiCallPattern}`,
-        ),
-        gt(groupKey, cursor),
-      ),
-    )
+    .where(and(eq(caseTable.selected, true), isNull(caseTable.batchId), gt(groupKey, cursor)))
     .groupBy(caseTable.projectId, caseTable.ownerId, caseTable.developerOnly)
     .orderBy(groupKey)
     .limit(32);

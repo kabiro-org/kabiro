@@ -203,7 +203,6 @@ export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
     cases.some((item) => now - Date.parse(item.settledAt) >= learningBatchAgeMs)
   );
 }
-export const legacyWikiCallPattern = "^wiki:[0-9a-f-]{36}:";
 export const learningReviewWindowMs = 60 * 60_000;
 
 export const learningReviewNowCommand = z.strictObject({

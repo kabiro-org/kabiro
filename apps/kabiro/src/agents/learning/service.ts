@@ -18,7 +18,6 @@ import {
   learningReviewNowCommand,
   learningRollbackCommand,
   learningTarget,
-  legacyWikiCallPattern,
   validateLearningResult,
 } from "#domain/conversation/learning";
 import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
@@ -135,7 +134,6 @@ async function requestReviewNow(database: LearningDatabase, userId: string, raw:
           eq(caseRecord.developerOnly, input.developerOnly),
           eq(caseRecord.selected, true),
           isNull(caseRecord.batchId),
-          typedSQL`NOT(${caseRecord.activity}='wiki' AND ${caseRecord.id} ~ ${legacyWikiCallPattern})`,
           or(
             ne(caseRecord.activity, "setup"),
             exists(

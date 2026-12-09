@@ -1,23 +1,27 @@
 import { expect, test } from "bun:test";
 import type {
+  getPlanningKnowledgeOutline,
+  getPlanningKnowledgePage,
+  movePlanningKnowledgePage,
+  setPlanningKnowledgePageIcon,
+} from "../../platform/server-functions/knowledge";
+import type {
+  getPlanningProjects,
+  setProjectBackground,
+} from "../../platform/server-functions/projects";
+import type {
   addPlanningTicketDependency,
   assignPlanningTicketEpic,
   createPlanningEpic,
   createPlanningTicket,
   findPlanningTickets,
   getPlanningBoard,
-  getPlanningKnowledgeOutline,
-  getPlanningKnowledgePage,
-  getPlanningProjects,
   getPlanningTrash,
-  movePlanningKnowledgePage,
   movePlanningTicket,
   removePlanningTicketDependency,
-  setPlanningKnowledgePageIcon,
-  setProjectBackground,
   updatePlanningEpic,
   updatePlanningTicket,
-} from "../../platform/server-functions/planning";
+} from "../../platform/server-functions/tickets";
 import { createPlanningService, moveKnowledgePage, setKnowledgePageIcon } from "./api";
 import {
   assignTicketEpicInput,

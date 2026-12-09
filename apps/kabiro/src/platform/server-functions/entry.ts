@@ -8,12 +8,12 @@ import * as deployTargets from "./deploy-targets";
 import * as desktop from "./desktop";
 import * as environments from "./environments";
 import * as inbox from "./inbox";
-import * as inputs from "./inputs";
 import * as knowledge from "./knowledge";
 import * as learning from "./learning";
 import * as mcp from "./mcp";
 import * as models from "./models";
-import * as planning from "./planning";
+import * as monitoring from "./monitoring";
+import * as personalCoding from "./personal-coding";
 import * as projectAgents from "./project-agents";
 import * as projects from "./projects";
 import * as releases from "./releases";
@@ -41,12 +41,12 @@ const authoredFunctions = {
   ...desktop,
   ...environments,
   ...inbox,
-  ...inputs,
   ...knowledge,
   ...learning,
   ...mcp,
   ...models,
-  ...planning,
+  ...monitoring,
+  ...personalCoding,
   ...projectAgents,
   ...projects,
   ...releases,

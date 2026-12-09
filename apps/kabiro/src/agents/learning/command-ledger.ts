@@ -8,7 +8,7 @@ import {
   learningReview,
   learningProposal as proposalRecord,
 } from "#db/schema";
-import { type learningTarget, legacyWikiCallPattern } from "#domain/conversation/learning";
+import type { learningTarget } from "#domain/conversation/learning";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -76,7 +76,6 @@ export function caseVisibility(
     ownerPredicate(caseRecord.ownerId, ownerId),
     permitted.developer ? undefined : eq(caseRecord.developerOnly, false),
     permitted.manager ? undefined : ne(caseRecord.activity, "setup"),
-    typedSQL`NOT(${caseRecord.activity}='wiki' AND ${caseRecord.id} ~ ${legacyWikiCallPattern})`,
   );
 }
 

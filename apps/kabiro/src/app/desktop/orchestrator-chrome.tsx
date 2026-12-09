@@ -1,130 +1,26 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
-import { formatPlural, t } from "../i18n/client";
-import { Icon, type IconName } from "../ui/icon";
-import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/ticket-content";
+import { formatPlural, t } from "../i18n/client";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
-import { bindSurfaceLayer, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { type AssistantPanelModel, isRunningProjectChange } from "./kabiro-view-models";
-
-interface CompletedReceipt {
-  readonly id: string;
-  readonly ticketID?: string | undefined;
-  readonly ref?: string | undefined;
-  readonly label: string;
-}
-
-function naturalInboxBroadcastCopy(item: InboxItem, title: string): string {
-  const ref = item.ticketId ? ` (${ticketReference(item.ticketId)})` : "";
-  if (item.target === "review") {
-    return t("desktop.broadcastReview", { title, ref });
-  }
-  if (item.target === "coding") {
-    return t("desktop.broadcastCoding", { title, ref });
-  }
-  if (item.target === "conversation") {
-    return t("desktop.broadcastConversation", { title, ref });
-  }
-  return t("desktop.broadcastDefault", { title, ref });
-}
-
-function inboxKindTag(item: InboxItem): string {
-  if (item.target === "review") return t("desktop.statusReadyForReview");
-  if (item.target === "coding") return t("desktop.inboxKindBuildNeedsYou");
-  if (item.target === "conversation") return t("desktop.statusNeedsYourReply");
-  return t("desktop.statusReadyForReview");
-}
-
-function buildStatusSummary(change: Change): string {
-  if (change.state === "verifying") return t("desktop.verifyingBranch");
-  if (change.state === "delivering") return t("desktop.deliveringChanges");
-  if (change.buildTurnState === "queued") return t("desktop.queuedForCodingAgent");
-  return t("desktop.codingAgentWorking");
-}
+import {
+  buildStatusSummary,
+  type CompletedReceipt,
+  OrchestratorBroadcastCard,
+  OrchestratorReceiptPill,
+} from "./orchestrator-broadcast-cards";
+import {
+  bindThreadSwitcherLayer,
+  OrchestratorThreadSections,
+} from "./orchestrator-thread-sections";
 
 /**
  * Calm in-panel Thread & Needs-You Switcher (DeepSeek Super-agent Router pattern):
  * 1 Main Orchestrator + automatic Ticket/Build Worker Threads. Zero freeform side-chats.
  */
-const THREAD_ROW_CLASS =
-  "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 border border-transparent rounded-popover-item bg-transparent text-ink text-left cursor-pointer transition-[background-color] duration-[var(--duration-fast)] ease-standard hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] data-[active=true]:bg-river-soft data-[active=true]:border-line-accent";
-
-const THREAD_META_CLASS =
-  "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong>span:last-child]:overflow-hidden [&>strong>span:last-child]:text-ellipsis [&>strong>span:last-child]:whitespace-nowrap [&>small]:text-xs [&>small]:text-ink-faint [&>small]:overflow-hidden [&>small]:text-ellipsis [&>small]:whitespace-nowrap [&>small]:font-normal [&>small]:normal-case [&>small]:tracking-normal";
-
-const THREAD_REF_CLASS =
-  "chat-thread-ref flex-none font-mono text-[11px] font-semibold leading-none text-river-deep";
-
-function ThreadRowButton(props: {
-  dotClass: string;
-  rowClass?: string;
-  active: boolean;
-  refCode?: string | undefined;
-  title: string;
-  subtitle?: string | undefined;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      class={props.rowClass ? `${THREAD_ROW_CLASS} ${props.rowClass}` : THREAD_ROW_CLASS}
-      data-active={props.active ? "true" : "false"}
-      onClick={props.onClick}
-    >
-      <span
-        class={`chat-thread-dot flex-none size-[7px] rounded-full ${props.dotClass}`}
-        aria-hidden="true"
-      />
-      <span class={THREAD_META_CLASS}>
-        <strong>
-          <Show when={props.refCode}>{(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}</Show>
-          <span>{props.title}</span>
-        </strong>
-        <Show when={props.subtitle}>{(sub) => <small>{sub()}</small>}</Show>
-      </span>
-    </button>
-  );
-}
-
-function SpaceRowButton(props: {
-  icon: IconName;
-  iconClass: string;
-  rowClass?: string;
-  active: boolean;
-  title: string;
-  subtitle: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      class={props.rowClass ? `${THREAD_ROW_CLASS} ${props.rowClass}` : THREAD_ROW_CLASS}
-      data-active={props.active ? "true" : "false"}
-      onClick={props.onClick}
-    >
-      <span
-        class={`chat-thread-icon inline-grid place-items-center flex-none ${props.iconClass} [&_svg]:size-[14px]`}
-        aria-hidden="true"
-      >
-        <Icon name={props.icon} />
-      </span>
-      <span class={THREAD_META_CLASS}>
-        <strong>{props.title}</strong>
-        <small>{props.subtitle}</small>
-      </span>
-      <Show when={props.active}>
-        <span
-          class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
-          aria-hidden="true"
-        >
-          <Icon name="check" />
-        </span>
-      </Show>
-    </button>
-  );
-}
-
 export function OrchestratorThreadSwitcher(props: {
   model: AssistantPanelModel;
   open: boolean;
@@ -229,52 +125,12 @@ export function OrchestratorThreadSwitcher(props: {
         return;
       }
       setFrozenTicketOrder(allTicketThreads().map((ticket) => ticket.id));
-      let disposeLayer: (() => void) | undefined;
-      queueMicrotask(() => {
-        if (!panelRef?.isConnected) return;
-        const trigger =
-          panelRef.parentElement?.querySelector<HTMLButtonElement>(
-            ".chat-header-switcher-trigger",
-          ) ?? undefined;
-        disposeLayer = bindSurfaceLayer(panelRef, {
-          opener: trigger,
-          contains: (target) =>
-            target instanceof Element && Boolean(target.closest(".chat-header-switcher-anchor")),
-          onDismiss: props.onClose,
-          closeOnFocusOut: false,
-          autoFocus: false,
-        });
-        if (showFilter() && filterRef?.isConnected) {
-          filterRef.focus({ preventScroll: true });
-        } else {
-          panelRef
-            .querySelector<HTMLButtonElement>(".chat-thread-row")
-            ?.focus({ preventScroll: true });
-        }
+      return bindThreadSwitcherLayer({
+        getPanel: () => panelRef,
+        getFilter: () => filterRef,
+        shouldFocusFilter: showFilter,
+        onClose: props.onClose,
       });
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (!panelRef) return;
-        const rows = [...panelRef.querySelectorAll<HTMLButtonElement>(".chat-thread-row")];
-        if (rows.length === 0) return;
-        const active = document.activeElement;
-        if (active === filterRef) {
-          if (event.key === "Enter" && rows.length > 0) {
-            event.preventDefault();
-            rows[0]?.click();
-          }
-          return;
-        }
-        const index = rows.indexOf(active as HTMLButtonElement);
-        if (index === 0 && event.key === "ArrowUp" && filterRef?.isConnected) {
-          event.preventDefault();
-          filterRef.focus({ preventScroll: true });
-        }
-      };
-      window.addEventListener("keydown", onKeyDown, true);
-      return () => {
-        disposeLayer?.();
-        window.removeEventListener("keydown", onKeyDown, true);
-      };
     },
   );
 
@@ -302,198 +158,15 @@ export function OrchestratorThreadSwitcher(props: {
           </div>
         </Show>
 
-        <Show when={!normalizedFilter() || "orchestrator".includes(normalizedFilter())}>
-          <SpaceRowButton
-            icon="agent"
-            iconClass="text-river-deep"
-            rowClass="is-main"
-            active={!props.model.assistantTicketID() && props.model.assistantSpace() === "project"}
-            title={t("desktop.orchestrator")}
-            subtitle={props.model.selectedProject()?.name ?? t("desktop.projectAssistant")}
-            onClick={() => {
-              props.model.switchAssistantSpace("project");
-              props.onClose();
-            }}
-          />
-        </Show>
-
-        <Show
-          when={
-            props.model.canDevelopProject() &&
-            (!normalizedFilter() ||
-              "system".includes(normalizedFilter()) ||
-              "topology".includes(normalizedFilter()) ||
-              "agents".includes(normalizedFilter()))
-          }
-        >
-          <div class="chat-thread-group flex flex-col gap-0.5 pt-1 border-t border-line-subtle">
-            <div class="chat-thread-group-label py-0.5 px-2 font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.05em] uppercase text-ink-faint">
-              {t("desktop.groupStudioThreads")}
-            </div>
-            <Show
-              when={
-                !normalizedFilter() ||
-                "system".includes(normalizedFilter()) ||
-                "topology".includes(normalizedFilter())
-              }
-            >
-              <SpaceRowButton
-                icon="system"
-                iconClass="text-ink-muted"
-                active={
-                  !props.model.assistantTicketID() && props.model.assistantSpace() === "system"
-                }
-                title={t("desktop.system")}
-                subtitle={t("desktop.systemTitle")}
-                onClick={() => {
-                  props.model.switchAssistantSpace("system");
-                  props.onClose();
-                }}
-              />
-            </Show>
-
-            <Show when={!normalizedFilter() || "agents".includes(normalizedFilter())}>
-              <SpaceRowButton
-                icon="agents"
-                iconClass="text-ink-muted"
-                active={
-                  !props.model.assistantTicketID() && props.model.assistantSpace() === "agents"
-                }
-                title={t("desktop.agents")}
-                subtitle={t("desktop.agentsSpaceSubtitle")}
-                onClick={() => {
-                  props.model.switchAssistantSpace("agents");
-                  props.onClose();
-                }}
-              />
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={filteredReadyToReview().length > 0}>
-          <div class="chat-thread-group flex flex-col gap-0.5 pt-1 border-t border-line-subtle">
-            <div class="chat-thread-group-label is-ready py-0.5 px-2 font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.05em] uppercase text-success">
-              {t("desktop.groupReadyToReview", { count: filteredReadyToReview().length })}
-            </div>
-            <For each={filteredReadyToReview()} keyed={(item) => item.id}>
-              {(item) => (
-                <div class="chat-thread-item-wrap flex items-center gap-1">
-                  <ThreadRowButton
-                    rowClass="is-ready"
-                    dotClass="is-ready bg-success"
-                    active={Boolean(
-                      item().ticketId && props.model.assistantTicketID() === item().ticketId,
-                    )}
-                    refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
-                    title={item().ticketTitle || item().title}
-                    subtitle={t("desktop.readyToReview")}
-                    onClick={() => {
-                      props.onClose();
-                      void props.model.openInboxItem(item(), false);
-                    }}
-                  />
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
-
-        <Show when={filteredNeedsYou().length > 0}>
-          <div class="chat-thread-group flex flex-col gap-0.5 pt-1 border-t border-line-subtle">
-            <div class="chat-thread-group-label is-attention py-0.5 px-2 font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.05em] uppercase text-warning">
-              {t("desktop.groupNeedsYou", { count: filteredNeedsYou().length })}
-            </div>
-            <For each={filteredNeedsYou()} keyed={(item) => item.id}>
-              {(item) => {
-                const title = () => item().ticketTitle || item().title;
-                return (
-                  <div class="chat-thread-item-wrap flex items-center gap-1">
-                    <ThreadRowButton
-                      rowClass="is-attention"
-                      dotClass="is-amber bg-warning"
-                      active={Boolean(
-                        item().ticketId && props.model.assistantTicketID() === item().ticketId,
-                      )}
-                      refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
-                      title={title()}
-                      subtitle={inboxKindTag(item())}
-                      onClick={() => {
-                        props.onClose();
-                        if (
-                          item().ticketId &&
-                          (item().target === "conversation" || item().target === "coding")
-                        ) {
-                          props.model.openTicketThread(item().ticketId ?? "");
-                          return;
-                        }
-                        void props.model.openInboxItem(item(), false);
-                      }}
-                    />
-                    <Show when={!item().needsAction}>
-                      <button
-                        type="button"
-                        class="chat-thread-archive inline-grid place-items-center flex-none size-[26px] min-w-[26px] min-h-[26px] pointer-coarse:size-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11 p-0 border border-transparent rounded-xs bg-transparent text-ink-faint cursor-pointer hover:border-line-subtle hover:bg-glass-subtle hover:text-success [&_svg]:size-[13px]"
-                        aria-label={t("desktop.archiveItemAria", { title: title() })}
-                        title={t("common.dismiss")}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void props.model.archiveInboxItem(item());
-                        }}
-                      >
-                        <Icon name="check" />
-                      </button>
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-
-        <Show when={filteredRunning().length > 0}>
-          <div class="chat-thread-group flex flex-col gap-0.5 pt-1 border-t border-line-subtle">
-            <div class="chat-thread-group-label py-0.5 px-2 font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.05em] uppercase text-ink-faint">
-              {t("desktop.groupWorking", { count: filteredRunning().length })}
-            </div>
-            <For each={filteredRunning()} keyed={(entry) => entry.change.id}>
-              {(entry) => (
-                <ThreadRowButton
-                  dotClass="is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
-                  active={props.model.assistantTicketID() === entry().change.ticketId}
-                  refCode={ticketReference(entry().change.ticketId)}
-                  title={entry().ticket?.title ?? t("desktop.activeBuild")}
-                  subtitle={buildStatusSummary(entry().change)}
-                  onClick={() => {
-                    props.model.openTicketThread(entry().change.ticketId);
-                    props.onClose();
-                  }}
-                />
-              )}
-            </For>
-          </div>
-        </Show>
-
-        <Show when={ticketThreads().length > 0}>
-          <div class="chat-thread-group flex flex-col gap-0.5 pt-1 border-t border-line-subtle">
-            <div class="chat-thread-group-label py-0.5 px-2 font-mono text-[10.5px] font-semibold leading-[1.2] tracking-[0.05em] uppercase text-ink-faint">
-              {t("desktop.ticketThreads")}
-            </div>
-            <For each={ticketThreads()} keyed={(ticket) => ticket.id}>
-              {(ticket) => (
-                <ThreadRowButton
-                  dotClass="bg-ink-faint"
-                  active={props.model.assistantTicketID() === ticket().id}
-                  refCode={ticketReference(ticket().id)}
-                  title={ticket().title}
-                  onClick={() => {
-                    props.model.openTicketThread(ticket().id);
-                    props.onClose();
-                  }}
-                />
-              )}
-            </For>
-          </div>
-        </Show>
+        <OrchestratorThreadSections
+          model={props.model}
+          normalizedFilter={normalizedFilter()}
+          readyToReview={filteredReadyToReview()}
+          needsYou={filteredNeedsYou()}
+          runningBuilds={filteredRunning()}
+          ticketThreads={ticketThreads()}
+          onClose={props.onClose}
+        />
       </div>
     </Show>
   );
@@ -596,56 +269,7 @@ export function OrchestratorActionCards(props: { model: AssistantPanelModel }) {
         aria-label={t("desktop.threadUpdatesAria")}
       >
         <For each={visibleItems()} keyed={(item) => item.id}>
-          {(item) => {
-            const ticketID = () => item().ticketId ?? undefined;
-            const title = () => item().ticketTitle || item().title;
-            const isReview = () => item().target === "review" || item().target === "ticket";
-            const ctaLabel = () => (isReview() ? t("desktop.ctaReview") : t("desktop.ctaReply"));
-            const openAction = () => {
-              const id = ticketID();
-              if (id && (item().target === "conversation" || item().target === "coding")) {
-                props.model.openTicketThread(id);
-                return;
-              }
-              void props.model.openInboxItem(item(), false);
-            };
-            return (
-              <button
-                type="button"
-                class={`agent-message assistant orchestrator-broadcast-bubble relative min-w-0 shrink-0 grid gap-1 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2.5 px-3.5 border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none ${
-                  isReview()
-                    ? "is-ready border-[color-mix(in_srgb,var(--color-success)_28%,var(--line-subtle))]"
-                    : "is-attention border-[color-mix(in_srgb,var(--color-warning)_28%,var(--line-subtle))]"
-                }`}
-                onClick={openAction}
-              >
-                <span class="orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0">
-                  <span
-                    class={`chat-thread-dot flex-none size-[7px] rounded-full ${
-                      isReview() ? "is-ready bg-success" : "is-amber bg-warning"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <Show when={ticketID()}>
-                    {(id) => (
-                      <span class="orchestrator-broadcast-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
-                        {ticketReference(id())}
-                      </span>
-                    )}
-                  </Show>
-                  <span class="orchestrator-broadcast-state text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
-                    {inboxKindTag(item())}
-                  </span>
-                </span>
-                <span class="orchestrator-broadcast-body text-ink font-sans text-sm font-medium leading-[1.42] [overflow-wrap:anywhere]">
-                  {naturalInboxBroadcastCopy(item(), title())}
-                </span>
-                <span class="orchestrator-broadcast-cta text-river-deep font-sans text-xs font-semibold leading-[1.2]">
-                  {ctaLabel()}
-                </span>
-              </button>
-            );
-          }}
+          {(item) => <OrchestratorBroadcastCard item={item()} model={props.model} />}
         </For>
 
         <Show when={overflowCount() > 0}>
@@ -656,31 +280,10 @@ export function OrchestratorActionCards(props: { model: AssistantPanelModel }) {
 
         <For each={receipts()} keyed={(entry) => entry.id}>
           {(receipt) => (
-            <div
-              class="orchestrator-action-receipt flex items-center gap-1.5 py-1 px-2.5 border border-line-subtle rounded-pill bg-glass-subtle text-xs text-ink-muted"
-              role="status"
-            >
-              <span
-                class="orchestrator-receipt-check inline-grid place-items-center text-success [&_svg]:size-[13px]"
-                aria-hidden="true"
-              >
-                <Icon name="check" />
-              </span>
-              <span class="orchestrator-receipt-label flex-auto overflow-hidden text-ellipsis whitespace-nowrap">
-                {receipt().label}
-              </span>
-              <Show when={receipt().ticketID}>
-                {(id) => (
-                  <button
-                    type="button"
-                    class="orchestrator-receipt-link border-0 p-0 min-h-0 bg-transparent text-river-deep font-mono text-[11px] font-semibold leading-none cursor-pointer"
-                    onClick={() => props.model.openTicketThread(id())}
-                  >
-                    {t("desktop.ctaOpenThread")}
-                  </button>
-                )}
-              </Show>
-            </div>
+            <OrchestratorReceiptPill
+              receipt={receipt()}
+              onOpenThread={(id) => props.model.openTicketThread(id)}
+            />
           )}
         </For>
       </section>

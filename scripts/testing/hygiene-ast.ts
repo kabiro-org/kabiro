@@ -161,7 +161,7 @@ const FRESH_AUTH_SERVER_FUNCTIONS = new Set([
   "saveProjectDeployTarget",
   "deleteProjectDeployTarget",
   "approveAndApplyDeployPromotion",
-  "rotateProjectInput",
+  "rotateProjectMonitoring",
   "addSSHKey",
   "removeSSHKey",
   "saveIdentityConfiguration",

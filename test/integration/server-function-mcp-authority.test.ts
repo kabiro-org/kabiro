@@ -9,7 +9,7 @@ import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/buil
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import { createMCPService } from "../../apps/kabiro/src/integrations/mcp/service";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
-import { createInputService } from "../../apps/kabiro/src/integrations/monitoring/service";
+import { createMonitoringService } from "../../apps/kabiro/src/integrations/monitoring/service";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
 import {
@@ -56,7 +56,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     origin,
     services: {
       mcp: createMCPService(connections),
-      inputs: createInputService(monitoring, createAccessController(database)),
+      monitoring: createMonitoringService(monitoring, createAccessController(database)),
     } as KabiroServices,
     session: async (request) => {
       const actor = request.headers.get("x-owned-sql-actor");
@@ -182,31 +182,33 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
       enabled: true,
       connectionIds: [sharedID],
     };
-    expect(await call(member, "saveProjectInput", [project, save])).toMatchObject({
+    expect(await call(member, "saveProjectMonitoring", [project, save])).toMatchObject({
       ok: false,
       status: 403,
     });
     const created = z
       .object({ url: z.url() })
-      .parse(await ok(manager, "saveProjectInput", [project, save]));
-    expect(await ok(manager, "saveProjectInput", [project, save])).toEqual(created);
+      .parse(await ok(manager, "saveProjectMonitoring", [project, save]));
+    expect(await ok(manager, "saveProjectMonitoring", [project, save])).toEqual(created);
     expect(
-      await call(manager, "saveProjectInput", [project, { ...save, name: "Changed command" }]),
+      await call(manager, "saveProjectMonitoring", [project, { ...save, name: "Changed command" }]),
     ).toMatchObject({ ok: false, status: 409 });
-    expect(await call(outsider, "getProjectInputs", [project])).toMatchObject({
+    expect(await call(outsider, "getProjectMonitoring", [project])).toMatchObject({
       ok: false,
       status: 404,
     });
     const disable = { commandId: uid(), expectedVersion: 1 };
-    await ok(manager, "disableProjectInput", [project, inputID, disable]);
-    await ok(manager, "disableProjectInput", [project, inputID, disable]);
+    await ok(manager, "disableProjectMonitoring", [project, inputID, disable]);
+    await ok(manager, "disableProjectMonitoring", [project, inputID, disable]);
     const rotation = { commandId: uid(), expectedVersion: 2 };
     const rotated = z
       .object({ url: z.url() })
-      .parse(await ok(manager, "rotateProjectInput", [project, inputID, rotation]));
+      .parse(await ok(manager, "rotateProjectMonitoring", [project, inputID, rotation]));
     expect(rotated.url).not.toBe(created.url);
-    expect(await ok(manager, "rotateProjectInput", [project, inputID, rotation])).toEqual(rotated);
-    const view = monitoringView.parse(await ok(manager, "getProjectInputs", [project]));
+    expect(await ok(manager, "rotateProjectMonitoring", [project, inputID, rotation])).toEqual(
+      rotated,
+    );
+    const view = monitoringView.parse(await ok(manager, "getProjectMonitoring", [project]));
     expect(view.hooks).toMatchObject([{ id: inputID, enabled: false, version: 3 }]);
     expect(JSON.stringify(view)).not.toContain(new URL(rotated.url).pathname.split("/").at(-1));
     await ok(manager, "disconnectMCP", [sharedID]);

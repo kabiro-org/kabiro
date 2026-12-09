@@ -11,7 +11,7 @@ import {
   shipPersonalCoding,
   stopPersonalCoding,
   undoPersonalCoding,
-} from "../../platform/server-functions/workspaces";
+} from "../../platform/server-functions/personal-coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { observeKabiroRead, useKabiroReadStatus } from "../realtime/reads";
 import { resizeComposer } from "./assistant-interaction";

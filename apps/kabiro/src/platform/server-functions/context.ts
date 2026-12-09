@@ -15,7 +15,7 @@ import type { createKnowledgeService } from "../../planning/knowledge/service";
 import type { createLearningService } from "../../agents/learning/service";
 import type { createMCPService } from "../../integrations/mcp/service";
 import type { createModelService } from "../../agents/models/service";
-import type { createInputService } from "../../integrations/monitoring/service";
+import type { createMonitoringService } from "../../integrations/monitoring/service";
 import type { createDesktopStateController } from "../../app/preferences/desktop-state";
 import type { createConversationService } from "../../agents/orchestrator/service";
 import type { createProjectAgentsController } from "../../agents/studio/controller";
@@ -48,7 +48,7 @@ export type KabiroServices = {
   setup: ReturnType<typeof createSetupService>;
   skills: ReturnType<typeof createSkillService>;
   mcp: ReturnType<typeof createMCPService>;
-  inputs: ReturnType<typeof createInputService>;
+  monitoring: ReturnType<typeof createMonitoringService>;
   writer: ReturnType<typeof createWriterService>;
   review: ReturnType<typeof createReviewService>;
   attachments: Pick<ReturnType<typeof createAttachmentStore>, "usage" | "metadata" | "begin">;

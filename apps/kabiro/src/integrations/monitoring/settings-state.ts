@@ -11,11 +11,11 @@ import { type MCPLibraryView, resolveMCPChoice } from "#domain/conversation/mcp-
 import { monitoringSave, type monitoringView } from "#domain/conversation/monitoring";
 import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
 import {
-  disableProjectInput,
-  getProjectInputs,
-  rotateProjectInput,
-  saveProjectInput,
-} from "../../platform/server-functions/inputs";
+  disableProjectMonitoring,
+  getProjectMonitoring,
+  rotateProjectMonitoring,
+  saveProjectMonitoring,
+} from "../../platform/server-functions/monitoring";
 import { getMCPLibrary } from "../../platform/server-functions/mcp";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
@@ -87,7 +87,7 @@ function createInputReads(projectID: Accessor<string | undefined>, active: Acces
     scope,
     getGeneration: () => generation,
     fetch: (id, signal) =>
-      serverCall(getProjectInputs({ data: [id], ...(signal ? { signal } : {}) })),
+      serverCall(getProjectMonitoring({ data: [id], ...(signal ? { signal } : {}) })),
     fallbackError: "Inputs could not load.",
   });
   const sources = createReadChannel<MCPLibraryView>({
@@ -157,13 +157,13 @@ function nextMonitoringScreen(
 
 function callMonitoringOperation(operation: MonitoringOperation) {
   if (operation.action === "save")
-    return serverCall(saveProjectInput({ data: [operation.projectId, operation.input] }));
+    return serverCall(saveProjectMonitoring({ data: [operation.projectId, operation.input] }));
   if (operation.action === "disable")
     return serverCall(
-      disableProjectInput({ data: [operation.projectId, operation.id, operation.input] }),
+      disableProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] }),
     );
   return serverCall(
-    rotateProjectInput({ data: [operation.projectId, operation.id, operation.input] }),
+    rotateProjectMonitoring({ data: [operation.projectId, operation.id, operation.input] }),
   );
 }
 

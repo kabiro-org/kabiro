@@ -4,35 +4,45 @@ import type { monitoringChange, monitoringSave } from "#domain/conversation/moni
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
-export const getProjectInputs = createServerFn({ method: "POST" })
+export const getProjectMonitoring = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
   .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.inputs.get(context.actorID, z.uuid().parse(projectID))),
+    kabiroRead((context) => context.monitoring.get(context.actorID, z.uuid().parse(projectID))),
   );
-export const saveProjectInput = createServerFn({ method: "POST" })
+export const saveProjectMonitoring = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: z.input<typeof monitoringSave>]) => args)
   .handler(async ({ data: [projectID, input] }) =>
     kabiroWrite((context) =>
-      context.inputs.save(context.actorID, z.uuid().parse(projectID), input),
+      context.monitoring.save(context.actorID, z.uuid().parse(projectID), input),
     ),
   );
-export const disableProjectInput = createServerFn({ method: "POST" })
+export const disableProjectMonitoring = createServerFn({ method: "POST" })
   .validator(
     (args: [projectID: string, id: string, input: z.input<typeof monitoringChange>]) => args,
   )
   .handler(async ({ data: [projectID, id, input] }) =>
     kabiroWrite((context) =>
-      context.inputs.disable(context.actorID, z.uuid().parse(projectID), z.uuid().parse(id), input),
+      context.monitoring.disable(
+        context.actorID,
+        z.uuid().parse(projectID),
+        z.uuid().parse(id),
+        input,
+      ),
     ),
   );
-export const rotateProjectInput = createServerFn({ method: "POST" })
+export const rotateProjectMonitoring = createServerFn({ method: "POST" })
   .validator(
     (args: [projectID: string, id: string, input: z.input<typeof monitoringChange>]) => args,
   )
   .handler(async ({ data: [projectID, id, input] }) =>
     kabiroFreshWrite((context) =>
-      context.inputs.rotate(context.actorID, z.uuid().parse(projectID), z.uuid().parse(id), input),
+      context.monitoring.rotate(
+        context.actorID,
+        z.uuid().parse(projectID),
+        z.uuid().parse(id),
+        input,
+      ),
     ),
   );
 
-registerSharedReads(getProjectInputs);
+registerSharedReads(getProjectMonitoring);

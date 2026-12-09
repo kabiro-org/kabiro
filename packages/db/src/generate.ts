@@ -7,6 +7,9 @@ import * as schema from "./schema";
 const nativeDirectory = resolve(import.meta.dir, "../native");
 const baseline = resolve(import.meta.dir, "../migrations/0001_baseline.sql");
 
+const afterTablesSuffixes = ["-foreign-keys.sql", "-triggers.sql", "-seeds.sql"];
+const isAfterTables = (file: string) => afterTablesSuffixes.some((suffix) => file.endsWith(suffix));
+
 /** Build-time composition only. Installations execute the single sealed SQL baseline. */
 export async function generateBaseline() {
   const statements = await generateMigration(generateDrizzleJson({}), generateDrizzleJson(schema));
@@ -23,7 +26,7 @@ export async function generateBaseline() {
   for (const file of files) {
     const source = await readFile(resolve(nativeDirectory, file), "utf8");
     const section = `-- Native ${file}.\n${source.trim()}\n`;
-    (Number(file.slice(0, 2)) < 40 ? beforeTables : afterTables).push(section);
+    (isAfterTables(file) ? afterTables : beforeTables).push(section);
   }
   const source = [
     "-- Generated from Drizzle models and owned native PostgreSQL protections. Do not edit.",
