@@ -1,7 +1,12 @@
 import { createHmac } from "node:crypto";
 import { and, desc, eq, sql as expression, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withTryAdvisoryLock,
+} from "#db/client";
 import {
   accountAccess,
   operation,
@@ -19,7 +24,6 @@ import {
 } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
-import { createProjectIn } from "../../planning/projects/creation";
 import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../secrets/openbao";
@@ -101,6 +105,19 @@ async function assertNoExistingProjectOrIntentIn(
   if (existing) throw setupConflictError();
 }
 
+export type SetupCreateProjectIn = (
+  transaction: DatabaseTransaction,
+  input: {
+    id: string;
+    slug: string;
+    name: string;
+    repositoryUrl: string;
+    defaultBranch: string;
+    actorTemplatePath: string;
+    createdBy: string;
+  },
+) => Promise<unknown>;
+
 export function createProjectSetupController(options: {
   database: Database;
   forge: ReturnType<typeof createForgejoClient>;
@@ -110,6 +127,7 @@ export function createProjectSetupController(options: {
   signingKey: string;
   importOrigins: readonly string[];
   access?: Pick<ReturnType<typeof createAccessController>, "requireSystemManager">;
+  createProjectIn: SetupCreateProjectIn;
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
   const sql = options.database.client;
@@ -204,7 +222,7 @@ export function createProjectSetupController(options: {
         `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(row.slug)}`,
         `${options.forgeOrigin}/`,
       ).toString();
-      await createProjectIn(transaction, {
+      await options.createProjectIn(transaction, {
         id: row.projectID,
         slug: row.slug,
         name: row.name,

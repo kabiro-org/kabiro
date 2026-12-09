@@ -22,6 +22,16 @@ const relationalSchema = {
 };
 const dialect = new PgDialect();
 
+/** True when `cause` (or any wrapped `.cause`) is a PostgreSQL unique_violation (`23505`). */
+export function isUniqueViolation(cause: unknown): boolean {
+  let current: unknown = cause;
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    if ("code" in current && (current as { code?: unknown }).code === "23505") return true;
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 /** Bind typed queries to the caller's existing connection, without opening another transaction. */
 export function drizzleTransaction(
   client: postgres.ReservedSql,

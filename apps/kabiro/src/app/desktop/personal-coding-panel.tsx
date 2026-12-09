@@ -21,7 +21,7 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
-import { observeKabiroRead, useKabiroReadStatus } from "../realtime/reads";
+import { createLiveQuery } from "../realtime/reads";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
@@ -65,13 +65,12 @@ function buildReadScope(projectID: string | undefined, workspaceID: string) {
 
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const space = (): PersonalCodingSpace => props.space ?? "ide";
-  const [view, setView] = createSignal<PersonalCodingView | undefined>(undefined);
   const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
   const [mode, setMode] = createSignal<"build" | "plan">("build");
   const [draft, setDraft] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [pendingWhileWaking, setPendingWhileWaking] = createSignal<StudioQueuedPrompt | null>(null);
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [diffOpen, setDiffOpen] = createSignal(false);
   const [activeDiff, setActiveDiff] = createSignal<{ path: string; diff: string } | null>(null);
   const [diffLoading, setDiffLoading] = createSignal(false);
@@ -85,9 +84,6 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let threadRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
-  let refreshInFlight = false;
-  let refreshDirty = false;
-  let refreshGeneration = 0;
 
   const sessionOptions = () => {
     const sessionId = selectedSessionId();
@@ -96,6 +92,43 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       ...(sessionId ? { sessionId } : {}),
     };
   };
+
+  createEffect(
+    () => [props.workspaceID, space()] as const,
+    () => {
+      setSelectedSessionId(undefined);
+      setDiffOpen(false);
+      setActiveDiff(null);
+      setShippedResult(null);
+      setActionError("");
+    },
+  );
+
+  // Scoped personal-coding SSE reactivity (never re-fetches on unrelated project lifecycle events).
+  const viewQuery = createLiveQuery<
+    PersonalCodingView,
+    { workspaceID: string; space: PersonalCodingSpace }
+  >({
+    scope: () => ({ workspaceID: props.workspaceID, space: space() }),
+    readSource: ({ workspaceID }) => buildReadScope(props.projectID, workspaceID),
+    fetch: ({ workspaceID, space: currentSpace }, signal) => {
+      const sessionId = untrack(selectedSessionId);
+      return serverCall(
+        getPersonalCodingView({
+          data: [workspaceID, { space: currentSpace, ...(sessionId ? { sessionId } : {}) }],
+          ...(signal ? { signal } : {}),
+        }),
+      );
+    },
+    fallbackError: "",
+    formatError: errorText,
+    onSuccess: (next) => {
+      if (next.sessionId && !untrack(selectedSessionId)) setSelectedSessionId(next.sessionId);
+      if (next.lastError) setActionError(next.lastError);
+    },
+  });
+  const view = viewQuery.data;
+  const error = () => actionError() || viewQuery.error();
 
   async function runGuarded(
     task: () => Promise<void>,
@@ -106,46 +139,13 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   ) {
     if (options?.busy?.get()) return;
     options?.busy?.set(true);
-    if (options?.clearError) setError("");
+    if (options?.clearError) setActionError("");
     try {
       await task();
     } catch (cause) {
-      setError(errorText(cause));
+      setActionError(errorText(cause));
     } finally {
       options?.busy?.set(false);
-    }
-  }
-
-  async function refresh() {
-    if (refreshInFlight) {
-      refreshDirty = true;
-      return;
-    }
-    refreshInFlight = true;
-    try {
-      do {
-        refreshDirty = false;
-        const workspaceID = props.workspaceID;
-        const currentSpace = space();
-        const generation = refreshGeneration;
-        const next = await serverCall(
-          getPersonalCodingView({ data: [workspaceID, sessionOptions()] }),
-        );
-        if (
-          generation !== refreshGeneration ||
-          props.workspaceID !== workspaceID ||
-          space() !== currentSpace
-        ) {
-          continue;
-        }
-        setView(next);
-        if (next.sessionId && !selectedSessionId()) setSelectedSessionId(next.sessionId);
-        if (next.lastError) setError(next.lastError);
-      } while (refreshDirty);
-    } catch (cause) {
-      setError(errorText(cause));
-    } finally {
-      refreshInFlight = false;
     }
   }
 
@@ -166,7 +166,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
             ],
           }),
         );
-        setView(next);
+        viewQuery.mutate(next);
         if (next.sessionId) setSelectedSessionId(next.sessionId);
       },
       { busy: { get: sending, set: setSending }, clearError: true },
@@ -174,7 +174,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
 
   const stop = () =>
     runGuarded(async () => {
-      setView(
+      viewQuery.mutate(
         await serverCall(stopPersonalCoding({ data: [props.workspaceID, sessionOptions()] })),
       );
     });
@@ -186,7 +186,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         const next = await serverCall(
           resetPersonalCoding({ data: [props.workspaceID, { space: space() }] }),
         );
-        setView(next);
+        viewQuery.mutate(next);
         setSelectedSessionId(next.sessionId ?? undefined);
       },
       { clearError: true },
@@ -198,7 +198,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         const next = await serverCall(
           undoPersonalCoding({ data: [props.workspaceID, sessionOptions()] }),
         );
-        setView(next);
+        viewQuery.mutate(next);
         setActiveDiff(null);
       },
       { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
@@ -210,7 +210,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         const next = await serverCall(
           discardPersonalCoding({ data: [props.workspaceID, path, sessionOptions()] }),
         );
-        setView(next);
+        viewQuery.mutate(next);
         if (!path || activeDiff()?.path === path) setActiveDiff(null);
         if ((next.dirtyFiles?.length ?? 0) === 0) setDiffOpen(false);
       },
@@ -245,32 +245,11 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         setShippedResult({ ticketId: res.ticketId, branch: res.branch });
         setDiffOpen(false);
         setActiveDiff(null);
-        await refresh();
+        await viewQuery.reload();
       },
       { busy: { get: shipping, set: setShipping }, clearError: true },
     );
   };
-
-  const hasReadProvider = Boolean(useKabiroReadStatus());
-  let lastObservedWorkspaceID: string | undefined;
-
-  createEffect(
-    () => [props.workspaceID, space()] as const,
-    ([workspaceID]) => {
-      refreshGeneration++;
-      setSelectedSessionId(undefined);
-      setDiffOpen(false);
-      setActiveDiff(null);
-      setShippedResult(null);
-      setError("");
-      const workspaceChanged = lastObservedWorkspaceID !== workspaceID;
-      lastObservedWorkspaceID = workspaceID;
-      if (!hasReadProvider || !props.projectID || !workspaceChanged) void refresh();
-    },
-  );
-
-  // Scoped personal-coding SSE reactivity (never re-fetches on unrelated project lifecycle events).
-  observeKabiroRead(() => buildReadScope(props.projectID, props.workspaceID), refresh);
 
   const isWorking = createMemo(() => view()?.state === "working" || sending());
   const isAvailable = createMemo(() => Boolean(view()?.available));
@@ -352,7 +331,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         onSelectMode={setMode}
         onSelectSession={(id) => {
           setSelectedSessionId(id);
-          void refresh();
+          void viewQuery.reload();
         }}
         onNewSession={() => void newSession()}
         onBackToOrchestrator={props.onBackToOrchestrator}

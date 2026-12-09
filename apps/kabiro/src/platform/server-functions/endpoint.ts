@@ -1,8 +1,6 @@
-import { z } from "zod";
-import { SystemContractError } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import { logFailure } from "../server/failure-log";
-import { json } from "../server/http";
+import { classifyCommandFailure, json } from "../server/http";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
 import type { ServerResult } from "./result";
 
@@ -10,12 +8,8 @@ async function run<T>(execute: () => Promise<T>): Promise<ServerResult<T>> {
   try {
     return { ok: true, value: await execute() };
   } catch (cause) {
-    if (cause instanceof CommandError)
-      return { ok: false, status: cause.status, message: cause.message };
-    if (cause instanceof z.ZodError)
-      return { ok: false, status: 400, message: "Invalid command. Check the entered values." };
-    if (cause instanceof SystemContractError)
-      return { ok: false, status: 422, message: cause.message };
+    const classified = classifyCommandFailure(cause);
+    if (classified) return { ok: false, status: classified.status, message: classified.message };
     logFailure("Kabiro server function failed", cause, { component: "server-functions" });
     return {
       ok: false,

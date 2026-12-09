@@ -13,7 +13,6 @@ export {
 export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-lifecycle";
 export { readNativeSessionArchive } from "./session-archive";
 export {
-  confirmUndispatchedReviewStopsIn,
   createChangeAgentStop,
   type PendingWriterHandoff,
   requirePendingWriterHandoffIn,

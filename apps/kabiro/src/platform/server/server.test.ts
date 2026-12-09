@@ -595,13 +595,14 @@ describe("createStartupDispatchGate", () => {
             caFile,
           }),
         ).toThrow();
+      // Omitting caFile is allowed for public WebPKI TLS (e.g. Let's Encrypt ACME).
       expect(() =>
         createStartupDispatchGate({
           required: true,
           origin: "https://kabiro.example.test",
           startupID: "current",
         }),
-      ).toThrow();
+      ).not.toThrow();
       await writeFile(caFile, "");
       expect(() =>
         createStartupDispatchGate({

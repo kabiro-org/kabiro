@@ -5,8 +5,10 @@ import type { createForgejoClient } from "#forge/forge";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
-import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
-import { createDeliveryService } from "../../apps/kabiro/src/coding/delivery/service";
+import {
+  createDeliveryController,
+  createDeliveryService,
+} from "../../apps/kabiro/src/coding/delivery/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";

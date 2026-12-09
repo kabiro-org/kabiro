@@ -12,12 +12,12 @@ import type { StudioFocus } from "#domain/conversation";
 import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
-import { DeployTargetSettings } from "../deploy-targets/settings";
 import { listProjectDeployTargets } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
+import { DeployTargetSettings } from "../deploy-targets/settings";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
 import { SystemReleasesPanel, SystemSignalsPanel } from "./system-panels";
 
@@ -73,9 +73,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(props.initialTab ?? "topology");
   const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
   const [autoOpenNewTarget, setAutoOpenNewTarget] = createSignal(false);
-  const [topology, setTopology] = createSignal<SystemTopologySnapshot | null>(null);
-  const [deployData, setDeployData] = createSignal<SystemDeployData | null>(null);
-  const [loading, setLoading] = createSignal(true);
 
   createEffect(
     () => props.initialTab,
@@ -84,55 +81,41 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     },
   );
 
-  let refreshGeneration = 0;
-  let shownProjectID = "";
-
-  async function refreshAll(silent = false) {
-    const projectID = props.projectID;
-    if (!projectID) return;
-    const generation = ++refreshGeneration;
-    if (!silent) setLoading(true);
-    try {
-      const [topo, deploy] = await Promise.all([
-        serverCall(getProjectSystemTopology({ data: [projectID] })).catch(() => null),
-        serverCall(listProjectDeployTargets({ data: [projectID] })).catch(() => null),
-      ]);
-      if (generation !== refreshGeneration || props.projectID !== projectID) return;
-      if (topo) setTopology(topo);
-      if (deploy) setDeployData(deploy);
-    } finally {
-      if (!silent && generation === refreshGeneration) setLoading(false);
-    }
-  }
-
-  const activeProjectId = createMemo(() =>
-    props.projectID && props.active !== false ? props.projectID : null,
-  );
-  const hasReadProvider = Boolean(useKabiroReadStatus());
-
-  createEffect(
-    () => [props.projectID, props.active] as const,
-    ([id, active]) => {
-      if (shownProjectID && shownProjectID !== id) {
-        refreshGeneration++;
-        setTopology(null);
-        setDeployData(null);
-        setSelectedTargetId(null);
-        setLoading(true);
-      }
-      shownProjectID = id;
-      if (!id || active === false || hasReadProvider) return;
-      void refreshAll(false);
-    },
-  );
+  type SystemStudioData = {
+    topology: SystemTopologySnapshot | null;
+    deployData: SystemDeployData | null;
+  };
 
   // SSE reactivity: instant updates whenever targets, promotions, OTLP topology, releases, incidents, or agents change.
-  observeKabiroRead(
-    () => {
-      const projectId = activeProjectId();
-      return projectId ? { projectId, scope: "system", resourceId: projectId } : null;
+  const studioQuery: LiveQuery<SystemStudioData> = createLiveQuery<SystemStudioData>({
+    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+    fetch: async (projectID, signal): Promise<SystemStudioData> => {
+      const request = signal ? { signal } : {};
+      const [topo, deploy] = await Promise.all([
+        serverCall(getProjectSystemTopology({ data: [projectID], ...request })).catch(() => null),
+        serverCall(listProjectDeployTargets({ data: [projectID], ...request })).catch(() => null),
+      ]);
+      const previous = untrack(studioQuery.data);
+      return {
+        topology: topo ?? previous?.topology ?? null,
+        deployData: deploy ?? previous?.deployData ?? null,
+      };
     },
-    () => refreshAll(Boolean(untrack(topology) || untrack(deployData))),
+    fallbackError: "",
+  });
+
+  const topology = () => studioQuery.data()?.topology ?? null;
+  const deployData = () => studioQuery.data()?.deployData ?? null;
+  const loading = () =>
+    studioQuery.loading() ||
+    (Boolean(props.projectID && props.active !== false) && studioQuery.data() === undefined);
+
+  createEffect(
+    () => props.projectID,
+    () => {
+      setSelectedTargetId(null);
+    },
   );
 
   const counts = createMemo(() => ({
@@ -208,7 +191,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             orchestratorOpen={props.orchestratorOpen}
             onFocusForOrchestrator={props.onFocusForOrchestrator}
             onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
-            onRefresh={() => refreshAll(false)}
+            onRefresh={() => studioQuery.reload()}
             onNavigateTab={(tab) => {
               if (tab === "targets" && counts().targets === 0) {
                 setAutoOpenNewTarget(true);
@@ -228,10 +211,10 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             active={props.active !== false && activeTab() === "releases"}
             sharedTopology={topology()}
             sharedDeployData={deployData()}
-            onRefresh={() => refreshAll(false)}
+            onRefresh={() => studioQuery.reload()}
             onPlanReady={(targetID) => {
               setSelectedTargetId(targetID);
-              void refreshAll(true);
+              void studioQuery.reload();
               setActiveTab("topology");
             }}
           />
@@ -261,7 +244,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             sharedDeployData={deployData()}
             sharedLoading={loading()}
             onAutoOpenConsumed={() => setAutoOpenNewTarget(false)}
-            onTargetsChanged={() => void refreshAll(true)}
+            onTargetsChanged={() => void studioQuery.reload()}
           />
         </Match>
       </Switch>

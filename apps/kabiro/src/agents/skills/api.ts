@@ -1,5 +1,6 @@
 export {
   createSkillController,
+  createSkillService,
   invokedSkills,
   nativeInputSkills,
   nativeSkillId,

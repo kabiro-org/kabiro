@@ -452,8 +452,8 @@ function cycles(graph: ReadonlyMap<string, Module>) {
   return errors;
 }
 
-export const MAX_SCC_FEATURE_COUNT = 22;
-export const MAX_PLATFORM_UPWARD_IMPORTS = 7;
+export const MAX_SCC_FEATURE_COUNT = 19;
+export const MAX_PLATFORM_UPWARD_IMPORTS = 0;
 const productFeatureDomain = /^(?:planning|coding|agents|integrations)\//;
 
 function tarjanSCCs(edges: ReadonlyMap<string, ReadonlySet<string>>): string[][] {

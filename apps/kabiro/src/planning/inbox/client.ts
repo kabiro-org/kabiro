@@ -1,9 +1,9 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
-import { APIRequestError } from "../../shared/api-client";
-import { genericFailure } from "../../shared/command-error";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { getInbox, markInboxItem } from "../../platform/server-functions/inbox";
 import { serverCall } from "../../platform/server-functions/result";
-import { observeKabiroRead } from "../../app/realtime/reads";
+import { APIRequestError } from "../../shared/api-client";
+import { genericFailure } from "../../shared/command-error";
 import type { InboxItem, InboxView } from "./contracts";
 
 export type InboxMarkAction = "read" | "unread" | "archive";
@@ -23,15 +23,26 @@ function applyOptimisticAction(item: InboxItem, action: InboxMarkAction): InboxI
 }
 
 export function createInboxClient() {
-  const [rawView, setRawView] = createSignal<InboxView>();
-  const [loading, setLoading] = createSignal(false);
   const [pendingActions, setPendingActions] = createSignal<Record<string, PendingInboxAction>>({});
-  const [error, setError] = createSignal("");
-  let generation = 0,
-    disposed = false;
+  const [actionError, setActionError] = createSignal("");
+  let disposed = false;
+
+  const inbox = createLiveQuery<InboxView, "inbox">({
+    scope: () => "inbox",
+    readSource: () => "inbox",
+    fetch: (_scope, signal) => serverCall(getInbox({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: "Your Inbox could not be refreshed. Check your connection, then refresh.",
+    formatError: (cause) =>
+      failureMessage(
+        cause,
+        "Your Inbox could not be refreshed. Check your connection, then refresh.",
+      ),
+    onSuccess: () => setActionError(""),
+    onError: () => setActionError(""),
+  });
 
   const view = createMemo<InboxView | undefined>(() => {
-    const base = rawView();
+    const base = inbox.data();
     if (!base) return undefined;
     const pending = pendingActions();
     if (Object.keys(pending).length === 0) return base;
@@ -47,42 +58,23 @@ export function createInboxClient() {
   });
 
   const busy = () => Object.keys(pendingActions()).length > 0;
+  const error = () => actionError() || inbox.error();
+  const refresh = () => inbox.reload();
 
-  async function refresh() {
-    const read = ++generation;
-    setLoading(true);
-    try {
-      const next = await serverCall(getInbox({ data: [] }));
-      if (!disposed && read === generation) {
-        setRawView(next);
-        setError("");
-      }
-    } catch (cause) {
-      if (!disposed && read === generation)
-        setError(
-          failureMessage(
-            cause,
-            "Your Inbox could not be refreshed. Check your connection, then refresh.",
-          ),
-        );
-    } finally {
-      if (!disposed && read === generation) setLoading(false);
-    }
-  }
   async function mark(item: InboxItem, action: InboxMarkAction) {
     if (pendingActions()[item.id]) return;
     setPendingActions((current) => ({
       ...current,
       [item.id]: { eventId: item.eventId, action },
     }));
-    generation++;
+    inbox.reset();
     try {
       await serverCall(
         markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] }),
       );
       if (!disposed) {
-        setRawView((base) => {
-          if (!base) return base;
+        const base = untrack(inbox.data);
+        if (base) {
           const items = base.items.map((entry) =>
             entry.id === item.id && entry.eventId === item.eventId
               ? applyOptimisticAction(entry, action)
@@ -91,8 +83,8 @@ export function createInboxClient() {
           const count = items.filter(
             (entry) => entry.needsAction || (!entry.archived && entry.unread),
           ).length;
-          return { ...base, items, count };
-        });
+          inbox.mutate({ ...base, items, count });
+        }
       }
       setPendingActions((current) => {
         const next = { ...current };
@@ -100,7 +92,7 @@ export function createInboxClient() {
         return next;
       });
       if (!disposed && Object.keys(pendingActions()).length === 0) {
-        void refresh();
+        void inbox.reload();
       }
     } catch (cause) {
       setPendingActions((current) => {
@@ -108,7 +100,7 @@ export function createInboxClient() {
         delete next[item.id];
         return next;
       });
-      setError(
+      setActionError(
         `${failureMessage(cause, "Your Inbox change could not be confirmed.")} Refresh the Inbox, then repeat the action if needed.`,
       );
     }
@@ -117,22 +109,16 @@ export function createInboxClient() {
     () => true,
     () => {
       const wake = () => {
-        if (!document.hidden && !busy()) void refresh();
+        if (!document.hidden && !busy()) void inbox.reload();
       };
-      void refresh();
       window.addEventListener("kabiro-review-changed", wake);
       return () => {
         disposed = true;
-        generation++;
         window.removeEventListener("kabiro-review-changed", wake);
       };
     },
   );
-  observeKabiroRead(
-    () => "inbox",
-    () => refresh(),
-  );
-  return { view, loading, busy, pendingActions, error, refresh, mark };
+  return { view, loading: inbox.loading, busy, pendingActions, error, refresh, mark };
 }
 
 export function revealInboxSource(selector: string, signal: AbortSignal) {

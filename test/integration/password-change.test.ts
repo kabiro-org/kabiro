@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
-import { PasswordChangeError } from "#auth/policy";
+import { describe, expect, test } from "bun:test";
+import { hashPassword } from "better-auth/crypto";
+import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
@@ -314,3 +315,54 @@ test("managed account creation is atomic and Kabiro session reads recheck accoun
     await fixture.dispose();
   }
 }, 60_000);
+
+describe("administrator password rotation", () => {
+  test("a configured administrator password replaces the retained development password", async () => {
+    const development = "kabiro-local-password";
+    const chosen = "a-chosen-administrator-password";
+    const fixture = await kabiroProcess();
+    const database = fixture.connect();
+    const previousBase = process.env["KABIRO_BASE_URL"];
+    const previousEmail = process.env["KABIRO_ADMIN_EMAIL"];
+    const previous = process.env["KABIRO_ADMIN_PASSWORD"];
+    let email = "";
+    const signIn = async (auth: ReturnType<typeof createKabiroAuth>, password: string) =>
+      (
+        await auth.auth.handler(
+          new Request(`${fixture.base}/api/auth/sign-in/email`, {
+            method: "POST",
+            headers: { origin: fixture.base, "content-type": "application/json" },
+            body: JSON.stringify({ email, password }),
+          }),
+        )
+      ).status;
+    try {
+      await fixture.start();
+      process.env["KABIRO_BASE_URL"] = fixture.base;
+      const [administrator] = await database.client<{ email: string }[]>`
+        SELECT email FROM auth."user" WHERE id = ${emergencyAdministratorID}`;
+      email = administrator?.email ?? "";
+      process.env["KABIRO_ADMIN_EMAIL"] = email;
+      await database.client`UPDATE auth.account SET password = ${await hashPassword(development)}
+        WHERE provider_id = 'credential' AND user_id = ${emergencyAdministratorID}`;
+      process.env["KABIRO_ADMIN_PASSWORD"] = development;
+      const initial = createKabiroAuth(database);
+      await initial.bootstrap();
+      expect(await signIn(initial, development)).toBe(200);
+      process.env["KABIRO_ADMIN_PASSWORD"] = chosen;
+      const configured = createKabiroAuth(database);
+      await configured.bootstrap();
+      expect(await signIn(configured, chosen)).toBe(200);
+      expect(await signIn(configured, development)).not.toBe(200);
+    } finally {
+      if (previousBase === undefined) delete process.env["KABIRO_BASE_URL"];
+      else process.env["KABIRO_BASE_URL"] = previousBase;
+      if (previous === undefined) delete process.env["KABIRO_ADMIN_PASSWORD"];
+      else process.env["KABIRO_ADMIN_PASSWORD"] = previous;
+      if (previousEmail === undefined) delete process.env["KABIRO_ADMIN_EMAIL"];
+      else process.env["KABIRO_ADMIN_EMAIL"] = previousEmail;
+      await database.client.end({ timeout: 2 });
+      await fixture.dispose();
+    }
+  }, 120_000);
+});

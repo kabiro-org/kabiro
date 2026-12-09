@@ -1,6 +1,27 @@
 import { expect, test } from "bun:test";
-import { knownModelRejection } from "../../agents/models/execution-policy";
-import { inspectConfiguration } from "./inspection-agent";
+import { getKabiroMastraRuntime } from "../../agents/mastra/api";
+import {
+  knownModelRejection,
+  nativeAgentPolicy,
+  nativeStepGuard,
+} from "../../agents/models/execution-policy";
+import { modelProviderOptions, nativeModel } from "../../agents/models/native";
+import {
+  inspectConfiguration as runInspectConfiguration,
+  type SetupInspectionInput,
+  type SetupInspectionModelRuntime,
+} from "./inspection-agent";
+
+const inspectionRuntime: SetupInspectionModelRuntime = {
+  createHost: (agents) => getKabiroMastraRuntime().createHost(agents),
+  nativeModel,
+  modelProviderOptions,
+  nativeAgentPolicy,
+  nativeStepGuard,
+};
+
+const inspectConfiguration = (input: SetupInspectionInput) =>
+  runInspectConfiguration({ ...input, runtime: inspectionRuntime });
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 type AssistantMsg = { role: "assistant"; content?: string; tool_calls?: ToolCall[] };

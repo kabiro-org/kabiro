@@ -1,4 +1,5 @@
 import { and, desc, eq, exists, ne, notInArray, sql as query } from "drizzle-orm";
+import type { z } from "zod";
 import { drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import {
   candidateReview,
@@ -6,12 +7,16 @@ import {
   operation as operationTable,
   verification as verificationTable,
 } from "#db/schema";
+import type { promotionRetryInput } from "#domain/change";
+import type { candidateReviewRetryInput, verificationResumeInput } from "#domain/review";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { createAccessController } from "../../platform/access/api";
 import { publishWorkspaceCandidate } from "../../agents/agent/api";
 import type { BroadcastPhraser } from "../../agents/conversations/api";
+import { createAccessController } from "../../platform/access/api";
+import { CommandError } from "../../shared/command-error";
+import { deliveryViewSchema } from "./contracts";
 import { ensurePullRequest, reconcileMerge, recoverDeliveryOperations } from "./controller-pr";
 import {
   type AgentController,
@@ -441,4 +446,87 @@ export function createDeliveryController(
     reconcile,
   };
   return api;
+}
+
+export function createDeliveryService(options: {
+  access: Pick<ReturnType<typeof createAccessController>, "requireChange" | "requireDevelopment">;
+  controller: Pick<
+    ReturnType<typeof createDeliveryController>,
+    "get" | "approve" | "retryReview" | "retryPromotion" | "resumeChecks" | "retryBootstrap"
+  >;
+}) {
+  const dto = (value: Record<string, unknown> | null) => {
+    if (!value) throw new CommandError("not-found", "Change not found");
+    return deliveryViewSchema.parse({
+      ...value,
+      approvedAt:
+        value["approvedAt"] instanceof Date
+          ? value["approvedAt"].toISOString()
+          : value["approvedAt"],
+    });
+  };
+  return {
+    async get(userID: string, changeID: string) {
+      await options.access.requireChange(userID, changeID);
+      return dto(await options.controller.get(changeID));
+    },
+    async approve(userID: string, changeID: string) {
+      const projectID = await options.access.requireChange(userID, changeID);
+      await options.access.requireDevelopment(userID, projectID);
+      return dto(await options.controller.approve(changeID, userID));
+    },
+    async retryReview(
+      userID: string,
+      changeID: string,
+      input: z.output<typeof candidateReviewRetryInput>,
+    ) {
+      await options.access.requireChange(userID, changeID);
+      return dto(
+        await options.controller.retryReview(changeID, userID, input.commandId, input.reviewId),
+      );
+    },
+    async retryPromotion(
+      userID: string,
+      changeID: string,
+      input: z.output<typeof promotionRetryInput>,
+    ) {
+      const projectID = await options.access.requireChange(userID, changeID);
+      await options.access.requireDevelopment(userID, projectID);
+      return dto(
+        await options.controller.retryPromotion(
+          changeID,
+          userID,
+          input.commandId,
+          input.promotionId,
+        ),
+      );
+    },
+    async resumeChecks(
+      userID: string,
+      changeID: string,
+      input: z.output<typeof verificationResumeInput>,
+    ) {
+      const projectID = await options.access.requireChange(userID, changeID);
+      await options.access.requireDevelopment(userID, projectID);
+      if ("runtimeAttemptId" in input)
+        return dto(
+          await options.controller.retryBootstrap(
+            changeID,
+            userID,
+            input.commandId,
+            input.verificationId,
+            input.runtimeAttemptId,
+          ),
+        );
+      return dto(
+        await options.controller.resumeChecks(
+          changeID,
+          userID,
+          input.commandId,
+          input.verificationId,
+          input.stopId,
+        ),
+      );
+    },
+  };
 }

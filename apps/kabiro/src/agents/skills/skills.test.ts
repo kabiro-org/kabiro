@@ -71,7 +71,7 @@ import {
   skillSummary,
 } from "./library-state";
 import { requirementsInterviewSkill } from "./reviewed";
-import { createSkillService } from "./service";
+import { createSkillService } from "./controller";
 import { starterSkills } from "./starters";
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");

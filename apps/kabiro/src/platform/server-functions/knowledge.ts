@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { knowledgeEditInput } from "#domain/knowledge";
+import type { knowledgeEditInput } from "#domain/knowledge";
 import {
   knowledgePageIconInput,
   moveKnowledgePageInput,
@@ -65,11 +65,7 @@ export const saveKnowledgePage = createServerFn({ method: "POST" })
   .validator((args: [pageID: string, input: z.input<typeof knowledgeEditInput>]) => args)
   .handler(async ({ data: [pageID, input] }) =>
     kabiroWrite((context) =>
-      context.knowledge.save(
-        context.actorID,
-        z.uuid().parse(pageID),
-        knowledgeEditInput.parse(input),
-      ),
+      context.knowledge.save(context.actorID, z.uuid().parse(pageID), input),
     ),
   );
 export const archiveKnowledgePage = createServerFn({ method: "POST" })

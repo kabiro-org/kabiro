@@ -4,6 +4,7 @@ import {
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
   findDeprecatedZodV3Violations,
+  findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
@@ -541,6 +542,35 @@ describe("Kabiro hygiene checks", () => {
     expect(
       findMissingMetaJsonbCheckViolations("packages/db/src/schema/demo.ts", source),
     ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags duplicate JSON byte-size guard regardless of variable name",
+      file: "apps/kabiro/src/demo/service.ts",
+      source: `const payload = JSON.stringify(raw);\nif (new TextEncoder().encode(payload).byteLength > 16_000) throw new Error("too large");`,
+      expected: 1,
+    },
+    {
+      name: "flags duplicate JSON byte-size guard across try/catch lines",
+      file: "apps/kabiro/src/demo/controller.ts",
+      source: `let body: string;\ntry {\n  body = JSON.stringify(input);\n} catch {\n  throw new Error("bad");\n}\nif (new TextEncoder().encode(body).byteLength > 32_768) throw new Error("big");`,
+      expected: 1,
+    },
+    {
+      name: "allows canonical parseBoundedCommand in shared/command-error.ts",
+      file: "apps/kabiro/src/shared/command-error.ts",
+      source: `const serialized = JSON.stringify(raw);\nif (new TextEncoder().encode(serialized).byteLength > maxBytes) throw err;`,
+      expected: 0,
+    },
+    {
+      name: "allows plain text byte-length measurement without JSON.stringify",
+      file: "apps/kabiro/src/planning/knowledge/page-operations.ts",
+      source: `const bytes = new TextEncoder().encode(document.body).byteLength;`,
+      expected: 0,
+    },
+  ])("$name", ({ file, source, expected }) => {
+    expect(findDuplicateBoundedCommandViolations(file, source)).toHaveLength(expected);
   });
 
   test.each([

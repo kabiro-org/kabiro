@@ -3,6 +3,8 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setupFeedbackKey } from "#domain/project";
 import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
+import { readableCodePath } from "../../apps/kabiro/src/planning/knowledge/code-read";
+import { kabiroForgeSource } from "../../apps/kabiro/src/planning/knowledge/forge-source";
 import { configurationPath } from "../../apps/kabiro/src/platform/setup/configuration";
 import { requireSetupReady } from "../../apps/kabiro/src/platform/setup/execution-gate";
 import { createSetupInspection } from "../../apps/kabiro/src/platform/setup/inspection";
@@ -29,8 +31,13 @@ const makeInspection = (db: Db, forge: Opts["forge"], over: Partial<Opts> = {}) 
     forge,
     forgeURL: "https://forge.test",
     forgeOwner: "owned",
+    isReadableCodePath: readableCodePath,
+    resolveForgeSource: kabiroForgeSource,
     model: async () => ({ modelID: "owned-model", connectionID: null, connectionVersion: null }),
     connection: async () => ({ apiKey: "owned-key" }),
+    generate: async () => {
+      throw new Error("Setup inspection generator not configured in fixture");
+    },
     ready: async () => {},
     ...over,
   });

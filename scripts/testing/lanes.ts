@@ -45,7 +45,6 @@ const serverFunctionDatabaseExceptions = new Set(["server-function-mcp-authority
 const noSharedDatabaseExceptions = new Set([
   "developer-ide-kubernetes.native.test.ts",
   "native-project-releases.test.ts",
-  "runtime-app-origins.test.ts",
   "runtime-declared-apps.test.ts",
   "substrate-coding-stop.test.ts",
   "substrate-isolated.test.ts",
@@ -71,7 +70,6 @@ const noApplicationBuildExceptions = new Set([
   "retained-stop-maintenance.test.ts",
   "substrate-browser.test.ts",
   "substrate-factory-e2e.test.ts",
-  "usage-journal.test.ts",
   "usage-policy.test.ts",
 ]);
 

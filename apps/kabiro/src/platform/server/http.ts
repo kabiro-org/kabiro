@@ -1,4 +1,8 @@
+import { z } from "zod";
+import { SystemContractError } from "#domain/system-contract";
+import { CommandError } from "../../shared/command-error";
 import { isolatedRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
+import { logFailure } from "./failure-log";
 
 // Keep Bun's ordinary 128 MiB HTTP ingress ceiling explicit. Individual
 // protocols can be narrower; a multimodal model history is not a text paste.
@@ -6,6 +10,43 @@ export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
 
 export function json(value: unknown, status = 200, headers?: HeadersInit) {
   return Response.json(value, headers ? { status, headers } : { status });
+}
+
+export type ClassifiedCommandFailure = {
+  readonly status: number;
+  readonly message: string;
+  readonly code?: string;
+};
+
+export function classifyCommandFailure(cause: unknown): ClassifiedCommandFailure | undefined {
+  if (cause instanceof CommandError)
+    return { status: cause.status, message: cause.message, code: cause.code };
+  if (cause instanceof z.ZodError)
+    return { status: 400, message: "Invalid command. Check the entered values." };
+  if (cause instanceof SystemContractError) return { status: 422, message: cause.message };
+  return undefined;
+}
+
+export function protocolFailure(
+  request: Request,
+  cause: unknown,
+  onUnclassified?: (request: Request, cause: unknown) => Response | undefined,
+): Response {
+  const classified = classifyCommandFailure(cause);
+  if (classified && classified.status !== 422) {
+    return json(
+      classified.code
+        ? { error: classified.message, code: classified.code }
+        : { error: classified.message },
+      classified.status,
+    );
+  }
+  const custom = onUnclassified?.(request, cause);
+  if (custom) return custom;
+  if (!request.signal.aborted && !(cause instanceof DOMException && cause.name === "AbortError"))
+    logFailure(`${request.method} ${new URL(request.url).pathname}`, cause);
+  if (classified) return json({ error: classified.message }, classified.status);
+  return json({ error: "Kabiro command failed" }, 500);
 }
 
 export type BoundedBodyResult =

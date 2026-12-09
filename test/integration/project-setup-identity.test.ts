@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
+import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import { createProjectSetupController } from "../../apps/kabiro/src/platform/setup/controller";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { kabiroProcess } from "../fixtures/kabiro-process";
@@ -65,6 +66,7 @@ test("authenticated setup persists its own Project identity and recovers exact S
         throw new Error("No import credentials");
       },
     },
+    createProjectIn,
     onCreated: async () => {
       ready++;
     },
@@ -145,6 +147,7 @@ test("independent setup drafts allocate different Project identities without ado
       create: async () => {},
       remove: async () => {},
     },
+    createProjectIn,
     onCreated: async () => {},
   };
   try {

@@ -1,6 +1,5 @@
 import {
   and,
-  asc,
   desc,
   eq,
   inArray,
@@ -16,6 +15,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/types";
+import { confirmUndispatchedReviewStopsIn } from "../../platform/installation/maintenance";
 import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -349,104 +349,6 @@ async function publishStopBarrierIn(
     ...(row ?? { stopID: null, turnID: pending?.id ?? null }),
     pendingTurnID: handoff ? null : (pending?.id ?? null),
   };
-}
-
-// A review has its own deterministic native Session. Until native confirmation
-// is durable, Kabiro cannot submit its input. A captured stopped/failed Turn fences
-// late confirmation and forwarding. Retained implementation history is not
-// confirmation of this different Session, nor proof that compute is stopped.
-// Keep this proof pure so controlled maintenance can use the same transaction.
-export async function confirmUndispatchedReviewStopsIn(
-  sql: DatabaseTransaction,
-  target?: { changeID: string; stopID: string },
-) {
-  const db = drizzleTransaction(sql);
-  const candidates = await db
-    .select({
-      changeID: changeTable.id,
-      stopID: query<string>`${changeTable.meta}->>'sessionStopId'`,
-      workspaceID: query<string>`${runtimeAttempt.workspaceId}`,
-    })
-    .from(changeTable)
-    .innerJoin(
-      runtimeAttempt,
-      and(
-        eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId),
-        eq(changeTable.runtimeAttemptId, changeTable.sessionRuntimeAttemptId),
-        isNotNull(runtimeAttempt.workspaceId),
-      ),
-    )
-    .innerJoin(
-      agentTurn,
-      eq(agentTurn.id, query`(${changeTable.meta}->>'sessionStopTurnId')::uuid`),
-    )
-    .where(
-      and(
-        eq(changeTable.sessionState, "stopped"),
-        eq(changeTable.sessionStopPending, true),
-        query`(${changeTable.meta}->>'sessionStopId') IS NOT NULL`,
-        query`(${changeTable.meta}->>'sessionNativeSessionConfirmedAt') IS NULL`,
-        inArray(agentTurn.state, ["stopped", "failed"]),
-        query`${agentTurn.input}->>'kind'='change-review'`,
-        target ? eq(changeTable.id, target.changeID) : undefined,
-        target
-          ? query`(${changeTable.meta}->>'sessionStopId')::uuid = ${target.stopID}::uuid`
-          : undefined,
-      ),
-    )
-    .orderBy(asc(runtimeAttempt.workspaceId), asc(changeTable.id));
-  let count = 0;
-  for (const candidate of candidates) {
-    // Native metadata-worker admission uses this same Workspace lock. Never
-    // wait on it while holding maintenance's admission fence, or use the
-    // pre-lock snapshot to decide whether an outstanding worker exists.
-    const [lock] = await sql<{ acquired: boolean }[]>`
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${`runtime:${candidate.workspaceID}`}, 0)) AS acquired`;
-    if (!lock?.acquired) continue;
-    const confirmed = await sql<{ changeID: string }[]>`
-    UPDATE kabiro.change change SET session_stop_pending=false,
-      meta=change.meta || jsonb_build_object('sessionStopDispatched', false, 'sessionLastError', NULL::text),
-      session_updated_at=now()
-    FROM kabiro.runtime_attempt attempt,
-      kabiro.agent_turn turn,
-      kabiro.candidate_review review
-    WHERE change.runtime_attempt_id=attempt.id
-      AND attempt.id=change.session_runtime_attempt_id AND attempt.change_id=change.id
-      AND attempt.project_id=change.project_id
-      AND change.id=${candidate.changeID} AND (change.meta->>'sessionStopId')::uuid=${candidate.stopID}::uuid
-      AND attempt.workspace_id=${candidate.workspaceID}
-      AND change.session_state='stopped' AND change.session_stop_pending AND NOT COALESCE((change.meta->>'sessionStopDispatched')::boolean, false)
-      AND (change.meta->>'sessionStopId') IS NOT NULL AND change.session_active_turn_id=(change.meta->>'sessionStopTurnId')::uuid
-      AND (change.meta->>'sessionNativeSessionConfirmedAt') IS NULL
-      AND (change.meta->>'sessionImplementationSessionConfirmedAt') IS NOT NULL
-      AND (change.meta->>'sessionImplementationSessionId') IS NOT NULL
-      AND (change.meta->>'sessionImplementationSessionId')<>change.opencode_session_id
-      AND turn.id=(change.meta->>'sessionStopTurnId')::uuid AND turn.change_id=change.id AND turn.state IN ('stopped','failed')
-      AND turn.project_id=change.project_id AND turn.ticket_id=change.ticket_id
-      AND turn.input->>'kind'='change-review'
-      AND turn.coding_prompt_id IS NOT NULL AND (turn.meta->>'codingBootstrap')::boolean
-      AND turn.coding_runtime_attempt_id=attempt.id AND turn.coding_session_id=change.opencode_session_id
-      AND review.id=turn.command_id AND review.turn_id=turn.id AND review.change_id=change.id
-      AND (
-        (turn.state='stopped' AND review.state='pending')
-        OR (turn.state='failed' AND review.state IN ('pending','incomplete') AND review.result IS NULL
-          AND turn.authority->>'mode'='build'
-          AND turn.authority->'review'->>'verificationId'=review.verification_id::text
-          AND turn.authority->'review'->>'commitSha'=review.commit_sha
-          AND turn.authority->'review'->>'baseSha'=review.base_sha
-          AND EXISTS(SELECT 1 FROM kabiro.ticket ticket
-            WHERE ticket.id=change.ticket_id AND ticket.requirement_approval_id=change.requirement_approval_id
-              AND turn.authority->>'requirementRevisionId'=ticket.approved_requirement_revision_id::text))
-      )
-      AND turn.input->>'reviewId'=review.id::text
-      AND turn.authority->'review'->>'reviewId'=review.id::text
-      AND change.opencode_session_id='ses_kabiro_review_'||replace(review.id::text,'-','')
-      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=change.id
-        AND other.id<>turn.id AND other.state IN ('pending','dispatching','running','uncertain'))
-    RETURNING change.id AS "changeID"`;
-    count += confirmed.length;
-  }
-  return count;
 }
 
 // Read-only cleanup authority for the original Attempt, not permission to stop

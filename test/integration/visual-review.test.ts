@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { pendingReviewThreads, visualReviewSchema } from "#domain/review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
+import {
+  createReviewService,
+  createVisualReviewController,
+} from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
-import { createReviewService } from "../../apps/kabiro/src/coding/review/service";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {

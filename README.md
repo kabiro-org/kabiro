@@ -192,7 +192,7 @@ Map user actions directly to their owning code and focused regression checks (co
 | Open Source, IDE, or shared Workspace | [Workspace](apps/kabiro/src/coding/workspace/service.ts) | `bun run test:controllers developer-ide workspace-sharing workspace-commands`; native profile in [deploy/substrate/README.md](deploy/substrate/README.md) |
 | Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers implementation-admission`; `bun run test:native substrate-coding-stop` |
 | Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts) | `bun run test:controllers candidate-review-delivery delivery-controller-drizzle parallel-delivery` |
-| Generate or update the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/generation-workflow.ts) | `bun run test:unit plan-coverage generation-speed`; `bun run test:controllers wiki-generation wiki-human-edits wiki-resume` |
+| Generate or update the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/generation-workflow.ts) | `bun run test:unit plan-coverage generation-speed`; `bun run test:controllers wiki-generation wiki-authoring wiki-lifecycle` |
 | Review completed work & Learning proposals | [Learning](apps/kabiro/src/agents/learning/service.ts) | `bun run test:unit apps/kabiro/src/agents/learning/`; `bun run test:browser learning.spec.ts` |
 | Qualify installation, backup & isolation | [Chart](deploy/helm/kabiro/README.md), [Substrate](deploy/substrate/README.md) | `bun run test:unit scripts/kubernetes/`; `bun run connector:check` |
 

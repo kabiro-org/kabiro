@@ -226,6 +226,16 @@ export const libraryChoice = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "library_choice_created_by_fkey",
     }).onDelete("set null"),
+    foreignKey({
+      columns: [table.libraryId],
+      foreignColumns: [libraryItem.id],
+      name: "library_choice_library_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.revisionId],
+      foreignColumns: [libraryRevision.id],
+      name: "library_choice_revision_id_fkey",
+    }).onDelete("cascade"),
     unique("library_choice_kind_library_scope_context_user_role_key").on(
       table.kind,
       table.libraryId,

@@ -2,7 +2,12 @@ import { and, asc, eq, exists, isNotNull, isNull, ne, notExists, sql as query } 
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  isUniqueViolation,
+} from "#db/client";
 import { accountAccess, authAccount, authSession, authUser, projectMembership } from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
@@ -241,7 +246,7 @@ export function createAccessService(options: {
           throw new CommandError("unavailable", "Account creation outcome is unconfirmed");
         return created;
       } catch (cause) {
-        if (cause && typeof cause === "object" && "code" in cause && cause.code === "23505")
+        if (isUniqueViolation(cause))
           throw new CommandError("conflict", "An account with that email already exists");
         throw cause;
       }

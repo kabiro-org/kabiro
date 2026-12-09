@@ -264,7 +264,6 @@ test("lane classification, database/build requirements, sharding, workers, batch
     ["review-recording", "controllers"],
     ["session-archive-store", "controllers"],
     ["substrate-browser", "controllers", true, false],
-    ["runtime-app-origins", "controllers", false],
     ["runtime-declared-apps", "controllers", false],
     ["verification-cancellation", "controllers", false],
     ["usage-cleanup", "controllers", false],
@@ -296,10 +295,10 @@ test("lane classification, database/build requirements, sharding, workers, batch
     "postgres-baseline native-project-entry server-function-knowledge " +
     "server-function-workspaces server-function-attachments server-function-writer-review " +
     "server-function-mcp-inputs server-function-setup server-function-skills server-function-settings " +
-    "server-function-access example-baseline server-function-example"
+    "server-function-authority example-baseline server-function-example"
   ).split(" ");
   for (const n of noDbNames) expect(controllerNeedsDatabase(intPath(n)), n).toBe(false);
-  for (const n of "server-functions bootstrap project-setup-observation project-registration-authority server-function-mcp-authority".split(
+  for (const n of "server-functions bootstrap project-setup-readiness project-registration-authority server-function-mcp-authority".split(
     " ",
   ))
     expect(controllerNeedsDatabase(intPath(n)), n).toBe(true);
@@ -308,7 +307,7 @@ test("lane classification, database/build requirements, sharding, workers, batch
     "attachments-store conversation-persistence review-media schema-baseline postgres-baseline " +
     "project-registration-authority example-baseline " +
     "project-release-store mcp-library mcp-oauth mcp-cancellation agent-read agent-turn-store " +
-    "retained-stop-maintenance inbox usage-journal usage-policy coding-budget workspace-sharing " +
+    "retained-stop-maintenance inbox usage-policy coding-budget workspace-sharing " +
     "workspace-commands workspace-container-files developer-ide"
   ).split(" ");
   for (const n of noBuildNames) expect(integrationNeedsApplicationBuild(intPath(n)), n).toBe(false);

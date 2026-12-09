@@ -17,9 +17,10 @@ import {
   monitoringView,
 } from "#domain/monitoring";
 import { slugifyAgentName } from "#domain/project-agents";
+import type { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { type BlobRef, storeJsonBlob, storeTextBlob } from "../../platform/storage/objects";
-import { CommandError } from "../../shared/command-error";
+import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import {
   ACTIVE_INCIDENT_STATES,
   hasProjectDevelopmentAuthorityIn,
@@ -896,5 +897,43 @@ export function createMonitoringController(
       rawPayload: unknown,
       authKind: "secret" | "deploy-bearer" = "secret",
     ) => receiveOtelPayload(deps, id, presented, payloadDigest, rawPayload, authKind),
+  };
+}
+
+const parseMonitoringInput = <T>(input: unknown, schema: z.ZodType<T>) =>
+  parseBoundedCommand(input, schema, 16_000, "Input command");
+
+export function createMonitoringService(
+  controller: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">,
+  access: Pick<ReturnType<typeof createAccessController>, "requireProject">,
+) {
+  const change =
+    (action: "disable" | "rotate") =>
+    async (
+      userID: string,
+      projectID: string,
+      id: string,
+      input: z.input<typeof monitoringChange>,
+    ) => {
+      await access.requireProject(userID, projectID);
+      return controller.change(
+        projectID,
+        id,
+        userID,
+        action,
+        parseMonitoringInput(input, monitoringChange),
+      );
+    };
+  return {
+    async get(userID: string, projectID: string) {
+      await access.requireProject(userID, projectID);
+      return monitoringView.parse(await controller.view(projectID, userID));
+    },
+    async save(userID: string, projectID: string, input: z.input<typeof monitoringSave>) {
+      await access.requireProject(userID, projectID);
+      return controller.save(projectID, userID, parseMonitoringInput(input, monitoringSave));
+    },
+    disable: change("disable"),
+    rotate: change("rotate"),
   };
 }

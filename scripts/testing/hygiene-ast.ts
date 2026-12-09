@@ -1,7 +1,7 @@
 import ts from "typescript";
 
 export const MAX_SIGNAL_PROP_BAG = 15;
-export const MAX_TS_FILE_LINES = 1150;
+export const MAX_TS_FILE_LINES = 960;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
 export const MAX_INLINE_CLASS_CHARS = 1400;
@@ -538,6 +538,21 @@ export function findMissingMetaJsonbCheckViolations(file: string, source: string
   }
   visit(syntax);
   return found;
+}
+
+export function findDuplicateBoundedCommandViolations(file: string, source: string): string[] {
+  if (file === "apps/kabiro/src/shared/command-error.ts") return [];
+  const clean = stripComments(source);
+  if (
+    /\bJSON\.stringify\s*\([^;\n]*\)(?:[^\n]*\n){0,6}[^\n]*\bTextEncoder\(\)\.encode\([^;\n]*\)\.byteLength\b/.test(
+      clean,
+    )
+  ) {
+    return [
+      `duplicate JSON command byte-size guard forbidden (use parseBoundedCommand from shared/command-error): ${file}`,
+    ];
+  }
+  return [];
 }
 
 export function findUnpinnedDockerfileFromViolations(file: string, source: string): string[] {

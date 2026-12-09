@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { isDesktopBackgroundKey } from "#domain/interface";
 import { createForgejoClient } from "#forge/forge";
+import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import type { ImportCredential } from "../../apps/kabiro/src/platform/setup/controller";
 import {
   assertRepositoryIntentMutable,
@@ -45,6 +46,7 @@ async function withSetupDb<T>(
         create: async () => {},
         remove: async () => {},
       },
+      createProjectIn,
       onCreated: async () => {},
       ...over,
     });

@@ -1,14 +1,14 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { WriterView } from "../../agents/agent/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery, useKabiroReadStatus } from "../../app/realtime/reads";
 import { serverCall } from "../../platform/server-functions/result";
 import {
   getChangeWriterStatus,
   releaseChangeEditing,
   takeOverIdleEditing,
 } from "../../platform/server-functions/writer";
-import { observeKabiroRead } from "../../app/realtime/reads";
+import { plainErrorMessage } from "../../shared/command-error";
 import { writerStatusText } from "./workspace-sharing-state";
 
 type WriterAction = "release" | "idle-takeover";
@@ -28,92 +28,59 @@ export function ChangeWriterStatus(props: {
   active: boolean;
   onStatus?: ((changeID: string, view: WriterView | undefined) => void) | undefined;
 }) {
-  const [view, setView] = createSignal<WriterView>();
-  const [unavailable, setUnavailable] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   let generation = 0;
-  let readFence = 0;
   const [confirmation, setConfirmation] = createSignal<{
     changeID: string;
     epoch: number;
     action: WriterAction;
     commandID: string;
   }>();
+
+  const hasReadProvider = Boolean(useKabiroReadStatus());
+
   createEffect(
     () => [props.changeID, props.active] as const,
     ([id, active]) => {
       const scope = ++generation;
-      readFence++;
-      setView(undefined);
-      setUnavailable(false);
       setConfirmation(undefined);
       setError("");
       setBusy(false);
       if (id) props.onStatus?.(id, undefined);
-      if (!id || !active) return;
-      const cancellation = new AbortController();
-      let inFlight = false;
-      const read = async () => {
-        if (cancellation.signal.aborted || document.hidden || inFlight) return;
-        inFlight = true;
-        const fence = readFence;
-        try {
-          const current = await serverCall(
-            getChangeWriterStatus({
-              signal: AbortSignal.any([cancellation.signal, AbortSignal.timeout(8_000)]),
-              data: [id],
-            }),
-          );
-          if (!cancellation.signal.aborted && scope === generation && fence === readFence) {
-            setView(current);
-            props.onStatus?.(id, current);
-            setUnavailable(false);
-          }
-        } catch {
-          if (!cancellation.signal.aborted && scope === generation && fence === readFence) {
-            setUnavailable(true);
-          }
-        } finally {
-          inFlight = false;
-        }
-      };
+      const listenVisibility = Boolean(id && active && (!hasReadProvider || !props.projectID));
       const onVisibilityChange = () => {
-        if (!document.hidden) void read();
+        if (!document.hidden && !untrack(writerQuery.loading)) void writerQuery.reload();
       };
-      document.addEventListener("visibilitychange", onVisibilityChange);
-      void read();
+      if (listenVisibility) document.addEventListener("visibilitychange", onVisibilityChange);
       return () => {
         if (generation === scope) generation++;
-        cancellation.abort();
-        document.removeEventListener("visibilitychange", onVisibilityChange);
+        if (listenVisibility) document.removeEventListener("visibilitychange", onVisibilityChange);
       };
     },
   );
 
   // SSE reactivity: instant updates whenever change editing state or decisions change!
-  observeKabiroRead(
-    () =>
-      props.active && props.projectID && props.changeID
-        ? { projectId: props.projectID, scope: "review", resourceId: props.changeID }
+  const writerQuery = createLiveQuery<WriterView>({
+    scope: () => (props.active && props.changeID ? props.changeID : undefined),
+    readSource: (changeID) =>
+      props.projectID
+        ? { projectId: props.projectID, scope: "review", resourceId: changeID }
         : null,
-    async () => {
-      const id = props.changeID;
-      if (!id) return;
-      const scope = generation;
-      const fence = readFence;
-      try {
-        const current = await serverCall(getChangeWriterStatus({ data: [id] }));
-        if (scope === generation && fence === readFence && props.changeID === id) {
-          setView(current);
-          props.onStatus?.(id, current);
-          setUnavailable(false);
-        }
-      } catch {
-        /* Preserve last known view on transient read failure */
-      }
-    },
-  );
+    fetch: (changeID, signal) =>
+      serverCall(
+        getChangeWriterStatus({
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+            : AbortSignal.timeout(8_000),
+          data: [changeID],
+        }),
+      ),
+    fallbackError: t("workspace.writerStatusUnavailable"),
+    onSuccess: (current, changeID) => props.onStatus?.(changeID, current),
+  });
+  const view = writerQuery.data;
+
   function isCurrentScope(id: string, scope: number) {
     return props.changeID === id && scope === generation;
   }
@@ -127,7 +94,7 @@ export function ChangeWriterStatus(props: {
     const id = changeID;
     if (!id || id !== props.changeID || busy()) return;
     const scope = generation;
-    readFence++;
+    writerQuery.reset();
     const resolvedCommandID = commandID ?? crypto.randomUUID();
     setBusy(true);
     setError("");
@@ -135,13 +102,12 @@ export function ChangeWriterStatus(props: {
       const input = { epoch, commandID: resolvedCommandID };
       const current = await dispatchWriterAction(action, id, input);
       if (!isCurrentScope(id, scope)) return;
-      readFence++;
-      setView(current);
+      writerQuery.mutate(current);
       props.onStatus?.(id, current);
       setConfirmation(undefined);
     } catch (cause) {
       if (!isCurrentScope(id, scope)) return;
-      readFence++;
+      writerQuery.reset();
       setError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
@@ -164,7 +130,7 @@ export function ChangeWriterStatus(props: {
     const current = view();
     return current
       ? writerStatusText(current)
-      : unavailable()
+      : writerQuery.error()
         ? t("workspace.writerStatusUnavailable")
         : t("workspace.writerCheckingStatus");
   };

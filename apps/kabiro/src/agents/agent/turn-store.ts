@@ -5,7 +5,6 @@ import {
   sql as expression,
   inArray,
   isNotNull,
-  isNull,
   ne,
   notExists,
   or,
@@ -30,6 +29,7 @@ import {
   assertInstallationAdmittingIn,
   assertUntrashedTicketIn,
 } from "../../platform/access/authority";
+import { quarantineExpiredProjectTurn } from "../../platform/installation/maintenance";
 import { CommandError } from "../../shared/command-error";
 import {
   assertOutcomeSummary,
@@ -421,25 +421,8 @@ export function createAgentTurnStore(database: Database) {
 
     observeCommit,
 
-    async quarantineExpiredProject(id: string) {
-      // The provider has no recoverable operation identity. Lease loss permits
-      // recording uncertainty, never submitting the admitted input again.
-      const rows = await database.db
-        .update(agentTurn)
-        .set(
-          settledFields(
-            "uncertain",
-            "The provider outcome was lost after dispatch. Retry requires a new explicit attempt.",
-          ),
-        )
-        .where(
-          and(
-            isNull(agentTurn.changeId),
-            turnLeasePredicate(id, DISPATCHED_TURN_STATES, { kind: "claimable" }),
-          ),
-        )
-        .returning({ id: agentTurn.id });
-      return rows.length === 1;
+    quarantineExpiredProject(id: string) {
+      return quarantineExpiredProjectTurn(database, id);
     },
 
     renew(id: string, ownerToken: string, milliseconds = 30_000) {

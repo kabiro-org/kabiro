@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
+import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
+import { requireSetupReady } from "../../apps/kabiro/src/platform/setup/execution-gate";
 import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readiness";
 import { createSetupService } from "../../apps/kabiro/src/platform/setup/service";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
@@ -595,3 +597,134 @@ test.each(["failed", "running"] as const)(
   },
   30_000,
 );
+
+describe("project registration readiness and setup observation", () => {
+  test("local repository registration persists configuration intent before preparing a Project", async () => {
+    const kabiro = await kabiroProcess();
+    const database = kabiro.connect();
+    const manager = uid();
+    const calls: string[] = [];
+    const recoveringCalls: boolean[] = [];
+    try {
+      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${manager},'Local repository owner',${`${manager}@kabiro.test`})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
+      const service = createProjectService({
+        database,
+        localRepositoryOrigin: "https://forge.test",
+        forgeOwner: "kabiro",
+        readDefaultBranch: async () => "main",
+        onRegistered: async (projectID, userID, recovering) => {
+          expect(userID).toBe(manager);
+          const [cfg] = await database.client<{ state: string }[]>`
+            SELECT setup_readiness->'configuration'->>'state' AS state FROM kabiro.project WHERE id=${projectID}`;
+          expect(cfg?.state).toBe("pending");
+          await expect(requireSetupReady(database.client, projectID)).rejects.toThrow("Confirm");
+          calls.push("inspect-configuration");
+          recoveringCalls.push(recovering);
+        },
+      });
+      const slug = `local-acme-${uid()}`;
+      const project = await service.register(manager, {
+        name: "Local ACME",
+        slug,
+        repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
+        defaultBranch: "main",
+        actorTemplatePath: ".kabiro/actor-template.json",
+      });
+      await eventually(
+        async () => calls.length,
+        (n) => n === 1,
+        "Registration did not prepare setup",
+      );
+      expect(calls).toEqual(["inspect-configuration"]);
+      expect(recoveringCalls).toEqual([false]);
+      await expect(requireSetupReady(database.client, project.id)).rejects.toThrow("Confirm");
+      expect(
+        await database.client`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${project.id}`,
+      ).toHaveLength(0);
+      await service.recover();
+      expect(recoveringCalls).toEqual([false, true]);
+      await database.client`UPDATE kabiro.project
+        SET setup_readiness=jsonb_set(setup_readiness,'{configuration}',(setup_readiness->'configuration') || jsonb_build_object('state','ready','completedAt',now()::text))
+        WHERE id=${project.id}`;
+      await requireSetupReady(database.client, project.id);
+      await service.recover();
+      expect(recoveringCalls).toEqual([false, true]);
+    } finally {
+      await database.client.end({ timeout: 2 });
+      await kabiro.dispose();
+    }
+  }, 60_000);
+
+  test("the running Kabiro observes an ambiguous repository create without a manual check or another create", async () => {
+    let repository: unknown;
+    let creates = 0;
+    const forge = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (request.method === "POST" && path === "/api/v1/repos/migrate") {
+          const input = await request.json();
+          creates++;
+          repository = {
+            name: input.repo_name,
+            owner: { login: input.repo_owner },
+            default_branch: "main",
+            private: true,
+            mirror: false,
+            empty: false,
+            description: input.description,
+          };
+          return new Response(null, { status: 503 });
+        }
+        if (request.method === "GET" && path.endsWith("/branches/main"))
+          return Response.json({ name: "main", commit: { id: "a".repeat(40) } });
+        if (request.method === "GET" && /^\/api\/v1\/repos\/kabiro\/[^/]+$/.test(path))
+          return repository ? Response.json(repository) : new Response(null, { status: 404 });
+        return new Response(null, { status: 404 });
+      },
+    });
+    const host = await kabiroProcess(undefined, {
+      KABIRO_FORGEJO_API_URL: `http://127.0.0.1:${forge.port}/api/v1/`,
+      KABIRO_FORGEJO_OWNER: "kabiro",
+      KABIRO_GIT_IMPORT_ORIGINS: "https://github.com",
+    });
+    try {
+      await host.start();
+      const cookie = await host.signIn();
+      const call = <T>(name: Parameters<typeof callKabiroFunction>[1], args: unknown[] = []) =>
+        serverCall(callKabiroFunction(host.base, name, args as never, { cookie })) as Promise<T>;
+      const draft = await call<{ id: string; version: number } | null>("beginSetupDraft");
+      if (!draft) throw new Error("Owned setup draft missing");
+      const saved = await call<{ id: string; version: number }>("saveSetupDraft", [
+        {
+          id: draft.id,
+          version: draft.version,
+          name: "Observed repository",
+          slug: `observe-${host.id.slice(0, 8)}`,
+          kind: "import",
+          sourceURL: "https://github.com/owned/fixture.git",
+        },
+      ]);
+      const submitted = await call<{ state: string }>("createSetupProject", [
+        { id: saved.id, version: saved.version, commandID: uid() },
+      ]);
+      expect(submitted.state).toBe("checking");
+      const finished = await eventually(
+        () => call<{ id: string; state: string; projectID: string } | null>("getSetupDraft"),
+        (v) => v?.state === "created",
+        "Repository setup required a manual status check",
+        20_000,
+      );
+      expect(finished?.id).toBe(saved.id);
+      expect(finished?.projectID).toBeString();
+      expect(creates).toBe(1);
+      await host.shutdown();
+      expect(host.processes.at(-1)?.exitCode).toBe(0);
+    } finally {
+      await host.dispose();
+      await forge.stop(true);
+    }
+  }, 40_000);
+});

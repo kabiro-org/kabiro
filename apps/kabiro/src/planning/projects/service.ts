@@ -1,21 +1,11 @@
-import {
-  and,
-  DrizzleQueryError,
-  desc,
-  eq,
-  exists,
-  isNotNull,
-  notExists,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, desc, eq, exists, isNotNull, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
 import { accountAccess, operation, project, projectMembership } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../../platform/server/failure-log";
+import { CommandError } from "../../shared/command-error";
 import { kabiroForgeSource } from "../knowledge/forge-source";
 import { projectSchema } from "./contracts";
 import { createProjectIn, projectFields } from "./creation";
@@ -32,11 +22,6 @@ export type ProjectServiceDependencies = {
 };
 
 type ProjectRow = Pick<typeof project.$inferSelect, keyof typeof projectFields>;
-
-function isUniqueViolation(cause: unknown): boolean {
-  if (cause instanceof DrizzleQueryError) return isUniqueViolation(cause.cause);
-  return Boolean(cause && typeof cause === "object" && "code" in cause && cause.code === "23505");
-}
 
 export function createProjectService(dependencies: ProjectServiceDependencies) {
   const registerProjectInput = createRegisterProjectInput(dependencies.localRepositoryOrigin);

@@ -80,6 +80,18 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     await Bun.sleep(100);
     expect(memberEvents).toEqual([]);
 
+    // Monitoring hook rate-limit ticks stay silent; config updates emit inbox + agents + system + inputs.
+    await database.client`UPDATE kabiro.monitoring_hook
+      SET received_count=received_count+1,received_window=now() WHERE id=${fixture.hookId}`;
+    await Bun.sleep(100);
+    expect(memberEvents).toEqual([]);
+    await database.client`UPDATE kabiro.monitoring_hook
+      SET name='Owned Autofix Renamed',version=version+1 WHERE id=${fixture.hookId}`;
+    for (const scope of ["inbox", "agents", "system", "inputs"] as const) {
+      expect(await waitForScope(memberEvents, projectId, scope)).toBeDefined();
+    }
+    clearAll();
+
     // 2. Deploy targets, deploy promotions and project.otel_topology emit system; system_layout stays silent.
     const targetId = crypto.randomUUID();
     const promotionId = crypto.randomUUID();
@@ -116,11 +128,27 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     expect(memberEvents.some((e) => e.scope === "system" || e.scope === "inputs")).toBe(false);
     clearAll();
 
+    const prodRunId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project_agent_run(id,project_id,agent_id,source,kind,entity_name,status,input_text)
-      VALUES(${crypto.randomUUID()},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
+      VALUES(${prodRunId},${projectId},${agentId},'production','chat','triage','error','prod trace')`;
     expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
     expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
     expect(await waitForScope(memberEvents, projectId, "inputs")).toBeDefined();
+    clearAll();
+
+    // Fast-path UPDATE checks: steps/output_text-only run update stays silent; feedback_score invalidates.
+    await database.client`UPDATE kabiro.project_agent_run SET output_text='large body' WHERE id=${prodRunId}`;
+    await Bun.sleep(100);
+    expect(memberEvents).toEqual([]);
+    await database.client`UPDATE kabiro.project_agent_run SET feedback_score=0.9 WHERE id=${prodRunId}`;
+    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
+    clearAll();
+
+    // project_agent fast-path UPDATE: metadata/updated_at change invalidates without serializing fat JSONB.
+    await database.client`UPDATE kabiro.project_agent SET name='Triage v2',updated_at=now() WHERE id=${agentId}`;
+    expect(await waitForScope(memberEvents, projectId, "agents")).toBeDefined();
+    expect(await waitForScope(memberEvents, projectId, "system")).toBeDefined();
     clearAll();
 
     // 4. Releases, release_access_grant and releases.attempt operations emit releases.
@@ -188,6 +216,25 @@ test("SSE read invalidations cover agents, system, releases, inputs, sources and
     await Bun.sleep(100);
     expect(adminEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
     expect(outsiderEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
+    clearAll();
+
+    await database.client`UPDATE kabiro.workspace_coding_session SET state='working',updated_at=now() WHERE id=${sessionId}`;
+    expect(
+      await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
+    ).toBeDefined();
+    clearAll();
+
+    // Personal workspace runtime_attempt emits both lifecycle/inbox and personal-coding from a single trigger.
+    await database.client`INSERT INTO kabiro.runtime_attempt
+      (id,project_id,workspace_id,generation,revision,state,created_by,meta)
+      VALUES(${crypto.randomUUID()},${projectId},${workspaceId},1,${"a".repeat(40)},'create-intended',${fixture.userId},
+        jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
+    expect(await waitForScope(memberEvents, projectId, "lifecycle")).toBeDefined();
+    expect(
+      await waitForScope(memberEvents, projectId, "personal-coding", workspaceId),
+    ).toBeDefined();
+    await Bun.sleep(100);
+    expect(adminEvents.filter((e) => e.scope === "personal-coding")).toEqual([]);
 
     const joined = rawPayloads.join("\n");
     expect(joined).not.toContain("Invoice exception");

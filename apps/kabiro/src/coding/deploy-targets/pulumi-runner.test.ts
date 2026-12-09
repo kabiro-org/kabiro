@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, createVerify } from "node:crypto";
 import type { DeployTargetView } from "#domain/deploy-targets";
 import { createKabiroDeployOidcIssuer } from "./oidc";
-import { buildRunnerShellScript, shellQuote } from "./pulumi-env";
+import { buildRunnerShellScript, shellQuote } from "./pulumi-output";
 import {
   buildLocalRunnerProcessEnv,
   buildRunnerEnvironment,

@@ -410,16 +410,19 @@ export function createStartupDispatchGate(input: {
       ? input.origin
       : new URL(substrateKabiroURL("/internal/runtime-connect", input.nativeBinding)).origin;
   const origin = new URL(target);
-  if (origin.protocol !== "https:" || target !== origin.origin || !input.caFile)
-    throw new Error("Installation dispatch requires its HTTPS origin and public CA");
-  const ca = readFileSync(input.caFile, "utf8");
-  if (!ca.trim()) throw new Error("Installation dispatch requires its nonempty public CA");
+  if (origin.protocol !== "https:" || target !== origin.origin)
+    throw new Error("Installation dispatch requires its HTTPS origin");
+  let ca: string | undefined;
+  if (input.caFile) {
+    ca = readFileSync(input.caFile, "utf8");
+    if (!ca.trim()) throw new Error("Installation dispatch requires its nonempty public CA");
+  }
   let ready = false;
   let waiting = false;
   let pending: Promise<boolean> | undefined;
   async function observe() {
     const response = await fetch(new URL("/health/ready?installation=complete", origin), {
-      tls: { ca },
+      ...(ca ? { tls: { ca } } : {}),
       redirect: "error",
       signal: AbortSignal.timeout(3_000),
     }).catch(() => null);

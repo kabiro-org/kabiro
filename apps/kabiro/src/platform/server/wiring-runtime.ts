@@ -12,14 +12,12 @@ import { createReviewExecutionReader } from "../../agents/agent/review-execution
 import { createVerificationTools } from "../../agents/agent/verification-tools";
 import { createLearningService } from "../../agents/learning/service";
 import { createLearningWorker } from "../../agents/learning/worker";
-import { createModelConnections } from "../../agents/models/connections";
+import { createModelConnections, createModelService } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
 import { createOpenBaoModelSecrets } from "../../agents/models/secrets";
-import { createModelService } from "../../agents/models/service";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
-import { createSkillController } from "../../agents/skills/controller";
-import { createSkillService } from "../../agents/skills/service";
+import { createSkillController, createSkillService } from "../../agents/skills/controller";
 import { createUIPreferenceController } from "../../app/preferences/controller";
 import { createDesktopStateController } from "../../app/preferences/desktop-state";
 import { createEnvironmentController } from "../../coding/environments/controller";

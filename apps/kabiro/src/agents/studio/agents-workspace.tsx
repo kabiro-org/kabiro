@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
@@ -9,7 +9,7 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import {
   createProjectAgent,
   getProjectAgentsStudio,
@@ -109,9 +109,7 @@ function buildUnifiedAgents(snap: ProjectAgentsStudioSnapshot | undefined): Unif
 
 export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [section, setSection] = createSignal<StudioSection>("agents");
-  const [snapshot, setSnapshot] = createSignal<ProjectAgentsStudioSnapshot | undefined>(undefined);
-  const [loading, setLoading] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [selectedAgentKey, setSelectedAgentKey] = createSignal<string | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = createSignal<string | undefined>(undefined);
   const [replayPrompt, setReplayPrompt] = createSignal<{ id: string; text: string } | undefined>(
@@ -124,48 +122,35 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [createOpen, setCreateOpen] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
 
-  let refreshGeneration = 0;
-
-  async function refresh(silent = false) {
-    const projectID = props.projectID;
-    if (!projectID) return;
-    const generation = ++refreshGeneration;
-    if (!silent) setLoading(true);
-    setError("");
-    try {
-      const next = await serverCall(getProjectAgentsStudio({ data: [projectID] }));
-      if (props.projectID === projectID && generation === refreshGeneration) setSnapshot(next);
-    } catch (cause) {
-      if (props.projectID === projectID && generation === refreshGeneration)
-        setError(errorText(cause));
-    } finally {
-      if (!silent && generation === refreshGeneration) setLoading(false);
-    }
-  }
-
-  const hasReadProvider = Boolean(useKabiroReadStatus());
+  const studioQuery = createLiveQuery<ProjectAgentsStudioSnapshot>({
+    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
+    fetch: (projectID, signal) =>
+      serverCall(getProjectAgentsStudio({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: "",
+    formatError: errorText,
+    onSuccess: () => setActionError(""),
+    onError: () => setActionError(""),
+  });
+  const snapshot = studioQuery.data;
+  const loading = studioQuery.loading;
+  const error = () => actionError() || studioQuery.error();
+  const refresh = () => {
+    setActionError("");
+    return studioQuery.reload();
+  };
 
   createEffect(
     () => props.projectID,
     () => {
-      refreshGeneration++;
-      setSnapshot(undefined);
+      setActionError("");
       setSelectedAgentKey(null);
       setSelectedWorkflowId(undefined);
       setReplayPrompt(undefined);
       setReplayWorkflowInput(undefined);
       setSection("agents");
       setSidebarPinnedOpen(false);
-      if (!hasReadProvider && props.active !== false) void refresh();
     },
-  );
-
-  observeKabiroRead(
-    () =>
-      props.projectID && props.active !== false
-        ? { projectId: props.projectID, scope: "agents", resourceId: props.projectID }
-        : null,
-    () => refresh(Boolean(untrack(snapshot))),
   );
 
   const unifiedAgents = createMemo(() => buildUnifiedAgents(snapshot()));
@@ -205,7 +190,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   }): Promise<boolean> {
     if (!input.name.trim() || creating()) return false;
     setCreating(true);
-    setError("");
+    setActionError("");
     try {
       const created = await serverCall(
         createProjectAgent({
@@ -225,7 +210,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       setSelectedAgentKey(`db:${created.id}`);
       return true;
     } catch (cause) {
-      setError(errorText(cause));
+      setActionError(errorText(cause));
       return false;
     } finally {
       setCreating(false);

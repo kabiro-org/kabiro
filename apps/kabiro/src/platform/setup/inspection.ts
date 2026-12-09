@@ -14,11 +14,9 @@ import {
   setupInspectionView,
 } from "#domain/project";
 import { SystemContractError } from "#domain/system-contract";
+import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
-import type { ResolvedModelConnection } from "../../agents/models/inference-contracts";
-import { readableCodePath } from "../../planning/knowledge/code-read";
-import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
@@ -35,7 +33,7 @@ import {
   validateConfiguration,
   validateSetupProposal,
 } from "./configuration";
-import { inspectConfiguration } from "./inspection-agent";
+import type { SetupInspectionInput, SetupInspectionModelConnection } from "./inspection-agent";
 
 type InspectionProject = {
   url: string;
@@ -43,16 +41,16 @@ type InspectionProject = {
   repository: { owner: string; name: string };
 };
 
-function readableSetupSource(path: string) {
+function readableSetupSource(path: string, isReadableCodePath: (path: string) => boolean) {
   const parts = path.split("/");
   if (parts.some((part) => /^\.env(?:$|\.)/i.test(part))) return false;
-  if (readableCodePath(path) || configurationPath(path)) return true;
+  if (isReadableCodePath(path) || configurationPath(path)) return true;
   return (
     /^(?:Dockerfile(?:\.[A-Za-z0-9._-]+)?|[A-Za-z0-9][A-Za-z0-9._-]*\.Dockerfile)$/i.test(
       parts.at(-1) ?? "",
     ) &&
     !parts.some((part) => /secret|credential|private[-_]?key/i.test(part)) &&
-    readableCodePath(`${path}.sh`)
+    isReadableCodePath(`${path}.sh`)
   );
 }
 
@@ -208,6 +206,13 @@ export function createSetupInspection(input: {
   forgeURL: string;
   forgePublicURL?: string;
   forgeOwner: string;
+  isReadableCodePath: (path: string) => boolean;
+  resolveForgeSource: (
+    value: string,
+    apiURL: string,
+    allowedOwner: string,
+    publicURL?: string,
+  ) => ForgeRepository;
   model(
     projectID: string,
     userID: string,
@@ -216,9 +221,9 @@ export function createSetupInspection(input: {
   connection(reference: {
     connectionID: string | null;
     connectionVersion: number | null;
-  }): Promise<ResolvedModelConnection>;
+  }): Promise<SetupInspectionModelConnection>;
   ready(projectID: string, userID: string): Promise<void>;
-  generate?: typeof inspectConfiguration;
+  generate: (input: SetupInspectionInput) => Promise<SetupInspectionOutput>;
   access?: ReturnType<typeof createAccessController>;
 }) {
   const sql = input.database.client;
@@ -236,7 +241,7 @@ export function createSetupInspection(input: {
     if (!value) throw new CommandError("not-found", "Project not found");
     return {
       ...value,
-      repository: kabiroForgeSource(
+      repository: input.resolveForgeSource(
         value.url,
         input.forgeURL,
         input.forgeOwner,
@@ -337,14 +342,17 @@ export function createSetupInspection(input: {
         const files = await input.forge.listFiles(current.repository, value.sourceCommit);
         const existing = files.map((file) => file.path);
         const availablePaths = files
-          .filter((file) => file.size <= 64000 && readableSetupSource(file.path))
+          .filter(
+            (file) =>
+              file.size <= 64000 && readableSetupSource(file.path, input.isReadableCodePath),
+          )
           .map((file) => file.path);
         const available = new Set(availablePaths);
         if (!value.modelID) throw new Error("Inspection model was not admitted");
         const connection = await input.connection(value);
         signal = AbortSignal.any([abort.signal, AbortSignal.timeout(setupInspectionTimeoutMS)]);
         const history = await loadInspectionQuestionContext(db, value, signal);
-        const output = await (input.generate ?? inspectConfiguration)({
+        const output = await input.generate({
           modelID: value.modelID,
           connection,
           usageSink: recordedMastraUsage(input.database, {

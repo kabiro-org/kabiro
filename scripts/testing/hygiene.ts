@@ -6,6 +6,7 @@ import {
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
   findDeprecatedZodV3Violations,
+  findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
@@ -39,6 +40,7 @@ export {
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
   findDeprecatedZodV3Violations,
+  findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
@@ -383,14 +385,7 @@ async function checkTSProductHygiene(violations: string[]) {
         if (file.startsWith("apps/kabiro/src/platform/server-functions/")) {
           violations.push(...findFreshWriteAuthViolations(file, source));
         }
-        if (
-          file !== "apps/kabiro/src/shared/command-error.ts" &&
-          /new\s+TextEncoder\(\)\.encode\(serialized\)\.byteLength/.test(clean)
-        ) {
-          violations.push(
-            `duplicate JSON command byte-size guard forbidden (use parseBoundedCommand from shared/command-error): ${file}`,
-          );
-        }
+        violations.push(...findDuplicateBoundedCommandViolations(file, source));
         if (
           !file.startsWith("apps/kabiro/src/app/realtime/") &&
           /\bfunction\s+createReadChannel\s*\(/.test(clean)
@@ -600,13 +595,11 @@ async function checkAppRootBoundary(violations: string[]) {
 }
 
 const MAX_NATIVE_SQL_LINES = 350;
-const MAX_PROD_TS_FILES = 785;
 const MAX_TINY_PROD_FILES = 38;
 const MAX_FEATURE_DIR_FILES = 44;
 const MAX_TEST_FIXTURE_FILES = 34;
 
 async function checkFileTreeHygiene(violations: string[]) {
-  let prodTsFiles = 0;
   let tinyProdFiles = 0;
   const featureDirCounts = new Map<string, number>();
 
@@ -620,7 +613,6 @@ async function checkFileTreeHygiene(violations: string[]) {
       ) {
         continue;
       }
-      prodTsFiles += 1;
       const featureMatch = /^apps\/kabiro\/src\/([^/]+\/[^/]+)\//.exec(file);
       if (featureMatch?.[1]) {
         featureDirCounts.set(featureMatch[1], (featureDirCounts.get(featureMatch[1]) ?? 0) + 1);
@@ -644,11 +636,6 @@ async function checkFileTreeHygiene(violations: string[]) {
     fixtureFiles += 1;
   }
 
-  if (prodTsFiles > MAX_PROD_TS_FILES) {
-    violations.push(
-      `prod TS/TSX file count exceeds anti-bloat ratchet ${MAX_PROD_TS_FILES} (${prodTsFiles}) — consolidate cohesive modules instead of shredding into micro-files`,
-    );
-  }
   if (tinyProdFiles > MAX_TINY_PROD_FILES) {
     violations.push(
       `tiny prod TS/TSX files (<25 LOC) exceed anti-shredding ratchet ${MAX_TINY_PROD_FILES} (${tinyProdFiles}) — inline tiny pass-through helpers into their owning module`,

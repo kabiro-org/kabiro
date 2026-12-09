@@ -4,10 +4,14 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { monitoringView } from "#domain/monitoring";
 import { mcpLibraryView } from "#domain/skills-and-mcp";
-import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { createMCPService } from "../../apps/kabiro/src/integrations/mcp/service";
-import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
-import { createMonitoringService } from "../../apps/kabiro/src/integrations/monitoring/service";
+import {
+  createMCPConnections,
+  createMCPService,
+} from "../../apps/kabiro/src/integrations/mcp/connections";
+import {
+  createMonitoringController,
+  createMonitoringService,
+} from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";

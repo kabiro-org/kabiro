@@ -29,7 +29,7 @@ import {
   readAgentRow,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
-import { createOpenCodeEvents } from "./opencode-helpers";
+import { createOpenCodeEvents } from "./opencode-events";
 import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop, type PendingWriterHandoff } from "./stop";

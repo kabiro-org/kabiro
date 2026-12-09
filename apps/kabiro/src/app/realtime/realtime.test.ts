@@ -1152,7 +1152,7 @@ test("createLiveQuery handles abort-on-scope-change, error formatting, mutate, a
       "-e",
       `
       import assert from "node:assert/strict";
-      import { createRoot, createSignal, flush, untrack } from "solid-js";
+      import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
       import { createLiveQuery } from ${JSON.stringify(readsPath)};
 
       const gates = new Map();
@@ -1246,6 +1246,70 @@ test("createLiveQuery handles abort-on-scope-change, error formatting, mutate, a
         assert.equal(lastSignal.aborted, false);
         dispose();
         assert.equal(lastSignal.aborted, true);
+
+        // 5. Under KabiroReadProvider, changing an object scope that shares the same readSource still fetches once,
+        // and equal object scopes do not spuriously refetch.
+        globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+        globalThis.window = { addEventListener() {}, removeEventListener() {} };
+        const { KabiroReadProvider } = await import(${JSON.stringify(readsPath)});
+        const objectFetches = [];
+        let setObjScope;
+        let objQuery;
+        const disposeProvider = createRoot((end) => {
+          const [objScope, updateObjScope] = createSignal({ workspaceID: "ws-1", space: "ide" });
+          setObjScope = updateObjScope;
+          const provided = KabiroReadProvider({
+            get children() {
+              objQuery = createLiveQuery({
+                scope: objScope,
+                readSource: ({ workspaceID }) => ({
+                  projectId: "proj-1",
+                  scope: "personal-coding",
+                  resourceId: workspaceID,
+                }),
+                fetch: async (target) => {
+                  objectFetches.push(target.workspaceID + ":" + target.space);
+                  return target.workspaceID + ":" + target.space;
+                },
+                fallbackError: "failed",
+              });
+              return null;
+            },
+          });
+          createRenderEffect(
+            () => (typeof provided === "function" ? provided() : provided),
+            () => {},
+          );
+          return end;
+        });
+        flush();
+        await Bun.sleep(10);
+        flush();
+        assert.deepEqual(objectFetches, ["ws-1:ide"]);
+        assert.equal(untrack(objQuery.data), "ws-1:ide");
+
+        // Equal object scope must not refetch.
+        setObjScope({ workspaceID: "ws-1", space: "ide" });
+        flush();
+        await Bun.sleep(10);
+        assert.deepEqual(objectFetches, ["ws-1:ide"]);
+
+        // Same readSource, different space must refetch once.
+        setObjScope({ workspaceID: "ws-1", space: "system" });
+        flush();
+        await Bun.sleep(10);
+        flush();
+        assert.deepEqual(objectFetches, ["ws-1:ide", "ws-1:system"]);
+        assert.equal(untrack(objQuery.data), "ws-1:system");
+
+        // Different readSource must fetch once via observer without double-fetching.
+        setObjScope({ workspaceID: "ws-2", space: "system" });
+        flush();
+        await Bun.sleep(10);
+        flush();
+        assert.deepEqual(objectFetches, ["ws-1:ide", "ws-1:system", "ws-2:system"]);
+        assert.equal(untrack(objQuery.data), "ws-2:system");
+        disposeProvider();
       } finally {
         dispose();
       }

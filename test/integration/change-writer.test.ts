@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { runtimeIdentity } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import {
@@ -11,6 +12,7 @@ import {
   workspaceWriteAuthorityIn,
 } from "../../apps/kabiro/src/platform/access/change-writer";
 import { buildModelID, fixture, guardWriterCoordination } from "../fixtures/change-agent-turns";
+import { envForgejoClient } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
@@ -847,3 +849,131 @@ test(
     }),
   30_000,
 );
+
+describe("Change writer attribution and runtime recovery", () => {
+  test("shared writer projection names the Agent commissioner without calling them the human holder", async () => {
+    await withOwned(async (owned) => {
+      const admitted = await createChangeAdmission(owned.database, buildModelID).admit(
+        owned.changeID,
+        owned.userID,
+        { kind: "change-start", commandId: uid() },
+      );
+      expect(await owned.writers.view(owned.changeID, owned.userID)).toMatchObject({
+        state: "agent-preparing",
+        canWrite: false,
+        actor: {
+          kind: "agent",
+          user: { id: owned.userID, name: "Owned Build Admission" },
+          delegated: false,
+        },
+        requester: null,
+      });
+      await expect(owned.writers.view(owned.changeID, uid())).rejects.toThrow();
+      await owned.writers.prepareAgent(owned.changeID, admitted.turn.id);
+      const turns = createAgentTurnStore(owned.database);
+      const pending = await turns.claimPending(admitted.turn.id);
+      if (!pending?.ownerToken) throw new Error("Owned writer attribution lease missing");
+      await turns.failPending(pending.id, pending.ownerToken, "Owned settled failure");
+      const before = await owned.writers.status(owned.changeID, owned.userID);
+      const after = await owned.writers.status(owned.changeID, owned.userID);
+      expect(before).toMatchObject({
+        state: "agent",
+        canWrite: false,
+        actor: { workState: "failed", user: { id: owned.userID } },
+      });
+      expect(after.epoch).toBe(before.epoch);
+      const [runtime] = await owned.database.client<{ state: string }[]>`
+        SELECT state FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
+      expect(runtime?.state).toBe("ready");
+      expect(owned.requests()).toBe(0);
+    });
+  });
+
+  test("shared writer reads expose pending Stop without clearing it or offering writing", async () => {
+    await withOwned(async (owned) => {
+      const admitted = await createChangeAdmission(owned.database, buildModelID).admit(
+        owned.changeID,
+        owned.userID,
+        { kind: "change-start", commandId: uid() },
+      );
+      await owned.writers.prepareAgent(owned.changeID, admitted.turn.id);
+      await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
+      const before = await owned.writers.status(owned.changeID, owned.userID);
+      const after = await owned.writers.status(owned.changeID, owned.userID);
+      expect(before).toMatchObject({
+        state: "agent",
+        canWrite: false,
+        stopPending: true,
+        actor: { workState: "stopped", user: { id: owned.userID } },
+      });
+      expect(after).toEqual(before);
+      const [session] = await owned.database.client<{ pending: boolean }[]>`
+        SELECT session_stop_pending AS pending FROM kabiro.change
+        WHERE id=${owned.changeID}`;
+      expect(session?.pending).toBe(true);
+      expect(owned.requests()).toBe(0);
+      expect(owned.interrupts()).toBe(0);
+    });
+  });
+
+  test.each([
+    "create-intended",
+    "starting",
+    "ready",
+    "stop-intended",
+    "stopping",
+    "cleanup-failed",
+    "failed",
+    "stopped",
+  ])(
+    "Change recovery does not commission compute when its recorded attempt is %s",
+    async (state) => {
+      const owned = await fixture();
+      const previous = new Map<string, string | undefined>();
+      const configuration = {
+        KABIRO_FORGEJO_API_URL: "https://unused-owned-forge.invalid/api/v1/",
+        KABIRO_FORGEJO_TOKEN: "unused-owned-recovery-token",
+        KABIRO_FORGEJO_OWNER: "owned",
+      };
+      let starts = 0;
+      try {
+        for (const [key, value] of Object.entries(configuration)) {
+          previous.set(key, process.env[key]);
+          process.env[key] = value;
+        }
+        await owned.database
+          .client`UPDATE kabiro.change SET state='starting' WHERE id=${owned.changeID}`;
+        await owned.database
+          .client`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${owned.attemptID}`;
+        const runtime = {
+          startPersisted: async () => {
+            starts++;
+            return null;
+          },
+          stop: async () => null,
+        };
+        const changes = createChangeController(
+          owned.database,
+          runtime,
+          undefined,
+          undefined,
+          envForgejoClient(),
+        );
+        await changes.recover();
+        await changes.recover();
+        expect(starts).toBe(0);
+        expect(owned.requests()).toBe(0);
+        const rows = await owned.database.client`
+        SELECT id,generation::int AS generation,state FROM kabiro.runtime_attempt WHERE project_id=${owned.projectID}`;
+        expect([...rows]).toEqual([{ id: owned.attemptID, generation: 1, state }]);
+      } finally {
+        await owned.dispose();
+        for (const [key, value] of previous) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    },
+    30_000,
+  );
+});

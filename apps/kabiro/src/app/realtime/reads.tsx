@@ -2,6 +2,7 @@ import {
   type Accessor,
   createContext,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   type ParentProps,
@@ -404,13 +405,11 @@ export function KabiroReadProvider(props: ParentProps) {
         return next;
       });
     });
-    createEffect(
-      () => JSON.stringify(source()),
-      (serialized) => {
-        clearError(`${id}:read`);
-        if (!needsAuth && serialized !== "null") void refresh.refresh();
-      },
-    );
+    const serializedSource = createMemo(() => JSON.stringify(source()));
+    createEffect(serializedSource, (serialized) => {
+      clearError(`${id}:read`);
+      if (!needsAuth && serialized !== "null") void refresh.refresh();
+    });
   };
   return KabiroReads({
     value: {
@@ -507,6 +506,7 @@ export function createLiveQuery<T, Scope = string>(
   };
 
   function reset() {
+    if (disposed) return;
     generation++;
     abortInFlight();
     setError("");
@@ -553,6 +553,7 @@ export function createLiveQuery<T, Scope = string>(
   }
 
   function mutate(next: T | undefined) {
+    if (disposed) return;
     generation++;
     abortInFlight();
     setLoading(false);
@@ -566,6 +567,9 @@ export function createLiveQuery<T, Scope = string>(
   }
 
   const hasReadProvider = Boolean(useKabiroReadStatus());
+  let lastScope: Scope | undefined;
+  let hasLastScope = false;
+  let lastReadSourceKey: string | undefined;
 
   onCleanup(() => {
     disposed = true;
@@ -574,9 +578,20 @@ export function createLiveQuery<T, Scope = string>(
   });
 
   createEffect(options.scope, (currentScope) => {
+    if (hasLastScope && sameScope(lastScope, currentScope)) return;
+    const isInitial = !hasLastScope;
+    lastScope = currentScope;
+    hasLastScope = true;
     reset();
-    if (currentScope === undefined) return;
-    if (!hasReadProvider || options.readSource(currentScope) === null) void run(currentScope);
+    if (currentScope === undefined) {
+      lastReadSourceKey = undefined;
+      return;
+    }
+    const source = untrack(() => options.readSource(currentScope));
+    const sourceKey = JSON.stringify(source);
+    const sameReadSource = !isInitial && sourceKey === lastReadSourceKey;
+    lastReadSourceKey = sourceKey;
+    if (!hasReadProvider || source === null || sameReadSource) void run(currentScope);
   });
 
   observeKabiroRead(
@@ -586,7 +601,9 @@ export function createLiveQuery<T, Scope = string>(
     },
     (signal) => {
       const currentScope = untrack(options.scope);
-      return currentScope !== undefined ? run(currentScope, signal) : Promise.resolve();
+      if (currentScope === undefined) return Promise.resolve();
+      lastReadSourceKey = JSON.stringify(untrack(() => options.readSource(currentScope)));
+      return run(currentScope, signal);
     },
   );
 

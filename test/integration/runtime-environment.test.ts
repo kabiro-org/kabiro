@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import { hashConnectorToken } from "#domain/runtime";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
@@ -6,10 +7,14 @@ import {
   createRuntimeEnvironmentEndpoint,
   freezeRuntimeEnvironment,
 } from "../../apps/kabiro/src/coding/environments/runtime";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
+import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
+import { fixtureValue } from "../fixtures/value";
 
 const uid = () => crypto.randomUUID();
 const variable = (name: string, verification: boolean) => ({
@@ -165,3 +170,187 @@ test("runtime environment freezes version, authenticates parent generation, isol
     }
   }
 }, 60_000);
+
+describe("runtime App grants and process isolation", () => {
+  test("App grants bind the exact declared App and expire obsolete path cookies on redemption", async () => {
+    const owned = await fixture();
+    const sessionID = uid();
+    const revoked: string[] = [];
+    const access = createRuntimeAccess(owned.database, (token) => revoked.push(token));
+    try {
+      await owned.database.client`INSERT INTO auth.session(id,token,user_id,expires_at)
+        VALUES(${sessionID},${uid()},${owned.userID},now()+interval '1 hour')`;
+      const grant = {
+        attemptID: owned.attemptID,
+        channel: "app" as const,
+        userID: owned.userID,
+        sessionID,
+        expires: Date.now() + 60_000,
+        mode: "embedded" as const,
+        appChannel: "app-forms",
+      };
+      await expect(access.issue({ ...grant, userID: uid() })).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      for (const method of ["identity-test", "sso", "password"] as const) {
+        await owned.database.client`UPDATE auth.session SET login_method=${method},
+          authenticated_at=now()-interval '25 hours',
+          expires_at=CASE WHEN ${method === "password"} THEN now()-interval '1 second' ELSE now()+interval '1 hour' END
+          WHERE id=${sessionID}`;
+        await expect(access.issue(grant)).rejects.toMatchObject({ code: "forbidden" });
+      }
+      await owned.database.client`UPDATE auth.session SET login_method='sso',
+        authenticated_at=now(),expires_at=now()+interval '1 hour' WHERE id=${sessionID}`;
+      const ssoGrant = await access.issue(grant);
+      access.revoke(ssoGrant);
+      // Password sessions keep their normal expiry policy, not the SSO freshness window.
+      await owned.database.client`UPDATE auth.session SET login_method='password',
+        authenticated_at=now()-interval '25 hours' WHERE id=${sessionID}`;
+      const token = await access.issue(grant);
+      const origin = appRuntimeOrigin("https://kabiro.example", owned.attemptID, "app-forms");
+      const destination = new URL(
+        `${origin}/runtime/${owned.attemptID}/preview/app-forms/?kabiro-grant=${token}`,
+      );
+      expect(
+        await access.redeem(new URL(destination), owned.attemptID, "app", "/", "app"),
+      ).toBeUndefined();
+      expect(access.has(token)).toBe(true);
+      const response = fixtureValue(
+        await access.redeem(destination, owned.attemptID, "app", "/", "app-forms"),
+        "redeemed App response",
+      );
+      expect(response.status).toBe(302);
+      const cookies = response.headers.getSetCookie();
+      expect(cookies[0]).toContain("Path=/; HttpOnly; SameSite=None; Secure; Partitioned");
+      expect(cookies.filter((cookie) => cookie.includes("Max-Age=0"))).toHaveLength(2);
+      expect(
+        cookies
+          .slice(1)
+          .every((cookie) => cookie.startsWith("kabiro_runtime_access=; Path=/runtime/")),
+      ).toBe(true);
+      expect(response.headers.get("location")).not.toContain("kabiro-grant");
+      expect(new URL(response.headers.get("location") ?? "").pathname).toBe("/");
+      expect(access.has(token)).toBe(false);
+      const cookie = fixtureValue(cookies.at(0), "App credential cookie").split(";")[0] ?? "";
+      expect(cookie).not.toBe("");
+      const request = new Request(`${origin}/api/session`, { headers: { cookie } });
+      const admitted = fixtureValue(
+        await access.authorize(request, owned.attemptID, "app", "app-forms"),
+        "App access token",
+      );
+      expect(await access.authorize(request, owned.attemptID, "app", "app")).toBeUndefined();
+      expect(await access.authorize(request, owned.attemptID, "app", "app-other")).toBeUndefined();
+      expect(await access.authorize(request, owned.attemptID, "ide")).toBeUndefined();
+      const nestedToken = await access.issue(grant);
+      const nested = fixtureValue(
+        await access.redeem(
+          new URL(
+            `${origin}/runtime/${owned.attemptID}/preview/app-forms/drafts/owned?revision=1&route=%2Fforms%2F&kabiro-grant=${nestedToken}`,
+          ),
+          owned.attemptID,
+          "app",
+          "/",
+          "app-forms",
+        ),
+        "nested App response",
+      );
+      const nestedLocation = new URL(nested.headers.get("location") ?? "");
+      expect(nestedLocation.pathname).toBe("/drafts/owned");
+      expect(nestedLocation.searchParams.get("revision")).toBe("1");
+      expect(nestedLocation.searchParams.get("route")).toBe("/forms/");
+      await owned.database.client`DELETE FROM auth.session WHERE id=${sessionID}`;
+      expect(await access.authorize(request, owned.attemptID, "app", "app-forms")).toBeUndefined();
+      expect(revoked).toContain(admitted);
+    } finally {
+      await owned.dispose();
+    }
+  });
+
+  test("isolated Kabiro grants stay on its listener and refuse disconnected Apps", async () => {
+    const process = await kabiroProcess();
+    const database = process.connect();
+    let native: Awaited<ReturnType<typeof nativeProcessProtocol>> | undefined;
+    try {
+      native = await nativeProcessProtocol(process, database);
+      await process.start();
+      const cookie = await process.signIn();
+      const [administrator] = await database.client<{ id: string }[]>`
+        SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
+      if (!administrator) throw Error("Owned Kabiro administrator missing");
+      const projectID = uid();
+      await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+        VALUES(${projectID},${`access-${projectID}`},'Owned runtime access','https://example.invalid/fixture.git','main','.kabiro/actor-template.json',${administrator.id})`;
+      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+        VALUES(${projectID},${administrator.id},'developer',${administrator.id})`;
+      // Retained source revision avoids any real Forge/Git/network dependency.
+      const workspaceID = personalWorkspaceIdentity(projectID, administrator.id).workspaceID;
+      await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
+        VALUES(${workspaceID},${projectID},'personal',${administrator.id},'main',${"a".repeat(40)},${administrator.id})`;
+      const attemptID = await native.startWorkspace(projectID, administrator.id, {
+        version: 1,
+        primaryApp: "forms-preview",
+        apps: [
+          {
+            id: "forms-preview",
+            label: "Owned forms",
+            command: ["node", "web.js"],
+            port: 4321,
+            healthPath: "/",
+          },
+        ],
+      });
+      const owned = { attemptID };
+      const [binding] = await database.client<{ actorUID: string; created: boolean }[]>`
+        SELECT actor_uid AS "actorUID",(meta->>'createAttemptedAt') IS NOT NULL AS created
+        FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+      expect(binding).toMatchObject({ actorUID: expect.any(String), created: true });
+      const creates = native.calls.filter((call) => call.method.startsWith("Create"));
+      // Deliberately stale saved readiness must not substitute for transport.
+      await database.client`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${attemptID}`;
+      try {
+        const path = `/runtime/${owned.attemptID}/preview/app/forms-preview/drafts/owned?revision=1&route=%2Fforms%2F`;
+        const appOrigin = appRuntimeOrigin(process.base, owned.attemptID, "app");
+        const navigation = await fetch(`${process.base}${path}`, {
+          headers: {
+            host: new URL(appOrigin).host,
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+          redirect: "manual",
+        });
+        expect(navigation.status).toBe(302);
+        const issuer = new URL(navigation.headers.get("location") ?? "");
+        expect(issuer.origin).toBe(process.base);
+        expect(issuer.pathname).toBe("/api/runtime-access");
+        expect(issuer.searchParams.get("path")).toBe(path);
+        const anonymous = await fetch(issuer, { redirect: "manual" });
+        expect(anonymous.status).toBe(401);
+        expect(anonymous.headers.get("location")).toBeNull();
+        const disconnected = await fetch(issuer, {
+          headers: { cookie },
+          redirect: "manual",
+        });
+        expect(disconnected.status).toBe(409);
+        expect(disconnected.headers.get("location")).toBeNull();
+        // The protocol peer reports a RUNNING original Actor, but has no Parent
+        // or Child transport. Native observation alone must not issue an App grant.
+        const app = await fetch(
+          `${process.base}/api/runtime-access?${new URLSearchParams({ path: `/runtime/${owned.attemptID}/app/` })}`,
+          { headers: { cookie }, redirect: "manual" },
+        );
+        expect(app.status).toBe(409);
+        expect(await app.json()).toEqual({ error: "Runtime is not ready" });
+        expect(app.headers.get("location")).toBeNull();
+        expect(native.calls.some((call) => call.method === "GetActor")).toBe(true);
+        expect(native.calls.filter((call) => call.method.startsWith("Create"))).toEqual(creates);
+      } finally {
+        await process.shutdown();
+      }
+    } finally {
+      await process.shutdown();
+      await native?.close();
+      await database.client.end({ timeout: 1 });
+      await process.dispose();
+    }
+  }, 30_000);
+});

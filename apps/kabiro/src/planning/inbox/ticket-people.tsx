@@ -1,16 +1,16 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
+import { Input } from "../../app/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import {
   getTicketAttention,
   setTicketFollowing,
   setTicketResponsibility,
 } from "../../platform/server-functions/inbox";
 import { serverCall } from "../../platform/server-functions/result";
-import { Input } from "../../app/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-import { observeKabiroRead } from "../../app/realtime/reads";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { TicketAttention } from "./contracts";
 
 const PICKER_OPTION_BUTTON_CLASS =
@@ -149,58 +149,41 @@ function TicketPeople(props: {
 }
 
 export function TicketAttentionControls(props: { ticketID: string; projectID?: string }) {
-  const [value, setValue] = createSignal<TicketAttention>();
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  let generation = 0;
-  async function refresh(ticketID = props.ticketID) {
-    const read = ++generation;
-    try {
-      const result = await serverCall(getTicketAttention({ data: [ticketID] }));
-      if (read === generation && props.ticketID === ticketID) {
-        setValue(result);
-        setError("");
-      }
-    } catch (cause) {
-      if (read === generation)
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("knowledge.inboxTicketPeopleLoadFailed"),
-        );
-    }
-  }
+  const attention = createLiveQuery<TicketAttention>({
+    scope: () => props.ticketID || undefined,
+    readSource: (ticketID) =>
+      props.projectID
+        ? { projectId: props.projectID, scope: "ticket", resourceId: ticketID }
+        : null,
+    fetch: (ticketID, signal) =>
+      serverCall(getTicketAttention({ data: [ticketID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("knowledge.inboxTicketPeopleLoadFailed"),
+    onSuccess: () => setActionError(""),
+    onError: () => setActionError(""),
+  });
+  const error = () => actionError() || attention.error();
   createEffect(
     () => props.ticketID,
-    (ticketID) => {
-      setValue(undefined);
-      void refresh(ticketID);
-      return () => {
-        generation++;
-      };
+    () => {
+      setActionError("");
     },
-  );
-  observeKabiroRead(
-    () =>
-      props.projectID
-        ? { projectId: props.projectID, scope: "ticket", resourceId: props.ticketID }
-        : null,
-    () => refresh(),
   );
   async function change(run: () => Promise<TicketAttention>) {
     if (busy()) return;
     const ticketID = props.ticketID;
     setBusy(true);
-    ++generation;
+    attention.reset();
     try {
       const result = await run();
       if (props.ticketID === ticketID) {
-        setValue(result);
-        setError("");
+        attention.mutate(result);
+        setActionError("");
       }
     } catch (cause) {
       if (props.ticketID === ticketID)
-        setError(
+        setActionError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("knowledge.inboxChangeNotSaved"),
@@ -211,7 +194,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
   }
   return (
     <div class="ticket-attention-controls min-w-0 min-h-[var(--control-height)]">
-      <Show when={value()}>
+      <Show when={attention.data()}>
         {(current) => (
           <TicketPeople
             value={current()}
@@ -241,7 +224,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
       <Show when={error()}>
         <p class="form-error mt-2 mb-0 text-end" role="alert">
           {error()}{" "}
-          <button type="button" class="quiet-button" onClick={() => void refresh()}>
+          <button type="button" class="quiet-button" onClick={() => void attention.reload()}>
             {t("knowledge.inboxReloadPeople")}
           </button>
         </p>

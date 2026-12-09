@@ -2,11 +2,18 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
+import { getKabiroMastraRuntime } from "../../agents/mastra/api";
+import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
+import { modelProviderOptions, nativeModel } from "../../agents/models/native";
+import { readableCodePath } from "../../planning/knowledge/code-read";
 import { createKnowledgeController } from "../../planning/knowledge/controller";
+import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
+import { createProjectIn } from "../../planning/projects/creation";
 import { createProjectService } from "../../planning/projects/service";
 import { createImportSecrets, createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
+import { inspectConfiguration, type SetupInspectionModelRuntime } from "../setup/inspection-agent";
 import { createSetupReadiness } from "../setup/readiness";
 import type { ServerConfig } from "./config";
 import { reportFailure } from "./failure-log";
@@ -153,15 +160,26 @@ export async function wireProjectLifecycle({
     },
   });
 
+  const setupInspectionRuntime: SetupInspectionModelRuntime = {
+    createHost: (agents) => getKabiroMastraRuntime().createHost(agents),
+    nativeModel,
+    modelProviderOptions,
+    nativeAgentPolicy,
+    nativeStepGuard,
+  };
+
   const setupInspection = createSetupInspection({
     database,
     forge: forgeClient,
     forgeURL: forgeAPIURL,
     forgePublicURL: forgePublicOrigin,
     forgeOwner,
+    isReadableCodePath: readableCodePath,
+    resolveForgeSource: kabiroForgeSource,
     access: accessController,
     model: resolvePlanningModelRefIn,
     connection: async (reference) => resolvePlanningConnection(reference),
+    generate: (input) => inspectConfiguration({ ...input, runtime: setupInspectionRuntime }),
     ready: async (projectID, userID) => {
       const now = new Date().toISOString();
       const freshEntry = {
@@ -214,6 +232,7 @@ export async function wireProjectLifecycle({
     signingKey: runtimeSecret,
     importOrigins: config.gitImportOrigins,
     access: accessController,
+    createProjectIn,
     onCreated: async (projectID, userID) => {
       // Configuration confirmation owns runtime readiness. Creation itself keeps
       // planning available without starting arbitrary imported Project code.

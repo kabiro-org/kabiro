@@ -9,7 +9,6 @@ import {
 import {
   buildFallbackStackOutputs,
   buildRunnerEnvironment,
-  buildRunnerShellScript,
   collectCredentialSecrets,
   DEFAULT_DEADLINE_SECONDS,
   type DeployExecutionRunner,
@@ -17,11 +16,14 @@ import {
   type DeployRunnerRequest,
   type DeployRunnerResult,
   type DeployRunnerStartResult,
-  parsePulumiExecutionOutput,
   resolveDeployRunnerEnv,
   resolvePulumiStateBackend,
-  scrubRunnerLogs,
 } from "./pulumi-env";
+import {
+  buildRunnerShellScript,
+  parsePulumiExecutionOutput,
+  scrubRunnerLogs,
+} from "./pulumi-output";
 
 export type { DeployExecutionRunner, DeployRunnerRequest, DeployRunnerResult };
 export {

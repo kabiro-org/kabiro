@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import composition from "../../deploy/theia-ide/browser-app/package.json";
 // Exercise the extension compiled by its pinned TypeScript build. Theia's
 // published const enums have no runtime exports for Bun's isolated transpiler.
 import {
@@ -12,8 +13,14 @@ import {
   KabiroWorkspaceFiles,
   workspaceResource,
 } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
+import {
+  requestedWorkspace,
+  selectedWorkspaceLocation,
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-location";
+import { KabiroWorkspaceSearch } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-search";
 import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
 import { FileOperationError } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
+import type { SearchInWorkspaceResult } from "../../deploy/theia-ide/node_modules/@theia/search-in-workspace/lib/common/search-in-workspace-interface";
 
 test.each([401, 403, 404, 503])(
   "source watch closes rejected access %s without a native watcher-capacity warning",
@@ -450,5 +457,139 @@ describe("pinned Theia Workspace provider", () => {
     expect(fixture.documents.get("workspace-a/app.ts")).toBe("runtime edit");
     watcher.dispose();
     fixture.provider.dispose();
+  });
+});
+
+describe("workspace source location and search", () => {
+  test("Workspace switching restores the selected identity instead of the original query", () => {
+    const selected = selectedWorkspaceLocation(
+      "https://kabiro.example/ide/?workspace=workspace-a",
+      new URI("kabiro-workspace://workspace-b/"),
+    );
+    expect(requestedWorkspace(selected)).toBe("workspace-b");
+    expect(new URL(selected).searchParams.get("workspace")).toBe("workspace-b");
+    expect(new URL(selected).pathname).toBe("/ide/");
+    expect(
+      requestedWorkspace(
+        "https://kabiro.example/ide/?workspace=workspace-a#kabiro-workspace://workspace-b/",
+      ),
+    ).toBe("workspace-b");
+    expect(() =>
+      selectedWorkspaceLocation(selected, new URI("kabiro-workspace://workspace-a/app.ts")),
+    ).toThrow();
+  });
+
+  test("composition disables upstream symlink-following default and the adapter rejects overrides", async () => {
+    expect(composition.theia.frontend.config.preferences["search.followSymlinks"]).toBe(false);
+    const search = new KabiroWorkspaceSearch(
+      {
+        async request() {
+          throw new Error("Unsupported search must never dispatch");
+        },
+        watch() {
+          throw new Error("Search must not watch");
+        },
+      },
+      undefined,
+    );
+    await expect(
+      search.search("TODO", ["kabiro-workspace://workspace-a/"], { followSymlinks: true }),
+    ).rejects.toThrow("symlink search");
+    search.dispose();
+  });
+
+  test("pinned Theia search routes to canonical source and preserves result Workspace identity", async () => {
+    const requests: string[] = [];
+    const results: SearchInWorkspaceResult[] = [];
+    const complete = Promise.withResolvers<string | undefined>();
+    const transport: SourceTransport = {
+      async request(workspaceID, operation, body) {
+        requests.push(`${workspaceID}:${operation}:${JSON.stringify(body)}`);
+        return {
+          results: [
+            {
+              path: "src/app.ts",
+              matches: [{ line: 2, character: 8, length: 4, lineText: "😀 café TODO" }],
+            },
+          ],
+          truncated: false,
+        };
+      },
+      watch() {
+        throw new Error("Search must not start a watch");
+      },
+    };
+    const search = new KabiroWorkspaceSearch(transport, {
+      onResult(_id, result) {
+        results.push(result);
+      },
+      onDone(_id, error) {
+        complete.resolve(error);
+      },
+    });
+    const id = await search.search("TODO", ["kabiro-workspace://workspace-a/"], {
+      matchWholeWord: true,
+    });
+    expect(id).toBeGreaterThan(0);
+    expect(await complete.promise).toBeUndefined();
+    expect(requests[0]).toContain("workspace-a:search:");
+    expect(requests[0]).toContain('"wholeWord":true');
+    expect(results[0]?.fileUri).toBe("kabiro-workspace://workspace-a/src/app.ts");
+    expect(results[0]?.root).toBe("kabiro-workspace://workspace-a/");
+    search.dispose();
+  });
+
+  test("cancel before dispatch never searches or publishes another Workspace", async () => {
+    let requests = 0;
+    let callbacks = 0;
+    const search = new KabiroWorkspaceSearch(
+      {
+        async request() {
+          requests++;
+          throw new Error("must not dispatch");
+        },
+        watch() {
+          throw new Error("must not watch");
+        },
+      },
+      {
+        onResult() {
+          callbacks++;
+        },
+        onDone() {
+          callbacks++;
+        },
+      },
+    );
+    const id = await search.search("TODO", ["kabiro-workspace://workspace-a/"]);
+    await search.cancel(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(requests).toBe(0);
+    expect(callbacks).toBe(0);
+    await expect(search.search("TODO", ["file:///workspace/project"])).rejects.toThrow();
+    search.dispose();
+  });
+
+  test("truncated source search is visibly incomplete rather than an exhaustive result", async () => {
+    const complete = Promise.withResolvers<string | undefined>();
+    const search = new KabiroWorkspaceSearch(
+      {
+        async request() {
+          return { results: [], truncated: true };
+        },
+        watch() {
+          throw new Error("must not watch");
+        },
+      },
+      {
+        onResult() {},
+        onDone(_id, error) {
+          complete.resolve(error);
+        },
+      },
+    );
+    await search.search("TODO", ["kabiro-workspace://workspace-a/"]);
+    expect(await complete.promise).toContain("Narrow the query");
+    search.dispose();
   });
 });

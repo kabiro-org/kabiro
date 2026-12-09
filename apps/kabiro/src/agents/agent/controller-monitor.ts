@@ -31,7 +31,8 @@ import {
   observeOpenCodeWork,
   readOpenCodeInputMessages,
 } from "./opencode-adapter";
-import { checkTerminalOpenCodeInbox, createActivityWake } from "./opencode-helpers";
+import { createActivityWake } from "./opencode-events";
+import { checkTerminalOpenCodeInbox } from "./opencode-helpers";
 import { createChangeAgentTransport } from "./transport";
 import {
   captureTerminalOutcome,
