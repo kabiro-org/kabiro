@@ -73,17 +73,6 @@ export async function wireServerServices({
   const { kabiroOrigin } = config;
   const { transportOrigin: forgeTransportOrigin, publicOrigin: forgePublicOrigin } = config.forge;
 
-  const { voiceRoutes, voiceStreamHandler, externalMCP, repositoryMirrors } =
-    wireIntegrationSurfaces({
-      config,
-      database,
-      runtimeSecret,
-      platform,
-      runtime,
-      projectService: product.projectService,
-      changeWriters: product.changeWriters,
-    });
-
   const { projectAgentsController, projectAgentRoutes } = wireProjectAgentStudio({
     config,
     database,
@@ -100,6 +89,41 @@ export async function wireServerServices({
       runtime,
       ensureDefaultOtelHook: (projectID, userID) =>
         product.monitoringController.ensureDefaultOtelHook(projectID, userID),
+    });
+
+  const ticketService = createTicketService({
+    database,
+    access: platform.accessController,
+    documents: product.ticketDocuments,
+    trash: product.ticketTrash,
+    changes: product.changeController,
+    agent: product.agentController,
+    planning: product.projectAgentController,
+  });
+
+  const setupService = createSetupService({
+    database,
+    drafts: product.projectSetup,
+    inspection: product.setupInspection,
+    readiness: product.setupReadiness,
+    access: platform.accessController,
+  });
+
+  const { voiceRoutes, voiceStreamHandler, externalMCP, repositoryMirrors } =
+    wireIntegrationSurfaces({
+      config,
+      database,
+      runtimeSecret,
+      platform,
+      runtime,
+      projectService: product.projectService,
+      changeWriters: product.changeWriters,
+      studio: projectAgentsController,
+      topology: systemTopologyController,
+      deployTargets: deployTargetsController,
+      releases: runtime.releaseController,
+      tickets: ticketService,
+      setup: setupService,
     });
 
   const buildDirectory = kabiroBuildDirectory();
@@ -155,15 +179,7 @@ export async function wireServerServices({
       projectAgents: projectAgentsController,
       systemTopology: systemTopologyController,
       deployTargets: deployTargetsController,
-      tickets: createTicketService({
-        database,
-        access: platform.accessController,
-        documents: product.ticketDocuments,
-        trash: product.ticketTrash,
-        changes: product.changeController,
-        agent: product.agentController,
-        planning: product.projectAgentController,
-      }),
+      tickets: ticketService,
       usage: platform.usageService,
       models: platform.modelService,
       environments: platform.environmentController,
@@ -172,13 +188,7 @@ export async function wireServerServices({
       sshGateway: runtime.workspaceSSHGateway,
       bootstrap: bootstrapService,
       desktopState: platform.desktopStateController,
-      setup: createSetupService({
-        database,
-        drafts: product.projectSetup,
-        inspection: product.setupInspection,
-        readiness: product.setupReadiness,
-        access: platform.accessController,
-      }),
+      setup: setupService,
       skills: platform.skillService,
       mcp: createMCPService(platform.mcpConnections),
       monitoring: createMonitoringService(product.monitoringController, platform.accessController),

@@ -1,23 +1,23 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "./digests";
 import {
   computeOpenSSHFingerprint,
   decodeUTF8Text,
-  localAgentPrompt,
   type LocalIDEKind,
+  localAgentPrompt,
   parseOpenSSHPublicKey,
   parseWorkspaceSSHUsername,
-  utf8TextPage,
   UTF8TextPageError,
+  utf8TextPage,
   workspaceLocalIDEURL,
   workspaceSSHCommand,
   workspaceSSHConfigBlock,
   workspaceSSHHostAlias,
   workspaceSSHUsername,
 } from "./workspace";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "./digests";
-import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -93,7 +93,11 @@ test("workspace identities, SSH helpers, key fingerprint, and UTF-8 paging", asy
     changeID: "c-1",
     workspaceID: wid,
   });
-  for (const s of ['ticket t-1 ("Add billing webhook")', "getTicket", "takeOverTicketEditing"])
+  for (const s of [
+    'ticket t-1 ("Add billing webhook")',
+    'ticket({ action: "get" })',
+    'workspace({ action: "ssh" })',
+  ])
     expect(pr).toContain(s);
 
   const text = "A¢€😀\ufeff\ufffd\x00é界🦊B";

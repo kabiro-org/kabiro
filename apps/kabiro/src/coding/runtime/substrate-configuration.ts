@@ -86,6 +86,7 @@ const installationConfiguration = z.strictObject({
     .record(z.string(), z.string())
     .refine((labels) => Object.keys(labels).length > 0),
   egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)),
+  openRegistryEgress: z.boolean().optional(),
 });
 const workspaceConfiguration = installationConfiguration.extend({ projectID: z.uuid() });
 
@@ -125,6 +126,14 @@ export function retainedSubstrateConfiguration(
   // A removed admission still invalidates continuation rather than ignoring it.
   if (retained.egressHosts.every((host) => desired.egressHosts.includes(host)))
     selected.egressHosts = retained.egressHosts;
+  // An operator may broaden openRegistryEgress (false/undefined -> true) for fresh
+  // generations without bricking retained Actors, but revoking it (true -> false/undefined)
+  // must invalidate continuation so the retained Actor cannot keep broader egress.
+  if (retained.openRegistryEgress !== true || desired.openRegistryEgress === true) {
+    if (retained.openRegistryEgress !== undefined)
+      selected.openRegistryEgress = retained.openRegistryEgress;
+    else delete selected.openRegistryEgress;
+  }
   if (retained.resources) selected.resources = retained.resources;
   else delete selected.resources;
   if (retained.browserResources) selected.browserResources = retained.browserResources;
@@ -138,9 +147,12 @@ export function retainedSubstrateConfiguration(
 
 export function configuredSubstrateInstallation() {
   const file = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
-  return file
-    ? substrateInstallationConfiguration(JSON.parse(readFileSync(file, "utf8")))
-    : undefined;
+  if (!file) return undefined;
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  return substrateInstallationConfiguration({
+    openRegistryEgress: true,
+    ...raw,
+  });
 }
 
 export const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).loose();
@@ -498,6 +510,9 @@ export function buildBoundSubstrateBase(
     runtime: config.runtime,
     workerSelector: config.workerSelector,
     egressHosts: config.egressHosts,
+    ...(config.openRegistryEgress !== undefined
+      ? { openRegistryEgress: config.openRegistryEgress }
+      : {}),
     ...(config.resources ? { resources: config.resources } : {}),
     ...(config.atespace
       ? { atespace: config.atespace, templateName: row.template.metadata.name }

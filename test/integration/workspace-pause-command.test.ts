@@ -159,12 +159,11 @@ test("IDE and MCP Pause share one intent and exact native Attempt, with no publi
     expect(result).toMatchObject({ id: f.attemptID, state: "paused" });
     const client = await f.mcp();
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toContain("pauseWorkspace");
-    expect(tools).toContain("startWorkspace");
+    expect(tools).toContain("workspace");
     expect(tools).not.toContain("stopWorkspace");
     const replay = await client.callTool({
-      name: "pauseWorkspace",
-      arguments: { workspaceID: f.workspaceID, requestID },
+      name: "workspace",
+      arguments: { action: "pause", workspaceID: f.workspaceID, requestID },
     });
     expect(replay.isError).not.toBe(true);
     const text = "content" in replay ? replay.content.find((p) => p.type === "text") : undefined;

@@ -1,6 +1,6 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import type { Accessor, SourceAccessor } from "solid-js";
-import { createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -32,6 +32,7 @@ import type { createKabiroUrlSync } from "./kabiro-url-sync";
 import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
 import type { createKabiroWindowState } from "./kabiro-window-state";
 import { TopDock } from "./top-dock";
+import { registerDesktopWebMCP } from "./webmcp";
 
 export interface KabiroDesktopShellProps {
   selectedProjectID: SourceAccessor<string | undefined>;
@@ -137,6 +138,65 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     }
   };
   onCleanup(clearChord);
+  createEffect(
+    () => undefined,
+    () => {
+      const canOperateStudio = () =>
+        topDockModel.canDevelopProject() || topDockModel.canManageProject();
+      const projectRoutes: Record<
+        "wiki" | "preview" | "ide" | "agents" | "system",
+        () => { navigated?: string; error?: string }
+      > = {
+        wiki: () => {
+          topDockModel.openWiki(false);
+          return { navigated: "wiki" };
+        },
+        preview: () => {
+          if (!topDockModel.hasLiveApp()) return { error: "No live preview is available" };
+          topDockModel.openPreview(false);
+          return { navigated: "preview" };
+        },
+        ide: () => {
+          if (!topDockModel.canDevelopProject()) return { error: "Developer access is required" };
+          topDockModel.openIDE(false);
+          return { navigated: "ide" };
+        },
+        agents: () => {
+          if (!canOperateStudio())
+            return { error: "Developer or Project Manager access is required" };
+          topDockModel.openAgents(false);
+          return { navigated: "agents" };
+        },
+        system: () => {
+          if (!canOperateStudio())
+            return { error: "Developer or Project Manager access is required" };
+          topDockModel.openSystem(false);
+          return { navigated: "system" };
+        },
+      };
+      const unregister = registerDesktopWebMCP({
+        getContext: resolveCurrentLocalContext,
+        navigate(view) {
+          if (view === "settings") {
+            topDockModel.openSettings();
+            return { navigated: "settings" };
+          }
+          if (view === "home") {
+            topDockModel.openHome();
+            return { navigated: "home" };
+          }
+          if (!topDockModel.selectedProject()) return { error: "Select a Project first" };
+          return projectRoutes[view]();
+        },
+        openLocalConnect() {
+          if (!topDockModel.canDevelopProject()) return { error: "Developer access is required" };
+          handleOpenLocalConnect();
+          return { navigated: "connect" };
+        },
+      });
+      onCleanup(unregister);
+    },
+  );
 
   const navigationShortcutsEnabled = () =>
     !commandPaletteOpen() &&

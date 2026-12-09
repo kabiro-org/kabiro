@@ -936,10 +936,86 @@
 
 .kabiro-terminal-panels,
 .kabiro-terminal-host {
+  position: relative;
   height: 100%;
   min-height: 0;
   min-width: 0;
   width: 100%;
+}
+
+.kabiro-terminal-screen {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.kabiro-terminal-search {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--theia-panel-border);
+  background: var(--theia-editorWidget-background, var(--theia-panel-background));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+.kabiro-terminal-search[hidden] {
+  display: none;
+}
+
+.kabiro-terminal-search-input {
+  width: 180px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--theia-input-border, var(--theia-panel-border));
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font: inherit;
+  font-size: 12px;
+}
+
+.kabiro-terminal-search-input:focus {
+  outline: 1px solid var(--kabiro-accent, var(--theia-focusBorder));
+  outline-offset: -1px;
+}
+
+.kabiro-terminal-search-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--theia-descriptionForeground);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.kabiro-terminal-search-btn:hover {
+  background: var(--theia-list-hoverBackground);
+  color: var(--theia-editor-foreground);
+}
+
+.kabiro-terminal-search-btn:focus-visible {
+  outline: 1.5px solid var(--kabiro-accent, var(--theia-focusBorder));
+  outline-offset: -1px;
+}
+
+@media (pointer: coarse) {
+  .kabiro-terminal-search-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .kabiro-terminal-widget > .kabiro-compute-status {

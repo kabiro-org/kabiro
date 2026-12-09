@@ -12,6 +12,7 @@ import {
 } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
+import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
 import type { createProjectSetupController } from "./controller";
 import type { createSetupInspection } from "./inspection";
 import type { createSetupReadiness } from "./readiness";
@@ -76,6 +77,12 @@ export function createSetupService(options: {
     async readiness(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
       return setupReadiness.parse(await options.readiness.status(projectID, userID));
+    },
+    scanAdoption(paths: readonly string[]) {
+      return scanRepositoryAdoption(paths);
+    },
+    validateFiles(files: readonly { path: string; content: string }[]) {
+      return validateAdoptionFiles(files);
     },
     async retryTask(userID: string, projectID: string, task: SetupTask) {
       await access.requireProject(userID, projectID);

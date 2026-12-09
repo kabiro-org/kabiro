@@ -9,6 +9,7 @@ import { createRoot, createSignal, flush, untrack } from "solid-js";
 import { z } from "zod";
 import type { MCPDefinition } from "#domain/skills-and-mcp";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
+import { scanRepositoryAdoption, validateAdoptionFiles } from "../../platform/setup/configuration";
 import { canonicalMCPJSON, mcpDigest } from "./controller-library";
 import { createExternalKabiroMCP } from "./external";
 import {
@@ -352,26 +353,9 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
   });
 });
 
-describe("external MCP file paging", () => {
-  async function withCheckoutPages<T>(
-    content: Uint8Array,
-    fn: (f: {
-      reads: () => number;
-      changeVersion: () => void;
-      read: (
-        offset: number,
-        limit: number,
-        expectedVersion?: string,
-      ) => Promise<{
-        result: { isError?: boolean };
-        page: Record<string, unknown>;
-      }>;
-    }) => Promise<T>,
-  ) {
-    const workspaceID = crypto.randomUUID();
+describe("consolidated external Kabiro MCP surface", () => {
+  test("exposes the 11 Greenfield Factory tools with instructions, validates adoption configs, and enforces kabiro:work on write actions", async () => {
     const userID = crypto.randomUUID();
-    let version = "owned-version";
-    let reads = 0;
     const handler = createExternalKabiroMCP({
       kabiroOrigin: "http://127.0.0.1",
       kabiroAuth: {
@@ -381,158 +365,75 @@ describe("external MCP file paging", () => {
           return { userID, scopes: ["kabiro:read"] };
         },
       },
-      workspaceSources: {
-        forward: async (id: string, actor: string, op: string, request: Request) => {
-          expect([id, actor, op]).toEqual([workspaceID, userID, "read"]);
-          expect(await request.json()).toEqual({ path: "text.txt" });
-          reads++;
-          return Response.json({ content: Buffer.from(content).toString("base64"), version });
-        },
+      projects: {
+        list: async () => [{ id: crypto.randomUUID(), name: "Demo Project", slug: "demo" }],
+      },
+      setup: {
+        readiness: async () => ({ ready: true }),
+        scanAdoption: scanRepositoryAdoption,
+        validateFiles: validateAdoptionFiles,
       },
       runtimeController: {
         start: async () => {
-          throw new Error("Checkout paging must not start compute");
+          throw new Error("Read actions must not start compute");
         },
         startPersisted: async () => {
-          throw new Error("Checkout paging must not start compute");
+          throw new Error("Read actions must not start compute");
         },
       },
     } as unknown as Parameters<typeof createExternalKabiroMCP>[0]);
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-    const client = new Client({ name: "owned-checkout-pages", version: "1.0.0" });
+    const client = new Client({ name: "owned-consolidated-mcp", version: "1.0.0" });
     try {
       await client.connect(
         new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.port}/api/mcp`), {
           requestInit: { headers: { "x-owned-test-principal": userID } },
         }),
       );
-      return await fn({
-        reads: () => reads,
-        changeVersion: () => {
-          version = "changed-version";
-        },
-        async read(offset, limit, expectedVersion) {
-          const result = await client.callTool({
-            name: "readFile",
-            arguments: { workspaceID, path: "text.txt", offset, limit, expectedVersion },
-          });
-          if (!("content" in result)) throw new Error("Missing MCP content");
-          const text = result.content.find((p) => p.type === "text");
-          if (text?.type !== "text") throw new Error("Missing MCP text");
-          return { result: result as { isError?: boolean }, page: JSON.parse(text.text) };
+      expect(client.getInstructions()).toContain("projects({ action: 'overview', projectID })");
+      const toolNames = (await client.listTools()).tools.map((t) => t.name).sort();
+      expect(toolNames).toEqual([
+        "agents",
+        "conversations",
+        "delivery",
+        "deploy",
+        "projects",
+        "releases",
+        "setup",
+        "system",
+        "ticket",
+        "wiki",
+        "workspace",
+      ]);
+
+      const listed = await client.callTool({ name: "projects", arguments: { action: "list" } });
+      expect(listed.isError).not.toBe(true);
+
+      const badCfg = await client.callTool({
+        name: "setup",
+        arguments: {
+          action: "validate",
+          files: [{ path: ".kabiro/system.json", content: "{}" }],
         },
       });
+      expect(badCfg.isError).not.toBe(true);
+      const badText =
+        "content" in badCfg ? badCfg.content.find((p) => p.type === "text") : undefined;
+      expect(badText?.type === "text" && JSON.parse(badText.text).valid).toBe(false);
+
+      const deniedWrite = await client.callTool({
+        name: "workspace",
+        arguments: { action: "pause", workspaceID: crypto.randomUUID() },
+      });
+      expect(deniedWrite.isError).toBe(true);
+      const deniedText =
+        "content" in deniedWrite ? deniedWrite.content.find((p) => p.type === "text") : undefined;
+      expect(deniedText?.type === "text" && JSON.parse(deniedText.text).error.code).toBe(
+        "forbidden",
+      );
     } finally {
       await client.close();
       await server.stop(true);
-    }
-  }
-
-  test("reconstructs multibyte text, respects 16KB split boundary, detects version conflicts, and rejects bad offsets/UTF-8", async () => {
-    await withCheckoutPages(Buffer.from("A€B"), async (f) => {
-      const p1 = await f.read(0, 2);
-      expect(p1.result.isError).not.toBe(true);
-      expect(p1.page).toMatchObject({ content: "A", nextOffset: 1, bytes: 5 });
-      const p2 = await f.read(Number(p1.page["nextOffset"]), 3, String(p1.page["version"]));
-      expect(p2.page).toMatchObject({ content: "€", nextOffset: 4, bytes: 5 });
-      const p3 = await f.read(Number(p2.page["nextOffset"]), 1, String(p1.page["version"]));
-      expect(p3.page).toMatchObject({ content: "B", nextOffset: null, bytes: 5 });
-      expect(`${p1.page["content"]}${p2.page["content"]}${p3.page["content"]}`).toBe("A€B");
-
-      f.changeVersion();
-      const conflict = await f.read(1, 3, String(p1.page["version"]));
-      expect(conflict.result.isError).toBe(true);
-      expect(conflict.page["error"]).toEqual({
-        code: "conflict",
-        message: "File changed between pages",
-      });
-      expect(f.reads()).toBe(4);
-    });
-
-    const bigText = `A${"😀".repeat(4096)}B`;
-    await withCheckoutPages(Buffer.from(bigText), async (f) => {
-      const p1 = await f.read(0, 16384);
-      expect(p1.result.isError).not.toBe(true);
-      expect(Buffer.byteLength(String(p1.page["content"]))).toBe(16381);
-      expect(p1.page["nextOffset"]).toBe(16381);
-      const p2 = await f.read(16381, 4, String(p1.page["version"]));
-      const p3 = await f.read(Number(p2.page["nextOffset"]), 1, String(p1.page["version"]));
-      expect(p2.page["content"]).toBe("😀");
-      expect(p3.page["nextOffset"]).toBeNull();
-      expect(`${p1.page["content"]}${p2.page["content"]}${p3.page["content"]}`).toBe(bigText);
-    });
-
-    const bomText = "\ufeffA¢€😀B\ufeff\x00é界🦊";
-    const bomBytes = Buffer.byteLength(bomText);
-    await withCheckoutPages(Buffer.from(bomText), async (f) => {
-      for (const limit of [4, 5, 6, 7]) {
-        let offset = 0;
-        let out = "";
-        let version: string | undefined;
-        for (;;) {
-          const { result, page } = await f.read(offset, limit, version);
-          expect(result.isError).not.toBe(true);
-          expect(page["bytes"]).toBe(bomBytes);
-          version ??= String(page["version"]);
-          expect(page["version"]).toBe(version);
-          const chunk = String(page["content"]);
-          const len = Buffer.byteLength(chunk);
-          expect(len).toBeLessThanOrEqual(limit);
-          out += chunk;
-          if (page["nextOffset"] === null) {
-            expect(offset + len).toBe(bomBytes);
-            break;
-          }
-          expect(page["nextOffset"]).toBe(offset + len);
-          offset = Number(page["nextOffset"]);
-        }
-        expect(out).toBe(bomText);
-      }
-      expect((await f.read(bomBytes, 1)).page).toMatchObject({ content: "", nextOffset: null });
-      const pastEnd = await f.read(bomBytes + 1, 1);
-      expect(pastEnd.result.isError).toBe(true);
-      expect((pastEnd.page["error"] as { code: string }).code).toBe("invalid");
-    });
-
-    await withCheckoutPages(Buffer.from("A¢€😀B"), async (f) => {
-      for (const offset of [2, 4, 5, 7, 8, 9]) {
-        const { result, page } = await f.read(offset, 4);
-        expect(result.isError).toBe(true);
-        expect(page["error"]).toMatchObject({ code: "invalid" });
-        expect((page["error"] as { message: string }).message).toContain("character boundary");
-      }
-      for (const [offset, limit] of [
-        [1, 1],
-        [3, 2],
-        [6, 3],
-      ] as const) {
-        const { result, page } = await f.read(offset, limit);
-        expect(result.isError).toBe(true);
-        expect((page["error"] as { message: string }).message).toContain("increase limit");
-      }
-    });
-
-    for (const badBytes of [
-      [0x80],
-      [0xc0, 0xaf],
-      [0xe0, 0x80, 0x80],
-      [0xed, 0xa0, 0x80],
-      [0xf0, 0x80, 0x80, 0x80],
-      [0xf4, 0x90, 0x80, 0x80],
-      [0xf5, 0x80, 0x80, 0x80],
-      [0xff],
-      [0x41, 0xe2, 0x82],
-      [0x41, 0xe2, 0x28, 0xa1],
-      [0x41, 0xe2, 0x82, 0x42],
-    ]) {
-      await withCheckoutPages(Uint8Array.from(badBytes), async (f) => {
-        const { result, page } = await f.read(0, 2);
-        expect(result.isError).toBe(true);
-        const err = page["error"] as { code: string; message: string };
-        expect(err.code).toBe("invalid");
-        expect(err.message).toContain("invalid encoding");
-        expect(err.message).toContain("binary file transfer");
-      });
     }
   });
 });

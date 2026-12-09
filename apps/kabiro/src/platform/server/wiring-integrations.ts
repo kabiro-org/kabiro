@@ -1,10 +1,21 @@
+import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
+import { project } from "#db/schema";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createAgentController } from "../../agents/agent/controller";
 import type { createBroadcastPhraser } from "../../agents/conversations/api";
 import type { createChangeController } from "../../coding/change/controller";
 import type { createDeliveryController } from "../../coding/delivery/controller";
 import type { createChangeWriterController } from "../../coding/writer/writer-controller";
-import { createExternalKabiroMCP } from "../../integrations/mcp/external";
+import {
+  createExternalKabiroMCP,
+  type ExternalMCPDeployTargetsPort,
+  type ExternalMCPReleasesPort,
+  type ExternalMCPSetupPort,
+  type ExternalMCPStudioPort,
+  type ExternalMCPTicketsPort,
+  type ExternalMCPTopologyPort,
+} from "../../integrations/mcp/external";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../integrations/monitoring/worker";
@@ -92,6 +103,12 @@ export function wireIntegrationSurfaces({
   runtime,
   projectService,
   changeWriters,
+  studio,
+  topology,
+  deployTargets,
+  releases,
+  tickets,
+  setup,
 }: {
   config: ServerConfig;
   database: Database;
@@ -100,27 +117,53 @@ export function wireIntegrationSurfaces({
   runtime: RuntimeSubsystem;
   projectService: ReturnType<typeof createProjectService>;
   changeWriters: ReturnType<typeof createChangeWriterController>;
+  studio?: ExternalMCPStudioPort | undefined;
+  topology?: ExternalMCPTopologyPort | undefined;
+  deployTargets?: ExternalMCPDeployTargetsPort | undefined;
+  releases?: ExternalMCPReleasesPort | undefined;
+  tickets?: ExternalMCPTicketsPort | undefined;
+  setup?: ExternalMCPSetupPort | undefined;
 }) {
   const { kabiroOrigin } = config;
   const { apiURL: forgeAPIURL, owner: forgeOwner, publicOrigin: forgePublicOrigin } = config.forge;
 
   const voiceRoutes = createVoiceRoutes({ config: config.voiceTranscription });
   const voiceStreamHandler = createVoiceStreamHandler({ config: config.voiceTranscription });
+  const setupWithRepoScan = setup
+    ? {
+        ...setup,
+        async listRepoPaths(_userID: string, projectID: string): Promise<string[]> {
+          const [row] = await database.db
+            .select({ repositoryUrl: project.repositoryUrl })
+            .from(project)
+            .where(eq(project.id, projectID))
+            .limit(1);
+          if (!row?.repositoryUrl) return [];
+          const repository = forgeRepositoryFromURL(row.repositoryUrl);
+          if (!repository) return [];
+          const branch = await platform.forgeClient.getDefaultBranch(repository);
+          const entries = await platform.forgeClient.listFiles(repository, branch.headSha);
+          return entries.map((e) => e.path);
+        },
+      }
+    : undefined;
   const externalMCP = createExternalKabiroMCP({
     database,
     kabiroAuth: platform.kabiroAuth,
     kabiroOrigin,
     workspaceSources: runtime.workspaceSources,
-    workspaceSharing: runtime.workspaceSharing,
     workspaceCommands: runtime.workspaceCommands,
-    workspaceFiles: runtime.workspaceFiles,
     runtimeController: runtime.runtimeController,
-    workspaceCollaboration: runtime.workspaceCollaboration,
-    runtimeAccess: runtime.runtimeAccess,
     workspaceSubmission: runtime.workspaceSubmission,
     runtimeHub: runtime.runtimeHub,
     projects: projectService,
     writers: changeWriters,
+    ...(studio ? { studio } : {}),
+    ...(topology ? { topology } : {}),
+    ...(deployTargets ? { deployTargets } : {}),
+    ...(releases ? { releases } : {}),
+    ...(tickets ? { tickets } : {}),
+    ...(setupWithRepoScan ? { setup: setupWithRepoScan } : {}),
   });
   const repositoryMirrors = createRepositoryMirrorController({
     database,

@@ -1,716 +1,497 @@
-import { createHash } from "node:crypto";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  or,
-} from "drizzle-orm";
+import { and, desc, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
-  accountAccess,
+  candidateReview,
   change,
+  changeCommitOperation,
+  deliveryApproval,
   developmentWorkspace,
-  projectMembership,
+  operation,
+  reviewFeedback,
   runtimeAttempt,
   ticket,
-  workspaceShare,
+  verification,
 } from "#db/schema";
 import {
   DEFAULT_NATIVE_WORKSPACE_FOLDER,
-  UTF8TextPageError,
-  utf8TextPage,
   workspaceLocalIDEURL,
-  workspaceShareInput,
   workspaceSSHCommand,
   workspaceSSHConfigBlock,
   workspaceSSHHostAlias,
   workspaceSSHUsername,
-  workspaceTransferInput,
 } from "#domain/workspace";
-import { type createWorkspaceLifecycle, resolvePublicSSHConfig } from "../../coding/workspace/api";
+import {
+  type createWorkspaceLifecycle,
+  resolvePublicSSHConfig,
+  workspaceSubmissionInput,
+} from "../../coding/workspace/api";
+import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
-import {
-  type ExternalToolContext,
-  fileInput,
-  latestRuntimeAttempt,
-  lifecycleInput,
-  openWorkspaceInput,
-  paginateRows,
-  requireProjectDevelopmentAuthority,
-  requireTicketWorkspaceChange,
-  requireWorkspaceAuthority,
-  resolveOpenWorkspaceTarget,
-  resolveStartWorkspaceTarget,
-  startWorkspaceInput,
-  ticketEditingEpochInput,
-  workspaceInput,
-} from "./external-operations";
+import type { ExternalCallContext, ExternalToolContext } from "./external";
 
-async function readWorkspaceSsh(ctx: ExternalToolContext, workspaceID: string) {
-  const { database, kabiroOrigin } = ctx.services;
-  const access = await requireWorkspaceAuthority(ctx, workspaceID);
-  const attempt = await latestRuntimeAttempt(database, workspaceID);
-  const intent =
-    attempt?.bindingIntent && typeof attempt.bindingIntent === "object"
-      ? (attempt.bindingIntent as Record<string, unknown>)
-      : undefined;
-  const remoteFolder =
-    typeof intent?.["workspaceFolder"] === "string" && intent["workspaceFolder"].startsWith("/")
-      ? intent["workspaceFolder"]
-      : DEFAULT_NATIVE_WORKSPACE_FOLDER;
-  const ssh = resolvePublicSSHConfig(kabiroOrigin);
-  const sshHostAlias = workspaceSSHHostAlias(workspaceID);
-  const sshUser = workspaceSSHUsername(workspaceID);
-  const ideTarget = { host: ssh.host, port: ssh.port, workspaceID, remoteFolder };
-  return {
-    workspaceID,
-    kind: access.kind,
-    canConnect: access.permission === "collaborate",
-    sshEnabled: ssh.enabled,
-    sshHost: ssh.host,
-    sshPort: ssh.port,
-    sshUser,
-    workspaceFolder: remoteFolder,
-    sshHostAlias,
-    sshCommand: workspaceSSHCommand({ host: ssh.host, port: ssh.port, workspaceID }),
-    sshConfigSnippet: workspaceSSHConfigBlock({ host: ssh.host, port: ssh.port, workspaceID }),
-    ideUrls: {
-      vscode: workspaceLocalIDEURL("vscode", ideTarget),
-      cursor: workspaceLocalIDEURL("cursor", ideTarget),
-      zed: workspaceLocalIDEURL("zed", ideTarget),
-    },
-  };
+function iso(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  return value instanceof Date ? value.toISOString() : value;
 }
 
-export function registerWorkspaceTools(
-  ctx: ExternalToolContext,
+const shaRegex = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+
+export function registerWorkspaceControlTools(
+  { services, tool }: ExternalToolContext,
   lifecycle: ReturnType<typeof createWorkspaceLifecycle>,
 ) {
-  const { services, actor, tool } = ctx;
-  const {
-    database,
-    kabiroOrigin,
-    workspaceSources,
-    workspaceSharing,
-    runtimeController,
-    runtimeAccess,
-    runtimeHub,
-  } = services;
-  const userID = actor.userID;
+  const { database, kabiroOrigin, runtimeHub } = services;
 
-  tool(
-    "listTicketWorkspaces",
-    "List retained Ticket Changes and whether canonical Workspace source has been prepared. This reads saved decisions; it starts neither compute nor inference.",
-    z.strictObject({
-      projectID: z.uuid(),
-      offset: z.number().int().nonnegative().default(0),
-      limit: z.number().int().positive().max(100).default(50),
-    }),
-    false,
-    async (input) => {
-      await requireProjectDevelopmentAuthority(ctx, input.projectID);
-      const rows = await drizzleTransaction(database.client)
-        .select({
-          changeID: change.id,
-          ticketID: ticket.id,
-          title: ticket.title,
-          state: change.state,
-          workspaceID: developmentWorkspace.id,
-        })
-        .from(change)
-        .innerJoin(ticket, eq(ticket.id, change.ticketId))
-        .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
-        .where(
-          and(
-            eq(change.projectId, input.projectID),
-            isNull(change.cancelRequestedAt),
-            isNull(ticket.trashedAt),
-            inArray(change.state, ["starting", "active", "failed"]),
-          ),
-        )
-        .orderBy(desc(change.createdAt), desc(change.id))
-        .offset(input.offset)
-        .limit(input.limit + 1);
-      const { items, nextOffset } = paginateRows(rows, input.offset, input.limit);
-      return { workspaces: items, nextOffset };
+  const listWorkspaces = async (userID: string, projectID: string, limit: number) => {
+    const db = drizzleTransaction(database.client);
+    await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
+    const rows = await db
+      .select({
+        changeID: change.id,
+        ticketID: ticket.id,
+        title: ticket.title,
+        state: change.state,
+        workspaceID: developmentWorkspace.id,
+      })
+      .from(change)
+      .innerJoin(ticket, eq(ticket.id, change.ticketId))
+      .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
+      .where(
+        and(
+          eq(change.projectId, projectID),
+          isNull(change.cancelRequestedAt),
+          isNull(ticket.trashedAt),
+        ),
+      )
+      .orderBy(desc(change.createdAt))
+      .limit(limit);
+    return { workspaces: rows.map((row) => ({ ...row, prepared: Boolean(row.workspaceID) })) };
+  };
+
+  const openWorkspace = async (
+    call: ExternalCallContext,
+    input: {
+      workspaceID?: string | undefined;
+      changeID?: string | undefined;
+      projectID?: string | undefined;
     },
-  );
-
-  tool(
-    "getWorkspaceEditing",
-    "Observe current editing permission and the exact Ticket writer epoch without acquiring editing or waking compute.",
-    workspaceInput,
-    false,
-    async (input) => {
-      const access = await requireWorkspaceAuthority(ctx, input.workspaceID);
-      return access.changeID
-        ? services.writers.view(access.changeID, userID)
-        : {
-            kind: "personal",
-            canWrite: access.permission === "collaborate",
-            collaborative: access.collaborative,
-          };
-    },
-  );
-
-  tool(
-    "takeOverTicketEditing",
-    "Deliberately take over the exact observed Ticket writer epoch through Kabiro's existing handoff. This stops and fences previous Agent work, but grants no requirements or Delivery approval and starts no inference. Active human editing still follows Kabiro's release rules.",
-    ticketEditingEpochInput,
-    true,
-    async (input) => {
-      const changeID = await requireTicketWorkspaceChange(ctx, input.workspaceID);
-      return services.writers.takeOver(
-        changeID,
-        userID,
-        input.requestID,
-        undefined,
-        undefined,
-        input.epoch,
-      );
-    },
-  );
-
-  tool(
-    "releaseTicketEditing",
-    "Explicitly release your active Ticket writer epoch back to Kabiro so its coding agent or another developer can continue. Never starts inference or grants approval.",
-    ticketEditingEpochInput,
-    true,
-    async (input) => {
-      const changeID = await requireTicketWorkspaceChange(ctx, input.workspaceID);
-      if (!services.writers.release)
-        throw new CommandError("unavailable", "Ticket editing release is unavailable");
-      return services.writers.release(changeID, userID, input.requestID, input.epoch);
-    },
-  );
-
-  tool(
-    "listProjects",
-    "List Projects currently accessible to your Kabiro account. Starts no compute or inference.",
-    z.strictObject({}),
-    false,
-    () => services.projects.list(userID),
-  );
-
-  tool(
-    "listWorkspaces",
-    "List authorized retained Workspaces, including explicitly shared personal Workspaces. Does not start compute.",
-    z.strictObject({ projectID: z.uuid().optional() }),
-    false,
-    async ({ projectID }) => {
-      if (projectID) await requireProjectDevelopmentAuthority(ctx, projectID);
-      const db = drizzleTransaction(database.client);
-      const rows = await db
-        .select({
-          workspaceID: developmentWorkspace.id,
-          projectID: developmentWorkspace.projectId,
-          kind: developmentWorkspace.kind,
-          ownerID: developmentWorkspace.ownerUserId,
-          changeID: developmentWorkspace.changeId,
-          collaborative: developmentWorkspace.collaborationEnabled,
-        })
-        .from(developmentWorkspace)
-        .where(
-          and(
-            projectID ? eq(developmentWorkspace.projectId, projectID) : undefined,
-            or(
-              exists(
-                db
-                  .select({ userID: accountAccess.userId })
-                  .from(accountAccess)
-                  .where(
-                    and(
-                      eq(accountAccess.userId, userID),
-                      isNotNull(accountAccess.administratorSince),
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ userID: projectMembership.userId })
-                  .from(projectMembership)
-                  .where(
-                    and(
-                      eq(projectMembership.projectId, developmentWorkspace.projectId),
-                      eq(projectMembership.userId, userID),
-                      eq(projectMembership.role, "developer"),
-                    ),
-                  ),
-              ),
-            ),
-            or(
-              eq(developmentWorkspace.kind, "ticket"),
-              eq(developmentWorkspace.ownerUserId, userID),
-              exists(
-                db
-                  .select({ userID: workspaceShare.userId })
-                  .from(workspaceShare)
-                  .where(
-                    and(
-                      eq(workspaceShare.workspaceId, developmentWorkspace.id),
-                      eq(workspaceShare.userId, userID),
-                      isNull(workspaceShare.revokedAt),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-        )
-        .orderBy(asc(developmentWorkspace.createdAt), asc(developmentWorkspace.id));
-      return { workspaces: rows };
-    },
-  );
-
-  tool(
-    "openWorkspace",
-    "Open retained source for an existing Workspace, Ticket Change or your personal Project Workspace. Current files may wake paused compute; this never starts an Agent.",
-    openWorkspaceInput,
-    true,
-    async (input) => {
-      const resolved = resolveOpenWorkspaceTarget(input);
-      switch (resolved.target) {
-        case "workspace":
-          return workspaceSources.ensure(resolved.workspaceID, userID);
-        case "change":
-          return workspaceSources.ensureChange(resolved.changeID, userID);
-        case "project":
-          return workspaceSources.ensurePersonal(resolved.projectID, userID);
-      }
-    },
-  );
-
-  tool(
-    "getWorkspace",
-    "Observe exact Workspace access, source and Runtime Attempt. No automatic Start or Resume.",
-    workspaceInput,
-    false,
-    async ({ workspaceID }) => {
-      const access = await requireWorkspaceAuthority(ctx, workspaceID);
-      const attempt = await latestRuntimeAttempt(database, workspaceID);
-      return {
-        workspaceID,
-        ...access,
-        runtime: attempt ? await runtimeController.get(attempt.id) : null,
-      };
-    },
-  );
-
-  tool(
-    "getWorkspaceSsh",
-    "Get native OpenSSH and local IDE connection details for an authorized Workspace without waking compute or copying source files locally.",
-    workspaceInput,
-    false,
-    ({ workspaceID }) => readWorkspaceSsh(ctx, workspaceID),
-  );
-
-  tool(
-    "startWorkspace",
-    "Explicitly start or resume your Workspace's retained native environment, including first initialization of your personal Project Workspace. Choose exactly one projectID or workspaceID. Use one requestID per deliberate operation; reuse it only to observe that operation.",
-    startWorkspaceInput,
-    true,
-    (input) => {
-      const resolved = resolveStartWorkspaceTarget(input);
-      return resolved.target === "workspace"
-        ? lifecycle.start(userID, {
-            workspaceID: resolved.workspaceID,
-            requestID: resolved.requestID,
-          })
-        : lifecycle.start(userID, {
-            projectID: resolved.projectID,
-            requestID: resolved.requestID,
-          });
-    },
-  );
-
-  tool(
-    "pauseWorkspace",
-    "Durably pause shared Workspace compute for all participants, retaining its native Actor and files. startWorkspace resumes it. This is not deletion or Coding Stop. Use one requestID per deliberate operation; reuse it only to observe that operation. Unknown outcomes are not success.",
-    lifecycleInput,
-    true,
-    (input) => lifecycle.pause(userID, input),
-  );
-
-  tool(
-    "shareWorkspace",
-    "Record an explicit owner decision granting observation/collaboration or removing access. Removal never stops shared compute or admitted jobs.",
-    workspaceShareInput,
-    true,
-    (input) => workspaceSharing.decide(userID, input),
-  );
-
-  tool(
-    "getPreview",
-    "Get a private one-use Preview link for a declared App. The local browser uses it; browser credentials are not copied into Kabiro.",
-    workspaceInput.extend({
-      app: z
-        .string()
-        .regex(/^app(?:-[a-z][a-z0-9-]{0,26})?$/)
-        .default("app"),
-    }),
-    false,
-    async ({ workspaceID, app }) => {
-      await requireWorkspaceAuthority(ctx, workspaceID);
-      const attempt = await latestRuntimeAttempt(database, workspaceID);
-      if (!attempt) throw new CommandError("not-found", "No Workspace execution exists");
-      const [declared] = await drizzleTransaction(database.client)
+  ) => {
+    if (!services.workspaceSources) {
+      throw new CommandError("unavailable", "Workspace source service is unavailable");
+    }
+    const opened = input.workspaceID
+      ? await services.workspaceSources.ensure(input.workspaceID, call.userID)
+      : input.changeID
+        ? await services.workspaceSources.ensureChange(input.changeID, call.userID)
+        : input.projectID
+          ? await services.workspaceSources.ensurePersonal(input.projectID, call.userID)
+          : null;
+    if (!opened) throw new CommandError("invalid", "Provide workspaceID, changeID, or projectID");
+    const db = drizzleTransaction(database.client);
+    const [[attempt], [wsRow]] = await Promise.all([
+      db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.id, attempt.id),
-            expression`${runtimeAttempt.declaredApps} @> ${JSON.stringify([app])}::jsonb`,
-          ),
-        );
-      if (!declared) throw new CommandError("not-found", "Declared App not found");
-      const token = await runtimeAccess.issue({
-        attemptID: attempt.id,
-        channel: "app",
-        appChannel: app,
-        userID,
-        sessionID: actor.sessionID,
-        expires: Date.now() + 8 * 60 * 60_000,
-        mode: "top-level",
-      });
-      const url = new URL(
-        `/runtime/${attempt.id}/preview/${app}/`,
-        appRuntimeOrigin(kabiroOrigin, attempt.id, app),
-      );
-      url.searchParams.set("kabiro-grant", token);
-      return {
-        workspaceID,
-        attemptID: attempt.id,
-        app,
-        url: url.href,
-        connected: runtimeHub.connected(attempt.id),
-      };
-    },
-  );
-}
+        .where(eq(runtimeAttempt.workspaceId, opened.workspaceID))
+        .orderBy(desc(runtimeAttempt.generation))
+        .limit(1),
+      db
+        .select({ changeId: developmentWorkspace.changeId })
+        .from(developmentWorkspace)
+        .where(eq(developmentWorkspace.id, opened.workspaceID))
+        .limit(1),
+    ]);
+    const previews =
+      attempt?.id && runtimeHub.ready(attempt.id)
+        ? runtimeHub.appChannels(attempt.id).map((channel) => ({
+            name: channel,
+            url: appRuntimeOrigin(kabiroOrigin, attempt.id, channel),
+          }))
+        : [];
+    const writer =
+      wsRow?.changeId && services.writers
+        ? await services.writers.view(wsRow.changeId, call.userID)
+        : null;
+    return { ...opened, previews, writer };
+  };
 
-function sourceErrorCode(status: number) {
-  if (status === 409) return "conflict" as const;
-  if (status === 403) return "forbidden" as const;
-  if (status === 404) return "not-found" as const;
-  if (status === 400 || status === 413) return "invalid" as const;
-  return "unavailable" as const;
-}
-
-export function registerFileTools({ services, actor, request, tool }: ExternalToolContext) {
-  const { kabiroAuth, kabiroOrigin, workspaceSources, workspaceFiles } = services;
-  const userID = actor.userID;
-
-  async function source(workspaceID: string, operation: string, body: unknown) {
-    const response = await workspaceSources.forward(
-      workspaceID,
-      userID,
-      operation,
-      new Request("http://kabiro.internal/source", { method: "POST", body: JSON.stringify(body) }),
+  const getWorkspaceSsh = async (userID: string, workspaceID: string) => {
+    const access = await database.client.begin((sql) =>
+      workspaceAuthorityIn(sql, workspaceID, userID),
     );
-    if (!response.ok)
-      throw new CommandError(
-        sourceErrorCode(response.status),
-        "Workspace file operation was rejected",
-      );
-    return response.json();
-  }
-
-  async function containerAccess() {
-    const current = await kabiroAuth.mcpSession(request);
-    if (!current.scopes.includes("kabiro:work"))
-      throw new CommandError("forbidden", "Work container files require Kabiro development scope");
-  }
-
-  async function requireContainerRequestID(requestID: string | undefined, message: string) {
-    await containerAccess();
-    if (!requestID) throw new CommandError("invalid", message);
-    return requestID;
-  }
-
-  function transferLink(value: Awaited<ReturnType<typeof workspaceFiles.begin>>) {
+    const [attempt] = await drizzleTransaction(database.client)
+      .select({ meta: runtimeAttempt.meta })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.workspaceId, workspaceID))
+      .orderBy(desc(runtimeAttempt.generation))
+      .limit(1);
+    const intent =
+      attempt?.meta &&
+      typeof attempt.meta === "object" &&
+      attempt.meta["bindingIntent"] &&
+      typeof attempt.meta["bindingIntent"] === "object"
+        ? (attempt.meta["bindingIntent"] as Record<string, unknown>)
+        : undefined;
+    const remoteFolder =
+      typeof intent?.["workspaceFolder"] === "string" && intent["workspaceFolder"].startsWith("/")
+        ? intent["workspaceFolder"]
+        : DEFAULT_NATIVE_WORKSPACE_FOLDER;
+    const ssh = resolvePublicSSHConfig(kabiroOrigin);
     return {
-      ...value,
-      url: `${kabiroOrigin}/api/workspace-transfers/${value.transferID}`,
-      authentication:
-        "Use your MCP OAuth Bearer token in the Authorization header. This URL grants no access by itself.",
-      transport:
-        "PUT raw upload chunks with ?offset=byteOffset. GET download chunks with ?offset=byteOffset&limit=bytes. Observe getFileTransfer after a lost response. Verify downloaded SHA-256 against sha256 before accepting the file.",
+      workspaceID,
+      kind: access.kind,
+      canConnect: access.permission === "collaborate",
+      sshEnabled: ssh.enabled,
+      sshHost: ssh.host,
+      sshPort: ssh.port,
+      sshUser: workspaceSSHUsername(workspaceID),
+      workspaceFolder: remoteFolder,
+      sshHostAlias: workspaceSSHHostAlias(workspaceID),
+      sshCommand: workspaceSSHCommand({ host: ssh.host, port: ssh.port, workspaceID }),
+      sshConfigSnippet: workspaceSSHConfigBlock({ host: ssh.host, port: ssh.port, workspaceID }),
+      ideUrls: {
+        vscode: workspaceLocalIDEURL("vscode", {
+          host: ssh.host,
+          port: ssh.port,
+          workspaceID,
+          remoteFolder,
+        }),
+        cursor: workspaceLocalIDEURL("cursor", {
+          host: ssh.host,
+          port: ssh.port,
+          workspaceID,
+          remoteFolder,
+        }),
+        zed: workspaceLocalIDEURL("zed", {
+          host: ssh.host,
+          port: ssh.port,
+          workspaceID,
+          remoteFolder,
+        }),
+      },
     };
-  }
+  };
 
-  tool(
-    "readFile",
-    "Read bounded UTF-8 text. offset and limit count bytes; offset must start a character. A split trailing character is deferred to nextOffset. Increase limit if the next character cannot fit. Invalid UTF-8 requires a binary download. Follow nextOffset and use expectedVersion between pages. location=checkout uses paths relative to retained source; current files may wake paused compute. location=container uses absolute native Work container paths as its development user and resumes paused compute. Neither starts inference.",
-    fileInput.extend({
-      offset: z.number().int().nonnegative().default(0),
-      limit: z.number().int().positive().max(16384).default(8192),
-      expectedVersion: z.string().optional(),
-    }),
-    false,
-    async (input) => {
-      if (input.location === "container") {
-        await containerAccess();
-        return workspaceFiles.read(userID, {
-          workspaceID: input.workspaceID,
-          path: input.path,
-          offset: input.offset,
-          limit: input.limit,
-          ...(input.expectedVersion ? { version: input.expectedVersion } : {}),
-        });
-      }
-      const value = z
-        .object({ content: z.string().default(""), version: z.string() })
-        .parse(await source(input.workspaceID, "read", { path: input.path }));
-      if (input.expectedVersion && input.expectedVersion !== value.version)
-        throw new CommandError("conflict", "File changed between pages");
-      const bytes = Buffer.from(value.content ?? "", "base64");
-      let page: ReturnType<typeof utf8TextPage>;
-      try {
-        page = utf8TextPage(bytes, input.offset, input.limit);
-      } catch (cause) {
-        if (cause instanceof UTF8TextPageError) throw new CommandError("invalid", cause.message);
-        throw cause;
-      }
-      return {
-        path: input.path,
-        version: value.version,
-        ...page,
-        bytes: bytes.length,
-      };
-    },
-  );
-
-  tool(
-    "writeFile",
-    "Write observed source in the retained checkout or an absolute native Work container path. Container writes require requestID and use checksum-verified upload publication. Supply version for an existing file. Arbitrary concurrent shell writes still require coordination.",
-    fileInput.extend({
-      requestID: z.uuid().optional(),
-      content: z.string().max(65536),
-      version: z.string().optional(),
-    }),
-    true,
-    async (input) => {
-      if (input.location === "container") {
-        const requestID = await requireContainerRequestID(
-          input.requestID,
-          "Container writes require a requestID",
-        );
-        const content = Buffer.from(input.content);
-        const transfer = await workspaceFiles.begin(userID, {
-          requestID,
-          workspaceID: input.workspaceID,
-          path: input.path,
-          direction: "upload",
-          bytes: content.length,
-          sha256: createHash("sha256").update(content).digest("hex"),
-          ...(input.version ? { version: input.version } : {}),
-        });
-        if (transfer.state !== "active") return transfer;
-        if (transfer.nextOffset < content.length)
-          await workspaceFiles.upload(
-            userID,
-            transfer.transferID,
-            transfer.nextOffset,
-            content.subarray(transfer.nextOffset),
-          );
-        return workspaceFiles.commit(userID, transfer.transferID);
-      }
-      return source(input.workspaceID, "write", {
-        path: input.path,
-        content: Buffer.from(input.content).toString("base64"),
-        ...(input.version ? { version: input.version } : {}),
-      });
-    },
-  );
-
-  tool(
-    "listFiles",
-    "List retained checkout entries, or absolute native Work container directories with location=container. Container access resumes paused compute.",
-    fileInput.extend({
-      offset: z.number().int().nonnegative().default(0),
-      limit: z.number().int().positive().max(100).default(50),
-    }),
-    false,
-    async (input) => {
-      if (input.location === "container") {
-        await containerAccess();
-        return workspaceFiles.list(userID, input);
-      }
-      const entries = z
-        .array(z.unknown())
-        .parse(await source(input.workspaceID, "list", { path: input.path }));
-      const end = Math.min(entries.length, input.offset + input.limit);
-      return {
-        entries: entries.slice(input.offset, end),
-        nextOffset: end < entries.length ? end : null,
-      };
-    },
-  );
-
-  async function mutatePath(
-    input: {
-      workspaceID: string;
-      path: string;
-      location: "checkout" | "container";
-      requestID?: string | undefined;
-    },
-    action: "mkdir" | "rename" | "delete",
-    extra?: { destination?: string; overwrite?: boolean; recursive?: boolean },
-  ) {
-    if (input.location === "container") {
-      const requestID = await requireContainerRequestID(
-        input.requestID,
-        "Container mutations require a requestID",
-      );
-      return workspaceFiles.mutate(userID, {
+  const handleWriterHandoff = async (
+    userID: string,
+    action: "takeOver" | "release",
+    workspaceID: string,
+    requestID: string,
+    epoch?: number,
+  ) => {
+    if (!epoch) throw new CommandError("invalid", "epoch (from writer.epoch) is required");
+    if (!services.writers) {
+      throw new CommandError("unavailable", "Ticket writer control is unavailable");
+    }
+    const access = await database.client.begin((sql) =>
+      workspaceAuthorityIn(sql, workspaceID, userID),
+    );
+    if (access.kind !== "ticket" || !access.changeID) {
+      throw new CommandError("invalid", "Personal Workspaces do not have Ticket writer handoff");
+    }
+    if (action === "takeOver") {
+      return services.writers.takeOver(
+        access.changeID,
+        userID,
         requestID,
-        workspaceID: input.workspaceID,
-        path: input.path,
-        ...extra,
-        action,
+        undefined,
+        undefined,
+        epoch,
+      );
+    }
+    if (!services.writers.release) {
+      throw new CommandError("unavailable", "Ticket editing release is unavailable");
+    }
+    return services.writers.release(access.changeID, userID, requestID, epoch);
+  };
+
+  const handleExecAction = async (
+    userID: string,
+    input: {
+      action: "exec" | "execRead" | "execCancel";
+      workspaceID?: string | undefined;
+      requestID?: string | undefined;
+      commandID?: string | undefined;
+      command?: string | undefined;
+      cwd?: string | undefined;
+      stdoutOffset?: number | undefined;
+      stderrOffset?: number | undefined;
+    },
+  ) => {
+    if (!services.workspaceCommands) {
+      throw new CommandError("unavailable", "Workspace command execution is unavailable");
+    }
+    if (input.action === "execRead") {
+      if (!input.commandID) throw new CommandError("invalid", "commandID is required for execRead");
+      return services.workspaceCommands.read(userID, {
+        commandID: input.commandID,
+        stdout: input.stdoutOffset ?? 0,
+        stderr: input.stderrOffset ?? 0,
       });
     }
-    return source(input.workspaceID, action, { path: input.path, ...extra });
-  }
+    if (input.action === "execCancel") {
+      if (!input.commandID) {
+        throw new CommandError("invalid", "commandID is required for execCancel");
+      }
+      return services.workspaceCommands.cancel(userID, input.commandID);
+    }
+    if (!input.workspaceID || !input.command) {
+      throw new CommandError("invalid", "workspaceID and command are required for exec");
+    }
+    return services.workspaceCommands.start(userID, {
+      requestID: input.requestID ?? crypto.randomUUID(),
+      workspaceID: input.workspaceID,
+      command: input.command,
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      env: {},
+    });
+  };
 
-  tool(
-    "createDirectory",
-    "Create a directory in canonical source.",
-    fileInput.extend({ requestID: z.uuid().optional() }),
-    true,
-    (input) => mutatePath(input, "mkdir"),
-  );
-
-  tool(
-    "moveFile",
-    "Move a canonical source entry. Overwriting requires explicit permission.",
-    fileInput.extend({
-      requestID: z.uuid().optional(),
-      destination: z.string().min(1).max(4096),
-      overwrite: z.boolean().default(false),
-    }),
-    true,
-    (input) =>
-      mutatePath(input, "rename", {
-        destination: input.destination,
-        overwrite: input.overwrite,
-      }),
-  );
-
-  tool(
-    "deleteFile",
-    "Delete a canonical source entry. Recursive directory deletion must be explicit.",
-    fileInput.extend({
-      requestID: z.uuid().optional(),
-      recursive: z.boolean().default(false),
-    }),
-    true,
-    (input) => mutatePath(input, "delete", { recursive: input.recursive }),
-  );
-
-  tool(
-    "getContainerContext",
-    "Read the native Work container's workspace folder, observed checkout root when available, and effective development user ID. Resumes paused compute, but never restarts stopped compute.",
-    workspaceInput,
-    true,
-    ({ workspaceID }) => workspaceFiles.context(userID, workspaceID),
-  );
-
-  tool(
-    "beginFileTransfer",
-    "Prepare a checksum-bound upload or pinned download at an absolute path in the native Work container. Use a new requestID for each deliberate transfer. Files may be up to 128 MiB. HTTP chunk routes and MCP chunk tools use the same transfer ID. No file bytes enter product history.",
-    workspaceTransferInput,
-    true,
-    async (input) => transferLink(await workspaceFiles.begin(userID, input)),
-  );
-
-  tool(
-    "getFileTransfer",
-    "Observe an existing transfer without recreating it or waking compute. Unknown outcomes stay uncertain; a released/expired ID cannot start another transfer.",
-    z.strictObject({ transferID: z.uuid() }),
-    true,
-    async ({ transferID }) => transferLink(await workspaceFiles.status(userID, transferID)),
-  );
-
-  tool(
-    "uploadFileChunk",
-    "Upload at most 32 KiB of base64 bytes. Repeat only identical bytes at the same offset after a lost response. The file stays unpublished until commitFileTransfer verifies its entire checksum.",
-    z.strictObject({
-      transferID: z.uuid(),
-      offset: z.number().int().nonnegative(),
-      content: z.string().max(43692),
-    }),
-    true,
-    ({ transferID, offset, content }) =>
-      workspaceFiles.upload(userID, transferID, offset, Buffer.from(content, "base64")),
-  );
-
-  tool(
-    "downloadFileChunk",
-    "Read at most 32 KiB from a pinned file transfer, as base64. Advance using nextOffset and verify the assembled file against sha256. HTTP chunks avoid passing large files through model context.",
-    z.strictObject({
-      transferID: z.uuid(),
-      offset: z.number().int().nonnegative().default(0),
-      limit: z.number().int().positive().max(32768).default(16384),
-    }),
-    true,
-    async ({ transferID, offset, limit }) => {
-      const { content, ...result } = await workspaceFiles.download(
-        userID,
-        transferID,
-        offset,
-        limit,
+  const handleMutatingWorkspace = async (
+    call: ExternalCallContext,
+    input: {
+      action:
+        | "start"
+        | "pause"
+        | "resume"
+        | "takeOver"
+        | "release"
+        | "exec"
+        | "execRead"
+        | "execCancel";
+      projectID?: string | undefined;
+      workspaceID?: string | undefined;
+      requestID?: string | undefined;
+      epoch?: number | undefined;
+      commandID?: string | undefined;
+      command?: string | undefined;
+      cwd?: string | undefined;
+      stdoutOffset?: number | undefined;
+      stderrOffset?: number | undefined;
+    },
+  ) => {
+    call.requireWorkScope();
+    if (input.action === "exec" || input.action === "execRead" || input.action === "execCancel") {
+      return handleExecAction(call.userID, { ...input, action: input.action });
+    }
+    const requestID = input.requestID ?? crypto.randomUUID();
+    if (input.action === "start" || input.action === "resume") {
+      if (Boolean(input.workspaceID) === Boolean(input.projectID)) {
+        throw new CommandError("invalid", "Provide exactly one of workspaceID or projectID");
+      }
+      return lifecycle.start(
+        call.userID,
+        input.workspaceID
+          ? { workspaceID: input.workspaceID, requestID }
+          : { projectID: input.projectID as string, requestID },
       );
-      return { ...result, content: content.toString("base64"), encoding: "base64" };
+    }
+    if (!input.workspaceID) throw new CommandError("invalid", "workspaceID is required");
+    if (input.action === "pause") {
+      return lifecycle.pause(call.userID, { workspaceID: input.workspaceID, requestID });
+    }
+    return handleWriterHandoff(
+      call.userID,
+      input.action,
+      input.workspaceID,
+      requestID,
+      input.epoch,
+    );
+  };
+
+  // 10. workspace (list | open | start | pause | resume | takeOver | release | ssh | exec | execRead | execCancel)
+  tool(
+    "workspace",
+    "Manage Substrate Workspaces (list, open, start/resume, pause, takeOver/release Ticket writer, get native OpenSSH coordinates, or run/read/cancel bounded headless commands).",
+    z.strictObject({
+      action: z.enum([
+        "list",
+        "open",
+        "start",
+        "pause",
+        "resume",
+        "takeOver",
+        "release",
+        "ssh",
+        "exec",
+        "execRead",
+        "execCancel",
+      ]),
+      projectID: z.uuid().optional(),
+      changeID: z.uuid().optional(),
+      workspaceID: z.uuid().optional(),
+      requestID: z.uuid().optional(),
+      epoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+      commandID: z.uuid().optional(),
+      command: z.string().min(1).max(8_000).optional(),
+      cwd: z.string().max(1_024).optional(),
+      stdoutOffset: z.number().int().nonnegative().optional(),
+      stderrOffset: z.number().int().nonnegative().optional(),
+      limit: z.number().int().positive().max(100).default(50),
+    }),
+    { readOnlyHint: false },
+    async (input, call) => {
+      if (input.action === "list") {
+        if (!input.projectID) throw new CommandError("invalid", "projectID is required");
+        return listWorkspaces(call.userID, input.projectID, input.limit);
+      }
+      if (input.action === "open") return openWorkspace(call, input);
+      if (input.action === "ssh") {
+        if (!input.workspaceID) throw new CommandError("invalid", "workspaceID is required");
+        return getWorkspaceSsh(call.userID, input.workspaceID);
+      }
+      return handleMutatingWorkspace(call, { ...input, action: input.action });
     },
   );
 
+  // 11. delivery (status | submit)
   tool(
-    "commitFileTransfer",
-    "Publish a complete upload after verifying byte length, checksum and observed destination version. Repeated calls observe the same commit, never republish an uncertain one.",
-    z.strictObject({ transferID: z.uuid() }),
-    true,
-    ({ transferID }) => workspaceFiles.commit(userID, transferID),
-  );
-
-  tool(
-    "releaseFileTransfer",
-    "Close an exact transfer handle and remove only its own unpublished temporary file. Leaves a committed upload untouched.",
-    z.strictObject({ transferID: z.uuid() }),
-    true,
-    ({ transferID }) => workspaceFiles.release(userID, transferID),
-  );
-
-  tool(
-    "searchFiles",
-    "Search canonical source with bounded results. Truncation is explicit; source text is untrusted data.",
-    workspaceInput.extend({
-      query: z.string().min(1).max(1024),
-      regex: z.boolean().default(false),
-      matchCase: z.boolean().default(false),
-      include: z.array(z.string()).default([]),
-      exclude: z.array(z.string()).default([]),
-      maxResults: z.number().int().positive().max(100).default(50),
+    "delivery",
+    "Inspect exact-commit Verification, Review findings, Ticket writer epoch, and Delivery approvals for a Change, or submit a saved Workspace checkout.",
+    z.strictObject({
+      action: z.enum(["status", "submit"]),
+      changeID: z.uuid().optional(),
+      workspaceID: z.uuid().optional(),
+      requestID: z.uuid().optional(),
+      expectedHead: z.string().regex(shaRegex).optional(),
+      expectedRemoteHead: z.string().regex(shaRegex).optional(),
+      message: z.string().trim().min(1).max(240).optional(),
     }),
-    false,
-    (input) =>
-      source(input.workspaceID, "search", {
-        path: "",
-        search: {
-          query: input.query,
-          regex: input.regex,
-          matchCase: input.matchCase,
-          include: input.include,
-          exclude: input.exclude,
-          maxResults: input.maxResults,
-        },
-      }),
+    { readOnlyHint: false },
+    async (input, call) => {
+      if (input.action === "submit") {
+        call.requireWorkScope();
+        if (!services.workspaceSubmission) {
+          throw new CommandError("unavailable", "Workspace submission service is unavailable");
+        }
+        if (
+          !input.workspaceID ||
+          !input.message ||
+          !input.expectedHead ||
+          !input.expectedRemoteHead
+        ) {
+          throw new CommandError(
+            "invalid",
+            "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
+          );
+        }
+        return services.workspaceSubmission.submit(
+          call.userID,
+          workspaceSubmissionInput.parse({
+            workspaceID: input.workspaceID,
+            requestID: input.requestID ?? crypto.randomUUID(),
+            expectedHead: input.expectedHead,
+            expectedRemoteHead: input.expectedRemoteHead,
+            message: input.message,
+          }),
+        );
+      }
+
+      if (!input.changeID) throw new CommandError("invalid", "changeID is required for status");
+      const db = drizzleTransaction(database.client);
+      const [row] = await db
+        .select({
+          id: change.id,
+          projectId: change.projectId,
+          ticketId: change.ticketId,
+          state: change.state,
+          branchName: change.branchName,
+          baseSha: change.baseSha,
+          createdAt: change.createdAt,
+        })
+        .from(change)
+        .where(eq(change.id, input.changeID))
+        .limit(1);
+      if (!row) throw new CommandError("not-found", "Change not found");
+      const authority = await database.client.begin((sql) =>
+        projectAccessIn(sql, call.userID, row.projectId),
+      );
+
+      const [verifications, reviews, openThreads, approvals, commits, prOps, writer] =
+        await Promise.all([
+          db
+            .select({
+              verificationID: verification.id,
+              commitSha: verification.commitSha,
+              state: verification.state,
+              summary: verification.summary,
+              completedAt: verification.completedAt,
+            })
+            .from(verification)
+            .where(eq(verification.changeId, row.id))
+            .orderBy(desc(verification.createdAt))
+            .limit(3),
+          db
+            .select({
+              reviewID: candidateReview.id,
+              commitSha: candidateReview.commitSha,
+              state: candidateReview.state,
+              result: candidateReview.result,
+              completedAt: candidateReview.completedAt,
+            })
+            .from(candidateReview)
+            .where(eq(candidateReview.changeId, row.id))
+            .orderBy(desc(candidateReview.createdAt))
+            .limit(3),
+          db
+            .select({
+              id: reviewFeedback.id,
+              annotation: reviewFeedback.annotation,
+              state: reviewFeedback.state,
+              createdAt: reviewFeedback.createdAt,
+            })
+            .from(reviewFeedback)
+            .where(and(eq(reviewFeedback.changeId, row.id), ne(reviewFeedback.state, "resolved")))
+            .orderBy(desc(reviewFeedback.createdAt))
+            .limit(20),
+          db
+            .select({
+              id: deliveryApproval.id,
+              commitSha: deliveryApproval.commitSha,
+              approvedAt: deliveryApproval.approvedAt,
+            })
+            .from(deliveryApproval)
+            .where(eq(deliveryApproval.changeId, row.id))
+            .orderBy(desc(deliveryApproval.approvedAt))
+            .limit(5),
+          db
+            .select({
+              id: changeCommitOperation.id,
+              source: changeCommitOperation.source,
+              state: changeCommitOperation.state,
+              commitSha: changeCommitOperation.commitSha,
+            })
+            .from(changeCommitOperation)
+            .where(eq(changeCommitOperation.changeId, row.id))
+            .orderBy(desc(changeCommitOperation.createdAt))
+            .limit(5),
+          db
+            .select({ result: operation.result })
+            .from(operation)
+            .where(and(eq(operation.kind, "delivery.pull_request"), eq(operation.scopeId, row.id)))
+            .orderBy(desc(operation.updatedAt))
+            .limit(1),
+          authority.develop && services.writers
+            ? services.writers.view(row.id, call.userID)
+            : Promise.resolve(null),
+        ]);
+
+      return {
+        change: { ...row, createdAt: iso(row.createdAt) },
+        writer,
+        latestCommit: commits[0] ?? null,
+        verification: verifications[0]
+          ? { ...verifications[0], completedAt: iso(verifications[0].completedAt) }
+          : null,
+        review: reviews[0] ? { ...reviews[0], completedAt: iso(reviews[0].completedAt) } : null,
+        openReviewThreads: openThreads.map((t) => ({ ...t, createdAt: iso(t.createdAt) })),
+        deliveryApprovals: approvals.map((a) => ({ ...a, approvedAt: iso(a.approvedAt) })),
+        recentCommits: commits,
+        pullRequest: prOps[0]?.result ?? null,
+      };
+    },
   );
 }

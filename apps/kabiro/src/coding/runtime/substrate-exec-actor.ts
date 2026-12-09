@@ -20,7 +20,12 @@ import {
   withAdvisoryLock,
 } from "#db/client";
 import { operation as operationTable, runtimeAttempt } from "#db/schema";
-import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
+import {
+  hashConnectorToken,
+  resolveActorEgressRules,
+  runtimeConnectorTokens,
+  runtimeIdentity,
+} from "#domain/runtime";
 import {
   createPersistentSubstrateControl,
   type NativeActor,
@@ -88,6 +93,7 @@ const configurationSchema = z.strictObject({
   resources: substrateResources.optional(),
   workerSelector: z.record(z.string(), z.string()).optional(),
   egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)).optional(),
+  openRegistryEgress: z.boolean().optional(),
   environment: z
     .object({ version: z.number().int().nonnegative(), secretKey: z.string().nullable() })
     .optional(),
@@ -224,14 +230,13 @@ export function createSubstrateExecContext(
     actorSelector: config.workerSelector ?? substrateActorSelector(secret, attemptID),
   };
   const endpoint = new URL(config.connectorURL);
-  const egressRules = [
-    {
-      tlsPassthrough: {
-        hostnames: [...new Set([endpoint.hostname, ...(config.egressHosts ?? [])])],
-        ports: { numbers: [Number(endpoint.port || 443)] },
-      },
-    },
-  ];
+  const egressRules = resolveActorEgressRules({
+    connectorHost: endpoint.hostname,
+    connectorPort: Number(endpoint.port || 443),
+    egressHosts: config.egressHosts,
+    openRegistryEgress: config.openRegistryEgress,
+    isolated: Boolean(isolated || verificationID),
+  });
   return {
     database,
     hub,

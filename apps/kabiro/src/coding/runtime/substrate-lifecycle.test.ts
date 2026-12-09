@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { resolveActorEgressRules } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import {
   nativeProjectBootstrap,
@@ -14,6 +15,11 @@ import {
   substrateTemplateSHA256,
 } from "./substrate";
 import {
+  classifyActorState,
+  classifyTemplateState,
+  planBrowserUpdate,
+} from "./substrate-browser-state";
+import {
   absentBoundNativeResource,
   type BoundNativeProvisioningFacts,
   boundNativeCreateRejected,
@@ -22,11 +28,6 @@ import {
   boundNativeProvisioningResource,
   provisionBoundNativeResources,
 } from "./substrate-configuration";
-import {
-  classifyActorState,
-  classifyTemplateState,
-  planBrowserUpdate,
-} from "./substrate-browser-state";
 import { substrateResourceReservation } from "./substrate-resources";
 import { renderSubstrateTemplate } from "./substrate-template";
 import {
@@ -527,7 +528,95 @@ describe("Browser state, Substrate config, Actor/ROOTFS invariants, lock & lifec
       connection: { ...added.connection, endpoint: "another-cluster.invalid:443" },
     };
     expect(() => ret(badEp, withEg)).toThrow("immutable intent");
+
+    // Revoking openRegistryEgress (true -> false / undefined) must invalidate continuation,
+    // while admitting it (undefined -> true) keeps retained Actors on their original stricter policy.
+    expect(ret({ ...withEg, openRegistryEgress: true }, withEg)).toEqual(withEg);
+    const withOpenReg = ws({ ...withEg, openRegistryEgress: true });
+    expect(() => ret({ ...withOpenReg, openRegistryEgress: false }, withOpenReg)).toThrow(
+      "immutable intent",
+    );
+    expect(() => ret(withEg, withOpenReg)).toThrow("immutable intent");
   });
+
+  test.each([
+    {
+      label:
+        "dev workspace on port 443 with openRegistryEgress admits standard registries without interactive github.com",
+      connectorPort: 443,
+      openRegistryEgress: true,
+      isolated: false,
+      egressHosts: ["git.example"],
+      expectRuleCount: 1,
+      expectContains: [
+        "kabiro.test",
+        "git.example",
+        "registry.npmjs.org",
+        "pypi.org",
+        "proxy.golang.org",
+        "bun.sh",
+      ],
+      expectExcludes: ["github.com"],
+    },
+    {
+      label:
+        "dev workspace on custom connector port 8443 adds a dedicated port-443 rule for registries",
+      connectorPort: 8443,
+      openRegistryEgress: true,
+      isolated: false,
+      egressHosts: ["git.example"],
+      expectRuleCount: 2,
+      expectContains: ["kabiro.test", "git.example", "registry.npmjs.org", "pypi.org"],
+      expectExcludes: ["github.com"],
+    },
+    {
+      label: "strict mode (openRegistryEgress=false) admits only connector + explicit hosts",
+      connectorPort: 443,
+      openRegistryEgress: false,
+      isolated: false,
+      egressHosts: ["git.example"],
+      expectRuleCount: 1,
+      expectContains: ["kabiro.test", "git.example"],
+      expectExcludes: ["registry.npmjs.org", "pypi.org"],
+    },
+    {
+      label: "isolated verification/staging actors never admit open dev registries",
+      connectorPort: 443,
+      openRegistryEgress: true,
+      isolated: true,
+      egressHosts: ["git.example"],
+      expectRuleCount: 1,
+      expectContains: ["kabiro.test", "git.example"],
+      expectExcludes: ["registry.npmjs.org", "pypi.org", "objects.githubusercontent.com"],
+    },
+  ])(
+    "resolveActorEgressRules: $label",
+    ({
+      connectorPort,
+      openRegistryEgress,
+      isolated,
+      egressHosts,
+      expectRuleCount,
+      expectContains,
+      expectExcludes,
+    }) => {
+      const rules = resolveActorEgressRules({
+        connectorHost: "kabiro.test",
+        connectorPort,
+        egressHosts,
+        openRegistryEgress,
+        isolated,
+      });
+      expect(rules).toHaveLength(expectRuleCount);
+      const allHosts = rules.flatMap((r) => r.tlsPassthrough.hostnames);
+      for (const host of expectContains) expect(allHosts).toContain(host);
+      for (const host of expectExcludes) expect(allHosts).not.toContain(host);
+      if (expectRuleCount === 2) {
+        expect(rules[0]?.tlsPassthrough.ports.numbers).toEqual([8443]);
+        expect(rules[1]?.tlsPassthrough.ports.numbers).toEqual([443]);
+      }
+    },
+  );
 
   test("requireDurableROOTFS and requireSubstrateActor reject mutated or foreign snapshots/actors", () => {
     const uid = "7337c55b-11e7-4a63-ae8c-71c843037959";

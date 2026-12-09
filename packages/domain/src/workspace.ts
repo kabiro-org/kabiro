@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   gitCommitSha,
   nonEmpty,
@@ -6,7 +7,6 @@ import {
   safeNonNegInt,
   sha256Hex,
 } from "./schema-primitives";
-import { z } from "zod";
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
 
@@ -224,21 +224,21 @@ export function localAgentPrompt(input: {
   if (input.ticketID) {
     const title = input.ticketTitle?.trim() ? ` ("${input.ticketTitle.trim()}")` : "";
     const parts = [
-      `Use the Kabiro MCP server to read ticket ${input.ticketID}${title} via getTicket and check relevant Project Wiki pages via searchWiki.`,
+      `Use the Kabiro MCP server to inspect ticket ${input.ticketID}${title} via ticket({ action: "get" }) and relevant Project Wiki pages via wiki({ action: "search" }).`,
     ];
     if (input.changeID && input.workspaceID)
       parts.push(
-        `Active Change: ${input.changeID}. Workspace: ${input.workspaceID}. Inspect getChangeDelivery and takeOverTicketEditing if you plan to edit directly in the Workspace.`,
+        `Active Change: ${input.changeID}. Workspace: ${input.workspaceID}. Use delivery({ action: "status" }) and workspace({ action: "ssh" }) or workspace({ action: "takeOver" }) to work directly in the Workspace.`,
       );
     else if (input.workspaceID) parts.push(`Workspace: ${input.workspaceID}.`);
     parts.push("Implement the approved requirements and verify every acceptance criterion.");
     return parts.join(" ");
   }
   if (input.projectID && input.workspaceID)
-    return `Use the Kabiro MCP server to inspect project ${input.projectID} (workspace ${input.workspaceID}) via listTickets and listWikiPages, then help me work on this repository.`;
+    return `Use the Kabiro MCP server to inspect project ${input.projectID} (workspace ${input.workspaceID}) via projects({ action: "overview" }), then help me work on this repository.`;
   if (input.projectID)
-    return `Use the Kabiro MCP server to inspect project ${input.projectID} via listTickets and listWikiPages, then help me plan or implement the next Ticket.`;
-  return "Use the Kabiro MCP server (listProjects) to inspect my accessible Kabiro Projects, Tickets, and Workspaces.";
+    return `Use the Kabiro MCP server to inspect project ${input.projectID} via projects({ action: "overview" }), then help me plan, build, or deploy.`;
+  return 'Use the Kabiro MCP server via projects({ action: "list" }) to inspect my accessible Kabiro Projects, Tickets, Agents, and Deploy Targets.';
 }
 
 export const workspaceSSHHostAlias = (workspaceID: string): string =>

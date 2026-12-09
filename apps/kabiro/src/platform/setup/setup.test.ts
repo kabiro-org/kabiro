@@ -12,7 +12,9 @@ import {
   readRequiredEnvironmentVariables,
   requiredConfiguration,
   SetupConfigurationError,
+  scanRepositoryAdoption,
   setupConfigurationFeedback,
+  validateAdoptionFiles,
   validateConfiguration,
   validateSetupProposal,
 } from "./configuration";
@@ -316,6 +318,64 @@ describe("setup configuration validation", () => {
     }
     for (const failure of [null, "", "Unknown failure", "Project ActorTemplate is invalid"])
       expect(setupConfigurationFeedback(failure)).toBeUndefined();
+  });
+
+  test.each([
+    {
+      label: "greenfield Node+Terraform+Agents repo needs adoption",
+      paths: [
+        "package.json",
+        "bun.lock",
+        ".github/workflows/ci.yml",
+        "terraform/main.tf",
+        "src/mastra/agents/triage.ts",
+        ".mcp.json",
+        ".env.example",
+      ],
+      ready: false,
+      runtimes: ["bun", "node"],
+      expectMissingCount: 3,
+      expectAgentFramework: "mastra",
+      expectTerraformCount: 1,
+    },
+    {
+      label: "already adopted Kabiro + Pulumi repo is ready",
+      paths: [...requiredConfiguration, "go.mod", "infra/Pulumi.yaml", "Dockerfile"],
+      ready: true,
+      runtimes: ["docker", "go"],
+      expectMissingCount: 0,
+      expectAgentFramework: null,
+      expectTerraformCount: 0,
+    },
+  ])(
+    "scanRepositoryAdoption: $label",
+    ({
+      paths,
+      ready,
+      runtimes,
+      expectMissingCount,
+      expectAgentFramework,
+      expectTerraformCount,
+    }) => {
+      const report = scanRepositoryAdoption(paths);
+      expect(report.ready).toBe(ready);
+      expect(report.runtimes).toEqual([...runtimes]);
+      expect(report.factoryFiles.missing).toHaveLength(expectMissingCount);
+      expect(report.iac.terraform).toHaveLength(expectTerraformCount);
+      if (expectAgentFramework) expect(report.agents.frameworks).toContain(expectAgentFramework);
+    },
+  );
+
+  test("validateAdoptionFiles reports per-file schema errors cleanly", () => {
+    const ok = validateAdoptionFiles(configurationFiles());
+    expect(ok).toEqual({ valid: true, errors: [] });
+
+    const bad = validateAdoptionFiles([
+      { path: ".kabiro/system.json", content: "{}" },
+      { path: workflowPath, content: "on: push\njobs: {}" },
+    ]);
+    expect(bad.valid).toBe(false);
+    expect(bad.errors.map((e) => e.path)).toEqual([".kabiro/system.json", workflowPath]);
   });
 });
 

@@ -26,6 +26,10 @@ import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/wo
 import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/coding/workspace/ssh-gateway";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import { createUserSSHKeys } from "../../apps/kabiro/src/platform/access/ssh-keys";
+import {
+  scanRepositoryAdoption,
+  validateAdoptionFiles,
+} from "../../apps/kabiro/src/platform/setup/configuration";
 import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { envForgejoClient } from "../fixtures/forge";
 import { kabiroProcess } from "../fixtures/kabiro-process";
@@ -229,6 +233,11 @@ async function mcpFirstStartFixture(
           return principal;
         },
       },
+      setup: {
+        readiness: async () => ({ ready: true }),
+        scanAdoption: scanRepositoryAdoption,
+        validateFiles: validateAdoptionFiles,
+      },
       workspaceSources,
       workspaceSharing: createWorkspaceSharing(f.database, () => {}),
       runtimeAccess: {
@@ -359,12 +368,12 @@ test.each(["project", "workspace", "unopened project"])(
       async (f) => {
         const requestID = uid();
         if (selector !== "unopened project")
-          await callOk(f.client, "openWorkspace", { projectID: f.projectID });
+          await callOk(f.client, "workspace", { action: "open", projectID: f.projectID });
         const args =
           selector === "workspace"
-            ? { workspaceID: f.workspaceID, requestID }
-            : { projectID: f.projectID, requestID };
-        const result = await callErr(f.client, "startWorkspace", args);
+            ? { action: "start", workspaceID: f.workspaceID, requestID }
+            : { action: "start", projectID: f.projectID, requestID };
+        const result = await callErr(f.client, "workspace", args);
         expect(result.error).toEqual({
           code: "invalid",
           message: expect.stringContaining("immutable OCI image digest"),
@@ -380,7 +389,7 @@ test.each(["project", "workspace", "unopened project"])(
         await rm(f.repository, { recursive: true, force: true });
         f.recreateHandler();
         const beforeReplay = [...f.probe.calls];
-        expect(await callErr(f.client, "startWorkspace", args)).toEqual(result);
+        expect(await callErr(f.client, "workspace", args)).toEqual(result);
         expect(f.probe.calls).toEqual(beforeReplay);
       },
       "personal",
@@ -396,10 +405,14 @@ test(
     withMcp(async (f) => {
       const { client, probe, sql } = f;
       const requestID = uid();
-      expect(await callOk(client, "listWorkspaces", { projectID: f.projectID })).toEqual({
-        workspaces: [],
-      });
-      expect(await callOk(client, "openWorkspace", { projectID: f.projectID })).toMatchObject({
+      expect(await callOk(client, "workspace", { action: "list", projectID: f.projectID })).toEqual(
+        {
+          workspaces: [],
+        },
+      );
+      expect(
+        await callOk(client, "workspace", { action: "open", projectID: f.projectID }),
+      ).toMatchObject({
         workspaceID: f.workspaceID,
         state: "paused",
         failure: null,
@@ -410,7 +423,11 @@ test(
         await sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`,
       ).toHaveLength(0);
       expect(probe.calls).toHaveLength(0);
-      const started = await callOk(client, "startWorkspace", { projectID: f.projectID, requestID });
+      const started = await callOk(client, "workspace", {
+        action: "start",
+        projectID: f.projectID,
+        requestID,
+      });
       expect(started).toMatchObject({
         id: f.attemptID,
         workspaceId: f.workspaceID,
@@ -418,28 +435,18 @@ test(
         native: { state: "ACTOR_STATE_RUNNING" },
       });
       expect(probe.creates.get("Actor")).toBe(1);
-      const beforePreview = probe.calls.length;
-      await callErr(
-        client,
-        "getPreview",
-        { workspaceID: f.workspaceID, app: "app-undeclared" },
-        "not-found",
-      );
-      expect(probe.previewGrants).toHaveLength(0);
-      expect(
-        await callOk(client, "getPreview", { workspaceID: f.workspaceID, app: "app" }),
-      ).toMatchObject({
-        attemptID: f.attemptID,
-        app: "app",
+      const openedAfterStart = await callOk(client, "workspace", {
+        action: "open",
+        workspaceID: f.workspaceID,
       });
-      expect(probe.previewGrants).toEqual([
-        expect.objectContaining({ attemptID: f.attemptID, appChannel: "app" }),
-      ]);
-      expect(probe.calls).toHaveLength(beforePreview);
+      expect(openedAfterStart.workspaceID).toBe(f.workspaceID);
+      expect(Array.isArray(openedAfterStart.previews)).toBe(true);
       const beforeReplay = probe.calls.length;
       f.recreateHandler();
       for (const target of [{ projectID: f.projectID }, { workspaceID: f.workspaceID }]) {
-        expect(await callOk(client, "startWorkspace", { ...target, requestID })).toEqual(started);
+        expect(
+          await callOk(client, "workspace", { action: "start", ...target, requestID }),
+        ).toEqual(started);
       }
       expect(probe.calls).toHaveLength(beforeReplay);
       expect([...(await sql`SELECT id FROM kabiro.development_workspace`)]).toEqual([
@@ -449,8 +456,13 @@ test(
         ...(await sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle' AND completed_at IS NOT NULL`),
       ]).toEqual([{ id: requestID }]);
       expect(
-        (await callOk(client, "startWorkspace", { workspaceID: f.workspaceID, requestID: uid() }))
-          .id,
+        (
+          await callOk(client, "workspace", {
+            action: "start",
+            workspaceID: f.workspaceID,
+            requestID: uid(),
+          })
+        ).id,
       ).toBe(f.attemptID);
       expect(probe.creates.get("Actor")).toBe(1);
       await sql`UPDATE kabiro.project
@@ -467,12 +479,18 @@ test(
       })}::jsonb)
       WHERE id=${f.projectID}`;
       const beforeBlockedReplay = probe.calls.length;
-      expect(await callOk(client, "startWorkspace", { projectID: f.projectID, requestID })).toEqual(
-        started,
-      );
+      expect(
+        await callOk(client, "workspace", { action: "start", projectID: f.projectID, requestID }),
+      ).toEqual(started);
       expect(probe.calls).toHaveLength(beforeBlockedReplay);
       expect(
-        (await callOk(client, "startWorkspace", { projectID: f.projectID, requestID: uid() })).id,
+        (
+          await callOk(client, "workspace", {
+            action: "start",
+            projectID: f.projectID,
+            requestID: uid(),
+          })
+        ).id,
       ).toBe(f.attemptID);
       expect(probe.creates.get("Actor")).toBe(1);
       expect(probe.calls.slice(beforeBlockedReplay)).not.toContain("ResumeActor");
@@ -488,16 +506,21 @@ test(
       const otherProject = await cloneProject(f);
       const stranger = await seedUser(f, "Owned MCP user", "developer", otherProject);
       for (const args of [
-        { requestID: uid() },
-        { projectID: f.projectID, workspaceID: f.workspaceID, requestID: uid() },
-        { projectID: f.projectID, requestID: "not-a-request-id" },
+        { action: "start", requestID: uid() },
+        { action: "start", projectID: f.projectID, workspaceID: f.workspaceID, requestID: uid() },
+        { action: "start", projectID: f.projectID, requestID: "not-a-request-id" },
       ]) {
-        expect((await callTool(f.client, "startWorkspace", args)).isError).toBe(true);
+        expect((await callTool(f.client, "workspace", args)).isError).toBe(true);
       }
       expect((await f.client.listTools()).tools.map((t) => t.name)).not.toContain("stopWorkspace");
       expect(
-        (await callTool(f.client, "pauseWorkspace", { projectID: f.projectID, requestID: uid() }))
-          .isError,
+        (
+          await callTool(f.client, "workspace", {
+            action: "pause",
+            projectID: f.projectID,
+            requestID: uid(),
+          })
+        ).isError,
       ).toBe(true);
       for (const [userID, code] of [
         [contributor, "forbidden"],
@@ -505,16 +528,18 @@ test(
       ] as const) {
         await callErr(
           await f.connect(userID),
-          "startWorkspace",
-          { projectID: f.projectID, requestID: uid() },
+          "workspace",
+          { action: "start", projectID: f.projectID, requestID: uid() },
           code,
         );
       }
       const reader = await f.connect(f.userID, false);
-      expect((await reader.listTools()).tools.map((t) => t.name)).not.toContain("startWorkspace");
-      await expect(
-        callTool(reader, "startWorkspace", { projectID: f.projectID, requestID: uid() }),
-      ).rejects.toThrow("Tool startWorkspace not found");
+      await callErr(
+        reader,
+        "workspace",
+        { action: "start", projectID: f.projectID, requestID: uid() },
+        "forbidden",
+      );
       expect(f.probe.calls).toHaveLength(0);
       for (const table of ["development_workspace", "substrate_provision"])
         expect(await f.sql.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
@@ -530,7 +555,7 @@ test(
   () =>
     withMcp(async (f) => {
       const requestID = uid();
-      await callOk(f.client, "startWorkspace", { projectID: f.projectID, requestID });
+      await callOk(f.client, "workspace", { action: "start", projectID: f.projectID, requestID });
       const otherProject = await cloneProject(f);
       await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${otherProject},${f.userID},'developer',${f.userID})`;
@@ -540,12 +565,12 @@ test(
         ...(await f.sql`SELECT * FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
       ];
       const other = await f.connect(developer);
-      for (const [client, name, target] of [
-        [f.client, "startWorkspace", { projectID: otherProject }],
-        [other, "startWorkspace", { projectID: f.projectID }],
-        [f.client, "pauseWorkspace", { workspaceID: f.workspaceID }],
+      for (const [client, args] of [
+        [f.client, { action: "start", projectID: otherProject }],
+        [other, { action: "start", projectID: f.projectID }],
+        [f.client, { action: "pause", workspaceID: f.workspaceID }],
       ] as const) {
-        await callErr(client, name, { ...target, requestID }, "conflict");
+        await callErr(client, "workspace", { ...args, requestID }, "conflict");
       }
       expect(f.probe.calls).toHaveLength(before);
       expect([...(await f.sql`SELECT id FROM kabiro.development_workspace`)]).toEqual([
@@ -562,7 +587,12 @@ test(
       ]).toEqual(retained);
       await f.sql`UPDATE kabiro.project_membership SET role='product-contributor'
       WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-      await callErr(f.client, "startWorkspace", { projectID: f.projectID, requestID }, "forbidden");
+      await callErr(
+        f.client,
+        "workspace",
+        { action: "start", projectID: f.projectID, requestID },
+        "forbidden",
+      );
       expect(f.probe.calls).toHaveLength(before);
     }),
   60_000,
@@ -576,29 +606,32 @@ test(
       f.probe.lose = "CreateAtespace";
       await callErr(
         f.client,
-        "startWorkspace",
-        { projectID: f.projectID, requestID },
+        "workspace",
+        { action: "start", projectID: f.projectID, requestID },
         "unavailable",
       );
       const before = f.probe.calls.length;
       f.recreateHandler();
       expect(
-        await callOk(f.client, "startWorkspace", { projectID: f.projectID, requestID }),
+        await callOk(f.client, "workspace", { action: "start", projectID: f.projectID, requestID }),
       ).toEqual({
         requestID,
         state: "uncertain",
       });
-      expect(
-        (await callOk(f.client, "getWorkspace", { workspaceID: f.workspaceID })).runtime,
-      ).toBeNull();
-      await callOk(f.client, "openWorkspace", { projectID: f.projectID });
+      await callOk(f.client, "workspace", { action: "open", projectID: f.projectID });
       expect(f.probe.calls).toHaveLength(before);
       expect(await f.sql`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
       const [intent] = await f.sql`
       SELECT completed_at,result FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.lifecycle'`;
       expect(intent).toEqual({ completed_at: null, result: null });
       expect(
-        (await callOk(f.client, "startWorkspace", { projectID: f.projectID, requestID: uid() })).id,
+        (
+          await callOk(f.client, "workspace", {
+            action: "start",
+            projectID: f.projectID,
+            requestID: uid(),
+          })
+        ).id,
       ).toBe(f.attemptID);
       expect(f.probe.creates.get("Atespace")).toBe(1);
       expect(f.probe.creates.get("Actor")).toBe(1);
@@ -620,7 +653,11 @@ test(
           started.resolve();
           await release.promise;
         };
-        first = callTool(f.client, "startWorkspace", { projectID: f.projectID, requestID });
+        first = callTool(f.client, "workspace", {
+          action: "start",
+          projectID: f.projectID,
+          requestID,
+        });
         await Promise.race([
           started.promise,
           first.then((result) => {
@@ -631,14 +668,22 @@ test(
         ]);
         const before = f.probe.calls.length;
         expect(
-          await callOk(secondClient, "startWorkspace", { projectID: f.projectID, requestID }),
+          await callOk(secondClient, "workspace", {
+            action: "start",
+            projectID: f.projectID,
+            requestID,
+          }),
         ).toEqual({ requestID, state: "uncertain" });
         expect(f.probe.calls).toHaveLength(before);
         release.resolve();
         const result = await first;
         expect(result.isError).not.toBe(true);
         expect(
-          await callOk(secondClient, "startWorkspace", { projectID: f.projectID, requestID }),
+          await callOk(secondClient, "workspace", {
+            action: "start",
+            projectID: f.projectID,
+            requestID,
+          }),
         ).toEqual(mcpValue(result));
         expect(f.probe.calls).toHaveLength(before);
         expect(f.probe.creates.get("Actor")).toBe(1);
@@ -663,10 +708,8 @@ test(
       await f.sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
       VALUES(${personalID},${f.projectID},'personal',${f.userID},'main',${sha("a")},${f.userID})`;
       const client = await f.connect(guest);
-      const list = async () => (await callOk(client, "listWorkspaces")).workspaces;
-      expect(await list()).toEqual([]);
-      const ticketArgs = { projectID: f.projectID, limit: 1 };
-      expect(await callOk(client, "listTicketWorkspaces", ticketArgs)).toEqual({
+      const ticketArgs = { action: "list", projectID: f.projectID, limit: 1 };
+      expect(await callOk(client, "workspace", ticketArgs)).toEqual({
         workspaces: [
           {
             changeID: f.changeID,
@@ -674,60 +717,34 @@ test(
             title: "Owned native Ticket fence",
             state: "active",
             workspaceID: null,
+            prepared: false,
           },
         ],
-        nextOffset: null,
-      });
-      expect(await callOk(client, "listTicketWorkspaces", { ...ticketArgs, offset: 1 })).toEqual({
-        workspaces: [],
-        nextOffset: null,
       });
       await seedTicketWorkspace(f);
-      expect(await list()).toEqual([
-        {
-          workspaceID: f.workspaceID,
-          projectID: f.projectID,
-          kind: "ticket",
-          ownerID: null,
-          changeID: f.changeID,
-          collaborative: false,
-        },
-      ]);
-      const share = (permission: "observe" | null, expectedVersion: number) =>
-        callOk(f.client, "shareWorkspace", {
-          commandID: uid(),
-          workspaceID: personalID,
-          userID: guest,
-          permission,
-          expectedVersion,
-        });
-      await share("observe", 0);
-      expect((await list()).map((r: { workspaceID: string }) => r.workspaceID).sort()).toEqual(
-        [personalID, f.workspaceID].sort(),
-      );
+      expect(await callOk(client, "workspace", ticketArgs)).toEqual({
+        workspaces: [
+          {
+            changeID: f.changeID,
+            ticketID: f.ticketID,
+            title: "Owned native Ticket fence",
+            state: "active",
+            workspaceID: f.workspaceID,
+            prepared: true,
+          },
+        ],
+      });
       await f.sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${guest}`;
       await f.sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${guest},'product-contributor',${f.userID})`;
-      expect(await list()).toEqual([]);
-      await callErr(client, "listWorkspaces", { projectID: f.projectID }, "forbidden");
+      await callErr(client, "workspace", ticketArgs, "forbidden");
       await f.sql`UPDATE kabiro.project_membership SET role='developer'
       WHERE project_id=${f.projectID} AND user_id=${guest}`;
-      expect(await list()).toHaveLength(2);
-      await share(null, 1);
-      expect((await list()).map((r: { workspaceID: string }) => r.workspaceID)).toEqual([
-        f.workspaceID,
-      ]);
       await f.sql`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
-      expect(await callOk(client, "listTicketWorkspaces", ticketArgs)).toEqual({
-        workspaces: [],
-        nextOffset: null,
-      });
+      expect(await callOk(client, "workspace", ticketArgs)).toEqual({ workspaces: [] });
       await f.sql`UPDATE kabiro.change SET cancel_requested_at=NULL WHERE id=${f.changeID}`;
       await f.sql`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${f.ticketID}`;
-      expect(await callOk(client, "listTicketWorkspaces", ticketArgs)).toEqual({
-        workspaces: [],
-        nextOffset: null,
-      });
+      expect(await callOk(client, "workspace", ticketArgs)).toEqual({ workspaces: [] });
       expect(f.probe.calls).toHaveLength(0);
       expect([
         ...(await f.sql`SELECT id FROM kabiro.operation WHERE kind='workspace.lifecycle'`),
@@ -786,82 +803,61 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
       connect(guestGrant.accessToken),
       connect(readGrant.accessToken),
     ]);
-    const ownerToolNames = (await ownerClient.listTools()).tools.map((t) => t.name);
-    expect(ownerToolNames).toEqual(
-      expect.arrayContaining([
-        "runCommand",
-        "shareWorkspace",
-        "beginFileTransfer",
-        "downloadFileChunk",
-        "listTicketWorkspaces",
-        "takeOverTicketEditing",
-        "releaseTicketEditing",
-        "listTickets",
-        "getTicket",
-        "listWikiPages",
-        "readWikiPage",
-        "searchWiki",
-        "getChangeDelivery",
-        "getWorkspaceSsh",
-      ]),
-    );
-    expect(await callOk(ownerClient, "getWorkspaceEditing", { workspaceID })).toMatchObject({
-      kind: "personal",
-      canWrite: true,
+    const ownerToolNames = (await ownerClient.listTools()).tools.map((t) => t.name).sort();
+    expect(ownerToolNames).toEqual([
+      "agents",
+      "conversations",
+      "delivery",
+      "deploy",
+      "projects",
+      "releases",
+      "setup",
+      "system",
+      "ticket",
+      "wiki",
+      "workspace",
+    ]);
+    expect(ownerClient.getInstructions()).toContain("projects({ action: 'overview', projectID })");
+    const overview = await callOk(ownerClient, "projects", {
+      action: "overview",
+      projectID: project,
     });
-    const readToolNames = (await readClient.listTools()).tools.map((t) => t.name);
-    expect(readToolNames).toEqual(
-      expect.arrayContaining(["listTickets", "searchWiki", "getChangeDelivery"]),
-    );
-    for (const forbidden of ["runCommand", "beginFileTransfer", "releaseTicketEditing"])
-      expect(readToolNames).not.toContain(forbidden);
+    expect(overview.project.id).toBe(project);
+    expect(overview.role.developer).toBe(true);
+
+    // Read-only OAuth scope allows reads/overview/setup-validate, blocks mutating actions.
+    expect(
+      (await callOk(readClient, "projects", { action: "overview", projectID: project })).project.id,
+    ).toBe(project);
     await callErr(
       readClient,
-      "readFile",
-      { workspaceID, location: "container", path: "/etc/hostname" },
+      "workspace",
+      { action: "exec", workspaceID, command: "echo nope" },
       "forbidden",
     );
-    const transferURL = `${fixture.base}/api/workspace-transfers/${uid()}`;
-    expect((await fetch(transferURL)).status).toBe(401);
-    expect(
-      (await fetch(transferURL, { headers: { authorization: `Bearer ${readGrant.accessToken}` } }))
-        .status,
-    ).toBe(403);
-    expect(
-      (await fetch(transferURL, { headers: { authorization: `Bearer ${ownerGrant.accessToken}` } }))
-        .status,
-    ).toBe(404);
-    expect(
-      (await callOk(guestClient, "listWorkspaces", { projectID: project })).workspaces,
-    ).toHaveLength(0);
-    await callOk(ownerClient, "shareWorkspace", {
-      commandID: uid(),
-      workspaceID,
-      userID: guest,
-      permission: "observe",
-      expectedVersion: 0,
-    });
-    expect(
-      (await callOk(guestClient, "listWorkspaces", { projectID: project })).workspaces,
-    ).toHaveLength(1);
+    await callErr(
+      readClient,
+      "ticket",
+      { action: "create", projectID: project, title: "Must be blocked" },
+      "forbidden",
+    );
+    // Guest cannot access owner's private personal Workspace over SSH or exec.
+    await callErr(guestClient, "workspace", { action: "ssh", workspaceID }, "not-found");
     await callErr(
       guestClient,
-      "runCommand",
-      { requestID: uid(), workspaceID, command: "must-not-run" },
-      "forbidden",
+      "workspace",
+      { action: "exec", workspaceID, command: "must-not-run" },
+      "not-found",
     );
-    expect(await callOk(guestClient, "getWorkspaceEditing", { workspaceID })).toMatchObject({
-      kind: "personal",
-      canWrite: false,
+    // Developer with kabiro:work can create a Ticket cleanly via MCP.
+    const createdTicket = await callOk(ownerClient, "ticket", {
+      action: "create",
+      projectID: project,
+      title: "Created over consolidated MCP",
+      description: "Greenfield Factory MCP ticket creation",
     });
-    await callTool(ownerClient, "shareWorkspace", {
-      commandID: uid(),
-      workspaceID,
-      userID: guest,
-      permission: null,
-      expectedVersion: 1,
-    });
-    await callErr(guestClient, "getWorkspace", { workspaceID }, "not-found");
+    expect(createdTicket.ticket.title).toBe("Created over consolidated MCP");
+
     const anonymous = await fetch(`${fixture.base}/api/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -966,41 +962,84 @@ test(
       const contributorClient = await f.connect(contributor, false);
       const outsiderClient = await f.connect(outsider, true);
 
-      const listedTickets = await callOk(contributorClient, "listTickets", {
+      const overview = await callOk(contributorClient, "projects", {
+        action: "overview",
+        projectID: f.projectID,
+      });
+      expect(overview.tickets).toHaveLength(1);
+      expect(overview.wikiPages).toHaveLength(1);
+
+      const listedTickets = await callOk(contributorClient, "ticket", {
+        action: "list",
         projectID: f.projectID,
       });
       expect(listedTickets.tickets).toHaveLength(1);
-      expect(listedTickets.tickets[0]).toMatchObject({
+      expect(listedTickets.tickets[0]).toMatchObject({ ticketID: f.ticketID });
+
+      const ticketDetail = await callOk(contributorClient, "ticket", {
+        action: "get",
         ticketID: f.ticketID,
-        activeChangeID: f.changeID,
-        workspaceID: f.workspaceID,
       });
-      const ticketDetail = await callOk(contributorClient, "getTicket", { ticketID: f.ticketID });
       expect(ticketDetail.ticket.ticketID).toBe(f.ticketID);
-      expect(ticketDetail.approvedRequirement?.revisionID).toBe(reqRow.id);
-      expect(ticketDetail.latestTechnicalDesign?.canonicalContent).toBe(designContent);
-      expect(ticketDetail.activeChange).toMatchObject({
-        changeID: f.changeID,
-        workspaceID: f.workspaceID,
+      expect(ticketDetail.requirements[0]?.id).toBe(reqRow.id);
+      // Contributors must never see Developer-only technicalDesign; Developers do.
+      expect(ticketDetail.technicalDesign).toBeNull();
+      const devTicketDetail = await callOk(f.client, "ticket", {
+        action: "get",
+        ticketID: f.ticketID,
       });
-      const wikiList = await callOk(contributorClient, "listWikiPages", { projectID: f.projectID });
+      expect(devTicketDetail.technicalDesign?.canonicalContent).toBe(designContent);
+
+      // Private non-ticket Orchestrator conversations belong only to their creator.
+      const privateConvID = uid();
+      await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, space, mode, created_by)
+        VALUES(${privateConvID}, ${f.projectID}, 'project', 'plan', ${f.userID})`;
+      const contribConvs = await callOk(contributorClient, "conversations", {
+        action: "list",
+        projectID: f.projectID,
+      });
+      expect(
+        contribConvs.conversations.map((c: { conversationID: string }) => c.conversationID),
+      ).not.toContain(privateConvID);
+      await callErr(
+        contributorClient,
+        "conversations",
+        { action: "read", projectID: f.projectID, conversationID: privateConvID },
+        "not-found",
+      );
+      const ownerConvs = await callOk(f.client, "conversations", {
+        action: "list",
+        projectID: f.projectID,
+      });
+      expect(
+        ownerConvs.conversations.map((c: { conversationID: string }) => c.conversationID),
+      ).toContain(privateConvID);
+
+      const wikiList = await callOk(contributorClient, "wiki", {
+        action: "list",
+        projectID: f.projectID,
+      });
       expect(wikiList.pages).toHaveLength(1);
       expect(wikiList.pages[0].pageID).toBe(pageID);
-      const wikiPage = await callOk(contributorClient, "readWikiPage", {
+
+      const wikiPage = await callOk(contributorClient, "wiki", {
+        action: "read",
+        projectID: f.projectID,
         pageID,
-        offset: 0,
-        limit: 20,
       });
-      expect(wikiPage.content).toBe(wikiBody.slice(0, 20));
-      expect(wikiPage.nextOffset).toBe(20);
-      const wikiSearch = await callOk(contributorClient, "searchWiki", {
+      expect(wikiPage.page.body).toBe(wikiBody);
+
+      const wikiSearch = await callOk(contributorClient, "wiki", {
+        action: "search",
         projectID: f.projectID,
         query: "Substrate",
       });
       expect(wikiSearch.results).toHaveLength(1);
       expect(wikiSearch.results[0].pageID).toBe(pageID);
       expect(wikiSearch.results[0].snippet).toContain("Substrate");
-      const delivery = await callOk(contributorClient, "getChangeDelivery", {
+
+      const delivery = await callOk(contributorClient, "delivery", {
+        action: "status",
         changeID: f.changeID,
       });
       expect(delivery.latestCommit).toMatchObject({ commitSha: commitSHA, state: "succeeded" });
@@ -1017,9 +1056,32 @@ test(
       expect(delivery.openReviewThreads).toHaveLength(1);
       expect(delivery.openReviewThreads[0].id).toBe(feedbackID);
 
-      await callErr(outsiderClient, "listTickets", { projectID: f.projectID }, "not-found");
+      // Repo-to-Factory adoption scanner over MCP
+      const scan = await callOk(f.client, "setup", {
+        action: "scan",
+        projectID: f.projectID,
+        paths: [
+          "package.json",
+          "terraform/main.tf",
+          "src/mastra/agents/support.ts",
+          ".env.example",
+        ],
+      });
+      expect(scan.adoption.ready).toBe(false);
+      expect(scan.adoption.iac.terraform).toEqual(["terraform/main.tf"]);
+      expect(scan.adoption.agents.frameworks).toEqual(["mastra"]);
 
-      const sshInfo = await callOk(f.client, "getWorkspaceSsh", { workspaceID: f.workspaceID });
+      await callErr(
+        outsiderClient,
+        "ticket",
+        { action: "list", projectID: f.projectID },
+        "not-found",
+      );
+
+      const sshInfo = await callOk(f.client, "workspace", {
+        action: "ssh",
+        workspaceID: f.workspaceID,
+      });
       expect(sshInfo).toMatchObject({
         workspaceID: f.workspaceID,
         kind: "ticket",
@@ -1033,7 +1095,8 @@ test(
 
       const releaseID = uid();
       expect(
-        await callOk(f.client, "releaseTicketEditing", {
+        await callOk(f.client, "workspace", {
+          action: "release",
           workspaceID: f.workspaceID,
           requestID: releaseID,
           epoch: 3,
@@ -1544,16 +1607,59 @@ type AuthorityCtx = {
 };
 
 test.each([
-  ["listTickets", true, (c: AuthorityCtx) => ({ projectID: c.projectID })],
-  ["getTicket", true, (c: AuthorityCtx) => ({ ticketID: c.ticketID })],
-  ["listWikiPages", true, (c: AuthorityCtx) => ({ projectID: c.projectID })],
-  ["readWikiPage", true, (c: AuthorityCtx) => ({ pageID: c.pageID })],
-  ["searchWiki", true, (c: AuthorityCtx) => ({ projectID: c.projectID, query: "Substrate" })],
-  ["getChangeDelivery", true, (c: AuthorityCtx) => ({ changeID: c.changeID })],
-  ["getWorkspaceSsh", false, (c: AuthorityCtx) => ({ workspaceID: c.workspaceID })],
+  [
+    "projects:overview",
+    "projects",
+    true,
+    (c: AuthorityCtx) => ({ action: "overview", projectID: c.projectID }),
+  ],
+  [
+    "ticket:list",
+    "ticket",
+    true,
+    (c: AuthorityCtx) => ({ action: "list", projectID: c.projectID }),
+  ],
+  ["ticket:get", "ticket", true, (c: AuthorityCtx) => ({ action: "get", ticketID: c.ticketID })],
+  ["wiki:list", "wiki", true, (c: AuthorityCtx) => ({ action: "list", projectID: c.projectID })],
+  [
+    "wiki:read",
+    "wiki",
+    true,
+    (c: AuthorityCtx) => ({ action: "read", projectID: c.projectID, pageID: c.pageID }),
+  ],
+  [
+    "wiki:search",
+    "wiki",
+    true,
+    (c: AuthorityCtx) => ({ action: "search", projectID: c.projectID, query: "Substrate" }),
+  ],
+  [
+    "delivery:status",
+    "delivery",
+    true,
+    (c: AuthorityCtx) => ({ action: "status", changeID: c.changeID }),
+  ],
+  [
+    "conversations:list",
+    "conversations",
+    true,
+    (c: AuthorityCtx) => ({ action: "list", projectID: c.projectID }),
+  ],
+  [
+    "setup:scan",
+    "setup",
+    false,
+    (c: AuthorityCtx) => ({ action: "scan", projectID: c.projectID, paths: ["package.json"] }),
+  ],
+  [
+    "workspace:ssh",
+    "workspace",
+    false,
+    (c: AuthorityCtx) => ({ action: "ssh", workspaceID: c.workspaceID }),
+  ],
 ] as const)(
-  "Read-only Factory MCP tool %s enforces outsider and contributor authority without waking compute",
-  (tool, contributorAllowed, buildArgs) =>
+  "Read-only Factory MCP %s enforces outsider and contributor authority without waking compute",
+  (_label, tool, contributorAllowed, buildArgs) =>
     withMcp(async (f) => {
       const pageID = await seedWikiPage(
         f,

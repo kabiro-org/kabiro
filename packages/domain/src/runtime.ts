@@ -1,6 +1,61 @@
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 
+const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS = [
+  "registry.npmjs.org",
+  "registry.yarnpkg.com",
+  "pypi.org",
+  "files.pythonhosted.org",
+  "proxy.golang.org",
+  "sum.golang.org",
+  "index.crates.io",
+  "static.crates.io",
+  "crates.io",
+  "objects.githubusercontent.com",
+  "codeload.github.com",
+  "raw.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "nodejs.org",
+  "bun.sh",
+  "rubygems.org",
+  "repo1.maven.org",
+  "api.nuget.org",
+] as const;
+
+export function resolveActorEgressRules(options: {
+  connectorHost: string;
+  connectorPort: number;
+  egressHosts?: readonly string[] | undefined;
+  openRegistryEgress?: boolean | undefined;
+  isolated?: boolean | undefined;
+}): Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }> {
+  const baseHosts = [...new Set([options.connectorHost, ...(options.egressHosts ?? [])])];
+  if (options.openRegistryEgress !== true || options.isolated) {
+    return [
+      { tlsPassthrough: { hostnames: baseHosts, ports: { numbers: [options.connectorPort] } } },
+    ];
+  }
+  if (options.connectorPort === 443) {
+    return [
+      {
+        tlsPassthrough: {
+          hostnames: [...new Set([...baseHosts, ...DEV_PACKAGE_REGISTRY_EGRESS_HOSTS])],
+          ports: { numbers: [443] },
+        },
+      },
+    ];
+  }
+  return [
+    { tlsPassthrough: { hostnames: baseHosts, ports: { numbers: [options.connectorPort] } } },
+    {
+      tlsPassthrough: {
+        hostnames: [...DEV_PACKAGE_REGISTRY_EGRESS_HOSTS],
+        ports: { numbers: [443] },
+      },
+    },
+  ];
+}
+
 const isPlainUrl = (url: URL, protocol: string | readonly string[], expectedPath?: string) =>
   (typeof protocol === "string" ? url.protocol === protocol : protocol.includes(url.protocol)) &&
   !url.username &&
