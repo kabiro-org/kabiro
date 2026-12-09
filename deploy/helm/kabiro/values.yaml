@@ -2,6 +2,10 @@
 # Use an @sha256 digest reference for anything other than local acceptance.
 image: ""
 imagePullPolicy: IfNotPresent
+# Single source of truth for public hostnames (e.g. "factory.example.com" or "kabiro.local").
+# Derives https://<domain> (Kabiro), https://git.<domain> (Forgejo), *.runtime.<domain> (Sandboxes),
+# and <domain>:2222 (SSH). Explicit publicURL / forgejoPublicURL override the derived origins.
+domain: ""
 publicURL: ""
 forgejoPublicURL: ""
 development: false
@@ -111,24 +115,50 @@ backup:
     # For example `backup:my-bucket/kabiro`. Empty keeps backups on the claim only.
     path: ""
 
-# Default-deny ingress for this release's Pods plus the flows Kabiro uses. Requires a CNI
-# that enforces NetworkPolicy; without one the objects are accepted and ignored.
+# Default-deny ingress for this release's Pods plus the exact flows Kabiro and its built-in
+# edge proxy use. Requires a CNI that enforces NetworkPolicy; without one the objects are
+# accepted and ignored.
 networkPolicy:
   enabled: true
-  # Namespaces whose Pods may reach Kabiro and Forgejo on their HTTP ports when
-  # ingress.enabled is true. Empty allows every namespace; set the controller's namespace
-  # labels, for example {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}.
-  ingressControllerNamespaceSelector: {}
 
-ingress:
-  enabled: false
-  className: ""
-  # Empty issues installation-owned TLS and renews leaves automatically. No host CA tooling.
-  # Set an operator-owned TLS Secret to opt out; then supply kabiro-ca.pem with native config.
-  tlsSecret: ""
-  # Optional cert-manager ClusterIssuer name (adds cert-manager.io/cluster-issuer annotation).
-  certManagerIssuer: ""
-  annotations: {}
+# Built-in Traefik v3 edge proxy (HTTP->HTTPS redirect, HTTPS + WebSockets for Kabiro/Forgejo/
+# *.runtime.<domain>, and TCP passthrough on port 2222 for Workspace SSH) via one single Service.
+# Provider-agnostic (AKS, EKS, GKE, Hetzner, bare metal, local Kind). Automatically skipped when
+# development=true (loopback port-forward mode).
+edge:
+  enabled: true
+  # Optional digest-pinned Traefik image override; empty uses image-pins.json.
+  image: ""
+  # LoadBalancer for cloud clusters; ClusterIP or NodePort for single-node local clusters (e.g. Kind).
+  serviceType: LoadBalancer
+  # Optional provider-agnostic Service annotations (e.g. static LoadBalancer IP).
+  serviceAnnotations: {}
+  # Bind hostPorts 443 and 2222 on the node (useful for local Kind clusters without a LoadBalancer).
+  hostPorts: false
+  # Optional ServiceAccount annotations (e.g. Azure/AWS/GCP Workload Identity for passwordless ACME DNS-01).
+  serviceAccountAnnotations: {}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: "1", memory: 256Mi}
+
+# TLS termination on the built-in edge proxy:
+#   - "local":  installation-owned CA + auto-renewing leaf cert (zero external tooling; default).
+#   - "acme":   public Let's Encrypt wildcard TLS via DNS-01 directly in Traefik (no cert-manager).
+#   - "secret": operator-supplied Kubernetes TLS Secret (e.g. local mkcert or enterprise PKI).
+tls:
+  mode: local
+  # Used only when tls.mode is "secret".
+  secretName: ""
+  # Used only when tls.mode is "acme". Supports all lego DNS-01 providers (azuredns, cloudflare, hetzner, route53, ...).
+  acme:
+    email: ""
+    dnsProvider: ""
+    # Optional Secret whose keys are injected as env vars into Traefik for the DNS provider.
+    # Omit when authenticating via cloud Workload Identity (edge.serviceAccountAnnotations).
+    credentialsSecret: ""
+    # Optional ACME CA server override (e.g. Let's Encrypt staging).
+    caServer: ""
+    storageSize: 128Mi
 
 # Optional control-plane scheduling constraints (e.g., pin control services away from Substrate worker pools).
 nodeSelector: {}
@@ -203,18 +233,18 @@ voice:
     requests: {cpu: 250m, memory: 768Mi}
     limits: {cpu: "2", memory: 2Gi}
 
-# Optional native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access
-# into Substrate Workspaces using SSH public keys stored in user settings (no CLI).
+# Native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access into Substrate Workspaces
+# using SSH public keys stored in user settings (no CLI). Fronted automatically on port 2222 by
+# the built-in edge LoadBalancer when edge.enabled is true.
 ssh:
-  enabled: false
+  enabled: true
   port: 2222
   # Optional public hostname override shown in SSH connection commands (defaults to publicHost).
   host: ""
-  # Optional Service type for the dedicated SSH Service (ClusterIP, NodePort, or LoadBalancer).
+  # Internal Service type (ClusterIP when fronted by built-in edge; LoadBalancer/NodePort only
+  # if edge is disabled or a separate SSH IP is desired).
   serviceType: ClusterIP
-  # Optional CIDR allowlist (e.g. ["203.0.113.0/24"]) for SSH NetworkPolicy ingress rules.
-  # When serviceType is LoadBalancer or NodePort and neither allowedCIDRs nor networkPolicyFrom
-  # is set, external TCP traffic is allowed from 0.0.0.0/0 and ::/0.
+  # Optional CIDR allowlist (e.g. ["203.0.113.0/24"]) restricting TCP port 2222 ingress.
   allowedCIDRs: []
   # Optional explicit NetworkPolicyPeer entries appended to the SSH ingress `from` list.
   networkPolicyFrom: []

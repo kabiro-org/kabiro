@@ -510,6 +510,11 @@ describe("native Actor template rendering and resources", () => {
       process.env["KABIRO_REGISTRY_CA_FILE"] = join(dir, "missing.pem");
       expect(() => ca(kFile)).toThrow();
       delete process.env["KABIRO_REGISTRY_CA_FILE"];
+      expect(ca(undefined)).toBe("");
+      process.env["KABIRO_REGISTRY_CA_FILE"] = rFile;
+      writeFileSync(rFile, regCA);
+      expect(ca(undefined)).toBe(regCA);
+      delete process.env["KABIRO_REGISTRY_CA_FILE"];
       writeFileSync(kFile, `${kabiroCA}-----BEGIN PRIVATE KEY-----\nnot-public`);
       expect(() => ca(kFile)).toThrow("public certificates only");
     } finally {

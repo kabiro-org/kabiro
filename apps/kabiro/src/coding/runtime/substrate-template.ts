@@ -30,14 +30,14 @@ type SubstrateBootstrap = {
   initialReadOnly?: boolean;
 };
 
-export function substrateBootstrapCA(kabiroCAFile: string) {
+export function substrateBootstrapCA(kabiroCAFile?: string) {
   const publicCA = (file: string) => {
     const pem = readFileSync(file, "utf8");
     if (!pem.includes("-----BEGIN CERTIFICATE-----") || pem.includes("PRIVATE KEY"))
       throw new Error("Native bootstrap trust must contain public certificates only");
     return pem;
   };
-  const kabiroCA = publicCA(kabiroCAFile);
+  const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
   const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
   // The chart's default is not extra trust: Substrate already supplies system roots.
   // Keep the original bytes (and template hash) when no additional CA is admitted.
@@ -48,6 +48,7 @@ export function substrateBootstrapCA(kabiroCAFile: string) {
   )
     return kabiroCA;
   const registryCA = publicCA(registryCAFile).trim();
+  if (!kabiroCA) return `${registryCA}\n`;
   return kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
 }
 

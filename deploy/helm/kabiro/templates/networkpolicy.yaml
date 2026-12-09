@@ -1,23 +1,25 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- /*
 Ingress is denied for every Pod of this release, then each flow Kabiro uses is allowed:
-  Kabiro   <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), editor namespaces, ingress controller
-  Forgejo   <- Kabiro, ingress controller
+  Edge      <- external & in-cluster clients on 8080/8443 (and 2222 when SSH is enabled)
+  Kabiro    <- Kabiro (MCP public keys), Forgejo (callbacks, OIDC discovery), editor namespaces, Edge
+  Forgejo   <- Kabiro, Edge
   PostgreSQL<- Kabiro, the pre-upgrade maintenance Job, the backup Job
   OpenBao   <- Kabiro, the backup Job
   Garage    <- Kabiro, the backup Job
 `kubectl port-forward` (kabiro:connect, Source/editor forwards) enters through the Pod's own
 loopback and is not subject to these policies. Probes come from the kubelet on the node.
 Editor namespaces carry app.kubernetes.io/managed-by=kabiro.
-Native Actors use their admitted public HTTPS/WSS origins through the TLS ingress,
+Native Actors use their admitted public HTTPS/WSS origins through the TLS edge,
 not an internal HTTP Forgejo route. Neither path may reach PostgreSQL, OpenBao or Garage.
 */ -}}
 {{- $name := include "kabiro.name" . }}
 {{- $instance := .Release.Name }}
+{{- $edgeEnabled := include "kabiro.edgeEnabled" . }}
+{{- $sshEnabled := include "kabiro.sshEnabled" . }}
 {{- $runtime := dict "namespaceSelector" (dict "matchLabels" (dict "app.kubernetes.io/managed-by" "kabiro")) }}
-{{- $controller := dict "namespaceSelector" (default (dict) .Values.networkPolicy.ingressControllerNamespaceSelector) }}
 {{- $peers := dict }}
-{{- range $component := list "kabiro" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "backup" }}
+{{- range $component := list "kabiro" "forgejo" "postgres" "openbao" "objects" "voice" "maintenance" "backup" "edge" }}
 {{- $_ := set $peers $component (dict "podSelector" (dict "matchLabels" (dict "app.kubernetes.io/instance" $instance "app.kubernetes.io/component" $component))) }}
 {{- end }}
 {{- /*
@@ -25,9 +27,10 @@ Pods created by a Job can be refused for a few seconds after they start, until t
 their labels. The backup steps retry their connections for that reason.
 */}}
 {{- $backup := ternary (list (get $peers "backup")) (list) .Values.backup.enabled }}
+{{- $edgePeer := ternary (list (get $peers "edge")) (list) (ne $edgeEnabled "") }}
 {{- $rules := list
-  (dict "component" "kabiro" "port" 3000 "from" (list (get $peers "kabiro") (get $peers "forgejo") $runtime) "controller" true)
-  (dict "component" "forgejo" "port" 3000 "from" (list (get $peers "kabiro")) "controller" true)
+  (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "kabiro") (get $peers "forgejo") $runtime) $edgePeer))
+  (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer))
   (dict "component" "postgres" "port" 5432 "from" (concat (list (get $peers "kabiro") (get $peers "maintenance")) $backup))
   (dict "component" "openbao" "port" 8200 "from" (concat (list (get $peers "kabiro") (get $peers "openbao")) $backup))
   (dict "component" "objects" "port" 3900 "from" (concat (list (get $peers "kabiro")) $backup)) }}
@@ -35,9 +38,13 @@ their labels. The backup steps retry their connections for that reason.
 {{- $rules = append $rules (dict "component" "voice" "port" .Values.voice.port "from" (list (get $peers "kabiro"))) }}
 {{- end }}
 {{- $ssh := default (dict) .Values.ssh }}
-{{- if $ssh.enabled }}
+{{- $sshPort := default 2222 $ssh.port }}
+{{- if $sshEnabled }}
 {{- $sshServiceType := default "ClusterIP" $ssh.serviceType }}
 {{- $sshFrom := list }}
+{{- if $edgeEnabled }}
+{{- $sshFrom = append $sshFrom (get $peers "edge") }}
+{{- end }}
 {{- range $peer := (default (list) $ssh.networkPolicyFrom) }}
 {{- $sshFrom = append $sshFrom $peer }}
 {{- end }}
@@ -45,12 +52,11 @@ their labels. The backup steps retry their connections for that reason.
 {{- $sshFrom = append $sshFrom (dict "ipBlock" (dict "cidr" $cidr)) }}
 {{- end }}
 {{- $sshExternal := has $sshServiceType (list "LoadBalancer" "NodePort") }}
-{{- if and $sshExternal (eq (len $sshFrom) 0) }}
-{{- $sshFrom = list (dict "ipBlock" (dict "cidr" "0.0.0.0/0")) (dict "ipBlock" (dict "cidr" "::/0")) }}
+{{- if and $sshExternal (eq (len (default (list) $ssh.allowedCIDRs)) 0) (eq (len (default (list) $ssh.networkPolicyFrom)) 0) }}
+{{- $sshFrom = concat $sshFrom (list (dict "ipBlock" (dict "cidr" "0.0.0.0/0")) (dict "ipBlock" (dict "cidr" "::/0"))) }}
 {{- end }}
-{{- $sshController := not $sshExternal }}
-{{- if or (gt (len $sshFrom) 0) (and $sshController .Values.ingress.enabled) }}
-{{- $rules = append $rules (dict "component" "kabiro-ssh" "targetComponent" "kabiro" "port" (default 2222 $ssh.port) "from" $sshFrom "controller" $sshController) }}
+{{- if gt (len $sshFrom) 0 }}
+{{- $rules = append $rules (dict "component" "kabiro-ssh" "targetComponent" "kabiro" "port" $sshPort "from" $sshFrom) }}
 {{- end }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
@@ -65,11 +71,7 @@ spec:
       app.kubernetes.io/instance: {{ $instance | quote }}
   policyTypes: [Ingress]
 {{- range $rule := $rules }}
-{{- $from := $rule.from }}
-{{- if and $rule.controller $.Values.ingress.enabled }}
-{{- $from = append $from $controller }}
-{{- end }}
-{{- if gt (len $from) 0 }}
+{{- if gt (len $rule.from) 0 }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -85,10 +87,88 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- toYaml $from | nindent 8 }}
+        {{- toYaml $rule.from | nindent 8 }}
       ports:
         - {protocol: TCP, port: {{ $rule.port }}}
 {{- end }}
+{{- end }}
+{{- if $edgeEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-allow-edge
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $instance | quote }}
+      app.kubernetes.io/component: edge
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock: {cidr: "0.0.0.0/0"}
+        - ipBlock: {cidr: "::/0"}
+        - namespaceSelector: {}
+      ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 8443}
+    {{- if $sshEnabled }}
+    - from:
+        {{- if or (gt (len (default (list) $ssh.allowedCIDRs)) 0) (gt (len (default (list) $ssh.networkPolicyFrom)) 0) }}
+        {{- range $cidr := (default (list) $ssh.allowedCIDRs) }}
+        - ipBlock: {cidr: {{ $cidr | quote }}}
+        {{- end }}
+        {{- with $ssh.networkPolicyFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- else }}
+        - ipBlock: {cidr: "0.0.0.0/0"}
+        - ipBlock: {cidr: "::/0"}
+        - namespaceSelector: {}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 2222}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-restrict-edge-egress
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $instance | quote }}
+      app.kubernetes.io/component: edge
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $instance | quote }}
+              app.kubernetes.io/component: kabiro
+      ports:
+        - {protocol: TCP, port: 3000}
+        {{- if $sshEnabled }}
+        - {protocol: TCP, port: {{ $sshPort }}}
+        {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $instance | quote }}
+              app.kubernetes.io/component: forgejo
+      ports:
+        - {protocol: TCP, port: 3000}
+    {{- if eq (include "kabiro.tlsMode" .) "acme" }}
+    - ports:
+        - {protocol: TCP, port: 443}
+    {{- end }}
 {{- end }}
 {{- /*
 Backends have no reason to start connections beyond DNS. OpenBao also dials its own Service

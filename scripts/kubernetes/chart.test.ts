@@ -14,9 +14,11 @@ const setStr = (s: string) => split(s).flatMap((p) => ["--set-string", p]);
 const localVals = set(
   `image=${appImage} publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com development=true`,
 );
-const ingressSpec =
-  "development=false publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com ingress.enabled=true";
-const ingressVals = set(ingressSpec);
+const edgeSpec =
+  "development=false publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true";
+const edgeVals = set(edgeSpec);
+const acmeSpec =
+  "development=false publicURL= forgejoPublicURL= domain=factory.example.com tls.mode=acme tls.acme.email=ops@factory.example.com tls.acme.dnsProvider=azuredns tls.acme.credentialsSecret=dns-creds";
 const nativeSecrets = set(
   "substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
 );
@@ -766,18 +768,18 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
   const ext = (
     await render([
       ...extPgS3,
-      ...set(
-        "ingress.enabled=true podDisruptionBudget.enabled=true metrics.serviceMonitor.enabled=true",
-      ),
-      ...setStr("ingress.tlsSecret=prod-tls ingress.certManagerIssuer=letsencrypt-prod"),
+      ...set(`${edgeSpec} podDisruptionBudget.enabled=true metrics.serviceMonitor.enabled=true`),
+      ...setStr("tls.mode=secret tls.secretName=prod-tls"),
     ])
   ).all;
   expect(find(ext, "StatefulSet", "portable-postgres")).toBeUndefined();
   expect(find(ext, "StatefulSet", "portable-objects")).toBeUndefined();
   expect(find(ext, "PodDisruptionBudget")).toBeDefined();
+  expect(find(ext, "PodDisruptionBudget", "portable-edge")).toBeDefined();
   expect(find(ext, "PodDisruptionBudget", "portable-zero")).toBeUndefined();
   expect(find(ext, "ServiceMonitor")).toBeDefined();
-  expect(annOf(find(ext, "Ingress"), "cert-manager.io/cluster-issuer")).toBe("letsencrypt-prod");
+  expect(find(ext, "Deployment", "portable-edge")).toBeDefined();
+  expect(find(ext, "Ingress")).toBeUndefined();
 
   const localPreset = (
     await render(
@@ -791,6 +793,7 @@ test.concurrent("chart overrides: starterImages, maintenance fence, CPU right-si
     KABIRO_FORGEJO_PUBLIC_URL: "https://git.kabiro.example",
   });
   expect(cfgOf(localPreset, "kabiro-config")["KABIRO_ZERO_CACHE_PUBLIC_URL"]).toBeUndefined();
+  expect(find(localPreset, "Deployment", "kabiro-edge")).toBeUndefined();
   expect(find(localPreset, "Ingress")).toBeUndefined();
 
   const genAll = await allOf();
@@ -901,9 +904,30 @@ test.concurrent.each<[string, string[], string]>([
   ],
   ["empty backup.schedule", tplArgs(set("backup.schedule=")), "backup.schedule"],
   [
-    "Ingress colliding hosts",
-    tplArgs([...ingressVals, ...set("publicURL=https://git.example.com:444")]),
+    "Edge colliding hosts",
+    tplArgs([...edgeVals, ...set("publicURL=https://git.example.com:444")]),
     "distinct Kabiro and Forgejo DNS hostnames",
+  ],
+  [
+    "invalid domain",
+    tplArgs(set(`image=${appImage} development=false domain=https://bad.example`), []),
+    "domain",
+  ],
+  ["invalid tls.mode", tplArgs([...edgeVals, ...set("tls.mode=bogus")]), "tls.mode"],
+  [
+    "acme missing email",
+    tplArgs([...edgeVals, ...set("tls.mode=acme tls.acme.dnsProvider=azuredns")]),
+    "tls.acme.email",
+  ],
+  [
+    "acme missing dnsProvider",
+    tplArgs([...edgeVals, ...set("tls.mode=acme tls.acme.email=ops@example.com")]),
+    "tls.acme.dnsProvider",
+  ],
+  [
+    "secret missing secretName",
+    tplArgs([...edgeVals, ...set("tls.mode=secret")]),
+    "tls.secretName",
   ],
 ])("chart validation rejects %s", async (_label, args, expectedError) => {
   const res = await helm(args, false);
@@ -911,7 +935,7 @@ test.concurrent.each<[string, string[], string]>([
   expect(res.stderr).toContain(expectedError);
 });
 
-test.concurrent("NetworkPolicies enforce default-deny, exact component flows, backup access, Ingress selector, and disable flag", async () => {
+test.concurrent("NetworkPolicies enforce default-deny, exact component flows, built-in edge, backup access, and disable flag", async () => {
   const defPols = policies(await allOf());
   const byName = new Map(defPols.map((p) => [nameOf(p), p]));
   expect(at(byName.get("portable-default-deny-ingress"), "spec")).toMatchObject({
@@ -961,26 +985,25 @@ test.concurrent("NetworkPolicies enforce default-deny, exact component flows, ba
     { protocol: "TCP", port: 53 },
   ]);
 
-  expect(defPols.flatMap(peersOf).some((p) => p.namespaceSelector?.matchLabels?.["team"])).toBe(
-    false,
+  const edgePols = policies(await allOf(edgeSpec));
+  const edgeByName = new Map(edgePols.map((p) => [nameOf(p), p]));
+  for (const target of ["kabiro", "forgejo", "kabiro-ssh"])
+    expect(peersOf(edgeByName.get(`portable-allow-${target}`))).toContainEqual({
+      podSelector: {
+        matchLabels: {
+          "app.kubernetes.io/instance": "portable",
+          "app.kubernetes.io/component": "edge",
+        },
+      },
+    });
+  expect(edgeByName.get("portable-allow-edge")).toBeDefined();
+  expect(JSON.stringify(edgeByName.get("portable-restrict-edge-egress"))).not.toContain(
+    '"port":443',
   );
-  const edgePols = policies(
-    await allOf(
-      `${ingressSpec} networkPolicy.ingressControllerNamespaceSelector.matchLabels.team=edge`,
-    ),
-  );
-  const edgeNames = edgePols
-    .filter((p) =>
-      peersOf(p).some((peer) => peer.namespaceSelector?.matchLabels?.["team"] === "edge"),
-    )
-    .map(nameOf)
-    .sort();
-  expect(edgeNames).toEqual(["portable-allow-forgejo", "portable-allow-kabiro"]);
-  const ingressPols = policies(await allOf(ingressSpec));
-  expect(ingressPols.find((p) => nameOf(p) === "portable-allow-zero")).toBeUndefined();
-  expect(peersOf(ingressPols.find((p) => nameOf(p) === "portable-allow-kabiro"))).toContainEqual({
-    namespaceSelector: {},
-  });
+  const acmePols = policies(await allOf(acmeSpec));
+  expect(
+    JSON.stringify(acmePols.find((p) => nameOf(p) === "portable-restrict-edge-egress")),
+  ).toContain('"port":443');
   expect(policies(await allOf("networkPolicy.enabled=false"))).toHaveLength(0);
   const noBackup = policies(await allOf("backup.enabled=false"));
   expect(JSON.stringify(noBackup)).not.toContain('"backup"');
@@ -1000,9 +1023,13 @@ test.each<[string, string[]]>([
       "existingSecrets.credentials=owned-credentials existingSecrets.objects=owned-objects existingSecrets.openbaoTLS=owned-tls",
     ),
   ],
+  ["built-in edge with local TLS and SSH", set(edgeSpec)],
+  ["built-in edge with ACME DNS-01 public TLS", set(acmeSpec)],
   [
-    "Ingress with controller namespace",
-    set(`${ingressSpec} networkPolicy.ingressControllerNamespaceSelector.matchLabels.team=edge`),
+    "built-in edge with operator TLS secret and hostPorts",
+    set(
+      `${edgeSpec} tls.mode=secret tls.secretName=mkcert-tls edge.serviceType=ClusterIP edge.hostPorts=true`,
+    ),
   ],
   ["policies disabled", set("networkPolicy.enabled=false")],
   ["backups disabled", set("backup.enabled=false")],
@@ -1014,8 +1041,10 @@ test.each<[string, string[]]>([
   ],
   ["external PostgreSQL & S3 with backups", extPgS3],
   [
-    "SSH LoadBalancer with Ingress",
-    set(`${ingressSpec} ssh.enabled=true ssh.serviceType=LoadBalancer`),
+    "SSH LoadBalancer with edge disabled",
+    set(
+      "development=false publicURL= forgejoPublicURL= domain=factory.example.com edge.enabled=false ssh.enabled=true ssh.serviceType=LoadBalancer",
+    ),
   ],
 ])(
   "the %s renders valid Kubernetes objects",
@@ -1075,15 +1104,22 @@ test.each([
 );
 
 const allTcp: PolicyPeer[] = [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }];
-const edgeFrom: PolicyPeer[] = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+const edgePodPeer: PolicyPeer = {
+  podSelector: {
+    matchLabels: {
+      "app.kubernetes.io/instance": "portable",
+      "app.kubernetes.io/component": "edge",
+    },
+  },
+};
 const bastionFrom: PolicyPeer[] = [{ namespaceSelector: { matchLabels: { role: "bastion" } } }];
 const cidr10: PolicyPeer[] = [{ ipBlock: { cidr: "10.20.0.0/16" } }];
 const cidr203: PolicyPeer[] = [{ ipBlock: { cidr: "203.0.113.0/24" } }];
 
 test.each<[string, boolean, boolean, string, string, PolicyPeer[] | undefined]>([
-  ["ssh disabled without ingress", false, false, "ClusterIP", "", undefined],
-  ["ssh disabled with ingress", false, true, "ClusterIP", "", undefined],
-  ["ssh ClusterIP without ingress", true, false, "ClusterIP", "", undefined],
+  ["ssh disabled without edge", false, false, "ClusterIP", "", undefined],
+  ["ssh disabled with edge", false, true, "ClusterIP", "", undefined],
+  ["ssh ClusterIP without edge", true, false, "ClusterIP", "", undefined],
   [
     "ssh ClusterIP allowedCIDRs",
     true,
@@ -1100,25 +1136,23 @@ test.each<[string, boolean, boolean, string, string, PolicyPeer[] | undefined]>(
     "ssh.networkPolicyFrom[0].namespaceSelector.matchLabels.role=bastion",
     bastionFrom,
   ],
-  ["ssh ClusterIP with ingress", true, true, "ClusterIP", "", edgeFrom],
-  ["ssh LoadBalancer without ingress", true, false, "LoadBalancer", "", allTcp],
-  ["ssh LoadBalancer with ingress", true, true, "LoadBalancer", "", allTcp],
+  ["ssh ClusterIP with edge", true, true, "ClusterIP", "", [edgePodPeer]],
+  ["ssh LoadBalancer without edge", true, false, "LoadBalancer", "", allTcp],
+  ["ssh LoadBalancer with edge", true, true, "LoadBalancer", "", [edgePodPeer, ...allTcp]],
   [
-    "ssh LoadBalancer allowedCIDRs",
+    "ssh LoadBalancer allowedCIDRs with edge",
     true,
     true,
     "LoadBalancer",
     "ssh.allowedCIDRs[0]=203.0.113.0/24",
-    cidr203,
+    [edgePodPeer, ...cidr203],
   ],
-  ["ssh NodePort without ingress", true, false, "NodePort", "", allTcp],
-  ["ssh NodePort with ingress", true, true, "NodePort", "", allTcp],
-])("SSH NetworkPolicy handles %s", async (_name, sshOn, ingOn, svcType, extra, expectedFrom) => {
-  const ing = ingOn
-    ? `${ingressSpec} networkPolicy.ingressControllerNamespaceSelector.matchLabels.team=edge`
-    : "ingress.enabled=false";
+  ["ssh NodePort without edge", true, false, "NodePort", "", allTcp],
+  ["ssh NodePort with edge", true, true, "NodePort", "", [edgePodPeer, ...allTcp]],
+])("SSH NetworkPolicy handles %s", async (_name, sshOn, edgeOn, svcType, extra, expectedFrom) => {
+  const edgeArgs = edgeOn ? edgeSpec : "edge.enabled=false";
   const allPols = policies(
-    await allOf(`${ing} ssh.enabled=${sshOn} ssh.serviceType=${svcType} ${extra}`),
+    await allOf(`${edgeArgs} ssh.enabled=${sshOn} ssh.serviceType=${svcType} ${extra}`),
   );
   for (const p of allPols)
     for (const r of at<Array<{ from?: unknown[] }> | undefined>(p, "spec.ingress") ?? []) {
@@ -1179,13 +1213,14 @@ test.each([
   },
 );
 
-test("propagates nodeSelector and tolerations to every Helm workload including backups and jobs", async () => {
+test("propagates nodeSelector and tolerations to every Helm workload including edge, backups and jobs", async () => {
   const found = workloads(
     await allOf(
-      "nodeSelector.kabiro\\.dev/pool=control-plane tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=control-plane tolerations[0].effect=NoSchedule backup.enabled=true ingress.enabled=true ingress.tls.enabled=true voice.enabled=true maintenance.enabled=true",
+      `${edgeSpec} nodeSelector.kabiro\\.dev/pool=control-plane tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=control-plane tolerations[0].effect=NoSchedule backup.enabled=true voice.enabled=true maintenance.enabled=true`,
     ),
   );
-  expect(found.length).toBeGreaterThanOrEqual(9);
+  expect(found.length).toBeGreaterThanOrEqual(10);
+  expect(found.some((w) => nameOf(w) === "portable-edge")).toBe(true);
   for (const w of found)
     expect(podOf(w)).toMatchObject({
       nodeSelector: { "kubernetes.io/os": "linux", "kabiro.dev/pool": "control-plane" },
@@ -1195,7 +1230,7 @@ test("propagates nodeSelector and tolerations to every Helm workload including b
     });
 });
 
-// --- Managed & operator-supplied Ingress TLS (merged from ingress-tls-chart.test.ts) ---
+// --- Built-in Traefik v3 Edge & TLS (local CA, public ACME DNS-01, operator secret) ---
 
 const projectedTrustSources = [
   {
@@ -1206,20 +1241,20 @@ const projectedTrustSources = [
   },
   { secret: { name: "portable-ingress-ca", items: [{ key: "ca.crt", path: "kabiro-ca.pem" }] } },
 ];
-const renderIngress = (extra: string[] = [], cache = true) =>
+const renderEdge = (extra: string[] = [], cache = true) =>
   render(
     [
       ...setStr(`image=${appImage}`),
       ...set(
-        "publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com ingress.enabled=true",
+        "publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true",
       ),
       ...extra,
     ],
     { namespace: "kabiro-proof", base: [], cache },
   );
 
-test.concurrent("Ingress TLS supplies retained CA/leaf certs, issuer isolation, trust projection, operator cert, and upgrade fence", async () => {
-  const { all } = await renderIngress();
+test.concurrent("Built-in Edge supports domain derivation, local CA, public ACME DNS-01, operator secret, SSH TCP passthrough, and upgrade fence", async () => {
+  const { all } = await renderEdge();
   const root = find(all, "Secret", "portable-ingress-ca");
   const leaf = find(all, "Secret", "portable-ingress-tls");
   expect(root?.["kind"]).toBe("Secret");
@@ -1242,20 +1277,37 @@ test.concurrent("Ingress TLS supplies retained CA/leaf certs, issuer isolation, 
       "helm.sh/resource-policy": "keep",
       "kabiro.dev/tls-hosts": JSON.stringify(ingressHosts),
     });
-  const ingress = find(all, "Ingress");
-  expect(at(ingress, "spec.tls")).toEqual([
-    { secretName: "portable-ingress-tls", hosts: ingressHosts },
+
+  // Built-in Traefik v3 edgeDeployment, ConfigMap, and single LoadBalancer Service (80, 443, 2222)
+  expect(find(all, "Ingress")).toBeUndefined();
+  const edgeDep = find(all, "Deployment", "portable-edge");
+  expect(at(c0(edgeDep), "image")).toBe(imagePins.edge);
+  expect(at(c0(edgeDep), "securityContext")).toMatchObject({
+    runAsUser: 65532,
+    runAsNonRoot: true,
+    readOnlyRootFilesystem: true,
+    allowPrivilegeEscalation: false,
+    capabilities: { drop: ["ALL"] },
+  });
+  expect(at(podOf(edgeDep), "automountServiceAccountToken")).toBe(false);
+  const edgeSvc = find(all, "Service", "portable-edge");
+  expect(at(edgeSvc, "spec.type")).toBe("LoadBalancer");
+  expect(at<Array<{ port: number }>>(edgeSvc, "spec.ports").map((p) => p.port)).toEqual([
+    80, 443, 2222,
   ]);
-  expect(at<Array<{ host: string }>>(ingress, "spec.rules").map((r) => r.host)).toEqual(
-    ingressHosts,
+  const edgeCfg = cfgOf(all, "portable-edge-config");
+  const traefikStatic = parse(edgeCfg["traefik.yaml"] ?? "") as Doc;
+  const traefikDynamic = parse(edgeCfg["routes.yaml"] ?? "") as Doc;
+  expect(at(traefikStatic, "entryPoints.websecure.address")).toBe(":8443");
+  expect(at(traefikStatic, "entryPoints.ssh.address")).toBe(":2222");
+  expect(at<string>(traefikDynamic, "http.routers.kabiro.rule")).toContain("kabiro.example.com");
+  expect(at<string>(traefikDynamic, "http.routers.kabiro.rule")).toContain(
+    "\\.runtime\\.kabiro\\.example\\.com$",
   );
-  expect(at(ingress, "spec.rules.0.http.paths")).toEqual([
-    {
-      path: "/",
-      pathType: "Prefix",
-      backend: { service: { name: "portable-kabiro", port: { number: 3000 } } },
-    },
-  ]);
+  expect(at(traefikDynamic, "tcp.services.ssh.loadBalancer.servers.0.address")).toBe(
+    "portable-ssh.kabiro-proof.svc:2222",
+  );
+  expect(at(traefikDynamic, "tls.certificates.0.certFile")).toBe("/run/traefik/tls/tls.crt");
   expect(cfgOf(all)["KABIRO_ZERO_CACHE_PUBLIC_URL"]).toBeUndefined();
 
   const tlsCron = all.find((r) => r["kind"] === "CronJob" && nameOf(r).endsWith("-ingress-tls"));
@@ -1303,21 +1355,88 @@ test.concurrent("Ingress TLS supplies retained CA/leaf certs, issuer isolation, 
     expect(vol?.["secret"]).toBeUndefined();
   }
 
-  const opAll = (await renderIngress(set("ingress.tlsSecret=enterprise-certificate"))).all;
+  // Domain single-source-of-truth + Public ACME DNS-01 mode (zero cert-manager, zero kabiro-ca.pem)
+  const acmeAll = (
+    await render(
+      [
+        ...setStr(`image=${appImage}`),
+        ...set(acmeSpec),
+        ...set("edge.serviceAccountAnnotations.azure\\.workload\\.identity/client-id=client-123"),
+      ],
+      { namespace: "kabiro-prod", base: [] },
+    )
+  ).all;
+  expect(cfgOf(acmeAll)).toMatchObject({
+    KABIRO_BASE_URL: "https://factory.example.com",
+    KABIRO_FORGEJO_PUBLIC_URL: "https://git.factory.example.com",
+    KABIRO_SSH_PORT: "2222",
+  });
+  expect(
+    acmeAll.some(
+      (r) => nameOf(r) === "portable-ingress-ca" || nameOf(r) === "portable-ingress-tls",
+    ),
+  ).toBe(false);
+  const acmeEdge = find(acmeAll, "Deployment", "portable-edge");
+  expect(at(acmeEdge, "spec.strategy")).toEqual({ type: "Recreate" });
+  expect(at(podOf(acmeEdge), "automountServiceAccountToken")).toBe(true);
+  expect(at(c0(acmeEdge), "envFrom")).toEqual([{ secretRef: { name: "dns-creds" } }]);
+  expect(find(acmeAll, "PersistentVolumeClaim", "portable-edge-acme")).toBeDefined();
+  const acmeStatic = parse(cfgOf(acmeAll, "portable-edge-config")["traefik.yaml"] ?? "") as Doc;
+  const acmeDynamic = parse(cfgOf(acmeAll, "portable-edge-config")["routes.yaml"] ?? "") as Doc;
+  expect(at(acmeStatic, "certificatesResolvers.letsencrypt.acme")).toMatchObject({
+    email: "ops@factory.example.com",
+    storage: "/var/lib/traefik/acme.json",
+    dnsChallenge: { provider: "azuredns" },
+  });
+  expect(at(acmeDynamic, "http.routers.kabiro.tls")).toEqual({
+    certResolver: "letsencrypt",
+    domains: [
+      {
+        main: "factory.example.com",
+        sans: ["git.factory.example.com", "*.runtime.factory.example.com"],
+      },
+    ],
+  });
+  // Public WebPKI mode requires only configuration.json — no kabiro-ca.pem!
+  expect(
+    volOf(find(acmeAll, "Deployment", "portable"), "substrate-configuration")?.["secret"],
+  ).toEqual({
+    secretName: "native-workspaces",
+    items: [{ key: "configuration.json", path: "configuration.json" }],
+  });
+
+  // Operator-owned TLS Secret mode (e.g. local mkcert or enterprise PKI)
+  const opAll = (await renderEdge(set("tls.mode=secret tls.secretName=enterprise-certificate")))
+    .all;
   expect(
     opAll.some((r) => nameOf(r) === "portable-ingress-ca" || nameOf(r) === "portable-ingress-tls"),
   ).toBe(false);
-  expect(at(find(opAll, "Ingress"), "spec.tls.0.secretName")).toBe("enterprise-certificate");
-  expect(volOf(find(opAll, "Deployment"), "substrate-configuration")?.["secret"]).toEqual({
-    secretName: "native-workspaces",
-    items: [
-      { key: "configuration.json", path: "configuration.json" },
-      { key: "kabiro-ca.pem", path: "kabiro-ca.pem" },
-    ],
-  });
+  expect(at(volOf(find(opAll, "Deployment", "portable-edge"), "tls"), "secret.secretName")).toBe(
+    "enterprise-certificate",
+  );
+  expect(
+    at(
+      volOf(find(opAll, "Deployment", "portable"), "substrate-configuration"),
+      "projected.sources",
+    ),
+  ).toEqual([
+    {
+      secret: {
+        name: "native-workspaces",
+        items: [{ key: "configuration.json", path: "configuration.json" }],
+      },
+    },
+    {
+      secret: {
+        name: "native-workspaces",
+        items: [{ key: "kabiro-ca.pem", path: "kabiro-ca.pem" }],
+        optional: true,
+      },
+    },
+  ]);
 
   const maintJob = find(
-    (await renderIngress(set("maintenance.fenceOnUpgrade=true"))).all,
+    (await renderEdge(set("maintenance.fenceOnUpgrade=true"))).all,
     "Job",
     "portable-maintenance",
   );
@@ -1338,7 +1457,7 @@ test.concurrent("Ingress TLS supplies retained CA/leaf certs, issuer isolation, 
 });
 
 test("online upgrades retain renewed leaves and refuse lost or changed CA ownership", async () => {
-  const generated = (await renderIngress()).all.filter(
+  const generated = (await renderEdge()).all.filter(
     (r) => r["kind"] === "Secret" && nameOf(r).startsWith("portable-ingress-"),
   );
   const saved = new Map(generated.map((r) => [nameOf(r), r]));
@@ -1411,7 +1530,7 @@ test("online upgrades retain renewed leaves and refuse lost or changed CA owners
     ),
   ];
   try {
-    const upgraded = (await renderIngress(extra, false)).all.filter(
+    const upgraded = (await renderEdge(extra, false)).all.filter(
       (r) => r["kind"] === "Secret" && saved.has(nameOf(r)),
     );
     expect(upgraded).toHaveLength(2);
@@ -1419,13 +1538,13 @@ test("online upgrades retain renewed leaves and refuse lost or changed CA owners
     const ca = saved.get("portable-ingress-ca");
     if (!ca) throw new Error("Missing test CA");
     saved.delete("portable-ingress-ca");
-    await expect(renderIngress(extra, false)).rejects.toThrow(
+    await expect(renderEdge(extra, false)).rejects.toThrow(
       "retained managed Ingress TLS identity is missing",
     );
     saved.set("portable-ingress-ca", ca);
     const meta = ca["metadata"] as Doc;
     meta["labels"] = { ...(meta["labels"] as Dict), "app.kubernetes.io/instance": "another-owner" };
-    await expect(renderIngress(extra, false)).rejects.toThrow("owner or hostnames changed");
+    await expect(renderEdge(extra, false)).rejects.toThrow("owner or hostnames changed");
   } finally {
     await api.stop(true);
   }

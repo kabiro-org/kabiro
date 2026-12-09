@@ -43,7 +43,7 @@ spec:
     app.kubernetes.io/component: kabiro
   ports:
     - {name: http, port: 3000, targetPort: 3000}
-{{- if (default (dict) .Values.ssh).enabled }}
+{{- if include "kabiro.sshEnabled" . }}
 ---
 apiVersion: v1
 kind: Service
@@ -53,12 +53,12 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
     app.kubernetes.io/component: kabiro-ssh
 spec:
-  type: {{ default "ClusterIP" .Values.ssh.serviceType }}
+  type: {{ default "ClusterIP" (default (dict) .Values.ssh).serviceType }}
   selector:
     app.kubernetes.io/instance: {{ .Release.Name | quote }}
     app.kubernetes.io/component: kabiro
   ports:
     - name: ssh
-      port: {{ default 2222 .Values.ssh.port }}
-      targetPort: {{ default 2222 .Values.ssh.port }}
+      port: {{ default 2222 (default (dict) .Values.ssh).port }}
+      targetPort: {{ default 2222 (default (dict) .Values.ssh).port }}
 {{- end }}

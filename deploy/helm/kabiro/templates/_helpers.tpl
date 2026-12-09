@@ -8,8 +8,23 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
+{{- define "kabiro.domain" -}}
+{{- $domain := trim (default "" .Values.domain) -}}
+{{- if $domain -}}
+{{- if or (gt (len $domain) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $domain)) -}}
+{{- fail "domain must be a lowercase DNS hostname without scheme, port or path (for example factory.example.com or kabiro.local)" -}}
+{{- end -}}
+{{- range $label := splitList "." $domain -}}
+{{- if gt (len $label) 63 -}}{{- fail "domain DNS labels must not exceed 63 characters" -}}{{- end -}}
+{{- end -}}
+{{- $domain -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "kabiro.publicURL" -}}
-{{- $value := required "Set publicURL to the browser-facing Kabiro origin" .Values.publicURL -}}
+{{- $domain := include "kabiro.domain" . -}}
+{{- $raw := default (ternary (printf "https://%s" $domain) "" (ne $domain "")) .Values.publicURL -}}
+{{- $value := required "Set domain or publicURL to the browser-facing Kabiro origin" $raw -}}
 {{- $url := urlParse $value -}}
 {{- if or (not (has $url.scheme (list "http" "https"))) (not $url.host) $url.userinfo $url.query $url.fragment (and $url.path (ne $url.path "/")) -}}
 {{- fail "publicURL must be an HTTP(S) origin without credentials, query or path" -}}
@@ -27,7 +42,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
 {{- define "kabiro.forgeURL" -}}
-{{- $value := required "Set forgejoPublicURL to the browser-facing Forgejo origin" .Values.forgejoPublicURL -}}
+{{- $domain := include "kabiro.domain" . -}}
+{{- $raw := default (ternary (printf "https://git.%s" $domain) "" (ne $domain "")) .Values.forgejoPublicURL -}}
+{{- $value := required "Set domain or forgejoPublicURL to the browser-facing Forgejo origin" $raw -}}
 {{- $url := urlParse $value -}}
 {{- if or (not (has $url.scheme (list "http" "https"))) (not $url.host) $url.userinfo $url.query $url.fragment (and $url.path (ne $url.path "/")) -}}
 {{- fail "forgejoPublicURL must be an HTTP(S) origin without credentials, query or path" -}}
@@ -38,7 +55,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- if or (regexMatch "^[0-9.]+(:[0-9]+)?$" $url.host) (hasPrefix "[" $url.host) (and (contains ":" $url.host) (not (hasSuffix ":443" $url.host))) -}}
 {{- fail "Native forgejoPublicURL requires a DNS hostname on TLS port 443" -}}
 {{- end -}}
-{{- if eq (trimSuffix "/" .Values.publicURL) (trimSuffix "/" $value) -}}
+{{- if eq (include "kabiro.publicURL" .) (trimSuffix "/" $value) -}}
 {{- fail "Kabiro and Forgejo require distinct browser origins" -}}
 {{- end -}}
 {{- trimSuffix "/" $value -}}
@@ -112,9 +129,37 @@ tolerations:
 {{- default (printf "%s-openbao-tls" (include "kabiro.name" .)) .Values.existingSecrets.openbaoTLS -}}
 {{- end -}}
 
-{{- /* An explicit operator certificate opts out of installation-owned issuance. */ -}}
+{{- define "kabiro.edgeEnabled" -}}
+{{- $edge := default (dict) .Values.edge -}}
+{{- if and (not .Values.development) (or (not (hasKey $edge "enabled")) (ne (toString (get $edge "enabled")) "false")) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "kabiro.sshEnabled" -}}
+{{- $ssh := default (dict) .Values.ssh -}}
+{{- if or (not (hasKey $ssh "enabled")) (ne (toString (get $ssh "enabled")) "false") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "kabiro.tlsMode" -}}
+{{- $tls := default (dict) .Values.tls -}}
+{{- $mode := default "local" (get $tls "mode") -}}
+{{- if not (has $mode (list "local" "acme" "secret")) -}}
+{{- fail "tls.mode must be one of: local, acme, secret" -}}
+{{- end -}}
+{{- if include "kabiro.edgeEnabled" . -}}
+{{- if eq $mode "acme" -}}
+{{- $acme := default (dict) (get $tls "acme") -}}
+{{- $_ := required "tls.acme.email is required when tls.mode is acme" (get $acme "email") -}}
+{{- $_ := required "tls.acme.dnsProvider is required when tls.mode is acme" (get $acme "dnsProvider") -}}
+{{- else if eq $mode "secret" -}}
+{{- $_ := required "tls.secretName is required when tls.mode is secret" (get $tls "secretName") -}}
+{{- end -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+
+{{- /* Installation-owned CA + leaf renewal runs when built-in edge uses tls.mode=local. */ -}}
 {{- define "kabiro.managedIngressTLS" -}}
-{{- if and .Values.ingress.enabled (not .Values.ingress.tlsSecret) -}}true{{- end -}}
+{{- if and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "local") -}}true{{- end -}}
 {{- end -}}
 
 {{- /* All native-configuration consumers must use the same public trust projection. */ -}}
@@ -128,10 +173,20 @@ projected:
     - secret:
         name: {{ include "kabiro.name" . }}-ingress-ca
         items: [{key: ca.crt, path: kabiro-ca.pem}]
-{{- else -}}
+{{- else if and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "acme") -}}
 secret:
   secretName: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
-  items: [{key: configuration.json, path: configuration.json}, {key: kabiro-ca.pem, path: kabiro-ca.pem}]
+  items: [{key: configuration.json, path: configuration.json}]
+{{- else -}}
+projected:
+  sources:
+    - secret:
+        name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
+        items: [{key: configuration.json, path: configuration.json}]
+    - secret:
+        name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
+        items: [{key: kabiro-ca.pem, path: kabiro-ca.pem}]
+        optional: true
 {{- end -}}
 {{- end -}}
 

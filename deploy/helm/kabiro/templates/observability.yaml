@@ -29,6 +29,21 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
       app.kubernetes.io/component: postgres
 {{- end }}
+{{- if include "kabiro.edgeEnabled" . }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kabiro.name" . }}-edge
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: edge
+{{- end }}
 {{- end }}
 {{- $sm := default (dict) (default (dict) .Values.metrics).serviceMonitor }}
 {{- if $sm.enabled }}

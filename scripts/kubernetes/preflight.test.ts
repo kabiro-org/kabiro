@@ -74,6 +74,12 @@ function clusterFixture() {
       },
     ],
   };
+  const podcertDiscovery = {
+    kind: "APIResourceList",
+    apiVersion: "v1",
+    groupVersion: "certificates.k8s.io/v1beta1",
+    resources: [{ kind: "ClusterTrustBundle" }, { kind: "PodCertificateRequest" }],
+  };
   const resources = {
     sandboxconfig: sandbox,
     workerpools: { items: [pool] },
@@ -86,6 +92,11 @@ function clusterFixture() {
   const run: Kubectl = async (args) => {
     calls.push([...args]);
     expect(args[0]).toBe("get");
+    if (args[1] === "--raw") {
+      if (args[2] === "/apis/certificates.k8s.io/v1beta1")
+        return { exitCode: 0, stdout: JSON.stringify(podcertDiscovery), stderr: "" };
+      return { exitCode: 1, stdout: "", stderr: "not found" };
+    }
     const kind = args[1] ?? "";
     const val =
       kind === "pods"
@@ -107,7 +118,19 @@ function clusterFixture() {
     if (!val) throw new Error("Unexpected preflight resource");
     return { exitCode: 0, stdout: JSON.stringify(val), stderr: "" };
   };
-  return { configuration, sandbox, pool, node, worker, namespace, storage, resources, run, calls };
+  return {
+    configuration,
+    sandbox,
+    pool,
+    node,
+    worker,
+    namespace,
+    storage,
+    podcertDiscovery,
+    resources,
+    run,
+    calls,
+  };
 }
 
 type Fixture = ReturnType<typeof clusterFixture>;
@@ -134,9 +157,9 @@ test("native amd64 and ARM preflight pass only for matching ready pools, nodes, 
   const f = clusterFixture();
   const checks = await runReadOnly(f);
   expect(preflightExitCode(checks)).toBe(0);
-  expect(checks.filter((c) => c.status === "PASS")).toHaveLength(4);
+  expect(checks.filter((c) => c.status === "PASS")).toHaveLength(5);
   expect(checks.find((c) => c.id === "native.assignment")?.status).toBe("WARN");
-  expect(formatPreflight(checks)).toContain("4 passed, 1 warnings, 0 failed");
+  expect(formatPreflight(checks)).toContain("5 passed, 1 warnings, 0 failed");
   expect(f.calls.some((a) => a.includes("secrets") || a.includes("pods/log"))).toBe(false);
 
   // ARM64 requires matching node & pool architecture
@@ -159,10 +182,18 @@ test("native amd64 and ARM preflight pass only for matching ready pools, nodes, 
     async () => ({ exitCode: 1, stdout: "", stderr: "forbidden" }),
   );
   expect(preflightExitCode(failed)).toBe(1);
-  expect(failed.filter((c) => c.status === "FAIL")).toHaveLength(4);
+  expect(failed.filter((c) => c.status === "FAIL")).toHaveLength(5);
 });
 
 test.each<[string, (f: Fixture) => void, string, number]>([
+  [
+    "missing PodCertificateRequest/ClusterTrustBundle API",
+    (f) => {
+      f.podcertDiscovery.resources = [];
+    },
+    "cluster.podcert",
+    4,
+  ],
   ["profile", (f) => (f.sandbox.spec.defaultVersion = "unqualified"), "", -1],
   ["pool not ready", (f) => (f.pool.status.readyReplicas = 0), "", -1],
   ["architecture", (f) => (f.node.status.nodeInfo.architecture = "arm64"), "", -1],
@@ -194,13 +225,13 @@ test.each<[string, (f: Fixture) => void, string, number]>([
     "missing API admission",
     (f) => delete f.namespace.metadata.labels["ate.dev/api-access"],
     "release.namespace",
-    3,
+    4,
   ],
   [
     "disabled API admission",
     (f) => (f.namespace.metadata.labels["ate.dev/api-access"] = "false"),
     "release.namespace",
-    3,
+    4,
   ],
 ])(
   "native preflight fails closed on %s without a privileged fallback",
@@ -284,6 +315,13 @@ if (${serviceAccount}) {
   assert.deepEqual(args.slice(0, 4), ["--context", "operator", "--request-timeout=10s", "get"]);
 }
 const resources = ${JSON.stringify(f.resources)};
+if (args[4] === "--raw") {
+  if (args[5] === "/apis/certificates.k8s.io/v1beta1") {
+    console.log(${JSON.stringify(JSON.stringify(f.podcertDiscovery))});
+    process.exit(0);
+  }
+  process.exit(1);
+}
 if (${observationFails} && args[4] === "namespace") process.exit(1);
 assert.ok(Object.hasOwn(resources, args[4]));
 console.log(JSON.stringify(resources[args[4]]));
@@ -326,7 +364,7 @@ console.log(JSON.stringify(resources[args[4]]));
       ]);
       expect(stderr).toBe("");
       const checks = JSON.parse(stdout) as Array<{ id: string; status: string }>;
-      expect(checks.filter((c) => c.status === "PASS")).toHaveLength(observationFails ? 3 : 4);
+      expect(checks.filter((c) => c.status === "PASS")).toHaveLength(observationFails ? 4 : 5);
       expect(
         checks.filter((c) => c.status === "FAIL").map(({ id, status }) => ({ id, status })),
       ).toEqual(observationFails ? [{ id: "release.namespace", status: "FAIL" }] : []);
@@ -339,7 +377,7 @@ console.log(JSON.stringify(resources[args[4]]));
         commands.length,
         commands.every((c) => c.args[3] === "get"),
         new Set(commands.map((c) => c.file)).size,
-      ]).toEqual([6, true, 1]);
+      ]).toEqual([7, true, 1]);
       if (serviceAccount) for (const c of commands) await expect(access(c.file)).rejects.toThrow();
       expect(await readFile(operatorFile, "utf8")).toBe(operatorConfig);
     }),

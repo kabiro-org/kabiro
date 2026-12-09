@@ -76,7 +76,7 @@ const installationConfiguration = z.strictObject({
       url.pathname === "/internal/runtime-connect"
     );
   }),
-  kabiroCAFile: z.string().startsWith("/"),
+  kabiroCAFile: z.string().startsWith("/").optional(),
   workloadImage: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
   resources: substrateResources.optional(),
   browserResources: substrateResources.optional(),

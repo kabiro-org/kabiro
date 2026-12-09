@@ -27,21 +27,6 @@ Built on Kubernetes for Linux `arm64` and `amd64`, using **pinned official Subst
   <img alt="Idea, Interview, Requirements, Design, Build, Review, Deliver and Learn. People approve requirements and delivery." src="assets/lifecycle-light.svg" width="100%">
 </picture>
 
-
-<details>
-<summary><strong>5. Agents Studio &amp; Horizontal Workflow Canvas</strong> — author Mastra agents, run branching workflows with interactive Suspend / Resume, and replay production OTel traces</summary>
-<br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-workflow-dark.jpg">
-  <img alt="Kabiro Agents Studio horizontal workflow canvas with live execution and approval gate" src="assets/screens/agents-workflow-light.jpg" width="100%">
-</picture>
-<br><br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-studio-dark.jpg">
-  <img alt="Kabiro Agents Studio two-column agent document editor and live test chat" src="assets/screens/agents-studio-light.jpg" width="100%">
-</picture>
-</details>
-
 ## Quickstart
 
 ### Point your coding agent here
@@ -62,7 +47,7 @@ mise exec -- bun install --frozen-lockfile
 # 2. Check live cluster health, pods, DB migrations & metrics
 mise exec -- bun run status
 
-# 3. Build & zero-downtime RollingUpdate deploy to your local Kubernetes cluster
+# 3. Build & fast Recreate deploy to your local Kubernetes cluster
 mise exec -- bun run deploy
 
 # 4. Run a full Helm upgrade + helm test, or reset to a clean Greenfield DB
@@ -70,16 +55,16 @@ mise exec -- bun run upgrade
 mise exec -- bun run reset
 ```
 
-Need loopback port-forwards to a Helm release without Ingress? Run `mise exec -- bun run connect`. For production deployment, TLS, external Postgres/S3 overrides, backups, and operations, see the [Helm chart guide](deploy/helm/kabiro/README.md).
+Need loopback port-forwards for a `development=true` Helm release without the built-in edge? Run `mise exec -- bun run connect`. For production deployment (including Azure AKS, built-in Traefik v3 edge, public Let's Encrypt DNS-01 wildcard TLS, external Postgres/S3 overrides, backups, and operations), see the [Helm chart guide](deploy/helm/kabiro/README.md).
 
 ## Features
 
-| Capability | What Factory does |
+| Capability | What Kabiro does |
 | --- | --- |
 | **Requirements-first Tickets** | Manual editing by default — reading or saving never starts inference. Request an optional AI Interview or technical design when needed. Full revision history; **Implement** pins and approves the exact saved revision. |
-| **Isolated Substrate Workspaces & IDE** | Direct native Project containers defined in `.kabiro/actor-template.json` (no nested Docker or Dev Containers). Browser Theia IDE, live App Previews, durable **Suspend / Resume** (native `MEMORY` preferred with `ROOTFS` cold fallback; retained Actor and canonical files stay authoritative), and Yjs real-time Workspace sharing. |
+| **Isolated Substrate Workspaces & IDE** | Direct native Project containers defined in `.kabiro/actor-template.json` (no nested Docker or Dev Containers). Browser Theia IDE, live App Previews (`*.runtime.<domain>`), durable **Suspend / Resume** (native `MEMORY` preferred with `ROOTFS` cold fallback; retained Actor and canonical files stay authoritative), and Yjs real-time Workspace sharing. |
 | **Autonomous Coding, Verification & Review** | Coding agents implement approved specs in isolated Workspaces. Exact-commit verification and independent review (with an App QA recording) run on the same commit before explicit human Delivery approval (or eligible delegation) promotes to Staging. |
-| **Wiki, Skills, MCP & Operations** | Self-updating Project Wiki with revisions and human edits; scoped Skills (private personal library or manager-pinned Project/System versions); external MCP servers + remote `/api/mcp`; OpenBao Environments; Releases; Monitoring; Learning proposals; and Inbox. |
+| **Wiki, Skills, MCP & Operations** | Self-updating Project Wiki with revisions and human edits; scoped Skills (private personal library or manager-pinned Project/System versions); external MCP servers + remote `/api/mcp`; OpenBao Environments; Releases; System & Deploy Targets; Monitoring; Learning proposals; and Inbox. |
 | **Enterprise Security Boundaries** | gVisor sandbox isolation and restricted TLS egress, OpenBao secret encryption, fail-closed private OCI image pull trust, private-by-default Workspaces, and strict role separation across Contributors, Developers, Project Managers, and Administrators. |
 
 ### From requirements to verified delivery
@@ -120,6 +105,20 @@ Need loopback port-forwards to a Helm release without Ingress? Run `mise exec --
 </picture>
 </details>
 
+<details>
+<summary><strong>5. Agents Studio &amp; Horizontal Workflow Canvas</strong> — author Mastra agents, run branching workflows with interactive Suspend / Resume, and replay production OTel traces</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-workflow-dark.jpg">
+  <img alt="Kabiro Agents Studio horizontal workflow canvas with live execution and approval gate" src="assets/screens/agents-workflow-light.jpg" width="100%">
+</picture>
+<br><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-studio-dark.jpg">
+  <img alt="Kabiro Agents Studio two-column agent document editor and live test chat" src="assets/screens/agents-studio-light.jpg" width="100%">
+</picture>
+</details>
+
 ## Local agents & IDEs via MCP and SSH
 
 Use your own local IDE (VS Code, Cursor, Zed, Neovim) or coding agent (`t3code`, OpenCode, Claude Code, Codex) directly against Kabiro's Requirements, Wiki, Verification, Review, and isolated Substrate compute. Kabiro authenticates clients via user OAuth with PKCE or your registered SSH public keys and never copies source files, browser sessions, or secrets to your laptop.
@@ -134,20 +133,20 @@ opencode mcp add kabiro --url https://YOUR_KABIRO/api/mcp
 
 - **Factory context & feedback**: `listTickets`, `getTicket` (approved spec revisions, technical design, active Change), `listWikiPages`, `readWikiPage`, `searchWiki`, `getChangeDelivery` (exact-commit Verification, independent Review findings, App QA evidence, PR status), and `getWorkspaceSsh` — all read-only without waking compute or starting inference.
 - **Workspace lifecycle**: `listProjects`, `listWorkspaces`, `listTicketWorkspaces`, `openWorkspace`, `startWorkspace`, `pauseWorkspace`. Commands, container-file access, and SSH tunnels wake paused compute automatically without restarting explicitly stopped/failed compute or starting AI inference.
-- **Native Remote-SSH tunnel**: `/api/workspaces/:workspaceID/ssh` tunnels OpenSSH (`ProxyCommand`) through Kabiro's OAuth and writer-epoch boundary into an embedded pure-Go SSH server in `runtime-connector` (no `sshd` in Project images, loopback-only port forwarding, zero listening TCP port inside the sandbox).
+- **Native Remote-SSH gateway**: Direct OpenSSH access on TCP port `2222` (fronted automatically by the built-in Traefik edge LoadBalancer, no CLI required) authenticates via your registered SSH public keys and tunnels into an embedded pure-Go SSH server in `runtime-connector` (no `sshd` in Project images, loopback-only port forwarding, zero listening TCP port inside the sandbox).
 - **Files, transfers & terminals**: Checkout-relative or absolute container file tools with optimistic version checks; `beginFileTransfer` / `commitFileTransfer` for SHA-256-verified binary transfers up to 128 MiB; remote commands survive laptop disconnects.
 - **Collaboration & Ticket handoff**: `shareWorkspace` grants observation or collaboration on personal Workspaces; `readSharedDocument`, `editSharedDocument`, and `saveSharedDocument` edit live Yjs buffers under your authenticated identity; `takeOverTicketEditing` and `releaseTicketEditing` handle explicit writer handoff for Ticket Workspaces.
 
 ## Architecture
 
-Factory owns product authority, approvals, and execution intent; pinned official **Substrate** owns Actor lifecycle and snapshots through Factory's adapters. See [deploy/substrate/README.md](deploy/substrate/README.md) for the runtime contract, gVisor profile, and [Project images and native preparation](deploy/substrate/README.md#project-images-and-native-preparation).
+Kabiro owns product authority, approvals, and execution intent; pinned official **Substrate** owns Actor lifecycle and snapshots through Kabiro's adapters. See [deploy/substrate/README.md](deploy/substrate/README.md) for the runtime contract, gVisor profile, and [Project images and native preparation](deploy/substrate/README.md#project-images-and-native-preparation).
 
 | Path | Responsibility |
 | --- | --- |
 | `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE planning sync, Mastra orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
 | `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth (`auth`), Forgejo adapter (`forge`), and Kubernetes/Substrate profile (`runtime-kubernetes`). |
 | `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
-| `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md), [Substrate operator profile](deploy/substrate/README.md), and container images (`factory`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
+| `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md) (with built-in Traefik v3 edge + public ACME DNS-01 TLS + TCP SSH), [Substrate operator profile](deploy/substrate/README.md), and container images (`kabiro`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
 | `test/` | Playwright browser journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures (`test/fixtures/`, `test/support/`). |
 | `scripts/` & `templates/` | Local launcher, test lane runners, release qualification gates, and starter/release templates. |
 
@@ -159,11 +158,11 @@ Always invoke commands via `mise exec --` to use the pinned toolchain.
 
 | Command | Purpose |
 | --- | --- |
-| `mise exec -- bun run deploy` | Build with BuildKit caches and zero-downtime `RollingUpdate` deploy to the local Kubernetes cluster. |
+| `mise exec -- bun run deploy` | Build with BuildKit caches and fast `Recreate` deploy to the local Kubernetes cluster. |
 | `mise exec -- bun run upgrade` | Build, run `helm upgrade --reset-then-reuse-values --wait` (with forward DB migrations), and execute `helm test`. |
 | `mise exec -- bun run reset` | Reset stateful application PVCs for a fresh Greenfield install while preserving voice model cache and TLS/Substrate Secrets. |
 | `mise exec -- bun run status` | Print live Helm revision, Pods, `/health/ready`, DB migration status, and internal `/metrics`. |
-| `mise exec -- bun run connect` | Keep local port-forwards open to a Helm-installed Factory without restarting it. |
+| `mise exec -- bun run connect` | Keep local port-forwards open to a `development=true` Helm-installed Kabiro without restarting it. |
 | `mise exec -- bun run dev` / `build` | Run Vite dev server or build production client + SSR bundles. |
 | `mise exec -- bun run check` | Fast full source gate: `check:docs`, `db:check`, `format:check`, `lint` (incl. architecture rules), `typecheck`, `test:unit`, `connector:check`, and `substrate:check`. |
 | `mise exec -- bun run check:docs` | Validate Markdown fences, local images, links, and heading anchors across all docs. |
@@ -198,18 +197,18 @@ Map user actions directly to their owning code and focused regression checks (co
 
 ## Install
 
-Install official Substrate on a dedicated runtime worker node pool (see the reference 2-pool multi-replica manifest in [deploy/substrate/worker-pool.yaml](deploy/substrate/worker-pool.yaml)), then deploy Factory onto your control-plane nodes with digest-pinned images, public TLS origins, and Substrate credentials in `private-values.yaml`:
+Install official Substrate v1.0.1 on a dedicated **gVisor** runtime worker node pool (see [deploy/substrate/worker-pool.yaml](deploy/substrate/worker-pool.yaml); on Azure AKS use **Kubernetes >= 1.37** for native `PodCertificateRequest` and `ClusterTrustBundle` APIs), then deploy Kabiro with a single `domain` and Substrate credentials in `private-values.yaml`:
 
 ```sh
-mise exec -- kubectl create namespace factory
-mise exec -- kubectl label namespace factory ate.dev/api-access=true
-mise exec -- helm install factory ./deploy/helm/kabiro \
-  --namespace factory --create-namespace --values private-values.yaml \
+mise exec -- kubectl create namespace kabiro
+mise exec -- kubectl label namespace kabiro ate.dev/api-access=true
+mise exec -- helm install kabiro ./deploy/helm/kabiro \
+  --namespace kabiro --values private-values.yaml \
   --wait --timeout 10m
-mise exec -- helm test factory --namespace factory
+mise exec -- helm test kabiro --namespace kabiro
 ```
 
-The chart ships as one self-contained appliance by default (PostgreSQL, Forgejo, OpenBao, Garage S3, Voice), supports zero-downtime `RollingUpdate` upgrades with transactional forward DB migrations, exposes internal Prometheus `/metrics`, and offers thin overrides for managed PostgreSQL (`postgres.enabled=false`) and S3 (`objectStorage.enabled=false`). With Ingress enabled, it automatically issues and renews HTTPS certificates (or integrates with `cert-manager` / an operator TLS Secret). See [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) for prerequisites, Router identity commissioning, backups, and recovery.
+The chart ships as one self-contained, provider-agnostic appliance (PostgreSQL, Forgejo, OpenBao, Garage S3, Voice, and a namespace-scoped **Traefik v3** edge proxy) exposing HTTP (`80`), HTTPS + wildcard `*.runtime.<domain>` (`443`), and TCP Workspace SSH (`2222`) over a **single LoadBalancer** — with built-in Let's Encrypt DNS-01 wildcard TLS (`tls.mode=acme`, no separate Ingress Controller or `cert-manager` required), RWO-safe `Recreate` upgrades with transactional forward DB migrations, internal Prometheus `/metrics`, and optional overrides for managed PostgreSQL (`postgres.enabled=false`) and S3 (`objectStorage.enabled=false`). See [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) for the AKS checklist, Router identity commissioning, backups, and recovery.
 
 ---
 

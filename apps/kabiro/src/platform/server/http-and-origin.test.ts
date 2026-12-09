@@ -844,7 +844,7 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
       "https://01994a7d000070008000000000000001-app.runtime.kabiro.example.com",
     );
     expect(developerIDEOrigin(KABIRO_ORIGIN, ID, 1)).toBe(
-      "https://01994a7d000070008000000000000001-1-s443-editor.runtime.kabiro.example.com",
+      "https://01994a7d000070008000000000000001-1-editor.runtime.kabiro.example.com",
     );
     for (const value of [
       appRuntimeOrigin(KABIRO_ORIGIN, ID, "app"),

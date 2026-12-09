@@ -280,6 +280,32 @@ export async function runPreflight(
     return JSON.parse(result.stdout) as unknown;
   }
   await observe(
+    "cluster.podcert",
+    async () => {
+      const apiResourceListSchema = z.object({
+        resources: z.array(z.object({ kind: z.string() })),
+      });
+      const found = new Set<string>();
+      for (const path of ["/apis/certificates.k8s.io/v1beta1", "/apis/certificates.k8s.io/v1"]) {
+        if (found.has("PodCertificateRequest") && found.has("ClusterTrustBundle")) break;
+        const res = await run(["get", "--raw", path]);
+        if (res.exitCode !== 0) continue;
+        try {
+          const parsed = apiResourceListSchema.parse(JSON.parse(res.stdout));
+          for (const entry of parsed.resources) found.add(entry.kind);
+        } catch {
+          // Ignore malformed/unsupported discovery version and continue checking.
+        }
+      }
+      if (!found.has("PodCertificateRequest") || !found.has("ClusterTrustBundle"))
+        throw new Error(
+          "Cluster is missing PodCertificateRequest and/or ClusterTrustBundle APIs required by Substrate v1.0.1 (on AKS, Kubernetes >= 1.37 is required)",
+        );
+      return "Cluster exposes PodCertificateRequest and ClusterTrustBundle APIs for Substrate mTLS identities";
+    },
+    "Use Kubernetes >= 1.37 (AKS 1.37+ enables both APIs natively) or enable PodCertificateRequest, ClusterTrustBundle, and ClusterTrustBundleProjection feature gates",
+  );
+  await observe(
     "native.sandbox",
     async () => {
       requirePreflightSandbox(await json(["get", "sandboxconfig", config.profile]));

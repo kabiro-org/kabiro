@@ -50,17 +50,25 @@ func nativeBootstrapTrustOwner(file *os.File, mode os.FileMode) bool {
 		(mode.IsDir() || stat.Nlink == 1)
 }
 
-// PrepareBootstrapTrust manages the combined native + Kabiro public trust
-// bundle. The inner cold step publishes before dockerd; outer readiness and
-// Parent only read. UID 0 inside RootlessKit is the same owner as Actor UID
-// 1000 outside it. Never follow or repair an unsafe retained directory/file.
+// PrepareBootstrapTrust manages the combined native + optional Kabiro public trust
+// bundle. When kabiro is empty (public WebPKI TLS such as Let's Encrypt), Substrate's
+// native trust projection is used as-is. The inner cold step publishes before dockerd;
+// outer readiness and Parent only read. UID 0 inside RootlessKit is the same owner as
+// Actor UID 1000 outside it. Never follow or repair an unsafe retained directory/file.
 func PrepareBootstrapTrust(directory string, native []byte, kabiro string, prepare bool) (string, error) {
 	denied := errors.New("native bootstrap public trust is unavailable")
-	if !ValidCertificates(native) || !ValidCertificates([]byte(kabiro)) ||
-		len(native)+1+len(kabiro) > BootstrapTrustLimit {
+	if !ValidCertificates(native) {
 		return "", denied
 	}
-	expected := append(append(append([]byte(nil), native...), '\n'), []byte(kabiro)...)
+	var expected []byte
+	if kabiro == "" {
+		expected = bytes.Clone(native)
+	} else {
+		if !ValidCertificates([]byte(kabiro)) || len(native)+1+len(kabiro) > BootstrapTrustLimit {
+			return "", denied
+		}
+		expected = append(append(append([]byte(nil), native...), '\n'), []byte(kabiro)...)
+	}
 	if prepare {
 		if err := os.Mkdir(directory, 0700); err != nil && !os.IsExist(err) {
 			return "", denied

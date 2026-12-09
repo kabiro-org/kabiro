@@ -56,9 +56,9 @@ data:
   KABIRO_ADMIN_EMAIL: {{ .Values.adminEmail | quote }}
   KABIRO_MODEL_ALLOWED_ORIGINS: {{ join "," .Values.modelAllowedOrigins | quote }}
   KABIRO_FORGEJO_OWNER: "kabiro-mutation"
-  {{- if (default (dict) .Values.ssh).enabled }}
-  KABIRO_SSH_PORT: {{ default 2222 .Values.ssh.port | quote }}
-  {{- if .Values.ssh.host }}
+  {{- if include "kabiro.sshEnabled" . }}
+  KABIRO_SSH_PORT: {{ default 2222 (default (dict) .Values.ssh).port | quote }}
+  {{- if (default (dict) .Values.ssh).host }}
   KABIRO_SSH_HOST: {{ .Values.ssh.host | quote }}
   {{- end }}
   {{- end }}

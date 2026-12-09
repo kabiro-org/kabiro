@@ -128,6 +128,16 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBun
 	if rot, err := os.ReadFile(path); err != nil || bytes.Contains(rot, kabiroCA) || !bytes.Contains(rot, nativeCA) || !bytes.Contains(rot, nextCA) {
 		t.Fatal("cold trust accumulated a previous Kabiro CA or lost native roots")
 	}
+	// Public WebPKI mode (empty Kabiro CA) publishes only Substrate's native trust projection.
+	pubDir := filepath.Join(t.TempDir(), "connector-public")
+	pubPath, err := PrepareBootstrapTrust(pubDir, nativeCA, "", true)
+	must(t, err)
+	if pubBytes, err := os.ReadFile(pubPath); err != nil || !bytes.Equal(pubBytes, nativeCA) {
+		t.Fatal("public WebPKI mode did not publish exact native roots")
+	}
+	if sel, err := PrepareBootstrapTrust(pubDir, nativeCA, "", false); err != nil || sel != pubPath {
+		t.Fatalf("public WebPKI trust could not be reused: %q %v", sel, err)
+	}
 }
 
 func TestNativeBootstrapTrustRejectsInvalidOrPrivateInputsBeforeWriting(t *testing.T) {
@@ -141,6 +151,9 @@ func TestNativeBootstrapTrustRejectsInvalidOrPrivateInputsBeforeWriting(t *testi
 		"too-large":             bytes.Repeat([]byte("x"), BootstrapTrustLimit+1),
 	} {
 		for _, invalidNative := range []bool{true, false} {
+			if name == "empty" && !invalidNative {
+				continue // empty Kabiro CA is valid for public WebPKI TLS
+			}
 			t.Run(name+map[bool]string{true: "/native", false: "/Kabiro"}[invalidNative], func(t *testing.T) {
 				dir := filepath.Join(t.TempDir(), "connector")
 				n, k := cert, cert
