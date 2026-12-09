@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { unknownCounters } from "#domain/conversation/usage";
+import { unknownCounters } from "#domain/usage";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   assertInstallationAdmittingIn,

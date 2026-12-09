@@ -8,7 +8,7 @@ import {
   learningReview,
   learningProposal as proposalRecord,
 } from "#db/schema";
-import type { learningTarget } from "#domain/conversation/learning";
+import type { learningTarget } from "#domain/learning";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";

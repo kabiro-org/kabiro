@@ -2,14 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  comparisonCases,
   type LearningCase,
   type LearningResult,
   LearningResultRejected,
+  learningComparisonPlan,
   learningEvidence,
   learningResult,
   validateLearningResult,
-} from "#domain/conversation/learning";
-import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
+} from "#domain/learning";
 import { calibratedResult, learningFixture } from "../../../../../test/fixtures/learning";
 import {
   comparisonAfter,
@@ -20,14 +21,14 @@ import { learningHistoryFixture } from "../../../../../test/fixtures/learning-hi
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { calibrationCases } from "./calibration";
 import { learningFlowLayout, learningFlowPipelineItems, learningFlowRecords } from "./flow";
-import { createWorkReviewOutput } from "./judge-output";
+import { createWorkReviewOutput } from "./judge";
 import {
   type PriorProposal,
   priorProposalEvidence,
   relatedProposalEdit,
   validateWorkReviewResult,
 } from "./prior-proposals";
-import { learningRejectionReason } from "./rejection-reason";
+import { learningRejectionReason } from "./support";
 
 const baseCases: LearningCase[] = ["alpha", "beta", "empty"].map((id) => ({
   id: `case:${id}`,
@@ -464,8 +465,7 @@ describe("judge-output wire contract", () => {
 import { expect, spyOn } from "bun:test";
 import { Agent } from "@mastra/core/agent";
 import { z } from "zod";
-import { reviewWorkWithModel } from ${JSON.stringify(new URL("./judge-engine.ts", import.meta.url).href)};
-import { reviewWork } from ${JSON.stringify(new URL("./judge.ts", import.meta.url).href)};
+import { reviewWork, reviewWorkWithModel } from ${JSON.stringify(new URL("./judge.ts", import.meta.url).href)};
 const cases = ${JSON.stringify(baseCases)};
 const output = ${JSON.stringify(modelOutput())};
 output.cases = Object.fromEntries(Object.entries(output.cases).reverse());

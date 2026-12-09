@@ -7,11 +7,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import {
-  type AttachmentSummary,
-  attachmentIDs,
-  attachmentMarkdown,
-} from "#domain/conversation/attachments";
+import { attachmentIDs, attachmentMarkdown, type AttachmentSummary } from "#domain/conversation";
 import { formatPlural, t } from "../../app/i18n/client";
 import {
   getAttachmentMetadata,

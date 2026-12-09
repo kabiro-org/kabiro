@@ -1,6 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation/conversation";
+import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation";
 import type { PersistedReceipt } from "../preferences/contracts";
 import { getDesktopState, saveDesktopState } from "../../platform/server-functions/desktop";
 import { serverCall } from "../../platform/server-functions/result";

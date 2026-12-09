@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { computeOpenSSHFingerprint, parseOpenSSHPublicKey } from "#domain/workspace/ssh";
+import { computeOpenSSHFingerprint, parseOpenSSHPublicKey } from "#domain/workspace";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { test } from "../fixtures/browser-test";

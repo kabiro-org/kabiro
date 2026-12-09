@@ -1,7 +1,10 @@
 import { and, desc, eq, inArray, ne, sql as query, type SQL } from "drizzle-orm";
 import { buildBrowserSession } from "#db/schema";
-import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
-import { type DesktopCall, desktopCallInput } from "#domain/conversation/desktop-tools";
+import {
+  type BuildBrowserResult,
+  type DesktopCall,
+  desktopCallInput,
+} from "#domain/agent-execution";
 import { createReviewMedia } from "../../coding/review/api";
 import {
   createBrowserCallGuard,

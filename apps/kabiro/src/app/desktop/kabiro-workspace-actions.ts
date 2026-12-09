@@ -1,16 +1,16 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, onSettled } from "solid-js";
-import type { EpicProposal } from "#domain/conversation/epic-proposal";
+import type { EpicProposal } from "#domain/conversation";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import type { DeliveryView } from "../../coding/delivery/contracts";
+import type { createWorkspaceState } from "../../coding/workspace/state";
+import { ticketReference } from "../../planning/projects/contracts";
+import type { createProjectSetupInteraction } from "../../platform/setup/panel";
+import { plainErrorMessage } from "../../shared/command-error";
+import { selectedWorkspaceTab, type WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { ticketReference } from "../../planning/projects/ticket-content";
-import type { createProjectSetupInteraction } from "../../platform/setup/panel";
-import type { createWorkspaceState } from "../../coding/workspace/state";
-import { selectedWorkspaceTab, type WorkspaceTab } from "../../shared/workspace-tabs";
 import type { DesktopProject, ReadTicketDetail, TicketDetail } from "./contracts";
 import type { RuntimeSplitMode, TicketArtifactMode } from "./desktop-space-state";
 

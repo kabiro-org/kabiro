@@ -1,5 +1,5 @@
 import { type Accessor, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { RequirementContent } from "#domain/requirement/content";
+import type { RequirementContent } from "#domain/requirement";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { markdownHTML } from "../editor/client";
 import { t } from "../../app/i18n/client";

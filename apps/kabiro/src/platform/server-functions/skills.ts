@@ -1,8 +1,12 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { libraryCoverInput } from "#domain/conversation/library-covers";
-import { skillChoiceInput, skillLibrarySaveInput } from "#domain/conversation/skill-library";
-import { type SkillRole, skillRoleInput } from "#domain/conversation/skills";
+import {
+  libraryCoverInput,
+  skillChoiceInput,
+  skillLibrarySaveInput,
+  type SkillRole,
+  skillRoleInput,
+} from "#domain/skills-and-mcp";
 import { repositorySkillImportInput, skillImportInput } from "../../agents/skills/commands";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";

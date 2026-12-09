@@ -5,7 +5,7 @@ import type {
   ProjectAgentView,
   ProjectMcpOption,
   RepoToolSummary,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { runProjectAgentEvals } from "../../platform/server-functions/project-agents";

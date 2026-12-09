@@ -1,4 +1,4 @@
-import type { SystemContract } from "#domain/system-contract/system-contract";
+import type { SystemContract } from "#domain/system-contract";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 
 export function runtimePublicKabiroOrigin(value: string | undefined) {

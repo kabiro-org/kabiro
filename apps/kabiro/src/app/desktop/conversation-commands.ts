@@ -1,13 +1,13 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { onSettled } from "solid-js";
-import type {
-  InterviewQuestion,
-  NonTicketConversationSpace,
-  PlanningIntent,
-  StudioFocus,
-} from "#domain/conversation/conversation";
-import { normalizeInterviewAnswer } from "#domain/conversation/conversation";
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+import {
+  type InterviewQuestion,
+  type NonTicketConversationSpace,
+  normalizeInterviewAnswer,
+  type PlanningIntent,
+  type ProjectAgentProgress,
+  type StudioFocus,
+} from "#domain/conversation";
 import type { createAgentCommandIds } from "./agent-command-ids";
 import { readAttachmentContent } from "../../planning/attachments/composer";
 import type { Change, Ticket } from "../../coding/change/contracts";

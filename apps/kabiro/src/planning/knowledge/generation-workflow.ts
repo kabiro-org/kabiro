@@ -1,16 +1,14 @@
 import { createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import {
+  documentationLanguage,
   type WikiGenerationOutput,
   type WikiGenerationProgress,
   wikiGenerationOutput,
-} from "#domain/knowledge/generation";
-import { documentationLanguage } from "#domain/knowledge/language";
+} from "#domain/knowledge";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { modelProviderOptions } from "../../agents/models/native";
 import { installationPlanningConnection } from "../../agents/models/resolver";
-import type { WikiGenerationInput } from "./generation-contracts";
-import { createWikiMetrics } from "./generation-metrics";
 import {
   createAsk,
   createFailureRecorder,
@@ -20,8 +18,9 @@ import {
   type SourceFile,
   sourceScope,
 } from "./generation-planning";
+import { createWikiMetrics, type WikiGenerationInput } from "./generation-prompts";
+import { repositoryMap } from "./generation-support";
 import { createPackagesStep } from "./generation-topic-runner";
-import { repositoryMap } from "./repository-map";
 
 export {
   maximumTopicConcurrency,

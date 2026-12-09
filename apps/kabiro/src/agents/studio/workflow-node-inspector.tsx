@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { RepoWorkflowNode, RepoWorkflowSummary } from "#domain/project/agents";
+import type { RepoWorkflowNode, RepoWorkflowSummary } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";

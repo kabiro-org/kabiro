@@ -1,7 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { type BoardStage, boardStages } from "#domain/interface/ticket-board";
-import type { PrerequisiteView } from "#domain/ticket/dependency";
-import { epicFamilyIds } from "#domain/ticket/epic";
+import { type BoardStage, boardStages } from "#domain/interface";
+import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import type { Ticket } from "../../coding/change/contracts";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";

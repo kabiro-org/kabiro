@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import type { ReviewFeedback, VisualReview } from "#domain/review";
 import {
   type ParsedTerminalCast,
   parseTerminalCast,
   terminalExcerptAt,
   terminalLinesAt,
-} from "#domain/conversation/terminal-replay";
-import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
+} from "#domain/terminal-replay";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { createClipboardFeedback } from "../../app/ui/client";

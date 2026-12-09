@@ -7,15 +7,15 @@ import {
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
 import { z } from "zod";
-import type { MCPDefinition } from "#domain/conversation/mcp-library";
+import type { MCPDefinition } from "#domain/skills-and-mcp";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
-import { canonicalMCPJSON, mcpDigest } from "./controller";
+import { canonicalMCPJSON, mcpDigest } from "./controller-library";
 import { createExternalKabiroMCP } from "./external";
-import type { MCPEntry } from "./library-shared";
 import {
   activeMCPDraft,
   applyMCPConnectResult,
   beginMCPLoad,
+  createMCPNavigation,
   finishMCPLoad,
   finishMCPMutation,
   initialMCPActivity,
@@ -23,6 +23,7 @@ import {
   initialMCPDraftState,
   isMCPBusy,
   isMCPLoading,
+  type MCPEntry,
   mcpAuthorizationUrl,
   mcpStatusText,
   openMCPDraft,
@@ -32,10 +33,8 @@ import {
   syncMCPDetailAfterLoad,
   toggleMCPToolSelection,
 } from "./library-state";
-import { createMCPNavigation } from "./navigation";
-import { publicMCPAddress, secureMCPFetch } from "./network";
 import { createMCPOAuthCallback } from "./oauth-callback";
-import { createRemoteMCP } from "./remote";
+import { createRemoteMCP, publicMCPAddress, secureMCPFetch } from "./oauth-provider";
 import { mcpSourceAlias } from "./sources";
 
 function mcpChatReply(

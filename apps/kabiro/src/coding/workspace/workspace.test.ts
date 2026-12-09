@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { deriveWorkspaceID } from "./client";
 import {
   applyEditorObservedReady,

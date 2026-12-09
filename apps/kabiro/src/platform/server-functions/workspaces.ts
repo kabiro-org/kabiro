@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { workspaceShareInput } from "#domain/workspace/sharing";
+import { workspaceShareInput } from "#domain/workspace";
 import { workspaceSubmissionInput } from "../../coding/workspace/submission";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";

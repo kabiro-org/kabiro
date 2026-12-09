@@ -1,4 +1,4 @@
-import type { DeveloperIDEIdentity } from "#domain/workspace/developer-ide";
+import type { DeveloperIDEIdentity } from "#domain/workspace";
 import { runtimeNodeSelector } from "./config";
 
 export interface DeveloperIDEResources {

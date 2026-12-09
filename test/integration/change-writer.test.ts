@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runtimeIdentity } from "#domain/runtime/identity";
+import { runtimeIdentity } from "#domain/runtime";
 import {
   claimAgentWriterIn,
   workspaceWriteAuthorityIn,

@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import { type MCPDefinition, recommendedMCPs } from "#domain/conversation/mcp-library";
+import { type MCPDefinition, recommendedMCPs } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -21,7 +21,7 @@ import {
   type MCPEntry,
   type MCPMonitoringSetup,
   type MCPScope,
-} from "./library-shared";
+} from "./library-state";
 
 export function MCPMonitoringSetupBanner(props: {
   setup: MCPMonitoringSetup | undefined;

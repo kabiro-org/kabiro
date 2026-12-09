@@ -1,11 +1,11 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { ticketBoardStatus } from "#domain/interface/ticket-board";
+import { ticketBoardStatus } from "#domain/interface";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
+import type { InboxItem } from "../../planning/inbox/contracts";
+import { ticketReference } from "../../planning/projects/contracts";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import type { InboxItem } from "../../planning/inbox/contracts";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { ticketReference } from "../../planning/projects/ticket-content";
 import {
   TriggerMenu,
   TriggerMenuContent,

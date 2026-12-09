@@ -5,7 +5,7 @@ import {
   computeOpenSSHFingerprint,
   parseOpenSSHPublicKey,
   type UserSSHKeyView,
-} from "#domain/workspace/ssh";
+} from "#domain/workspace";
 import { CommandError } from "../../shared/command-error";
 
 const MAX_SSH_KEYS_PER_USER = 25;

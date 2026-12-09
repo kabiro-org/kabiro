@@ -1,11 +1,11 @@
 import { createMemo, createSignal, Loading, Show } from "solid-js";
-import { defaultDesktopBackgroundKey } from "#domain/interface/background";
-import { kabiroIdentityClient } from "../../shared/auth-client";
-import { plainErrorFor } from "../../shared/command-error";
+import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { t, tRich } from "../../app/i18n/client";
+import { Checkbox } from "../../app/ui/checkbox";
 import { getMCPAuthorization } from "../../platform/server-functions/access";
 import { serverCall } from "../../platform/server-functions/result";
-import { Checkbox } from "../../app/ui/checkbox";
+import { kabiroIdentityClient } from "../../shared/auth-client";
+import { plainErrorFor } from "../../shared/command-error";
 
 export function mcpAuthorizationQuery(url: string) {
   const parsed = new URL(url);

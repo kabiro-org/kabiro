@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
-import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
+import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
 import {
   appendRequirementSectionMarkdown,

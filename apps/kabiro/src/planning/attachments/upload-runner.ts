@@ -3,7 +3,7 @@ import {
   attachmentMarkdown,
   attachmentSummary,
   attachmentURL,
-} from "#domain/conversation/attachments";
+} from "#domain/conversation";
 import { apiUpload } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import {

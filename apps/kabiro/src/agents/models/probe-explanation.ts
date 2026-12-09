@@ -1,4 +1,4 @@
-import type { ModelProbeResult } from "#domain/conversation/model-connection";
+import type { ModelProbeResult } from "#domain/models";
 
 function origin(endpoint: string | null | undefined) {
   if (!endpoint) return undefined;

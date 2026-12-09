@@ -1,4 +1,4 @@
-import type { RepoWorkflowNode } from "#domain/project/agents";
+import type { RepoWorkflowNode } from "#domain/project-agents";
 
 export const NODE_WIDTH = 248;
 export const NODE_HEIGHT = 84;

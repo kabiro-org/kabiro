@@ -1,5 +1,5 @@
-import { ticketProgress } from "#domain/interface/ticket-progress";
-import type { ProjectAgentEvalSummary } from "#domain/project/agents";
+import { ticketProgress } from "#domain/interface";
+import type { ProjectAgentEvalSummary } from "#domain/project-agents";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { isActiveTurnState, technicalDesignStale } from "./ticket-state-helpers";

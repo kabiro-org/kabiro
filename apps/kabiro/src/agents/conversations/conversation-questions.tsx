@@ -1,11 +1,11 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import {
+  type ConversationEntry,
   type InterviewAnswer,
-  type InterviewQuestion,
   interviewAnswerInput,
+  type InterviewQuestion,
   interviewQuestionInput,
-} from "#domain/conversation/conversation";
-import type { ConversationEntry } from "#domain/conversation/conversation-view";
+} from "#domain/conversation";
 import { composerKeyDown, resizeComposer } from "../../app/desktop/assistant-interaction";
 import { attachmentText, readAttachmentContent } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";

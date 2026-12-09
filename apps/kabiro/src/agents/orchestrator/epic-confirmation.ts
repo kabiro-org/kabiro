@@ -15,8 +15,8 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
-import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation/epic-proposal";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation";
+import { canonicalRequirementContent } from "#domain/requirement";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { lockConversation } from "../conversations/api";

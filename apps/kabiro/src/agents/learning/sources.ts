@@ -26,18 +26,16 @@ import {
   learningCase as savedCase,
   usageOperation,
 } from "#db/schema";
-import { type LearningCase, sampleLearningCase } from "#domain/conversation/learning";
-import { CommandError } from "../../shared/command-error";
+import { type LearningCase, sampleLearningCase } from "#domain/learning";
 import {
   createPrivateObjects,
   objectStorageConfigured,
   type PrivateObjects,
 } from "../../platform/storage/objects";
-import { learningAuthorityIn, learningEnabledIn } from "./authority";
-import { storeLearningCaseSnapshot } from "./blobs";
+import { CommandError } from "../../shared/command-error";
 import { readNativeToolEvidence } from "./native-tool-evidence";
-import { collectTurnEvidence } from "./sources-turn";
 import {
+  collectTurnEvidence,
   createEvidenceCollector,
   type EvidenceCollector,
   type LearningDatabase,
@@ -46,9 +44,10 @@ import {
   parseEvidenceSource,
   type SnapshotMetadata,
   type SourceOperation,
-} from "./sources-types";
+} from "./sources-turn";
+import { learningAuthorityIn, learningEnabledIn, storeLearningCaseSnapshot } from "./support";
 
-export type { LearningSourceCursor } from "./sources-types";
+export type { LearningSourceCursor } from "./sources-turn";
 
 const nativeArchiveGraceMS = 5 * 60_000;
 

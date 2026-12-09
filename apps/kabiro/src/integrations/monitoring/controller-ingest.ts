@@ -8,7 +8,7 @@ import {
   projectAgent,
   projectAgentRun,
 } from "#db/schema";
-import { slugifyAgentName } from "#domain/project/agents";
+import { slugifyAgentName } from "#domain/project-agents";
 import { type BlobRef, storeJsonBlob, storeTextBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { ACTIVE_INCIDENT_STATES } from "./authority";

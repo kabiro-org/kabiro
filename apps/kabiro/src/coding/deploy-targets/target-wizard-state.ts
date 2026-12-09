@@ -6,10 +6,10 @@ import {
   type DeployTargetEnvironment,
   type DeployTargetProvider,
   type DeployTargetSaveInput,
-  type DeployTargetView,
   deployTargetSlug,
+  type DeployTargetView,
   providerSupportsOidc,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
   saveProjectDeployTarget,

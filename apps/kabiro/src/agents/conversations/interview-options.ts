@@ -1,4 +1,4 @@
-import type { InterviewQuestion } from "#domain/conversation/conversation";
+import type { InterviewQuestion } from "#domain/conversation";
 
 export function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
   const parts: Array<{ code: boolean; text: string }> = [];

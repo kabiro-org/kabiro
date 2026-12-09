@@ -1,13 +1,13 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
+import { ticketReference } from "../../planning/projects/contracts";
 import { formatPlural, t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
-import { ticketReference } from "../../planning/projects/ticket-content";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "./workspace-chunks";
 import type { SplitPaneSlot } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import type { TopDockModel } from "./kabiro-view-models";
 import { DockProfileMenu, DockProjectMenu } from "./top-dock-menus";
+import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "./workspace-chunks";
 
 export type DockDragPayload =
   | { kind: "orchestrator" }

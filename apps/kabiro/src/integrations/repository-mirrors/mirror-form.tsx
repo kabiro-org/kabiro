@@ -1,5 +1,5 @@
 import { createUniqueId, Show } from "solid-js";
-import type { RepositoryMirror } from "#domain/project/repository-mirror";
+import type { RepositoryMirror } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";

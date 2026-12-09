@@ -1,5 +1,5 @@
 import { createSignal, onCleanup, untrack } from "solid-js";
-import { epicProposalInput } from "#domain/conversation/epic-proposal";
+import { epicProposalInput } from "#domain/conversation";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import { repositoryBrowserURL } from "../../planning/knowledge/source-link";

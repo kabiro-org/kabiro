@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runtimeIdentity } from "#domain/runtime/identity";
+import { runtimeIdentity } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   createIdleCompute,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createCanvas } from "@napi-rs/canvas";
-import { runtimeModelToken } from "#domain/runtime/identity";
+import { runtimeModelToken } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";

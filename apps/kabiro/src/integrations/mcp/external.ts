@@ -1,17 +1,16 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod";
-import { CommandError } from "../../shared/command-error";
-import { json } from "../../platform/server/http";
 import { createWorkspaceLifecycle } from "../../coding/workspace/api";
+import { json } from "../../platform/server/http";
+import { CommandError } from "../../shared/command-error";
 import { registerFactoryTools } from "./external-factory";
-import { registerFileTools } from "./external-files";
-import { registerOperationTools } from "./external-operations";
-import type {
-  ExternalMCPActor,
-  ExternalMCPServices,
-  RegisterExternalTool,
-} from "./external-schemas";
-import { registerWorkspaceTools } from "./external-workspaces";
+import {
+  type ExternalMCPActor,
+  type ExternalMCPServices,
+  type RegisterExternalTool,
+  registerOperationTools,
+} from "./external-operations";
+import { registerFileTools, registerWorkspaceTools } from "./external-workspaces";
 
 /** The existing Kabiro MCP gains a user-authenticated transport, not a second execution service. */
 export function createExternalKabiroMCP(services: ExternalMCPServices) {

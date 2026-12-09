@@ -1,4 +1,4 @@
-import type { LearningView } from "#domain/conversation/learning";
+import type { LearningView } from "#domain/learning";
 
 export type LearningFlowRecord = {
   id: string;

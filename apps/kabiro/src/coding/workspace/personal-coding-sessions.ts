@@ -13,7 +13,7 @@ import {
   ticket,
   workspaceCodingSession,
 } from "#db/schema";
-import { type StudioFocus, studioFocusInput } from "#domain/conversation/conversation";
+import { type StudioFocus, studioFocusInput } from "#domain/conversation";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import type { createOpenCodeClient } from "../../agents/agent/api";

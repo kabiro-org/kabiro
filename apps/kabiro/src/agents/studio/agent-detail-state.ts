@@ -4,7 +4,7 @@ import {
   normalizeProjectAgentCapabilities,
   type ProjectAgentCapabilities,
   type ProjectAgentSkill,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import {
   deleteProjectAgent,
   deleteProjectAgentKnowledge,

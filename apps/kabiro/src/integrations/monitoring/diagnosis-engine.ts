@@ -1,8 +1,8 @@
 import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
-import { applicationFixNonGoals, applicationFixPath } from "#domain/requirement/autofix";
+import { isStructuredOutputFailure } from "#domain/conversation";
+import { applicationFixNonGoals, applicationFixPath } from "#domain/requirement";
 import { codeReadInput, codeReadResult } from "../../planning/knowledge/contracts";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { mcpSourceAlias } from "../mcp/api";

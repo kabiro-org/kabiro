@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { is, SQL, StringChunk } from "drizzle-orm";
 import { getTableConfig, PgColumn, PgDialect, PgTable } from "drizzle-orm/pg-core";
-import { desktopBackgroundKeys } from "#domain/interface/background";
+import { desktopBackgroundKeys } from "#domain/interface";
 import { generateBaseline } from "./generate";
 import { baselineDigest } from "./migrations";
 import * as schema from "./schema";

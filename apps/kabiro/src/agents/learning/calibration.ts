@@ -1,4 +1,4 @@
-import type { LearningCase, LearningResult } from "#domain/conversation/learning";
+import type { LearningCase, LearningResult } from "#domain/learning";
 
 // These are fixed product checks, never editable by the optimizer. They test
 // Evidence failures and healthy test cleanup must not be confused with each other.

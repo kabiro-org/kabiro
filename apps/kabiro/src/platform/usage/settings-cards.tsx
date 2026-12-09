@@ -1,6 +1,5 @@
 import { For, Show } from "solid-js";
-import type { ComputeTier, ExecutionPolicy } from "#domain/conversation/execution-policy";
-import type { UsageSettingsView } from "#domain/conversation/usage-view";
+import type { ComputeTier, ExecutionPolicy, UsageSettingsView } from "#domain/usage";
 import { formatDate, formatDateTime, formatPlural, formatTime, t } from "../../app/i18n/client";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";

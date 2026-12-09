@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ForgeMirrorWriteError } from "#forge/mirrors";
-import type { RepositoryMirror } from "#domain/project/repository-mirror";
+import type { RepositoryMirror } from "#domain/project";
 import { createRepositoryMirrorController } from "../../apps/kabiro/src/integrations/repository-mirrors/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

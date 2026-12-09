@@ -4,7 +4,7 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { hashConnectorToken } from "#domain/runtime/identity";
+import { hashConnectorToken } from "#domain/runtime";
 import {
   createSubstrateControl,
   nativeRuntime,

@@ -1,15 +1,15 @@
-import type { Setter } from "solid-js";
 import {
   type ComputeTier,
+  type currentComputeView,
   type ExecutionPolicy,
   executionPolicy,
-} from "#domain/conversation/execution-policy";
-import type { currentComputeView, UsageSettingsView } from "#domain/conversation/usage-view";
+  type UsageSettingsView,
+} from "#domain/usage";
 import { formatCurrency, formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import type { SettingsScopeOption } from "../../app/ui/settings-controls";
 import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
-import { getCurrentCompute, getUsage, saveUsage } from "../server-functions/usage";
+import { getUsage, saveUsage } from "../server-functions/usage";
 
 export const SPENDING_PRESETS = [null, 50, 200, 500] as const;
 export const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
@@ -216,36 +216,6 @@ export function buildUsageScopeOptions(
   return items;
 }
 
-export function subscribeComputeRefresh(
-  target: string | null,
-  isCurrent: () => boolean,
-  onCompute: Setter<CurrentComputeSnapshot | undefined>,
-) {
-  let disposed = false;
-  let refreshing = false;
-  const refresh = async () => {
-    if (refreshing) return;
-    refreshing = true;
-    try {
-      const value = await serverCall(getCurrentCompute({ data: [target] }));
-      if (!disposed && isCurrent()) onCompute(value);
-    } catch {
-      if (!disposed && isCurrent()) onCompute(undefined);
-    } finally {
-      refreshing = false;
-    }
-  };
-  void refresh();
-  const onVisible = () => {
-    if (document.visibilityState === "visible" && isCurrent()) void refresh();
-  };
-  document.addEventListener("visibilitychange", onVisible);
-  return () => {
-    disposed = true;
-    document.removeEventListener("visibilitychange", onVisible);
-  };
-}
-
 export function isClientValidationError(cause: unknown): boolean {
   const status =
     typeof cause === "object" && cause !== null && "status" in cause
@@ -277,31 +247,6 @@ export async function submitUsagePolicy(params: {
     );
   } finally {
     if (params.isCurrent()) params.onBusy(false);
-  }
-}
-
-export function fetchUsageSnapshot(target: string | null) {
-  return serverCall(getUsage({ data: [target] })).then(
-    (value) => ({ target, ok: true as const, value }),
-    (cause) => ({
-      target,
-      ok: false as const,
-      message:
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("settingsCore.usageUnavailable"),
-    }),
-  );
-}
-
-export async function refreshComputeSilently(
-  target: string | null,
-  onCompute: Setter<CurrentComputeSnapshot | undefined>,
-) {
-  try {
-    onCompute(await serverCall(getCurrentCompute({ data: [target] })));
-  } catch (cause) {
-    console.debug("usage: transient compute refresh failed", cause);
   }
 }
 
@@ -342,10 +287,4 @@ export function resolveForcedScope(
   if (!projectID && systemManager) return "system";
   if (projectID && !systemManager) return "project";
   return undefined;
-}
-
-export function lifecycleReadScope(projectID: string | undefined) {
-  return projectID
-    ? { projectId: projectID, scope: "lifecycle" as const, resourceId: projectID }
-    : null;
 }

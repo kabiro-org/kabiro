@@ -7,7 +7,7 @@ import {
   runtimeAttempt,
   verification as verificationModel,
 } from "#db/schema";
-import { parseSystemContract, SystemContractError } from "#domain/system-contract/system-contract";
+import { parseSystemContract, SystemContractError } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
 import { reportFailure } from "../../platform/server/failure-log";

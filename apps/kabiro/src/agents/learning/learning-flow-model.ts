@@ -1,4 +1,4 @@
-import type { LearningView } from "#domain/conversation/learning";
+import type { LearningView } from "#domain/learning";
 import { formatDate, formatDateTime, formatNumber, formatPlural, t } from "../../app/i18n/client";
 import type { LearningFlowPipelineItem, LearningFlowRecord } from "./flow";
 

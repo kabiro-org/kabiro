@@ -6,7 +6,7 @@ import {
   learningReviewNowCommand,
   learningRollbackCommand,
   learningView,
-} from "#domain/conversation/learning";
+} from "#domain/learning";
 import { kabiroFreshWrite, kabiroRead } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

@@ -1,9 +1,6 @@
 import type { z } from "zod";
-import type { promotionRetryInput } from "#domain/change/delivery";
-import type {
-  candidateReviewRetryInput,
-  verificationResumeInput,
-} from "#domain/conversation/candidate-review";
+import type { promotionRetryInput } from "#domain/change";
+import type { candidateReviewRetryInput, verificationResumeInput } from "#domain/review";
 import type { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { deliveryViewSchema } from "./contracts";

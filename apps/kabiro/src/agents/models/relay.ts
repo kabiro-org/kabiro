@@ -2,11 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull, not } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
-import {
-  type ModelConnectionReference,
-  modelConnectionReference,
-} from "#domain/conversation/model-connection";
-import { runtimeModelToken } from "#domain/runtime/identity";
+import { modelConnectionReference, type ModelConnectionReference } from "#domain/models";
+import { runtimeModelToken } from "#domain/runtime";
 import { json } from "../../platform/server/http";
 import { createAgentTurnAuthority } from "../turn-authority/api";
 import { createModelConnections } from "./connections";

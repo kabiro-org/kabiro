@@ -1,11 +1,10 @@
 import { and, asc, desc, eq, sql as expression, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { authUser, knowledgePage, knowledgeRevision, project as projectTable } from "#db/schema";
-import type { knowledgeEditInput } from "#domain/knowledge/knowledge";
+import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { createDocumentSearchCache } from "./document-search-cache";
 import { editKnowledgeIn } from "./edit";
 import {
   isMarkdownDocument,
@@ -13,7 +12,81 @@ import {
   type KnowledgeRepository,
   repositoryTitle,
 } from "./repository-source";
-import { searchSnippet } from "./search-snippet";
+
+export function searchExpression(value: string) {
+  const terms = [
+    ...new Set(
+      value
+        .toLocaleLowerCase()
+        .match(/[\p{L}\p{N}]{3,}/gu)
+        ?.filter(
+          (term) => !["about", "from", "have", "that", "this", "what", "which"].includes(term),
+        ) ?? [],
+    ),
+  ].slice(0, 12);
+  return terms.length ? terms.join(" | ") : value.replaceAll(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+export function searchSnippet(body: string, terms: readonly string[]) {
+  const text = body
+    .replaceAll(/[#*`>|]+/g, " ")
+    .replaceAll(/\s+/g, " ")
+    .trim();
+  const lower = text.toLocaleLowerCase();
+  const positions = terms.map((term) => lower.indexOf(term)).filter((position) => position >= 0);
+  const start = Math.max(0, (positions.length ? Math.min(...positions) : 0) - 50);
+  const excerpt = text.slice(start, start + 180);
+  return `${start ? "…" : ""}${excerpt}${start + excerpt.length < text.length ? "…" : ""}`;
+}
+
+type SearchCacheEntry = { path: string; sha: string; title: string; body: string };
+
+export function createDocumentSearchCache() {
+  const entries = new Map<string, { promise: Promise<SearchCacheEntry[]>; bytes: number }>();
+  let retainedBytes = 0;
+  return {
+    get(key: string, load: () => Promise<SearchCacheEntry[]>) {
+      const cached = entries.get(key);
+      if (cached) return cached.promise;
+      const entry = { promise: Promise.resolve<SearchCacheEntry[]>([]), bytes: 0 };
+      entry.promise = load()
+        .then((documents) => {
+          const bytes = documents.reduce(
+            (total, document) => total + new TextEncoder().encode(document.body).byteLength,
+            0,
+          );
+          if (bytes > 16 * 1024 * 1024)
+            throw new Error("Repository documents exceed the full-text search size limit.");
+          if (entries.get(key) === entry) {
+            entry.bytes = bytes;
+            retainedBytes += bytes;
+            while (entries.size > 8 || retainedBytes > 32 * 1024 * 1024) {
+              const oldest = entries.entries().next().value;
+              if (!oldest) break;
+              retainedBytes -= oldest[1].bytes;
+              entries.delete(oldest[0]);
+            }
+          }
+          return documents;
+        })
+        .catch((cause: unknown) => {
+          if (entries.get(key) === entry) {
+            retainedBytes -= entry.bytes;
+            entries.delete(key);
+          }
+          throw cause;
+        });
+      entries.set(key, entry);
+      while (entries.size > 8) {
+        const oldest = entries.entries().next().value;
+        if (!oldest) break;
+        retainedBytes -= oldest[1].bytes;
+        entries.delete(oldest[0]);
+      }
+      return entry.promise;
+    },
+  };
+}
 
 export type KnowledgeEdit = typeof knowledgeEditInput._output;
 

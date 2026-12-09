@@ -11,7 +11,7 @@ import {
   ticket,
   ticketConversation,
 } from "#db/schema";
-import { type AttentionCapability, mentionedPeople } from "#domain/ticket/attention";
+import { type AttentionCapability, mentionedPeople } from "#domain/ticket";
 import type { AttentionSource, InboxQueryContext } from "./attention-types";
 
 function collectDiscussionSources(

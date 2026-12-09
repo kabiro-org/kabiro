@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { buildBrowserSession, candidateReview, reviewMedia } from "#db/schema";
-import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
+import { validateTerminalCastBytes } from "#domain/terminal-replay";
 import { maximumRecordingBytes } from "../../coding/review/api";
 import {
   type BrowserControllerDatabase,

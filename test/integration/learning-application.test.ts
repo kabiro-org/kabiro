@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
-import type { LearningCase, LearningEdit, LearningResult } from "#domain/conversation/learning";
-import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
+import type { LearningCase, LearningEdit, LearningResult } from "#domain/learning";
 import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
-import { createWorkReviewOutput } from "../../apps/kabiro/src/agents/learning/judge-output";
+import { createWorkReviewOutput } from "../../apps/kabiro/src/agents/learning/judge";
 import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
 import { learningEditDigest } from "../../apps/kabiro/src/agents/learning/targets";
 import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/worker";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
+import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";

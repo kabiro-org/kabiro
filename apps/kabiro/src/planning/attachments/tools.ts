@@ -1,12 +1,12 @@
 import { and, asc, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
+import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   attachmentIDs,
   attachmentToolCallInput,
   attachmentToolCatalogue,
-} from "#domain/conversation/attachments";
-import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
+} from "#domain/conversation";
 import { CommandError } from "../../shared/command-error";
 import { readTextBlob } from "../../platform/storage/objects";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";

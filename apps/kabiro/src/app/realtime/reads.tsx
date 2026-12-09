@@ -9,6 +9,7 @@ import {
   useContext,
 } from "solid-js";
 import { invalidateSharedReads } from "../../platform/server-functions/shared-reads";
+import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { createInvalidatedRead } from "./invalidated-read";
 
@@ -453,4 +454,148 @@ export function useKabiroReadConnection() {
     reconnectNow: () => owner?.reconnectNow(),
     markNeedsAuth: () => owner?.markNeedsAuth(),
   };
+}
+
+export type LiveQueryOptions<T, Scope = string> = {
+  scope: Accessor<Scope | undefined>;
+  readSource: (scope: Scope) => ReadSource;
+  fetch: (scope: Scope, signal?: AbortSignal) => Promise<T>;
+  fallbackError: string;
+  formatError?: (cause: unknown) => string;
+  onSuccess?: (value: T, scope: Scope) => void;
+  onError?: (cause: unknown, scope: Scope) => void;
+};
+
+export type LiveQuery<T, Scope = string> = {
+  data: Accessor<T | undefined>;
+  loading: Accessor<boolean>;
+  error: Accessor<string>;
+  reload: (overrideScope?: Scope) => Promise<void>;
+  reset: () => void;
+  mutate: (next: T | undefined) => void;
+};
+
+function sameScope<Scope>(left: Scope, right: Scope): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left === "object" && typeof right === "object" && left !== null && right !== null) {
+    return JSON.stringify(left) === JSON.stringify(right);
+  }
+  return false;
+}
+
+function formatLiveQueryError<T, Scope>(
+  options: LiveQueryOptions<T, Scope>,
+  cause: unknown,
+): string {
+  if (options.formatError) return options.formatError(cause);
+  return cause instanceof Error ? plainErrorMessage(cause.message) : options.fallbackError;
+}
+
+export function createLiveQuery<T, Scope = string>(
+  options: LiveQueryOptions<T, Scope>,
+): LiveQuery<T, Scope> {
+  const [entry, setEntry] = createSignal<{ scope: Scope; value: T }>();
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let generation = 0;
+  let controller: AbortController | undefined;
+  let disposed = false;
+
+  const abortInFlight = () => {
+    controller?.abort();
+    controller = undefined;
+  };
+
+  function reset() {
+    generation++;
+    abortInFlight();
+    setError("");
+    setLoading(false);
+  }
+
+  async function run(targetScope: Scope, externalSignal?: AbortSignal): Promise<void> {
+    if (disposed || externalSignal?.aborted) return;
+    abortInFlight();
+    const requestGeneration = ++generation;
+    const localController = new AbortController();
+    controller = localController;
+    const onExternalAbort = () => localController.abort();
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    const isCurrent = () =>
+      !disposed &&
+      requestGeneration === generation &&
+      !localController.signal.aborted &&
+      sameScope(untrack(options.scope), targetScope);
+
+    setLoading(true);
+    try {
+      const value = await options.fetch(targetScope, localController.signal);
+      if (!isCurrent()) return;
+      setEntry({ scope: targetScope, value });
+      setError("");
+      options.onSuccess?.(value, targetScope);
+    } catch (cause) {
+      if (!isCurrent()) return;
+      setError(formatLiveQueryError(options, cause));
+      options.onError?.(cause, targetScope);
+    } finally {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      if (controller === localController) controller = undefined;
+      if (!disposed && requestGeneration === generation) setLoading(false);
+    }
+  }
+
+  async function reload(overrideScope?: Scope): Promise<void> {
+    const target = overrideScope !== undefined ? overrideScope : untrack(options.scope);
+    if (target === undefined) return;
+    await run(target);
+  }
+
+  function mutate(next: T | undefined) {
+    generation++;
+    abortInFlight();
+    setLoading(false);
+    setError("");
+    if (next === undefined) {
+      setEntry(undefined);
+      return;
+    }
+    const currentScope = untrack(options.scope);
+    if (currentScope !== undefined) setEntry({ scope: currentScope, value: next });
+  }
+
+  const hasReadProvider = Boolean(useKabiroReadStatus());
+
+  onCleanup(() => {
+    disposed = true;
+    generation++;
+    abortInFlight();
+  });
+
+  createEffect(options.scope, (currentScope) => {
+    reset();
+    if (currentScope === undefined) return;
+    if (!hasReadProvider || options.readSource(currentScope) === null) void run(currentScope);
+  });
+
+  observeKabiroRead(
+    () => {
+      const currentScope = options.scope();
+      return currentScope !== undefined ? options.readSource(currentScope) : null;
+    },
+    (signal) => {
+      const currentScope = untrack(options.scope);
+      return currentScope !== undefined ? run(currentScope, signal) : Promise.resolve();
+    },
+  );
+
+  const data: Accessor<T | undefined> = () => {
+    const currentScope = options.scope();
+    const stored = entry();
+    if (currentScope === undefined || !stored) return undefined;
+    return sameScope(stored.scope, currentScope) ? stored.value : undefined;
+  };
+
+  return { data, loading, error, reload, reset, mutate };
 }

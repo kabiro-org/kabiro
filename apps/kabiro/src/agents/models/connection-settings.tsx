@@ -3,10 +3,10 @@ import {
   type ModelConnectionView,
   type ModelConnectionWrite,
   type ModelProbeResult,
-  type ModelProvider,
   modelProvider,
-} from "#domain/conversation/model-connection";
-import type { ModelSettingsView } from "#domain/conversation/model-settings";
+  type ModelProvider,
+  type ModelSettingsView,
+} from "#domain/models";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";

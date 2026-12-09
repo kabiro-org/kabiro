@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { hashPassword } from "better-auth/crypto";
 import { emergencyAdministratorID } from "#auth/policy";
-import { hashConnectorToken } from "#domain/runtime/identity";
-import { workspaceSSHUsername } from "#domain/workspace/ssh";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { hashConnectorToken } from "#domain/runtime";
+import { workspaceSSHUsername } from "#domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   nativeActor,
   type SubstrateCall,

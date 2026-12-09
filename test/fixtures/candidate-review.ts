@@ -1,5 +1,5 @@
 import type { createDatabase } from "#db/client";
-import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
+import { candidateReviewPermissions } from "#domain/review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";

@@ -21,7 +21,7 @@ import {
   runtimeAttempt,
   ticket,
 } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
+import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { lockChangeWriterIn } from "../../platform/access/change-writer";
 import type { createAgentController } from "../../agents/agent/api";

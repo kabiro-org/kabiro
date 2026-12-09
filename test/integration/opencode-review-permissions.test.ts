@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
+import { candidateReviewPermissions } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";

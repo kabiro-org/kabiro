@@ -1,4 +1,4 @@
-import type { SkillContent } from "#domain/conversation/skills";
+import type { SkillContent } from "#domain/skills-and-mcp";
 import { requirementsInterviewSkill } from "./reviewed";
 import sources from "./starter-sources.json" with { type: "json" };
 

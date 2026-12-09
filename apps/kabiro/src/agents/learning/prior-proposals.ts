@@ -8,7 +8,7 @@ import {
   LearningResultRejected,
   learningEdit,
   validateLearningResult,
-} from "#domain/conversation/learning";
+} from "#domain/learning";
 
 export type PriorProposal = {
   id: string;

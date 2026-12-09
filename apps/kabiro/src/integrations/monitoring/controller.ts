@@ -8,7 +8,7 @@ import {
   monitoringChange,
   monitoringSave,
   monitoringView,
-} from "#domain/conversation/monitoring";
+} from "#domain/monitoring";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {

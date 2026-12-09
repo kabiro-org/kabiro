@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { createDatabase } from "#db/client";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { runtimeIdentity } from "#domain/runtime/identity";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+import { canonicalRequirementContent } from "#domain/requirement";
+import { runtimeIdentity } from "#domain/runtime";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import {
   nativeActor,
   type SubstrateCall,

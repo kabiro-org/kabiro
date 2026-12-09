@@ -2,8 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { runtimeAttempt, substrateProvision } from "#db/schema";
-import { runtimeIdentity } from "#domain/runtime/identity";
-import type { SystemContract } from "#domain/system-contract/system-contract";
+import { runtimeIdentity } from "#domain/runtime";
+import type { SystemContract } from "#domain/system-contract";
 import {
   createPersistentSubstrateControl,
   type SubstrateCall,

@@ -1,11 +1,11 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { MCPDefinition } from "#domain/conversation/mcp-library";
+import type { MCPDefinition } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Checkbox } from "../../app/ui/checkbox";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { localizedMCPRole, type MCPDraft, type MCPScope } from "./library-shared";
+import { localizedMCPRole, type MCPDraft, type MCPScope } from "./library-state";
 
 function editorHeading(draft: MCPDraft, isMonitoringDraft: boolean) {
   if (isMonitoringDraft) {

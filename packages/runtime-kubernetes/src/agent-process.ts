@@ -1,4 +1,4 @@
-import type { CodingReasoning } from "#domain/conversation/model-settings";
+import type { CodingReasoning } from "#domain/models";
 import { nativeToolShell } from "./native-tool";
 import { openCodeModelConfiguration, openCodeModelMetadata } from "./opencode-model";
 

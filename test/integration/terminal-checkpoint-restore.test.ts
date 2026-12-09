@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { createDatabase } from "#db/client";
-import { runtimeModelToken } from "#domain/runtime/identity";
+import { runtimeModelToken } from "#domain/runtime";
 import { runCommand } from "#runtime-kubernetes/command";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { terminalOutcomeInput } from "../../apps/kabiro/src/agents/agent/terminal-outcome";

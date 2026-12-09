@@ -3,12 +3,12 @@ import { projectAgent, projectAgentEval } from "#db/schema";
 import {
   normalizeProjectAgentCapabilities,
   type ProjectAgentEvalCreate,
+  projectAgentEvalCreateInput,
   type ProjectAgentEvalSummary,
   type ProjectAgentEvalView,
   type ProjectAgentRunView,
-  projectAgentEvalCreateInput,
   type RepoAgentSummary,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import {

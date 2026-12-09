@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AgentTurnAuthority, AgentTurnCommand } from "#domain/conversation/agent-turn";
+import type { AgentTurnAuthority, AgentTurnCommand } from "#domain/agent-execution";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { kabiroProcess } from "../fixtures/kabiro-process";

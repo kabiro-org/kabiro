@@ -1,7 +1,7 @@
 import { desc, eq, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";

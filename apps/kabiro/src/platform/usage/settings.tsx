@@ -1,34 +1,31 @@
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
-import { type ExecutionPolicy, executionPolicy } from "#domain/conversation/execution-policy";
-import type { UsageSettingsView } from "#domain/conversation/usage-view";
+import { type ExecutionPolicy, executionPolicy, type UsageSettingsView } from "#domain/usage";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import {
   SettingsAuthorityBadge,
   SettingsCardSkeleton,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { observeKabiroRead } from "../../app/realtime/reads";
+import { serverCall } from "../server-functions/result";
+import { getCurrentCompute, getUsage } from "../server-functions/usage";
 import { ContractPrices } from "./contract-prices";
 import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
 import {
   buildUsageScopeOptions,
   type CurrentComputeSnapshot,
   createUsageRetry,
-  fetchUsageSnapshot,
   initialUsagePolicyFor,
   isPresetValue,
   isUsagePolicyDirty,
-  lifecycleReadScope,
   type RetryUsageSave,
-  refreshComputeSilently,
   resolveForcedScope,
   resolveUsageAuthority,
   SANDBOX_PRESETS,
   SPENDING_PRESETS,
   samePolicy,
   submitUsagePolicy,
-  subscribeComputeRefresh,
 } from "./settings-state";
 
 function UsageSettingsScopeBar(props: {
@@ -116,8 +113,6 @@ export function UsageSettings(props: {
   );
   const activeProjectID = () => (selectedScope() === "project" ? effectiveProjectID() : undefined);
 
-  const [view, setView] = createSignal<UsageSettingsView>();
-  const [compute, setCompute] = createSignal<CurrentComputeSnapshot>();
   const [policy, setPolicy] = createSignal<ExecutionPolicy>(executionPolicy.parse({}));
   const [savedPolicy, setSavedPolicy] = createSignal<ExecutionPolicy>(executionPolicy.parse({}));
   const [timezone, setTimezone] = createSignal("UTC");
@@ -125,23 +120,18 @@ export function UsageSettings(props: {
   const [customSandboxesOpen, setCustomSandboxesOpen] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [saveError, setSaveError] = createSignal("");
   const [notice, setNotice] = createSignal("");
-  const [attempt, setAttempt] = createSignal(0);
   const [pricesOpen, setPricesOpen] = createSignal(false);
   const [hasRetry, setHasRetry] = createSignal(false);
   let epoch = 0;
   let retry: RetryUsageSave | undefined;
 
   const scope = () => activeProjectID() ?? null;
-  const usageRead = createMemo(() => {
-    attempt();
-    return fetchUsageSnapshot(scope());
-  });
+  const activeScope = () => (props.active !== false ? scope() : undefined);
 
-  function publish(value: UsageSettingsView) {
+  function syncDraft(value: UsageSettingsView) {
     const baseline = initialUsagePolicyFor(value, activeProjectID());
-    setView(value);
     setSavedPolicy(baseline);
     setPolicy(baseline);
     setTimezone(value.timezone);
@@ -149,37 +139,41 @@ export function UsageSettings(props: {
     setCustomSandboxesOpen(isPresetValue(baseline.sandboxes, SANDBOX_PRESETS));
   }
 
-  createEffect(scope, (target) => {
-    const current = ++epoch;
-    setView(undefined);
-    setCompute(undefined);
-    setError("");
+  const usage = createLiveQuery<UsageSettingsView, string | null>({
+    scope: activeScope,
+    readSource: () => null,
+    fetch: (target, signal) =>
+      serverCall(getUsage({ data: [target], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.usageUnavailable"),
+    onSuccess: syncDraft,
+  });
+
+  const computeQuery = createLiveQuery<CurrentComputeSnapshot, string | null>({
+    scope: activeScope,
+    readSource: (target) => ({
+      projectId: target ?? SYSTEM_SCOPE_PROJECT_ID,
+      scope: "lifecycle",
+      resourceId: target ?? SYSTEM_SCOPE_PROJECT_ID,
+    }),
+    fetch: (target, signal) =>
+      serverCall(getCurrentCompute({ data: [target], ...(signal ? { signal } : {}) })),
+    fallbackError: "",
+  });
+
+  const view = usage.data;
+  const compute = computeQuery.data;
+  const error = () => saveError() || usage.error();
+
+  createEffect(scope, () => {
+    epoch++;
+    setSaveError("");
     setNotice("");
     setAdvancedOpen(false);
     setPricesOpen(false);
     retry = undefined;
     setHasRetry(false);
     setBusy(false);
-    return subscribeComputeRefresh(
-      target,
-      () => current === epoch && props.active !== false,
-      setCompute,
-    );
   });
-
-  observeKabiroRead(
-    () => (props.active !== false ? lifecycleReadScope(activeProjectID()) : null),
-    () => refreshComputeSilently(scope(), setCompute),
-  );
-
-  createEffect(
-    () => [usageRead(), scope()] as const,
-    ([result, current]) => {
-      if (result.target !== current) return;
-      if (result.ok) publish(result.value);
-      else setError(result.message);
-    },
-  );
 
   const isDirty = createMemo(() =>
     isUsagePolicyDirty(view(), policy(), savedPolicy(), activeProjectID(), timezone(), samePolicy),
@@ -188,8 +182,8 @@ export function UsageSettings(props: {
   function discardChanges() {
     const current = view();
     if (!current || hasRetry()) return;
-    publish(current);
-    setError("");
+    syncDraft(current);
+    setSaveError("");
     setNotice("");
   }
 
@@ -202,7 +196,7 @@ export function UsageSettings(props: {
       retry = createUsageRetry(current, policy(), activeProjectID(), timezone());
       setHasRetry(true);
     }
-    setError("");
+    setSaveError("");
     setNotice("");
     await submitUsagePolicy({
       target: scope(),
@@ -211,14 +205,15 @@ export function UsageSettings(props: {
       onSuccess: (value) => {
         retry = undefined;
         setHasRetry(false);
-        publish(value);
+        usage.mutate(value);
+        syncDraft(value);
         setNotice(t("settingsCore.usageSaved"));
       },
       onClientError: () => {
         retry = undefined;
         setHasRetry(false);
       },
-      onError: setError,
+      onError: setSaveError,
       onBusy: setBusy,
     });
   }
@@ -250,8 +245,8 @@ export function UsageSettings(props: {
         hasView={Boolean(view())}
         notice={notice()}
         onReload={() => {
-          setError("");
-          setAttempt((count) => count + 1);
+          setSaveError("");
+          void usage.reload();
         }}
       />
 

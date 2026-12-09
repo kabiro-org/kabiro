@@ -1,4 +1,4 @@
-import type { VisualReview } from "#domain/conversation/visual-review";
+import type { VisualReview } from "#domain/review";
 
 export type ReviewStagePresentation =
   | "live-vnc"

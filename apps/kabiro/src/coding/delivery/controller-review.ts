@@ -27,7 +27,7 @@ import {
   ticket,
   verification as verificationTable,
 } from "#db/schema";
-import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
+import { candidateReviewResultInput } from "#domain/review";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";

@@ -9,15 +9,16 @@ import {
   usageOperation,
 } from "#db/schema";
 import {
+  type CodingReasoning,
   type ModelConnectionView,
-  type ModelConnectionWrite,
-  type ModelProbeResult,
   modelConnectionWrite,
+  type ModelConnectionWrite,
   modelProbeResult,
+  type ModelProbeResult,
   modelRoleConnectionInput,
-} from "#domain/conversation/model-connection";
-import type { CodingReasoning, PlanningReasoning } from "#domain/conversation/model-settings";
-import { unknownCounters } from "#domain/conversation/usage";
+  type PlanningReasoning,
+} from "#domain/models";
+import { unknownCounters } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
 import { createUsageJournal } from "../../platform/usage/api";

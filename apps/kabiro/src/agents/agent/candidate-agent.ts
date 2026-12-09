@@ -20,8 +20,7 @@ import {
   runtimeAttempt,
   ticketConversation,
 } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
-import { RuntimeParentOperationError } from "#domain/runtime/errors";
+import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { advanceCandidateCommit, earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";

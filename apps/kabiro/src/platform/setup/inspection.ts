@@ -2,12 +2,12 @@ import { eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
 import {
-  type SetupInspectionOutput,
   setupFeedbackKey,
   setupInspectionCommand,
   setupInspectionOutput,
-} from "#domain/project/setup";
-import { SystemContractError } from "#domain/system-contract/system-contract";
+  type SetupInspectionOutput,
+} from "#domain/project";
+import { SystemContractError } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
 import { createAccessController } from "../access/api";

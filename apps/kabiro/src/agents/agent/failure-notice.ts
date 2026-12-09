@@ -1,4 +1,4 @@
-import type { TurnObservation } from "#domain/conversation/turn-observation";
+import type { TurnObservation } from "#domain/conversation";
 
 export function projectFailureNotice(turn: Pick<TurnObservation, "state" | "summary">) {
   if (turn.state === "uncertain")

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import { runtimeIdentity } from "#domain/runtime/identity";
+import { runtimeIdentity } from "#domain/runtime";
 import { createForgejoClient } from "#forge/forge";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { deliveryViewSchema } from "../../apps/kabiro/src/coding/delivery/contracts";

@@ -3,9 +3,9 @@ import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { requirementRevision, ticket, ticketRevision } from "#db/schema";
-import { attachmentIDs } from "#domain/conversation/attachments";
-import { requirementDigest } from "#domain/requirement/requirement";
-import { createTicketInput } from "#domain/ticket/ticket";
+import { attachmentIDs } from "#domain/conversation";
+import { requirementDigest } from "#domain/digests";
+import { createTicketInput } from "#domain/ticket";
 
 // Server-side product authoring. The caller owns the transaction and authorization.
 type Database = ReturnType<typeof createDatabase>["db"];

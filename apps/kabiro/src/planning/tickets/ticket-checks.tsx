@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
-import { deliveryCleanupProgress } from "#domain/interface/ticket-progress";
-import type { ProjectAgentEvalSummary } from "#domain/project/agents";
+import { deliveryCleanupProgress } from "#domain/interface";
+import type { ProjectAgentEvalSummary } from "#domain/project-agents";
+import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { forgejoSsoURL } from "../../shared/source-review";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";

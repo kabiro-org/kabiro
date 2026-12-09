@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import { epicFamilyIds } from "#domain/ticket/epic";
+import { epicFamilyIds } from "#domain/ticket";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import type { Epic } from "../projects/contracts";

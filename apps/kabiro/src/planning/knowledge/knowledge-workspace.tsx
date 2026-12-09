@@ -1,12 +1,11 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
-import { withoutRepeatedTitle } from "#domain/knowledge/document-merge";
-import type { knowledgeIcons } from "#domain/knowledge/page-tree";
-import { plainErrorMessage } from "../../shared/command-error";
+import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import {
   createWorkspaceNavigation,
   WorkspaceNavigationToggle,
 } from "../../app/ui/workspace-navigation";
+import { plainErrorMessage } from "../../shared/command-error";
 import type {
   KnowledgeGeneration,
   KnowledgePage,

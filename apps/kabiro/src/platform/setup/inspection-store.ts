@@ -1,7 +1,7 @@
 import { and, desc, eq, sql as expression, inArray, type SQL } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent, operation } from "#db/schema";
-import { type SetupInspectionOutput, setupInspectionView } from "#domain/project/setup";
+import { type SetupInspectionOutput, setupInspectionView } from "#domain/project";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type InspectionDb = Database["db"] | ReturnType<typeof drizzleTransaction>;

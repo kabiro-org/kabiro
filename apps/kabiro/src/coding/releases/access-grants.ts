@@ -12,7 +12,7 @@ import {
   type ReleaseArtifact,
   type releaseContract,
   releasePackageOwner,
-} from "#domain/project/release";
+} from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";

@@ -12,7 +12,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { accountAccess, operation, project, projectMembership } from "#db/schema";
-import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project/project";
+import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../../platform/server/failure-log";

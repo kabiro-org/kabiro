@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import type { monitoringChange, monitoringSave } from "#domain/conversation/monitoring";
+import type { monitoringChange, monitoringSave } from "#domain/monitoring";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

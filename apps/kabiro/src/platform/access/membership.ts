@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, isNull, ne } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, authUser, projectMembership } from "#db/schema";
-import type { ProjectRole } from "#domain/project/access";
+import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import { projectAuthorityIn, requireActiveAccountIn } from "./authority";
 

@@ -7,7 +7,7 @@ import {
   type DeployTargetView,
   type ProviderSetupGuide,
   providerSupportsOidc,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";

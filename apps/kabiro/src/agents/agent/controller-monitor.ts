@@ -1,8 +1,8 @@
 import { and, eq, exists, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { agentTurn, candidateReview, change } from "#db/schema";
-import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import { candidateReviewResultInput } from "#domain/review";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { createChangeAgentTransport } from "./change-transport";

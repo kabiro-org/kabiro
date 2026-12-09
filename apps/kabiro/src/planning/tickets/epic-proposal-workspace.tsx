@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { type EpicProposal, epicProposalInput } from "#domain/conversation/epic-proposal";
+import { type EpicProposal, epicProposalInput } from "#domain/conversation";
 import { epicProposalProblem } from "../../agents/conversations/client";
 import { MarkdownEditor } from "../editor/markdown-editor";
 import { t } from "../../app/i18n/client";

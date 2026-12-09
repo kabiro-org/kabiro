@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { auditEvent, installationSetting } from "#db/schema";
-import { usageRate } from "#domain/conversation/usage";
+import { usageRate } from "#domain/usage";
 import { requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../../shared/command-error";
 import { lockUsageIn } from "./policy";

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import { agentTurn, modelConnectionVersion, usageOperation } from "#db/schema";
-import { unknownCounters } from "#domain/conversation/usage";
+import { unknownCounters } from "#domain/usage";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { createContractRates } from "./contract-rates";
 import { createUsageJournal } from "./journal";

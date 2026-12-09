@@ -1,4 +1,4 @@
-import { applicationFixPath } from "#domain/requirement/autofix";
+import { applicationFixPath } from "#domain/requirement";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";

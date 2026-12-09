@@ -1,8 +1,5 @@
 import { z } from "zod";
-import {
-  modelConnectionMetadata,
-  modelConnectionWrite,
-} from "#domain/conversation/model-connection";
+import { modelConnectionMetadata, modelConnectionWrite } from "#domain/models";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 
 const storedModelConnection = modelConnectionMetadata

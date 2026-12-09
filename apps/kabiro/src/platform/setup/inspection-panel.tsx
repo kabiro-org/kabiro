@@ -1,10 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { z } from "zod";
-import { type SetupInspectionView, setupFeedbackKey } from "#domain/project/setup";
+import { type SetupInspectionView, setupFeedbackKey } from "#domain/project";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Textarea } from "../../app/ui/input";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { observeKabiroRead } from "../../app/realtime/reads";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
@@ -73,19 +73,14 @@ export function SetupInspection(props: {
   projectID: string;
   storageKey: string;
 }) {
-  const [value, setValue] = createSignal<SetupInspectionView | null>();
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [answers, setAnswers] = createSignal<Record<string, string>>({});
-  const [reading, setReading] = createSignal(false);
-  const [readFailed, setReadFailed] = createSignal(false);
   const [pending, setPending] = createSignal<z.infer<typeof retainedCommand>>();
   const [correcting, setCorrecting] = createSignal(false);
   const [filesOpen, setFilesOpen] = createSignal(false);
   let disposed = false;
-  let readVersion = 0;
   let questionID: string | undefined;
-  const blocked = () => busy() || Boolean(pending()) || readFailed();
   const commandKey = () => `${props.storageKey}:command`;
   function clearPending() {
     setPending(undefined);
@@ -95,8 +90,7 @@ export function SetupInspection(props: {
       /* Optional recovery storage. */
     }
   }
-  function receive(next: SetupInspectionView | null) {
-    setValue(next);
+  function syncDraft(next: SetupInspectionView | null) {
     if (questionID === next?.id) return;
     questionID = next?.id;
     setCorrecting(false);
@@ -121,14 +115,16 @@ export function SetupInspection(props: {
       /* The current panel remains editable. */
     }
   }
-  async function load(projectID = props.projectID) {
-    const version = ++readVersion;
-    setReading(true);
-    try {
-      const next = await serverCall(getSetupInspection({ data: [projectID] }));
-      if (disposed || props.projectID !== projectID || version !== readVersion) return;
-      receive(next);
-      setReadFailed(false);
+  // SSE reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
+  const inspection = createLiveQuery<SetupInspectionView | null>({
+    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    fetch: (projectID, signal) =>
+      serverCall(getSetupInspection({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.setupInspectionUnavailable"),
+    formatError: () => t("settingsCore.setupInspectionUnavailable"),
+    onSuccess: (next) => {
+      syncDraft(next);
       const command = pending();
       if (
         command &&
@@ -138,40 +134,23 @@ export function SetupInspection(props: {
           (command.operation === "stop" && next.state === "superseded"))
       )
         clearPending();
-      if (!pending()) setError("");
+      if (!pending()) setActionError("");
+    },
+    onError: () => setActionError(""),
+  });
+  const value = inspection.data;
+  const reading = inspection.loading;
+  const readFailed = () => Boolean(inspection.error());
+  const error = () => actionError() || inspection.error();
+  const blocked = () => busy() || Boolean(pending()) || readFailed();
+  createEffect(commandKey, (key) => {
+    try {
+      const saved = retainedCommand.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
+      if (saved.success) setPending(saved.data);
     } catch {
-      if (!disposed && version === readVersion) {
-        setReadFailed(true);
-        setError(t("settingsCore.setupInspectionUnavailable"));
-      }
-    } finally {
-      if (!disposed && version === readVersion) setReading(false);
+      /* Current work remains available without local recovery storage. */
     }
-  }
-  // SSE reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
-  const observed = observeKabiroRead(
-    () =>
-      props.projectID && props.active !== false
-        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
-        : null,
-    async () => {
-      await load(props.projectID);
-    },
-  );
-  createEffect(
-    () => ({ projectID: props.projectID, commandKey: commandKey(), active: props.active }),
-    ({ projectID, commandKey, active }) => {
-      try {
-        const saved = retainedCommand.safeParse(
-          JSON.parse(sessionStorage.getItem(commandKey) ?? "null"),
-        );
-        if (saved.success) setPending(saved.data);
-      } catch {
-        /* Current work remains available without local recovery storage. */
-      }
-      if (!observed && active !== false) void load(projectID);
-    },
-  );
+  });
   onCleanup(() => {
     disposed = true;
   });
@@ -181,9 +160,9 @@ export function SetupInspection(props: {
     // state. Lost responses and 5xx outcomes retain the immutable command.
     if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
       clearPending();
-      await load();
+      await inspection.reload();
     }
-    setError(
+    setActionError(
       cause instanceof Error
         ? plainErrorMessage(cause.message)
         : t("settingsCore.setupUnavailable"),
@@ -194,21 +173,18 @@ export function SetupInspection(props: {
     if (busy() || (pending() && pending()?.operation !== operation)) return;
     const projectID = props.projectID;
     setBusy(true);
-    setError("");
-    ++readVersion;
-    setReading(false);
+    setActionError("");
+    inspection.reset();
     const command = pending() ?? buildInspectionCommand(operation, value(), answers());
     setPending(command);
     storeRetainedCommand(commandKey(), command);
     try {
       const next = await invokeInspectionCommand(projectID, command);
       if (disposed || props.projectID !== projectID) return;
-      ++readVersion;
-      setReading(false);
-      receive(next);
+      inspection.mutate(next);
+      syncDraft(next);
       clearPending();
-      setReadFailed(false);
-      if (next.state === "inspecting") void load();
+      if (next.state === "inspecting") void inspection.reload();
     } catch (cause) {
       await handleActionError(cause);
     } finally {
@@ -413,7 +389,7 @@ export function SetupInspection(props: {
             type="button"
             class="quiet-button"
             disabled={reading()}
-            onClick={() => void load()}
+            onClick={() => void inspection.reload()}
           >
             {t("settingsCore.setupCheckInspectionStatus")}
           </button>
@@ -435,7 +411,12 @@ export function SetupInspection(props: {
         </p>
       </Show>
       <Show when={readFailed() && !pending()}>
-        <button type="button" class="quiet-button" disabled={reading()} onClick={() => void load()}>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={reading()}
+          onClick={() => void inspection.reload()}
+        >
           {reading()
             ? t("settingsCore.setupCheckingInspection")
             : t("settingsCore.setupRetryInspectionStatus")}

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { projectAgentOutput } from "#domain/conversation/conversation";
+import { projectAgentOutput } from "#domain/conversation";
 
 export const projectAgentStructuredOutput = z.object({ output: projectAgentOutput }).strict();
 

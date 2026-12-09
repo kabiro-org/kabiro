@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
+import type { StudioFocus } from "#domain/conversation";
 import type { PersonalCodingSpace, PersonalCodingView } from "../../coding/workspace/contracts";
 import { serverCall } from "../../platform/server-functions/result";
 import {

@@ -1,8 +1,11 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { implementationInput } from "#domain/change/implementation";
-import { ticketDocumentInput, ticketFollowUpInput } from "#domain/requirement/document";
-import { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
+import { implementationInput } from "#domain/change";
+import {
+  saveTechnicalDesignInput,
+  ticketDocumentInput,
+  ticketFollowUpInput,
+} from "#domain/requirement";
 import {
   assignTicketEpicInput,
   createEpicInput,

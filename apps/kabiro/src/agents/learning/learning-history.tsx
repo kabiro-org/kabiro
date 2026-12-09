@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { LearningView } from "#domain/conversation/learning";
+import type { LearningView } from "#domain/learning";
 import { formatDateTime, formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 

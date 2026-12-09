@@ -8,7 +8,7 @@ import {
   usageCounters,
   usagePurpose,
   usageRate,
-} from "#domain/conversation/usage";
+} from "#domain/usage";
 import { lockUsageIn } from "./policy";
 
 const identity = z.string().min(1).max(400);

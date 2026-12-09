@@ -4,7 +4,7 @@ import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
-import { releasePackageOwner } from "#domain/project/release";
+import { releasePackageOwner } from "#domain/project";
 import { releaseArgoProof } from "../fixtures/release-argo";
 import { fixtureValue } from "../fixtures/value";
 

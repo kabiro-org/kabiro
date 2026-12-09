@@ -1,13 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, Show, untrack } from "solid-js";
-import type { MCPDefinition, MCPLibraryView } from "#domain/conversation/mcp-library";
+import type { MCPDefinition, MCPLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
 import {
   observeKabiroRead,
   SYSTEM_SCOPE_PROJECT_ID,
   useKabiroReadStatus,
 } from "../../app/realtime/reads";
+import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
@@ -18,9 +18,8 @@ import {
   MCPLibraryScopeContext,
   MCPMonitoringSetupBanner,
 } from "./library-gallery";
-import type { MCPEntry, MCPMonitoringSetup } from "./library-shared";
 import * as state from "./library-state";
-import { createMCPNavigation } from "./navigation";
+import { createMCPNavigation, type MCPEntry, type MCPMonitoringSetup } from "./library-state";
 
 export function MCPLibrary(props: {
   active?: boolean | undefined;

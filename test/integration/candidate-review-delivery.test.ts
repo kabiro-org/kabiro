@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import {
-  type CandidateReviewResult,
-  candidateReviewResultInput,
-} from "#domain/conversation/candidate-review";
+import { type CandidateReviewResult, candidateReviewResultInput } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";

@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { projectSetupView } from "#domain/project/setup";
+import { projectSetupView } from "#domain/project";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";

@@ -1,7 +1,4 @@
-import type {
-  DeployTargetSaveInput,
-  DeployTargetVerifyDraftInput,
-} from "#domain/project/deploy-targets";
+import type { DeployTargetSaveInput, DeployTargetVerifyDraftInput } from "#domain/deploy-targets";
 import {
   approveAndApplyPromotion,
   cancelDeployPromotion,

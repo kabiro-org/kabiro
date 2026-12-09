@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
-import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/project/agents";
+import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/project-agents";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import type { createWorkspaceCommands } from "../../coding/workspace/api";
 

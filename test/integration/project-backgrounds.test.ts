@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { desktopBackgroundKeys } from "#domain/interface/background";
+import { desktopBackgroundKeys } from "#domain/interface";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";

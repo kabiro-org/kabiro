@@ -11,8 +11,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { ExecutionPolicy } from "#domain/conversation/execution-policy";
-import type { UsageCounters, UsagePurpose, UsageRate } from "#domain/conversation/usage";
+import type { ExecutionPolicy, UsageCounters, UsagePurpose, UsageRate } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";

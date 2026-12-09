@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { desktopBackgroundKeys } from "#domain/interface/background";
+import { desktopBackgroundKeys } from "#domain/interface";
 import { test } from "../fixtures/browser-test";
 import { luminance, rgb } from "../support/visual-contrast";
 

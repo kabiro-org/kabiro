@@ -1,11 +1,11 @@
 import { createEffect, createSignal, Show, untrack } from "solid-js";
-import type { ModelProbeResult } from "#domain/conversation/model-connection";
 import {
   codingReasoningInput,
+  type ModelProbeResult,
   type ModelSettingsView,
   type PlanningReasoning,
   planningReasoningInput,
-} from "#domain/conversation/model-settings";
+} from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";

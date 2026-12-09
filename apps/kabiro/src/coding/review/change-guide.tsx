@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
-import type { RequirementContent } from "#domain/requirement/content";
+import type { RequirementContent } from "#domain/requirement";
+import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { forgejoSsoURL } from "../../shared/source-review";

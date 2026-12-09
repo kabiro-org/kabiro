@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ModelProbeResult } from "#domain/conversation/model-connection";
+import type { ModelProbeResult } from "#domain/models";
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import type {

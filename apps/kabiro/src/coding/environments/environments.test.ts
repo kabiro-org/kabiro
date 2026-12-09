@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  environmentBundle,
   type EnvironmentSettingsView,
   type EnvironmentWrite,
-  environmentBundle,
-} from "#domain/project/environment";
+} from "#domain/project";
 import { createOpenBaoEnvironmentSecrets } from "./openbao";
 import { selectRuntimeEnvironment } from "./runtime";
 import {

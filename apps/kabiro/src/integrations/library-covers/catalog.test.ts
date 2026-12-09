@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadImage } from "@napi-rs/canvas";
-import { libraryCoverCatalog } from "#domain/conversation/library-covers";
+import { libraryCoverCatalog } from "#domain/skills-and-mcp";
 import { skillCover } from "../../agents/skills/cover";
 import { libraryCoverURL } from "./catalog";
 

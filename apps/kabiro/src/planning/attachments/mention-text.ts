@@ -1,4 +1,4 @@
-import { mentionText } from "#domain/ticket/attention";
+import { mentionText } from "#domain/ticket";
 
 // Composers show "@Name" while the stored Markdown keeps the exact person link.
 // Mentions the person chose (or restored from saved content) are remembered by

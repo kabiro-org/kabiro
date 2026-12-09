@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
+import { defaultExecutionPolicy } from "#domain/usage";
 import {
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,

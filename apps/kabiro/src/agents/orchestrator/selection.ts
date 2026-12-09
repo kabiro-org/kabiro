@@ -1,6 +1,6 @@
 import { type Accessor, createEffect, createSignal } from "solid-js";
 import { z } from "zod";
-import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
+import type { NonTicketConversationSpace } from "#domain/conversation";
 
 export function createConversationSelection(
   userID: string,

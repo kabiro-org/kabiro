@@ -1,19 +1,22 @@
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo } from "solid-js";
-import { clarificationAction, unansweredClarification } from "#domain/conversation/clarification";
-import type { ConversationMode } from "#domain/conversation/conversation";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
-import { assistantContext } from "#domain/interface/assistant-context";
+import {
+  type ConversationMode,
+  clarificationAction,
+  unansweredClarification,
+} from "#domain/conversation";
+import { assistantContext } from "#domain/interface";
+import type { CodingReasoning } from "#domain/models";
 import type { AgentView, WriterView } from "../../agents/agent/contracts";
-import { buildAgentNeedsStart } from "./agent-view-state";
 import {
   conversationTimeline,
   groupConversationActivities,
 } from "../../agents/conversations/client";
-import { t } from "../i18n/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { requirementContent } from "../../planning/projects/ticket-content";
+import { requirementContent } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
+import { t } from "../i18n/client";
+import { buildAgentNeedsStart } from "./agent-view-state";
 import type { TicketDetail } from "./contracts";
 
 interface AssistantPresentationDependencies {

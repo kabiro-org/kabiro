@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { MCPAssignment } from "#domain/conversation/mcp-library";
+import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";

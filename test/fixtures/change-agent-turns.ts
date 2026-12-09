@@ -1,9 +1,9 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { runtimeIdentity } from "#domain/runtime/identity";
-import { ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+import { canonicalRequirementContent } from "#domain/requirement";
+import { runtimeIdentity } from "#domain/runtime";
+import { ticketWorkspaceIdentity } from "#domain/digests";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
-import { runtimeConnectorTokens } from "#domain/runtime/identity";
-import { type SystemContract, systemContract } from "#domain/system-contract/system-contract";
+import { runtimeConnectorTokens } from "#domain/runtime";
+import { systemContract, type SystemContract } from "#domain/system-contract";
 import {
   nativeActor,
   type SubstrateCall,

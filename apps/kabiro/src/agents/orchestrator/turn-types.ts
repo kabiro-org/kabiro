@@ -1,6 +1,6 @@
 import type { createDatabase } from "#db/client";
-import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+import type { AgentTurnCommand } from "#domain/agent-execution";
+import type { ProjectAgentProgress } from "#domain/conversation";
 import type { createAccessController } from "../../platform/access/api";
 import type { createAgentTurnStore, createUsageObservations } from "../agent/api";
 import type { BroadcastPhraser, ConversationEntry } from "../conversations/api";

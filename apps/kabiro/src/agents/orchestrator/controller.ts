@@ -7,9 +7,9 @@ import type {
   InterviewAnswer,
   NonTicketConversationSpace,
   PlanningIntent,
+  ProjectAgentProgress,
   StudioFocus,
-} from "#domain/conversation/conversation";
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+} from "#domain/conversation";
 import { createAccessController } from "../../platform/access/api";
 import { createAgentTurnStore, createUsageObservations, readTurnObservation } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";

@@ -1,9 +1,8 @@
 import { lazy, Match, Show, Switch } from "solid-js";
-import type { Ticket } from "../../coding/change/contracts";
-import { readPersonalTicketDraft } from "../../coding/change/drafts";
+import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contracts";
 import { openLocalConnect } from "../../coding/workspace/client";
 import { TicketAttentionControls } from "../../planning/inbox/ticket-people";
-import { ticketReference } from "../../planning/projects/ticket-content";
+import { ticketReference } from "../../planning/projects/contracts";
 import { EpicProposalWorkspace } from "../../planning/tickets/epic-proposal-workspace";
 import { TicketDraftWorkspace } from "../../planning/tickets/ticket-draft-workspace";
 import { TicketWorkspace } from "../../planning/tickets/ticket-workspace";

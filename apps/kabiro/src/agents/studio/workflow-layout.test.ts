@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RepoWorkflowNode } from "#domain/project/agents";
+import type { RepoWorkflowNode } from "#domain/project-agents";
 import { type EvalImportParseResult, estimateCostPer1kRuns, parseEvalImportText } from "./format";
 import {
   cubicPoint,

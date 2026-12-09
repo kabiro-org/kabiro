@@ -13,7 +13,7 @@ import {
   reviewMessage,
   runtimeAttempt,
 } from "#db/schema";
-import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
+import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   feedbackCreateInput,
   feedbackDispatchInput,
@@ -23,7 +23,7 @@ import {
   feedbackUpdateInput,
   pendingReviewThreads,
   visualReviewSchema,
-} from "#domain/conversation/visual-review";
+} from "#domain/review";
 import { offloadTurnMetaBlobs } from "../../agents/turn-authority/api";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import {

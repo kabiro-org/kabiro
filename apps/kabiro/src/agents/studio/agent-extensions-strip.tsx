@@ -7,7 +7,7 @@ import {
   type ProjectAgentVoiceConfig,
   type RepoProcessorSummary,
   type RepoScorerSummary,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";

@@ -1,11 +1,12 @@
 import type { z } from "zod";
-import type { libraryCoverInput } from "#domain/conversation/library-covers";
 import {
+  type libraryCoverInput,
   type skillChoiceInput,
+  skillInvocationViewInput,
   type skillLibrarySaveInput,
   skillLibraryView,
-} from "#domain/conversation/skill-library";
-import { type SkillRole, skillInvocationViewInput } from "#domain/conversation/skills";
+  type SkillRole,
+} from "#domain/skills-and-mcp";
 import type { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import type { repositorySkillImportInput, skillImportInput } from "./commands";

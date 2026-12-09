@@ -1,27 +1,18 @@
 import type { z } from "zod";
-import { libraryCoverInput } from "#domain/conversation/library-covers";
 import {
+  libraryCoverInput,
   mcpChoiceInput,
   mcpConnectInput,
   mcpLibraryView,
   mcpReviewInput,
   mcpSaveInput,
-} from "#domain/conversation/mcp-library";
-import { CommandError } from "../../shared/command-error";
+} from "#domain/skills-and-mcp";
+import { parseBoundedCommand } from "../../shared/command-error";
 import { mcpGrantInput } from "./commands";
 import type { createMCPConnections } from "./connections";
 
-function command<T>(input: unknown, schema: z.ZodType<T>): T {
-  let serialized: string | undefined;
-  try {
-    serialized = JSON.stringify(input);
-  } catch {
-    throw new CommandError("invalid", "Invalid MCP command");
-  }
-  if (new TextEncoder().encode(serialized).byteLength > 128_000)
-    throw new CommandError("conflict", "MCP command is too large");
-  return schema.parse(input);
-}
+const parseMCPCommand = <T>(input: unknown, schema: z.ZodType<T>) =>
+  parseBoundedCommand(input, schema, 128_000, "MCP command");
 
 export function createMCPService(
   connections: Pick<ReturnType<typeof createMCPConnections>, "library" | "connect">,
@@ -34,24 +25,24 @@ export function createMCPService(
       return mcpLibraryView.parse(await library.view(userID, projectID));
     },
     save(userID: string, input: z.input<typeof mcpSaveInput>) {
-      return library.save(command(input, mcpSaveInput), userID);
+      return library.save(parseMCPCommand(input, mcpSaveInput), userID);
     },
     cover(userID: string, input: z.input<typeof libraryCoverInput>) {
-      return library.cover(command(input, libraryCoverInput), userID);
+      return library.cover(parseMCPCommand(input, libraryCoverInput), userID);
     },
     choose(userID: string, input: z.input<typeof mcpChoiceInput>) {
-      return library.choose(command(input, mcpChoiceInput), userID);
+      return library.choose(parseMCPCommand(input, mcpChoiceInput), userID);
     },
     connect(userID: string, id: string, input: z.input<typeof mcpConnectInput>) {
       // An admitted credential exchange is not owned by a browser request.
-      return connections.connect(id, userID, command(input, mcpConnectInput));
+      return connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput));
     },
     review(userID: string, id: string, input: z.input<typeof mcpReviewInput>) {
-      const value = command(input, mcpReviewInput);
+      const value = parseMCPCommand(input, mcpReviewInput);
       return library.review(id, userID, value.expectedVersion, value.tools);
     },
     grant(userID: string, id: string, input: z.input<typeof mcpGrantInput>) {
-      const value = command(input, mcpGrantInput);
+      const value = parseMCPCommand(input, mcpGrantInput);
       return library.grant(id, value.projectId, userID, value.enabled, value.expectedVersion);
     },
     disconnect(userID: string, id: string) {

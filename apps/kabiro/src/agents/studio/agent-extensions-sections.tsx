@@ -11,7 +11,7 @@ import {
   type ProjectAgentPiiRule,
   type ProjectAgentVoiceConfig,
   requiredPackagesForVoice,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Checkbox } from "../../app/ui/checkbox";

@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { type AttachmentSummary, attachmentURL } from "#domain/conversation/attachments";
+import { type AttachmentSummary, attachmentURL } from "#domain/conversation";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Feedback } from "../../app/ui/feedback";

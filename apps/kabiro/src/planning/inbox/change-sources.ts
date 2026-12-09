@@ -1,7 +1,7 @@
 import { and, eq, inArray, notExists, notInArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { change, reviewFeedback } from "#db/schema";
-import type { AttentionCapability } from "#domain/ticket/attention";
+import type { AttentionCapability } from "#domain/ticket";
 import { type AttentionSource, type InboxQueryContext, plainPreview } from "./attention-types";
 
 export async function collectChangeSources(context: InboxQueryContext): Promise<AttentionSource[]> {

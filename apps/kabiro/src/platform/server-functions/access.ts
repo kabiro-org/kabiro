@@ -1,7 +1,7 @@
 import { getRequestEvent } from "@solidjs/web";
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { identityConfigurationWrite } from "#domain/identity/configuration";
+import { identityConfigurationWrite } from "#domain/identity";
 import {
   managedUserInput,
   memberInput,

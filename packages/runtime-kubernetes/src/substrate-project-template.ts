@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { z } from "zod";
-import { environmentManifest } from "#domain/project/environment";
+import { environmentManifest } from "#domain/project";
 
 // Project-authored subset of the pinned official ActorTemplate wire format.
 // Placement, credentials, Kabiro containers/tools and golden snapshot policy

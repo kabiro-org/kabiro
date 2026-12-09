@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SystemContract } from "#domain/system-contract/system-contract";
+import type { SystemContract } from "#domain/system-contract";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/previews";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { kabiroProcess } from "../fixtures/kabiro-process";

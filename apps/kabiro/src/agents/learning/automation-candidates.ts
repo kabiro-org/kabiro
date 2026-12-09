@@ -23,27 +23,24 @@ import {
 } from "#db/schema";
 import {
   applyLearningEdit,
+  comparisonRubric,
   type LearningCase,
   type LearningEdit,
   LearningResultRejected,
+  learningComparisonPlan,
   learningProposal,
   learningResult,
-} from "#domain/conversation/learning";
-import {
-  comparisonRubric,
-  learningComparisonPlan,
   replayableCase,
-} from "#domain/conversation/learning-comparison";
-import type { ModelConnectionReference } from "#domain/conversation/model-connection";
-import { skillContentInput } from "#domain/conversation/skills";
+} from "#domain/learning";
+import type { ModelConnectionReference } from "#domain/models";
+import { skillContentInput } from "#domain/skills-and-mcp";
+import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
-import { createUsageJournal } from "../../platform/usage/api";
-import { learningAuthorityIn, learningEnabledIn } from "./authority";
-import { readLearningReviewInput } from "./blobs";
 import type { reviewWork } from "./judge";
 import { relatedProposalEdit } from "./prior-proposals";
 import type { replayPlanning } from "./replay";
+import { learningAuthorityIn, learningEnabledIn, readLearningReviewInput } from "./support";
 import { type createLearningTargets, learningActivation } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;

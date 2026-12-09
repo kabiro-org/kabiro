@@ -1,10 +1,10 @@
 import type { z } from "zod";
-import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import type { UsageCounters } from "#domain/conversation/usage";
+import type { MCPAssignment } from "#domain/skills-and-mcp";
+import type { UsageCounters } from "#domain/usage";
 import type { codeReadInput, codeReadResult } from "../../planning/knowledge/contracts";
 import type { ResolvedModelConnection } from "../../agents/models/inference-contracts";
 
-export { monitoringDiagnosis } from "#domain/monitoring/diagnosis";
+export { monitoringDiagnosis } from "#domain/monitoring";
 
 export class MonitoringDiagnosisError extends Error {
   constructor() {

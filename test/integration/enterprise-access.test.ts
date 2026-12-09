@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/membership";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/previews";

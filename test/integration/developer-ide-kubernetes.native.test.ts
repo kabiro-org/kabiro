@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { developerIDEIdentity } from "#domain/workspace/developer-ide";
+import { developerIDEIdentity } from "#domain/workspace";
 import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import { createDeveloperIDEClient } from "#runtime-kubernetes/developer-ide";

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createOpenBaoEnvironmentSecrets } from "../../apps/kabiro/src/coding/environments/openbao";
-import { canonicalMCPJSON } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { canonicalMCPJSON } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMCPSecrets } from "../../apps/kabiro/src/integrations/mcp/secrets";
 import { createOpenBaoKV } from "../../apps/kabiro/src/platform/secrets/openbao";
 import { localOpenBao } from "../fixtures/openbao";

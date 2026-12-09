@@ -17,16 +17,16 @@ import {
   project as projectTable,
   usageOperation,
 } from "#db/schema";
+import { createModelSettingsController } from "../../agents/models/api";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
-import { reportFailure } from "../../platform/server/failure-log";
 import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
-import { createModelSettingsController } from "../../agents/models/api";
+import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { generateWiki } from "./generation-agent";
-import type { WikiGenerationInput } from "./generation-contracts";
 import { executeWikiGeneration } from "./generation-execution";
+import type { WikiGenerationInput } from "./generation-prompts";
 import { createKnowledgePages } from "./page-operations";
 import {
   createKnowledgeRepository,

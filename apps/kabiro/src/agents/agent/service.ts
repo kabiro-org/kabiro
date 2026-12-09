@@ -3,7 +3,7 @@ import type {
   changeAgentPromptInput,
   changeAgentStartInput,
   changeAgentStopConfirmationInput,
-} from "#domain/conversation/agent-turn";
+} from "#domain/agent-execution";
 import type { createAccessController } from "../../platform/access/api";
 import { agentActivityStream } from "./activity-stream";
 import type { newCodingConversationInput } from "./commands";

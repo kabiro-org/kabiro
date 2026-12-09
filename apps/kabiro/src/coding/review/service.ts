@@ -4,23 +4,15 @@ import {
   feedbackDispatchInput,
   feedbackUpdateInput,
   visualReviewSchema,
-} from "#domain/conversation/visual-review";
+} from "#domain/review";
 import type { createAccessController } from "../../platform/access/api";
-import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../../platform/server/failure-log";
+import { parseBoundedCommand } from "../../shared/command-error";
 import type { createVisualReviewController } from "./controller";
 
-function command<T>(raw: unknown, schema: z.ZodType<T>) {
-  let serialized: string | undefined;
-  try {
-    serialized = JSON.stringify(raw);
-  } catch {
-    throw new CommandError("invalid", "Invalid Review command");
-  }
-  if (new TextEncoder().encode(serialized).byteLength > 32_768)
-    throw new CommandError("conflict", "Review request exceeds its size limit");
-  return schema.parse(raw);
-}
+const parseReviewCommand = <T>(raw: unknown, schema: z.ZodType<T>) =>
+  parseBoundedCommand(raw, schema, 32_768, "Review command");
+
 type ReviewController = ReturnType<typeof createVisualReviewController>;
 export function createReviewService(options: {
   controller: Pick<ReviewController, "get" | "create" | "update" | "dispatch">;
@@ -40,18 +32,18 @@ export function createReviewService(options: {
     },
     async create(userID: string, changeID: string, raw: z.input<typeof feedbackCreateInput>) {
       await access.requireChange(userID, changeID);
-      return controller.create(changeID, userID, command(raw, feedbackCreateInput));
+      return controller.create(changeID, userID, parseReviewCommand(raw, feedbackCreateInput));
     },
     async update(userID: string, changeID: string, raw: z.input<typeof feedbackUpdateInput>) {
       await access.requireChange(userID, changeID);
-      return controller.update(changeID, userID, command(raw, feedbackUpdateInput));
+      return controller.update(changeID, userID, parseReviewCommand(raw, feedbackUpdateInput));
     },
     async send(userID: string, changeID: string, raw: z.input<typeof feedbackDispatchInput>) {
       await access.requireChange(userID, changeID);
       const result = await controller.dispatch(
         changeID,
         userID,
-        command(raw, feedbackDispatchInput),
+        parseReviewCommand(raw, feedbackDispatchInput),
         (...args) => options.admit(changeID, userID, ...args),
       );
       // Only persisted pending work may dispatch. Reconnect never admits a new

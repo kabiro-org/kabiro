@@ -9,8 +9,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { documentationLanguage } from "#domain/knowledge/language";
-import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
+import { documentationLanguage } from "#domain/knowledge";
+import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../../app/i18n/client";

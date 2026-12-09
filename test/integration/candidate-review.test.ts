@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { DatabaseTransaction } from "#db/client";
-import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
+import { canonicalRequirementContent } from "#domain/requirement";
+import { candidateReviewPermissions } from "#domain/review";
+import { runtimeBuildBrowserToken } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";

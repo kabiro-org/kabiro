@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project/environment";
+import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Checkbox } from "../../app/ui/checkbox";

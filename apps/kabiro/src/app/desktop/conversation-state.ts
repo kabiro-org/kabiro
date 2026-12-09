@@ -1,5 +1,5 @@
 import { type Accessor, createSignal, onCleanup } from "solid-js";
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+import type { ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { isActiveTurnState } from "../../planning/tickets/client";

@@ -1,18 +1,15 @@
 import { z } from "zod";
-import { attachmentToolCallInput } from "#domain/conversation/attachments";
 import {
-  type BuildBrowserResult,
   buildBrowserCallInput,
+  type BuildBrowserResult,
   buildBrowserToolCatalogue,
-} from "#domain/conversation/browser-tools";
-import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
-import {
   type DesktopCall,
   desktopCallInput,
   desktopToolCatalogue,
-} from "#domain/conversation/desktop-tools";
-import { verificationToolCallInput } from "#domain/conversation/verification";
-import { feedbackToolCallInput } from "#domain/conversation/visual-review";
+  verificationToolCallInput,
+} from "#domain/agent-execution";
+import { attachmentToolCallInput } from "#domain/conversation";
+import { candidateReviewCallInput, feedbackToolCallInput } from "#domain/review";
 import type { createAttachmentTools } from "../../planning/attachments/api";
 import { CommandError } from "../../shared/command-error";
 import { json } from "../../platform/server/http";

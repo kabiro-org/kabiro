@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ModelProbeResult } from "#domain/conversation/model-connection";
+import type { ModelProbeResult } from "#domain/models";
 
 export function reportedModelLimits(
   headers: Headers | Record<string, string> | undefined,

@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, Show } from "solid-js";
-import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import type {
+  LibraryCoverKey,
   SkillLibraryEntry,
   SkillLibraryView,
   SkillScope,
-} from "#domain/conversation/skill-library";
+} from "#domain/skills-and-mcp";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { serverCall } from "../../platform/server-functions/result";

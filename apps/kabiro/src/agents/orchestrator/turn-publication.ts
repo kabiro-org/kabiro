@@ -1,6 +1,6 @@
 import type { z } from "zod";
-import type { ProjectAgentOutput } from "#domain/conversation/conversation";
-import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
+import type { ProjectAgentOutput } from "#domain/conversation";
+import type { technicalPlanningBaseInput } from "#domain/requirement";
 import { prepareTechnicalDesignRenders } from "../../planning/technical-design/api";
 import { renderArchitectureDiagrams } from "../../planning/technical-design/diagrams";
 import { CommandError } from "../../shared/command-error";

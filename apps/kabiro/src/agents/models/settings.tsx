@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { type ModelRole, modelRoles } from "#domain/conversation/model-inheritance";
-import type { ModelSettingsView } from "#domain/conversation/model-settings";
+import { type ModelRole, modelRoles, type ModelSettingsView } from "#domain/models";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { getModelSettings, saveModelSettings } from "../../platform/server-functions/models";

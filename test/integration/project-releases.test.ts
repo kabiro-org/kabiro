@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { kabiroSigningSecret } from "#auth/signing-secret";
-import { releaseContract, releasePackageOwner } from "#domain/project/release";
-import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime/identity";
+import { releaseContract, releasePackageOwner } from "#domain/project";
+import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";

@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { epic, knowledgePage, ticket } from "#db/schema";
-import { sourceCitationInput } from "#domain/conversation/conversation";
+import { sourceCitationInput } from "#domain/conversation";
 import { readableAttachmentIn } from "../../planning/attachments/api";
 import type { Citation } from "../conversations/api";
 import type { ProjectAgentDatabase, ProjectKnowledgeTools } from "./turn-types";

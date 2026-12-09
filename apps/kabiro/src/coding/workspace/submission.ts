@@ -23,7 +23,7 @@ import {
   runtimeAttempt,
   workspaceSharedDocument,
 } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
+import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../../platform/access/change-writer";

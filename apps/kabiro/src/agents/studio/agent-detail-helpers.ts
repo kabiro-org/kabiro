@@ -6,7 +6,7 @@ import {
   type ProjectAgentRunView,
   type ProjectAgentSkill,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import type { AgentStudioChatTurn } from "./agent-studio-chat-pane";

@@ -1,5 +1,5 @@
 import type { DatabaseTransaction } from "#db/client";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { createAgentTurnStore } from "../../agents/agent/api";
 import {
   initialSourceRoleIn,

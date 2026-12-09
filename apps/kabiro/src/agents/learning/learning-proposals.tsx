@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { type LearningView, learningBatchAgeMs } from "#domain/conversation/learning";
+import { type LearningView, learningBatchAgeMs } from "#domain/learning";
 import { formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { SettingsCard } from "../../app/ui/settings-controls";

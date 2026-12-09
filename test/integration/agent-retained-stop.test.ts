@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { unknownCounters } from "#domain/conversation/usage";
+import { unknownCounters } from "#domain/usage";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";

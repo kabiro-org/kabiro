@@ -3,14 +3,14 @@ import { and, desc, eq, sql as expression, notExists } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, requirementRevision, ticket, ticketRevision } from "#db/schema";
-import type { sourceCitationInput } from "#domain/conversation/conversation";
-import { requirementContentInput } from "#domain/requirement/content";
+import type { sourceCitationInput } from "#domain/conversation";
 import {
+  requirementContentInput,
   type TechnicalDesignContent,
-  type TechnicalPlanningBase,
   technicalDesignContentInput,
+  type TechnicalPlanningBase,
   validateTechnicalDesignCoverage,
-} from "#domain/requirement/technical-design";
+} from "#domain/requirement";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { isBlobRef, storeJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";

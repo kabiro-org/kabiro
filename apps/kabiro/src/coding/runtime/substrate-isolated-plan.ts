@@ -3,9 +3,12 @@ import { and, desc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { project, runtimeAttempt, substrateProvision } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
-import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime/identity";
-import type { SystemContract } from "#domain/system-contract/system-contract";
+import {
+  runtimeIdentity,
+  runtimePublicationToken,
+  substrateRepositoryCloneURL,
+} from "#domain/runtime";
+import type { SystemContract } from "#domain/system-contract";
 import {
   nativeActor,
   type SubstrateCall,

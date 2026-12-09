@@ -1,6 +1,6 @@
 import { type StoreSetter, snapshot, untrack } from "solid-js";
 import type { z } from "zod";
-import { dependencyWouldCycle } from "#domain/ticket/dependency";
+import { dependencyWouldCycle } from "#domain/ticket";
 import {
   assignTicketEpicInput,
   createEpicInput,

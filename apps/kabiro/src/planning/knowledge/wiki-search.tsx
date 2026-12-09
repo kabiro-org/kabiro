@@ -1,6 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import {
   Dialog,
   DialogBackdrop,
@@ -8,6 +7,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "../../app/ui/dialog";
+import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import type { KnowledgeSearchResult } from "./contracts";
 

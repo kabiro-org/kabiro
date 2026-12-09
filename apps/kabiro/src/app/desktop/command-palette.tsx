@@ -1,11 +1,9 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Ticket } from "../../coding/change/contracts";
-import { type LocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
-import { Icon, type IconName } from "../ui/icon";
-import { ticketReference } from "../../planning/projects/ticket-content";
-import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
+import { ticketReference } from "../../planning/projects/contracts";
 import { localizeBoardStatus } from "../../planning/tickets/ticket-board";
+import { type LocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
 import {
   Command,
   CommandEmpty,
@@ -17,6 +15,8 @@ import {
   CommandList,
 } from "../ui/command";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "../ui/dialog";
+import { Icon, type IconName } from "../ui/icon";
+import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 
 export type CommandPaletteEntry = {
   id: string;

@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { withoutRepeatedTitle } from "#domain/knowledge/document-merge";
-import { MarkdownReader } from "../editor/markdown-reader";
+import { withoutRepeatedTitle } from "#domain/knowledge";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import { VersionHistory } from "../tickets/version-history";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
+import { MarkdownReader } from "../editor/markdown-reader";
+import { VersionHistory } from "../tickets/version-history";
 import type { KnowledgePage, KnowledgePageOutline, KnowledgeRevision } from "./contracts";
 import { repositoryLink } from "./source-link";
 

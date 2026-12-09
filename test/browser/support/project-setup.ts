@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { projectSetupView, setupReadiness } from "#domain/project/setup";
+import { projectSetupView, setupReadiness } from "#domain/project";
 import { test as base } from "../../fixtures/browser-test";
 import { kabiroProcess } from "../../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../../fixtures/postgres-server";

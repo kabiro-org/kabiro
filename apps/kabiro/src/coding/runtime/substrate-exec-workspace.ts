@@ -22,7 +22,7 @@ import {
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   nativeActor,
   nativeSnapshot,

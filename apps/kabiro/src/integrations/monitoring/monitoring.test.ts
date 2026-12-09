@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { MCPAssignment, MCPLibraryView } from "#domain/conversation/mcp-library";
+import type { MCPAssignment, MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { mcpSourceAlias } from "../mcp/sources";
 import { monitoringCandidate } from "./candidate";

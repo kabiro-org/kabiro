@@ -21,7 +21,7 @@ import {
   iso,
   paginateRows,
   requireProjectAuthority,
-} from "./external-schemas";
+} from "./external-operations";
 
 const listTicketsInput = z.strictObject({
   projectID: z.uuid(),

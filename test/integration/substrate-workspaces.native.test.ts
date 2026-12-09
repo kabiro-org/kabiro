@@ -5,8 +5,8 @@ import { createServer } from "node:tls";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime/identity";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   createSubstrateControl,
   nativeActor,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { pendingReviewThreads, visualReviewSchema } from "#domain/conversation/visual-review";
+import { pendingReviewThreads, visualReviewSchema } from "#domain/review";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";

@@ -7,7 +7,7 @@ import {
   checkedReviewResult,
   type FindingCheckResult,
   reviewNeedsBrowser,
-} from "#domain/conversation/candidate-review";
+} from "#domain/review";
 import { CommandError } from "../../shared/command-error";
 import {
   actualAppObservation,

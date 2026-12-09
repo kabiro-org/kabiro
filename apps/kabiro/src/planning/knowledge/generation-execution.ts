@@ -1,22 +1,20 @@
 import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
-import { validateWikiGeneration } from "#domain/knowledge/generation";
+import { validateWikiGeneration } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { CommandError } from "../../shared/command-error";
 import type { generateWiki } from "./generation-agent";
+import { wikiGenerationFailureMessage } from "./generation-failure";
+import type { WikiGenerationInput } from "./generation-prompts";
 import {
   attemptWhere,
   completedPublications,
   type ModelSettingsController,
-  resolveGenerationConnection,
-} from "./generation-context";
-import type { WikiGenerationInput } from "./generation-contracts";
-import { wikiGenerationFailureMessage } from "./generation-failure";
-import {
   prepareWikiPublication,
   publishWikiPackage,
+  resolveGenerationConnection,
   WikiPublicationConflict,
   wikiPublicationSnapshotsIn,
 } from "./publication";

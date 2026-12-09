@@ -1,5 +1,5 @@
 import type { Server, ServerWebSocket } from "bun";
-import { hashConnectorToken } from "#domain/runtime/identity";
+import { hashConnectorToken } from "#domain/runtime";
 import { runtimeWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../../shared/command-error";
 import { json, maximumHTTPRequestBytes, sameKabiroOrigin } from "./http";

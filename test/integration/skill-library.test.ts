@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SkillContent } from "#domain/conversation/skills";
+import type { SkillContent } from "#domain/skills-and-mcp";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { substrateKabiroURL } from "#domain/runtime/endpoints";
+import { substrateKabiroURL } from "#domain/runtime";
 
 // A listening process and a completed bootstrap marker precede Kubernetes
 // endpoint publication. Cold Actors must not call an unrouted public origin.

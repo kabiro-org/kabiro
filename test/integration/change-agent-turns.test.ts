@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, libraryRevision } from "#db/schema";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { canonicalRequirementContent } from "#domain/requirement";
 import {
   claimAgentWriterIn,
   lockChangeWriterIn,

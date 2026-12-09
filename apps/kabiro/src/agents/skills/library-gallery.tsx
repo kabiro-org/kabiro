@@ -1,10 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import type {
-  SkillLibraryEntry,
-  SkillLibraryView,
-  SkillScope,
-} from "#domain/conversation/skill-library";
+import type { SkillLibraryEntry, SkillLibraryView, SkillScope } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";

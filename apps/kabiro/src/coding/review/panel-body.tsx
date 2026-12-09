@@ -10,7 +10,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";

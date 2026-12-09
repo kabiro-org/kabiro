@@ -1,5 +1,5 @@
-import type { WikiGenerationOutput } from "#domain/knowledge/generation";
-import type { WikiGenerationInput } from "./generation-contracts";
+import type { WikiGenerationOutput } from "#domain/knowledge";
+import type { WikiGenerationInput } from "./generation-prompts";
 
 export async function generateWiki(input: WikiGenerationInput): Promise<WikiGenerationOutput> {
   input.signal.throwIfAborted();

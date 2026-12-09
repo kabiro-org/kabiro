@@ -1,8 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { epic, ticket, ticketDependency } from "#db/schema";
-import { dependencyWouldCycle } from "#domain/ticket/dependency";
-import { epicParentWouldCycle } from "#domain/ticket/epic";
+import { dependencyWouldCycle, epicParentWouldCycle } from "#domain/ticket";
 import { CommandError } from "../../shared/command-error";
 import {
   createEpicInput,

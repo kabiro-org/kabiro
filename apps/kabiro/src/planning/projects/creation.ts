@@ -1,7 +1,7 @@
 import { and, count, eq, exists, or, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { project, projectMembership, accountAccess } from "#db/schema";
-import { desktopBackgroundKeys } from "#domain/interface/background";
+import { desktopBackgroundKeys } from "#domain/interface";
 
 export const projectFields = {
   id: project.id,

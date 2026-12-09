@@ -1,4 +1,4 @@
-import type { EpicProposal } from "#domain/conversation/epic-proposal";
+import type { EpicProposal } from "#domain/conversation";
 
 // The schema's own messages name no field; say which part of the proposal needs attention.
 export function epicProposalProblem(proposal: EpicProposal, fallback: string | undefined) {

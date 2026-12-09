@@ -1,4 +1,4 @@
-import type { DeployTargetView, StoredRunnerHandle } from "#domain/project/deploy-targets";
+import type { DeployTargetView, StoredRunnerHandle } from "#domain/deploy-targets";
 import { inClusterKubernetesRequest } from "#runtime-kubernetes/kubernetes-api";
 import {
   buildFallbackStackOutputs,

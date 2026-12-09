@@ -5,7 +5,7 @@ import {
   type DeployReleaseArtifactRef,
   type DeployTargetView,
   type StoredRunnerHandle,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import type { StoredDeployTargetSecret } from "./openbao";
 
 export const DEFAULT_DEADLINE_SECONDS = 600;

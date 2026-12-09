@@ -23,7 +23,7 @@ import {
   ticket,
   workspaceShare,
 } from "#db/schema";
-import { parseSystemContract } from "#domain/system-contract/system-contract";
+import { parseSystemContract } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";

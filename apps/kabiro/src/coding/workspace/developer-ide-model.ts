@@ -1,4 +1,4 @@
-import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
+import type { DeveloperIDEState } from "#domain/workspace";
 import { isUnreachable } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 

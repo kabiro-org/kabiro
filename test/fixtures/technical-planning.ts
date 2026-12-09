@@ -1,4 +1,4 @@
-import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
+import type { TechnicalDesignContent } from "#domain/requirement";
 
 export const planningProduct = {
   summary:

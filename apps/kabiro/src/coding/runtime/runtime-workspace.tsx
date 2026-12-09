@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { workspacePresence } from "#domain/interface/workspace-presence";
+import { workspacePresence } from "#domain/interface";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import {

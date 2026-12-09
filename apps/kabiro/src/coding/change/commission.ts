@@ -8,7 +8,7 @@ import {
   ticketRevision,
   ticket as ticketTable,
 } from "#db/schema";
-import { changeIdentity } from "#domain/change/change";
+import { changeIdentity } from "#domain/change";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn } from "../../platform/access/authority";

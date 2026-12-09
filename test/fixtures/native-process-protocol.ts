@@ -2,8 +2,8 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { runtimeConnectorTokens } from "#domain/runtime/identity";
-import type { SystemContract } from "#domain/system-contract/system-contract";
+import { runtimeConnectorTokens } from "#domain/runtime";
+import type { SystemContract } from "#domain/system-contract";
 import {
   nativeActor,
   type SubstrateCall,

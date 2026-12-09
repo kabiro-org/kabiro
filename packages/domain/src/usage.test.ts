@@ -1,0 +1,223 @@
+import { fixtureValue } from "../../../test/fixtures/value";
+import * as EP from "./usage";
+import * as MS from "./models";
+import { modelRoleConnectionInput, resolveRoleModel } from "./models";
+import * as U from "./usage";
+import { expect, test } from "bun:test";
+
+const uid = () => crypto.randomUUID();
+
+const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
+  s.safeParse(v).success;
+
+const defPol = (o = {}) => ({ ...EP.defaultExecutionPolicy(), ...o });
+
+test("execution policy, model settings, role inheritance, and usage pricing", () => {
+  const pol = EP.defaultExecutionPolicy();
+  const dec = (spent: bigint, continuation = false, unknown = false) =>
+    EP.codingDecision({ policy: pol, knownNanoUSD: spent, continuation, unknown });
+  expect(dec(1000n, false, true).allowed).toBe(true);
+  pol.codingUSD = 1;
+  expect([
+    dec(800_000_000n).warning,
+    dec(1_000_000_000n).reason,
+    dec(1_000_000_000n, true).allowed,
+    dec(1_100_000_000n, true).reason,
+    dec(0n, false, true).reason,
+  ]).toEqual([true, "coding-budget-used", true, "finish-reserve-used", "accounting-incomplete"]);
+
+  const k = defPol({ codingUSD: 100, cpuMilli: 2000 });
+  const p = defPol({ codingUSD: 50, cpuMilli: 1000 });
+  expect([
+    EP.tighterExecutionPolicy(k, p),
+    EP.tighterExecutionPolicy(k, { ...p, codingUSD: 200 }),
+  ]).toEqual([true, false]);
+  expect(EP.effectiveExecutionPolicy(k, null)).toEqual(k);
+  const cOk = (ex = {}) =>
+    ok(EP.executionPolicyCommand, { commandID: uid(), version: 0, policy: {}, ...ex });
+  expect([
+    cOk({ timezone: "invalid" }),
+    cOk({ timezone: "" }),
+    cOk(),
+    cOk({ timezone: "UTC" }),
+  ]).toEqual([false, false, true, true]);
+
+  const tiers = [
+    ["small", "workspace", 1500, 3072],
+    ["medium", "workspace", 2500, 6144],
+    ["large", "workspace", 4000, 12288],
+    ["small", "browser", 1500, 1536],
+    ["medium", "preview", 1500, 1536],
+    ["large", "browser", 3000, 4096],
+  ] as const;
+  for (const [tier, kind, cpuMilli, memoryMiB] of tiers)
+    expect(EP.computeTierResources(tier, kind)).toEqual({ cpuMilli, memoryMiB });
+
+  const step = (c: number, m: number, ceil?: [number, number]) =>
+    EP.nextOomStepUp(
+      { cpuMilli: c, memoryMiB: m },
+      ceil ? { cpuMilli: ceil[0], memoryMiB: ceil[1] } : undefined,
+    );
+  expect([
+    step(1000, 1024),
+    step(1500, 1536),
+    step(2000, 2048),
+    step(2500, 3072),
+    step(3000, 4096),
+  ]).toEqual([
+    { cpuMilli: 1500, memoryMiB: 1536 },
+    { cpuMilli: 2000, memoryMiB: 2048 },
+    { cpuMilli: 2500, memoryMiB: 3072 },
+    { cpuMilli: 3000, memoryMiB: 4096 },
+    null,
+  ]);
+  expect([step(1000, 1024, [1500, 1280]), step(1500, 1536, [1500, 1536])]).toEqual([
+    { cpuMilli: 1500, memoryMiB: 1280 },
+    null,
+  ]);
+
+  const lim = { cpuMilli: 1000, memoryMiB: 1024 };
+  expect([
+    EP.effectiveComputeReservation(lim, 100, true),
+    EP.effectiveComputeReservation(lim, 200, false),
+    EP.effectiveComputeReservation(lim, 200, true),
+    EP.effectiveComputeReservation(lim, 150, true),
+  ]).toEqual([lim, lim, { cpuMilli: 500, memoryMiB: 512 }, { cpuMilli: 667, memoryMiB: 683 }]);
+  const k2 = defPol({ cpuMilli: 3000, overcommitPercent: 150 });
+  expect([
+    EP.tighterExecutionPolicy(k2, defPol({ computeTier: "medium" })),
+    EP.tighterExecutionPolicy(k2, defPol({ computeTier: "large" })),
+    EP.tighterExecutionPolicy(k2, defPol({ overcommitPercent: 200 })),
+  ]).toEqual([true, false, false]);
+  expect(
+    EP.effectiveExecutionPolicy(k2, defPol({ computeTier: "medium", overcommitPercent: 120 })),
+  ).toMatchObject({ computeTier: "medium", overcommitPercent: 120 });
+
+  const conn = {
+    commandID: uid(),
+    connectionID: uid(),
+    version: 1,
+    settingsVersion: 0,
+    role: "build",
+    modelId: "gpt-6.1-sol",
+    confirmInference: true,
+  };
+  expect(modelRoleConnectionInput.parse({ ...conn, reasoningEffort: "high" }).reasoningEffort).toBe(
+    "high",
+  );
+  for (const reasoningEffort of ["low", "none", "invalid"])
+    expect(ok(modelRoleConnectionInput, { ...conn, reasoningEffort })).toBe(false);
+  for (const reasoningEffort of ["low", "high"] as const)
+    expect(
+      modelRoleConnectionInput.parse({ ...conn, role: "planning", reasoningEffort })
+        .reasoningEffort,
+    ).toBe(reasoningEffort);
+
+  const rules = {
+    planning: { models: ["plan"], allowOverride: true },
+    build: { models: ["build"], allowOverride: true },
+  };
+  expect(MS.modelRulesInput.parse(rules).build).toHaveProperty("reasoningEffort", "medium");
+  for (const r of ["medium", "high", "xhigh", "max"])
+    expect(
+      MS.modelRulesInput.parse({ ...rules, build: { ...rules.build, reasoningEffort: r } }).build,
+    ).toHaveProperty("reasoningEffort", r);
+  for (const r of ["none", "minimal", "low", "", null])
+    expect(
+      ok(MS.modelRulesInput, { ...rules, build: { ...rules.build, reasoningEffort: r } }),
+    ).toBe(false);
+
+  expect(
+    MS.approvedModelCatalogue({
+      planningModelId: "plan",
+      buildModelId: "build",
+      additionalIds: " plan, other, ,other ",
+    }),
+  ).toEqual(["plan", "build", "other"]);
+  const mdOk = (o: Record<string, unknown>) =>
+    ok(MS.modelDefaultsInput, { planningModelId: "plan", buildModelId: "build", version: 0, ...o });
+  for (const planningModelId of ["https://evil.invalid", "Bearer secret", "", "a".repeat(201)])
+    expect(mdOk({ planningModelId })).toBe(false);
+  expect([
+    mdOk({ planningModelId: "valid/model-v2", version: -1 }),
+    mdOk({ apiKey: "secret" }),
+  ]).toEqual([false, false]);
+
+  const base = {
+    systemModelId: "system",
+    catalogue: ["system", "project", "personal"],
+    systemRule: { models: ["system", "project", "personal"], allowOverride: true },
+    project: { modelId: null, models: null, allowOverride: null },
+    personalModelId: null,
+  };
+  expect([
+    resolveRoleModel(base).source,
+    resolveRoleModel({ ...base, project: { ...base.project, modelId: "project" } }).source,
+    resolveRoleModel({ ...base, catalogue: ["personal"] }).available,
+    resolveRoleModel({ ...base, project: { ...base.project, models: ["withdrawn"] } }).models,
+  ]).toEqual(["system", "project", false, []]);
+  expect(resolveRoleModel({ ...base, personalModelId: "personal" })).toMatchObject({
+    modelId: "personal",
+    source: "personal",
+    lockedReason: null,
+  });
+  const sLock = resolveRoleModel({
+    ...base,
+    systemRule: { models: ["system"], allowOverride: false },
+    project: { modelId: "project", models: ["system", "project"], allowOverride: true },
+    personalModelId: "personal",
+  });
+  expect(sLock).toMatchObject({
+    modelId: "system",
+    models: ["system"],
+    allowOverride: false,
+    lockedReason: "Locked by System Manager",
+  });
+  expect(sLock.ignoredReason).not.toBeNull();
+  const pLock = resolveRoleModel({
+    ...base,
+    project: { modelId: "project", models: ["project"], allowOverride: false },
+    personalModelId: "personal",
+  });
+  expect(pLock).toMatchObject({
+    modelId: "project",
+    source: "project",
+    lockedReason: "Locked by Project Manager",
+    available: true,
+  });
+
+  const rate = U.usageRate.parse({
+    provider: "p",
+    model: "m",
+    source: "catalogue",
+    fetchedAt: "2026-10-11T00:00:00.000Z",
+    tiers: [{ above: 0, input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 }],
+  });
+  const t0 = fixtureValue(rate.tiers[0], "t0");
+  const c = { input: 100, output: 50, cacheRead: 20, cacheWrite: 10, reasoning: 40 };
+  expect(U.estimateUsage(c, rate)).toEqual({
+    nanoUSD: "729000",
+    knownNanoUSD: "729000",
+    complete: true,
+  });
+  expect(U.estimateUsage({ ...c, cacheRead: null }, rate)).toEqual({
+    nanoUSD: null,
+    knownNanoUSD: "725000",
+    complete: false,
+  });
+  const tiered = { ...rate, tiers: [t0, { ...t0, above: 100, input: 4 }] };
+  expect([
+    U.estimateUsage({ ...c, reasoning: null }, rate).nanoUSD,
+    U.estimateUsage(U.unknownCounters(), rate).nanoUSD,
+    U.estimateUsage(c, null).nanoUSD,
+    U.estimateUsage({ ...c, input: 0 }, { ...rate, tiers: [{ ...t0, input: null }] }).complete,
+    U.estimateUsage(c, {
+      ...rate,
+      tiers: [{ above: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+    }).nanoUSD,
+    U.estimateUsage(c, tiered).nanoUSD,
+    U.estimateUsage({ ...c, input: 70 }, tiered).nanoUSD,
+    U.estimateUsage({ ...c, cacheRead: null }, tiered).nanoUSD,
+    ok(U.usageRate, { ...tiered, tiers: tiered.tiers.toReversed() }),
+  ]).toEqual(["729000", null, null, true, "0", "929000", "669000", null, false]);
+});

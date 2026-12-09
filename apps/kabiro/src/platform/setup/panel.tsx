@@ -1,9 +1,9 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
+  projectSetupFields,
   type ProjectSetupFields,
   type ProjectSetupView,
-  projectSetupFields,
-} from "#domain/project/setup";
+} from "#domain/project";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";

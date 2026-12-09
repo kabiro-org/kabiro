@@ -3,7 +3,7 @@ import { and, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import { operation, type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
-import { type SetupTask, setupTask } from "#domain/project/setup";
+import { setupTask, type SetupTask } from "#domain/project";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import type { createEnvironmentController } from "../../coding/environments/api";

@@ -2,15 +2,15 @@ import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { projectAgent, projectAgentRun } from "#db/schema";
 import {
-  evaluateWorkflowBranchLabel,
   type ProjectAgentRunStep,
+  projectAgentWorkflowRunInput,
   type ProjectAgentWorkflowRunInput,
   type ProjectAgentWorkflowRunResult,
   type ProjectAgentWorkflowStepState,
-  projectAgentWorkflowRunInput,
   type RepoWorkflowSummary,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
+import { evaluateWorkflowBranchLabel } from "#domain/project-agents-repo";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import {

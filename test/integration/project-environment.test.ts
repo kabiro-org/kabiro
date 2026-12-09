@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { environmentManifest, environmentMetadata } from "#domain/project/environment";
+import { environmentManifest, environmentMetadata } from "#domain/project";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type {
   EnvironmentSecrets,

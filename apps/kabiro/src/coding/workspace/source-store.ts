@@ -27,8 +27,8 @@ import {
   ticket,
   workspaceSharedDocument,
 } from "#db/schema";
-import type { WorkspaceSourceState } from "#domain/workspace/source";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+import type { WorkspaceSourceState } from "#domain/workspace";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import type { SourceRoleFence } from "../../platform/access/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";

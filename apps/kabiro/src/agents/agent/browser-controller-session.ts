@@ -6,8 +6,7 @@ import {
   buildBrowserSession,
   runtimeAttempt,
 } from "#db/schema";
-import { substrateKabiroURL } from "#domain/runtime/endpoints";
-import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
+import { runtimeBuildBrowserToken, substrateKabiroURL } from "#domain/runtime";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {

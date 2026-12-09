@@ -1,8 +1,4 @@
-import {
-  type TurnUsage,
-  turnUsageInput,
-  unavailableTurnUsage,
-} from "#domain/conversation/turn-usage";
+import { type TurnUsage, turnUsageInput, unavailableTurnUsage } from "#domain/usage";
 
 // Ephemeral observations, not accounting records. A restart/expiry means unknown, not zero.
 export function createUsageObservations(now: () => number = Date.now) {

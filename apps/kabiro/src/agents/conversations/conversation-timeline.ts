@@ -1,4 +1,4 @@
-import { supersedesClarification } from "#domain/conversation/clarification";
+import { supersedesClarification } from "#domain/conversation";
 
 export type ConversationTimelineItem<TEntry, TMessage> =
   | { kind: "conversation"; id: string; at: number; order: number; entry: TEntry }

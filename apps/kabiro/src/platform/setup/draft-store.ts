@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, desc, eq, sql as expression, inArray, isNull, ne, or } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { operation, projectSetupDraft } from "#db/schema";
-import { type ProjectSetupView, projectSetupView } from "#domain/project/setup";
+import { projectSetupView, type ProjectSetupView } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
 export type Database = ReturnType<typeof createDatabase>;

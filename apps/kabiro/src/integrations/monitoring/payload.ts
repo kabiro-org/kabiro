@@ -1,4 +1,4 @@
-import { monitoringDigest } from "#domain/monitoring/diagnosis";
+import { monitoringDigest } from "#domain/digests";
 
 export { monitoringDigest };
 

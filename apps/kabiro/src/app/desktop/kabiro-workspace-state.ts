@@ -1,6 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createSignal } from "solid-js";
-import type { EpicProposal } from "#domain/conversation/epic-proposal";
+import type { EpicProposal } from "#domain/conversation";
 import type { WriterView } from "../../agents/agent/contracts";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";

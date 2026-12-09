@@ -1,11 +1,11 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createMemo, createSignal, onSettled } from "solid-js";
 import type {
+  EpicProposal,
   InterviewQuestion,
   NonTicketConversationSpace,
   StudioFocus,
-} from "#domain/conversation/conversation";
-import type { EpicProposal } from "#domain/conversation/epic-proposal";
+} from "#domain/conversation";
 import type { WriterView } from "../../agents/agent/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
@@ -15,8 +15,8 @@ import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messa
 import type { createWorkspaceState } from "../../coding/workspace/state";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import type { createKnowledgeState } from "../../planning/knowledge/state";
+import { ticketReference } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
-import { ticketReference } from "../../planning/projects/ticket-content";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";
 import { t } from "../i18n/client";

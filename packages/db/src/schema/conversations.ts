@@ -13,7 +13,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { SourceCitation } from "#domain/conversation/conversation";
+import type { SourceCitation } from "#domain/conversation";
 import { authUser } from "./auth";
 import { change } from "./delivery";
 import {

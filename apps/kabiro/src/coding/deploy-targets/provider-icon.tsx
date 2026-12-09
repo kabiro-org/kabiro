@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Match, Switch } from "solid-js";
-import type { DeployTargetProvider } from "#domain/project/deploy-targets";
+import type { DeployTargetProvider } from "#domain/deploy-targets";
 
 function BrandSvg(props: {
   viewBox: string;

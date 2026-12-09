@@ -1,4 +1,4 @@
-import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import type { WorkspaceView } from "../../shared/workspace-tabs";
 
 export type DesktopMenuOverlay = "none" | "project-menu" | "wallpaper-menu" | "profile-menu";

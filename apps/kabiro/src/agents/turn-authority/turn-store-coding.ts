@@ -1,7 +1,7 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, ticket, ticketConversation } from "#db/schema";
-import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { lockChangeWriterIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import {

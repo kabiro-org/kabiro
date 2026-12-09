@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { ProjectAgentOutput } from "#domain/conversation/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation";
 
 function affirmativeClauses(text: string) {
   return text

@@ -1,4 +1,4 @@
-import type { VisualReview } from "#domain/conversation/visual-review";
+import type { VisualReview } from "#domain/review";
 import type { PanelReviewCapture, PendingReviewCommand, RetainedReviewView } from "./panel-state";
 
 export type ComposerPosition = { x: number; y: number };

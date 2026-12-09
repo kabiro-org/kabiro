@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createDatabase } from "#db/client";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { canonicalRequirementContent } from "#domain/requirement";
 import {
   activateCodingContextIn,
   archiveContextIn,

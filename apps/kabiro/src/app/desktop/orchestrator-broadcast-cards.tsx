@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import type { Change } from "../../coding/change/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
-import { ticketReference } from "../../planning/projects/ticket-content";
+import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import type { AssistantPanelModel } from "./kabiro-view-models";

@@ -8,15 +8,14 @@ import {
   reviewFeedback,
   reviewMessage,
 } from "#db/schema";
-import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
-import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
+import { agentTurnAuthorityInput, buildBrowserInstructions } from "#domain/agent-execution";
+import type { ModelConnectionReference } from "#domain/models";
 import {
   candidateReviewInstructions,
   candidateReviewResultInput,
   correctionReviewInstructions,
   findingCheckInstructions,
-} from "#domain/conversation/candidate-review";
-import type { ModelConnectionReference } from "#domain/conversation/model-connection";
+} from "#domain/review";
 import { freezeFeedbackAttachmentsIn } from "../../planning/attachments/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../platform/access/change-writer";

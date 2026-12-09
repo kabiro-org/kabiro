@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { runtimeIdentity } from "#domain/runtime/identity";
-import { utf8TextPage } from "#domain/workspace/text-page";
+import { runtimeIdentity } from "#domain/runtime";
+import { utf8TextPage } from "#domain/workspace";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/coding/workspace/container-files";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";

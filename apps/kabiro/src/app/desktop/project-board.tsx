@@ -1,13 +1,13 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import type { DesktopBackground } from "./artworks";
 import type { Ticket } from "../../coding/change/contracts";
-import { t } from "../i18n/client";
-import { Icon } from "../ui/icon";
-import { ticketReference } from "../../planning/projects/ticket-content";
+import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
+import { t } from "../i18n/client";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
 import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
+import { Icon } from "../ui/icon";
 import { DesktopEmpty } from "../ui/workspace-chrome";
+import type { DesktopBackground } from "./artworks";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { HomeBrainDump } from "./home-brain-dump";
 import { writeDockDragPayload } from "./top-dock";

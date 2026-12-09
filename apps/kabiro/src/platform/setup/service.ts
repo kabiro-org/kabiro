@@ -2,14 +2,14 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation } from "#db/schema";
-import type {
-  ProjectSetupView,
-  projectSetupCreate,
-  projectSetupSave,
-  SetupInspectionView,
-  SetupTask,
-} from "#domain/project/setup";
-import { setupReadiness } from "#domain/project/setup";
+import {
+  type projectSetupCreate,
+  type projectSetupSave,
+  type ProjectSetupView,
+  type SetupInspectionView,
+  setupReadiness,
+  type SetupTask,
+} from "#domain/project";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../../shared/command-error";
 import type { createProjectSetupController } from "./controller";

@@ -1,6 +1,5 @@
 import { createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
-import type { RequirementContent } from "#domain/requirement/content";
-import { ticketDocumentInput } from "#domain/requirement/document";
+import { type RequirementContent, ticketDocumentInput } from "#domain/requirement";
 import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
 import { t } from "../../app/i18n/client";
 import {

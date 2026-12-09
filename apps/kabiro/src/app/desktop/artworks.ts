@@ -1,4 +1,4 @@
-import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { DesktopBackgroundKey } from "#domain/interface";
 
 export type DesktopBackground = {
   key: DesktopBackgroundKey;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { setupFile } from "#domain/project/setup";
+import { setupFile } from "#domain/project";
 import type { ForgeRepository } from "./contracts";
 import type { ForgeBranches } from "./forge-branches";
 import type { ForgeFiles } from "./forge-files";

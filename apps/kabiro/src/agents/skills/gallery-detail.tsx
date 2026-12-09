@@ -1,13 +1,13 @@
 import { createPatch } from "diff";
 import { createSignal, For, Show, untrack } from "solid-js";
-import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import type {
   LibraryChoice,
+  LibraryCoverKey,
   SkillLibraryEntry,
   SkillLibraryView,
+  SkillRole,
   SkillScope,
-} from "#domain/conversation/skill-library";
-import type { SkillRole } from "#domain/conversation/skills";
+} from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { LibraryCoverPicker } from "../../integrations/library-covers/picker";
 import { ChoiceSelect } from "../../app/ui/select";

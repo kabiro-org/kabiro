@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
-import type { SetupInspectionOutput } from "#domain/project/setup";
+import type { SetupInspectionOutput } from "#domain/project";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import imagePins from "../../../../../deploy/helm/kabiro/image-pins.json";
 import upstream from "../../../../../upstream.json";

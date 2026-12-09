@@ -15,7 +15,7 @@ import {
   ticketConversation,
   ticketFollower,
 } from "#db/schema";
-import type { AttentionMember } from "#domain/ticket/attention";
+import type { AttentionMember } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { InboxTicket, InboxTransactionDB } from "./attention-types";

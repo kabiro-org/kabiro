@@ -10,7 +10,7 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import { createRequirementRevision } from "#domain/requirement/requirement";
+import { createRequirementRevision } from "#domain/digests";
 import { CommandError } from "../../shared/command-error";
 import { type BroadcastPhraser, broadcastWorkerGateIn } from "../../agents/conversations/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";

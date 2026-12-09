@@ -4,11 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { strToU8 } from "fflate";
-import {
-  attachmentIDs,
-  attachmentMarkdown,
-  attachmentToolCatalogue,
-} from "#domain/conversation/attachments";
+import { attachmentIDs, attachmentMarkdown, attachmentToolCatalogue } from "#domain/conversation";
 import {
   attachmentDOCX,
   attachmentPDF,

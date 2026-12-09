@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
 import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";

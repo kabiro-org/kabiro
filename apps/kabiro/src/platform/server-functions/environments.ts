@@ -1,10 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import {
-  environmentWrite,
-  type ProjectEnvironment,
-  projectEnvironment,
-} from "#domain/project/environment";
+import { environmentWrite, projectEnvironment, type ProjectEnvironment } from "#domain/project";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ModelConnectionView } from "#domain/conversation/model-connection";
+import type { ModelConnectionView } from "#domain/models";
 import {
   connectionLabel,
   describeRoleAccessStatus,

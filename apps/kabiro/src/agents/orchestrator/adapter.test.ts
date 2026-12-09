@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { ProjectAgentOutput } from "#domain/conversation/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation";
 import { planningDesign } from "../../../../../test/fixtures/technical-planning";
 import type { ConversationEntry } from "../conversations/store";
 import { requirementsInterviewSkill } from "../skills/reviewed";

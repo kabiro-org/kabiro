@@ -16,14 +16,13 @@ import {
   type LearningEdit,
   type LearningTarget,
   learningEdit,
-} from "#domain/conversation/learning";
-import type { LibraryChoice } from "#domain/conversation/skill-library";
-import { skillContentInput } from "#domain/conversation/skills";
-import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
-import { editKnowledgeIn } from "../../planning/knowledge/edit";
+} from "#domain/learning";
+import { type LibraryChoice, skillContentInput } from "#domain/skills-and-mcp";
 import { manageMonitoringIn } from "../../integrations/monitoring/authority";
 import { editInputInstructionsIn } from "../../integrations/monitoring/instructions";
+import { editKnowledgeIn } from "../../planning/knowledge/edit";
+import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
+import { CommandError } from "../../shared/command-error";
 import { createSkillController, decodeSkillContentFromStorage } from "../skills/api";
 
 type Database = ReturnType<typeof createDatabase>;

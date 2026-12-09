@@ -2,9 +2,12 @@ import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, requirementRevision, runtimeAttempt } from "#db/schema";
-import { type AgentTurnCommand, agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
-import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
-import type { ModelConnectionReference } from "#domain/conversation/model-connection";
+import {
+  agentTurnAuthorityInput,
+  type AgentTurnCommand,
+  buildBrowserInstructions,
+} from "#domain/agent-execution";
+import type { ModelConnectionReference } from "#domain/models";
 import { attachmentContextIn } from "../../planning/attachments/api";
 import { claimAgentWriterIn } from "../../platform/access/change-writer";
 import { escapeInlineTextBlob, readTextBlob } from "../../platform/storage/objects";

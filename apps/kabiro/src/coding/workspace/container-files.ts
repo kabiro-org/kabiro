@@ -4,12 +4,13 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation } from "#db/schema";
 import {
-  type ContainerFileMutation,
   containerFileMutation,
+  type ContainerFileMutation,
   containerFilePath,
+  decodeUTF8Text,
+  UTF8TextPageError,
   type WorkspaceTransferInput,
-} from "#domain/workspace/files";
-import { decodeUTF8Text, UTF8TextPageError } from "#domain/workspace/text-page";
+} from "#domain/workspace";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";

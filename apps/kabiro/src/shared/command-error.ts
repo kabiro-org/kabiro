@@ -1,3 +1,5 @@
+import type { z } from "zod";
+
 export type CommandErrorCode = "invalid" | "conflict" | "not-found" | "unavailable" | "forbidden";
 
 export type CommandErrorReason =
@@ -37,6 +39,23 @@ export class CommandError extends Error {
       this.code
     ];
   }
+}
+
+export function parseBoundedCommand<T>(
+  raw: unknown,
+  schema: z.ZodType<T>,
+  maxBytes: number,
+  label: string,
+): T {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(raw);
+  } catch {
+    throw new CommandError("invalid", `Invalid ${label}`);
+  }
+  if (new TextEncoder().encode(serialized).byteLength > maxBytes)
+    throw new CommandError("conflict", `${label} is too large`);
+  return schema.parse(raw);
 }
 
 export const unreachableMessage =

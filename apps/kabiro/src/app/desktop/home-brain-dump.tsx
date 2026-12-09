@@ -1,10 +1,10 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { TextareaAttachments } from "../../planning/attachments/ui";
 import type { Change, Ticket } from "../../coding/change/contracts";
-import { t } from "../i18n/client";
-import { ticketReference } from "../../planning/projects/ticket-content";
-import { Textarea } from "../ui/input";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
+import { TextareaAttachments } from "../../planning/attachments/ui";
+import { ticketReference } from "../../planning/projects/contracts";
+import { t } from "../i18n/client";
+import { Textarea } from "../ui/input";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 
 export interface HomeBrainDumpProps {

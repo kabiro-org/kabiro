@@ -15,7 +15,7 @@ import {
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, installationSetting } from "#db/schema";
-import { attachmentIDs, attachmentInput } from "#domain/conversation/attachments";
+import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import {
   objectStorageConfigured,

@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { EnvironmentBundle } from "#domain/project/environment";
+import type { EnvironmentBundle } from "#domain/project";
 import {
   hashConnectorToken,
   runtimeConnectorTokens,
   runtimeIdentity,
   runtimeProjectEntryToken,
-} from "#domain/runtime/identity";
+} from "#domain/runtime";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type {
   EnvironmentSecrets,

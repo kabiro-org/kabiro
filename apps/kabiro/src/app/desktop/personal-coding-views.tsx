@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
+import type { StudioFocus } from "#domain/conversation";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { markdownHTML } from "../../planning/editor/client";
 import { t } from "../i18n/client";

@@ -1,7 +1,7 @@
 import type { Accessor } from "solid-js";
 import type { z } from "zod";
-import type { DesktopBackgroundKey } from "#domain/interface/background";
-import type { knowledgeIcons } from "#domain/knowledge/page-tree";
+import type { DesktopBackgroundKey } from "#domain/interface";
+import type { knowledgeIcons } from "#domain/knowledge";
 import type {
   assignTicketEpicInput,
   createEpicInput,

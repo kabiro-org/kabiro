@@ -6,15 +6,13 @@ import {
   type WikiGenerationProgress,
   type WikiPageSnapshot,
   wikiGenerationOutput,
-} from "#domain/knowledge/generation";
+} from "#domain/knowledge";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
-import type { WikiGenerationInput } from "./generation-contracts";
 import {
   WikiSourceEvidenceError,
   WikiStructuredResultError,
   WikiTopicQualityError,
 } from "./generation-failure";
-import type { WikiMetrics } from "./generation-metrics";
 import {
   type AskFn,
   createFailureRecorder,
@@ -34,17 +32,23 @@ import {
   reviewSchema,
   type Topic,
   type TopicResearch,
+  type WikiGenerationInput,
+  type WikiMetrics,
   wikiFinalReviewTask,
   wikiInvestigatorTask,
   wikiReviewTask,
   wikiWriterTask,
   writerSources,
 } from "./generation-prompts";
-import { stripSourcesFooter, unlinkUnavailableGuides } from "./page-tidy";
-import type { repositoryMap } from "./repository-map";
-import { pageExcerpt, promptSources } from "./source-excerpt";
-import { wikiLinkIssues } from "./wiki-links";
-import { wordingOnlyChange } from "./wording-change";
+import {
+  pageExcerpt,
+  promptSources,
+  type repositoryMap,
+  stripSourcesFooter,
+  unlinkUnavailableGuides,
+  wikiLinkIssues,
+  wordingOnlyChange,
+} from "./generation-support";
 
 class ParentUnpublished extends Error {
   constructor(readonly origin: unknown) {

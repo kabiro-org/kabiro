@@ -4,11 +4,11 @@ import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authUser, operation } from "#db/schema";
 import {
-  type WorkspaceCommandInput,
-  type WorkspaceCommandRead,
   workspaceCommandInput,
+  type WorkspaceCommandInput,
   workspaceCommandRead,
-} from "#domain/workspace/commands";
+  type WorkspaceCommandRead,
+} from "#domain/workspace";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../../platform/server/failure-log";

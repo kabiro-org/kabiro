@@ -4,15 +4,15 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { operation as operationTable, projectEnvironment } from "#db/schema";
 import {
   type EnvironmentBundle,
-  type EnvironmentManifest,
-  type EnvironmentSettingsView,
-  type EnvironmentWriteInput,
   environmentManifest,
+  type EnvironmentManifest,
   environmentMetadata,
+  type EnvironmentSettingsView,
   environmentWrite,
+  type EnvironmentWriteInput,
   type ProjectEnvironment,
   replaceEnvironment,
-} from "#domain/project/environment";
+} from "#domain/project";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment, type StoredEnvironment } from "./openbao";

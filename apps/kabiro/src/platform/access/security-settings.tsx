@@ -1,10 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import {
-  checkPasswordChange,
-  passwordChangeMessage,
-  passwordPolicy,
-} from "#domain/identity/password-policy";
-import type { UserSSHKeyView } from "#domain/workspace/ssh";
+import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
+import type { UserSSHKeyView } from "#domain/workspace";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";

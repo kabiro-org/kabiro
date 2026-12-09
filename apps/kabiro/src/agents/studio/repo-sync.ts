@@ -3,16 +3,16 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { project, projectAgent, projectAgentEval } from "#db/schema";
 import {
   discoverRepoTargetFolders,
-  generateMastraAgentFiles,
   isMastraCandidatePath,
   isMastraPackageManifestPath,
   normalizeProjectAgentCapabilities,
-  type ProjectAgentView,
-  parseMastraRepoFiles,
   projectAgentPublishBranch,
+  type ProjectAgentView,
   type RepoAgentSummary,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
+import { generateMastraAgentFiles } from "#domain/project-agents-files";
+import { parseMastraRepoFiles } from "#domain/project-agents-repo";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../../coding/runtime/api";

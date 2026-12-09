@@ -9,7 +9,7 @@ import {
   projectMembership,
   ticket,
 } from "#db/schema";
-import { projectCapabilities } from "#domain/project/access";
+import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
 export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: string) {

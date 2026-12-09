@@ -8,9 +8,9 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
-import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
-import type { SystemTopologySnapshot } from "#domain/project/system-topology";
+import type { StudioFocus } from "#domain/conversation";
+import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
+import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";

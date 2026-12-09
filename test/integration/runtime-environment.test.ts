@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken } from "#domain/runtime/identity";
+import { hashConnectorToken } from "#domain/runtime";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import {

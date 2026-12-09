@@ -1,4 +1,4 @@
-import type { ObservedOtelEdge, ObservedOtelService } from "#domain/project/system-topology";
+import type { ObservedOtelEdge, ObservedOtelService } from "#domain/system-topology-discovery";
 
 export type OtelServiceTopologyDelta = {
   services: ObservedOtelService[];

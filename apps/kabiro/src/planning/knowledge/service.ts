@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { knowledgeEditInput } from "#domain/knowledge/knowledge";
+import { knowledgeEditInput } from "#domain/knowledge";
 import type { createAccessController } from "../../platform/access/api";
 import {
   knowledgeGenerationSchema,

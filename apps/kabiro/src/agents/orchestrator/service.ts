@@ -1,10 +1,10 @@
 import type { z } from "zod";
 import type {
+  confirmEpicProposalInput,
   conversationMessageInput,
   interviewAnswerCommandInput,
   newConversationInput,
-} from "#domain/conversation/conversation";
-import type { confirmEpicProposalInput } from "#domain/conversation/epic-proposal";
+} from "#domain/conversation";
 import type { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import type {

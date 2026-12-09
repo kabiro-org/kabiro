@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { knowledgePage } from "#db/schema";
-import { movePageOrder } from "#domain/knowledge/page-tree";
+import { movePageOrder } from "#domain/knowledge";
 import { CommandError } from "../../shared/command-error";
 import { knowledgePageIconInput, moveKnowledgePageInput } from "./contracts";
 

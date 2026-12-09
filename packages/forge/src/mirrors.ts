@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { RepositoryMirror } from "#domain/project/repository-mirror";
+import type { RepositoryMirror } from "#domain/project";
 import type { ForgeRepository } from "./contracts";
 import { boundedJson, collectPages } from "./forge-http";
 

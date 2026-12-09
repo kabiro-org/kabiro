@@ -1,9 +1,8 @@
 import { z } from "zod";
-import { type AgentMessage, agentMessageSchema } from "#domain/conversation/agent-message";
-import { turnObservationInput } from "#domain/conversation/turn-observation";
+import { type AgentMessage, agentMessageSchema, turnObservationInput } from "#domain/conversation";
 import { optionalString } from "../../shared/optional-values";
 
-export { type WriterView, writerViewSchema } from "#domain/workspace/writer";
+export { type WriterView, writerViewSchema } from "#domain/workspace";
 export { type AgentMessage, agentMessageSchema };
 
 export type ActivityEvent<T> = { type: "snapshot"; view: T } | { type: "heartbeat" };

@@ -27,7 +27,7 @@ import {
   releasePackageOwner,
   releaseSettingsView,
   versionSuggestions,
-} from "#domain/project/release";
+} from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";

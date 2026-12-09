@@ -1,7 +1,10 @@
 import { z } from "zod";
-import { sourceCitationInput } from "#domain/conversation/conversation";
-import { type RequirementContent, requirementContentInput } from "#domain/requirement/content";
-import { technicalDesignContentInput } from "#domain/requirement/technical-design";
+import { sourceCitationInput } from "#domain/conversation";
+import {
+  type RequirementContent,
+  requirementContentInput,
+  technicalDesignContentInput,
+} from "#domain/requirement";
 import type { PlanningTicket } from "../../planning/board/contracts";
 import { optionalString } from "../../shared/optional-values";
 
@@ -29,7 +32,7 @@ export type TicketDraft = TicketEdit & {
   proposalEntryId?: string | undefined;
 };
 
-export const personalTicketDraftSchema = z.object({
+const personalTicketDraftSchema = z.object({
   id: z.uuid(),
   title: z.string().max(200),
   description: z.string().max(10_000),
@@ -37,6 +40,18 @@ export const personalTicketDraftSchema = z.object({
   attachmentSequence: z.number().int().nonnegative().optional(),
 });
 export type PersonalTicketDraft = z.infer<typeof personalTicketDraftSchema>;
+
+export function readPersonalTicketDraft(key: string): PersonalTicketDraft {
+  try {
+    const parsed = personalTicketDraftSchema.safeParse(
+      JSON.parse(localStorage.getItem(key) ?? "null"),
+    );
+    if (parsed.success) return parsed.data;
+  } catch {
+    /* A new local draft remains usable without browser storage. */
+  }
+  return { id: crypto.randomUUID(), title: "", description: "" };
+}
 
 export type Ticket = Pick<
   PlanningTicket,

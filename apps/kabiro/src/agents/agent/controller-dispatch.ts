@@ -2,9 +2,9 @@ import { and, eq, sql as expression, gt, inArray, isNotNull, isNull, notExists }
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
-import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
-import { personalGitStatus } from "#domain/workspace/git-status";
+import { candidateReviewPermissions } from "#domain/review";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
+import { personalGitStatus } from "#domain/workspace";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { createChangeAgentTransport } from "./change-transport";

@@ -1,8 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { boardGroups } from "#domain/interface/board-groups";
-import { type BoardStage, boardStages } from "#domain/interface/ticket-board";
-import type { PrerequisiteView } from "#domain/ticket/dependency";
-import { epicFamilyIds } from "#domain/ticket/epic";
+import { boardGroups, type BoardStage, boardStages } from "#domain/interface";
+import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import type { Ticket } from "../../coding/change/contracts";
 import { formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";

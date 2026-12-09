@@ -1,11 +1,7 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
-import {
-  type SetupInspectionOutput,
-  setupFile,
-  setupInspectionOutput,
-} from "#domain/project/setup";
-import { parseSystemContract } from "#domain/system-contract/system-contract";
+import { setupFile, setupInspectionOutput, type SetupInspectionOutput } from "#domain/project";
+import { parseSystemContract } from "#domain/system-contract";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 
 // Configuration authoring uses the same invocation window as Project planning.

@@ -1,24 +1,24 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../i18n/client";
-import { Icon } from "../ui/icon";
-import { ticketReference } from "../../planning/projects/ticket-content";
-import { PaneBoundary } from "../ui/feedback";
-import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { WorkspaceSharingBar } from "../../coding/workspace/workspace-sharing";
 import type { AvailableWorkspace } from "../../coding/workspace/workspace-sharing-state";
-import {
-  LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
-  prefetchDeveloperWorkspaceChunks,
-  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
-} from "./workspace-chunks";
+import { ticketReference } from "../../planning/projects/contracts";
+import { plainErrorMessage } from "../../shared/command-error";
 import { workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
-import { browserWarmupEnvironment, scheduleWarmup } from "./workspace-warmup";
+import { t } from "../i18n/client";
+import { PaneBoundary } from "../ui/feedback";
+import { Icon } from "../ui/icon";
+import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import type { SplitPaneSlot } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";
 import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
+import {
+  LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
+  prefetchDeveloperWorkspaceChunks,
+  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
+} from "./workspace-chunks";
+import { browserWarmupEnvironment, scheduleWarmup } from "./workspace-warmup";
 
 function splitChannelLabel(label: string): { channel?: string; title: string } {
   const separator = label.indexOf(" · ");

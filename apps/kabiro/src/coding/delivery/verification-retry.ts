@@ -1,7 +1,7 @@
 import { eq, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { verification } from "#db/schema";
-import { verificationDiagnosisInput } from "#domain/conversation/verification";
+import { verificationDiagnosisInput } from "#domain/agent-execution";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { lockChangeWriterIn } from "../../platform/access/change-writer";
 import { submittedCandidate } from "../../agents/agent/api";

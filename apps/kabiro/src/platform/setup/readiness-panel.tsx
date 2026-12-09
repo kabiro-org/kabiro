@@ -1,7 +1,7 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
-import type { SetupTask, SetupTaskView } from "#domain/project/setup";
+import { createSignal, For, Show } from "solid-js";
+import type { SetupTask, SetupTaskView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { observeKabiroRead } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import { getSetupReadiness, retrySetupTask } from "../server-functions/setup";
@@ -28,58 +28,36 @@ export function SetupReadiness(props: {
   projectID: string;
   canRetry?: boolean;
 }) {
-  const [rows, setRows] = createSignal<SetupTaskView[]>([]);
-  const [error, setError] = createSignal("");
-  const [reading, setReading] = createSignal(false);
+  const [retryError, setRetryError] = createSignal("");
   const [retrying, setRetrying] = createSignal<SetupTask>();
-  const [refresh, setRefresh] = createSignal(0);
-  let readGeneration = 0;
-  async function loadReadiness(projectID = props.projectID) {
-    const generation = ++readGeneration;
-    setReading(true);
-    try {
-      const value = await serverCall(getSetupReadiness({ data: [projectID] }));
-      if (props.projectID !== projectID || generation !== readGeneration) return;
-      setRows(value);
-      setError("");
-    } catch {
-      if (props.projectID === projectID && generation === readGeneration)
-        setError(t("settingsCore.setupReadinessUnavailable"));
-    } finally {
-      if (props.projectID === projectID && generation === readGeneration) setReading(false);
-    }
-  }
 
   // Push reactivity: instant updates whenever `project.setup_readiness` advances (replaces 2.5s timer!)
-  const observed = observeKabiroRead(
-    () =>
-      props.projectID && props.active !== false
-        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
-        : null,
-    async () => {
-      await loadReadiness(props.projectID);
-    },
-  );
+  const readiness = createLiveQuery<SetupTaskView[]>({
+    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    fetch: (projectID, signal) =>
+      serverCall(getSetupReadiness({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.setupReadinessUnavailable"),
+    formatError: () => t("settingsCore.setupReadinessUnavailable"),
+    onSuccess: () => setRetryError(""),
+  });
+  const rows = () => readiness.data() ?? [];
+  const error = () => retryError() || readiness.error();
+  const reading = readiness.loading;
 
-  createEffect(
-    () => ({ projectID: props.projectID, active: props.active, refresh: refresh() }),
-    ({ projectID, active, refresh: count }) => {
-      if (active === false) return;
-      if (!observed || count > 0) void loadReadiness(projectID);
-    },
-  );
   async function retry(task: SetupTask) {
     if (retrying()) return;
     const projectID = props.projectID;
     setRetrying(task);
+    setRetryError("");
     try {
       const value = await serverCall(retrySetupTask({ data: [projectID, task] }));
       if (props.projectID === projectID) {
-        setRows(value);
-        setRefresh((value) => value + 1);
+        readiness.mutate(value);
+        void readiness.reload();
       }
     } catch {
-      setError(t("settingsCore.setupReadinessRetryFailed"));
+      setRetryError(t("settingsCore.setupReadinessRetryFailed"));
     } finally {
       setRetrying(undefined);
     }
@@ -136,7 +114,10 @@ export function SetupReadiness(props: {
             class="quiet-button"
             type="button"
             disabled={reading()}
-            onClick={() => setRefresh((value) => value + 1)}
+            onClick={() => {
+              setRetryError("");
+              void readiness.reload();
+            }}
           >
             {reading()
               ? t("settingsCore.setupReadinessChecking")

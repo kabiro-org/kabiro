@@ -25,7 +25,7 @@ import {
   ticketDependency,
   ticketRevision,
 } from "#db/schema";
-import { attachmentIDs } from "#domain/conversation/attachments";
+import { attachmentIDs } from "#domain/conversation";
 import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 

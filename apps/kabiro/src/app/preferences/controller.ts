@@ -2,10 +2,10 @@ import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { userDesktopState } from "#db/schema";
 import {
-  type DesktopBackgroundKey,
   defaultDesktopBackgroundKey,
+  type DesktopBackgroundKey,
   isDesktopBackgroundKey,
-} from "#domain/interface/background";
+} from "#domain/interface";
 
 export type UIPreference = {
   desktopBackgroundKey: DesktopBackgroundKey;

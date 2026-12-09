@@ -1,10 +1,10 @@
 import { createSignal, For, Show } from "solid-js";
-import { knowledgeIcons, pageParentWouldCycle, pageSiblings } from "#domain/knowledge/page-tree";
-import { plainErrorMessage } from "../../shared/command-error";
+import { knowledgeIcons, pageParentWouldCycle, pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { KnowledgePage, KnowledgePageOutline } from "./contracts";
 import type { PageMove } from "./page-tree";
 

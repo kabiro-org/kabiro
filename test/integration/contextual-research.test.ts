@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
-import type { EpicProposal } from "#domain/conversation/epic-proposal";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import type { EpicProposal } from "#domain/conversation";
+import { canonicalRequirementContent } from "#domain/requirement";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import {

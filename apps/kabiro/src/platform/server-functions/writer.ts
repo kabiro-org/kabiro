@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import type { editingCommand, writerActivityCommand } from "../../coding/writer/writer-command";
+import type { editingCommand, writerActivityCommand } from "../../coding/writer/writer-service";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

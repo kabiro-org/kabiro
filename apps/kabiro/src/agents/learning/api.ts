@@ -1,1 +1,1 @@
-export { type LearningSourceArtifact, retainLearningArtifactsIn } from "./artifacts";
+export { type LearningSourceArtifact, retainLearningArtifactsIn } from "./support";

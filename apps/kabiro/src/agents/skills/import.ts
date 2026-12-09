@@ -1,6 +1,6 @@
 import { parse } from "yaml";
 import { z } from "zod";
-import { skillContentInput } from "#domain/conversation/skills";
+import { skillContentInput } from "#domain/skills-and-mcp";
 import { repositorySkillImportInput, skillImportInput } from "./commands";
 
 export function previewSkillImport(value: unknown) {

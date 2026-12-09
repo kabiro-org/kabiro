@@ -1,4 +1,4 @@
-import type { ModelProbeResult } from "#domain/conversation/model-connection";
+import type { ModelProbeResult } from "#domain/models";
 import type { ModelProbeInput } from "./inference-contracts";
 
 export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResult> {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { skillContentInput } from "#domain/conversation/skills";
+import { skillContentInput } from "#domain/skills-and-mcp";
 
 export const skillImportInput = z
   .object({

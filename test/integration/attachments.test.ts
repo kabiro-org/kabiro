@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
-import { attachmentMarkdown } from "#domain/conversation/attachments";
+import { attachmentMarkdown } from "#domain/conversation";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";

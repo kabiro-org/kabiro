@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mentionText } from "#domain/ticket/attention";
+import { mentionText } from "#domain/ticket";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
 import { candidateReviewFixture } from "../fixtures/candidate-review";

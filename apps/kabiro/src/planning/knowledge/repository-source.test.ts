@@ -7,10 +7,10 @@ import {
   useForgeBindingEnvironment,
 } from "../../../../../test/support/forge-repository-binding";
 import { createKnowledgeController } from "./controller";
-import { createDocumentSearchCache } from "./document-search-cache";
 import { kabiroForgeSource } from "./forge-source";
-import { createRepositoryKnowledgeCache } from "./repository-cache";
-import { listDirectory, repositoryMap } from "./repository-map";
+import { listDirectory, repositoryMap } from "./generation-support";
+import { createDocumentSearchCache } from "./page-operations";
+import { createRepositoryKnowledgeCache } from "./repository-source";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
 
 test("repositoryMap orients concisely, prioritizes native contracts, and pages directories", () => {

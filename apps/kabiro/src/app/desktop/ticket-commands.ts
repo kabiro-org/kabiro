@@ -1,8 +1,8 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { z } from "zod";
-import type { EpicProposal } from "#domain/conversation/epic-proposal";
-import { type CodingReasoning, codingReasoningInput } from "#domain/conversation/model-settings";
-import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
+import type { EpicProposal } from "#domain/conversation";
+import { type CodingReasoning, codingReasoningInput } from "#domain/models";
+import type { TechnicalDesignContent } from "#domain/requirement";
 import type { createAgentCommandIds } from "./agent-command-ids";
 import type { Change, Ticket, TicketDraft } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";

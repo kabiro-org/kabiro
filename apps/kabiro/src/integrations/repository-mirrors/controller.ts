@@ -4,13 +4,13 @@ import type { z } from "zod";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { operation as operationTable, project as projectTable, accountAccess } from "#db/schema";
 import {
+  projectImportURL,
   type RepositoryMirror,
-  type RepositoryMirrorProject,
-  type RepositoryMirrorView,
   repositoryMirrorCreate,
+  type RepositoryMirrorProject,
   repositoryMirrorRemove,
-} from "#domain/project/repository-mirror";
-import { projectImportURL } from "#domain/project/setup";
+  type RepositoryMirrorView,
+} from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeMirrorWriteError } from "#forge/mirrors";

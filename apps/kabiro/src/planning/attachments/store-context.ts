@@ -12,11 +12,7 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import {
-  attachmentIDs,
-  attachmentLimits,
-  attachmentSummary,
-} from "#domain/conversation/attachments";
+import { attachmentIDs, attachmentLimits, attachmentSummary } from "#domain/conversation";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { type BlobRef, readJsonBlob, readTextBlob } from "../../platform/storage/objects";

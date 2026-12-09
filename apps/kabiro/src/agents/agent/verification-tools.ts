@@ -1,12 +1,12 @@
 import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, project, verification } from "#db/schema";
-import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import {
+  type BuildBrowserResult,
   verificationDiagnosisInput,
   verificationToolCallInput,
   verificationToolCatalogue,
-} from "#domain/conversation/verification";
+} from "#domain/agent-execution";
 import { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore } from "./turn-store";

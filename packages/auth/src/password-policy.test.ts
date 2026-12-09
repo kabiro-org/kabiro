@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  checkPasswordChange,
-  passwordChangeMessage,
-  passwordPolicy,
-} from "#domain/identity/password-policy";
+import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
 import * as policy from "./policy";
 
 const valid = {

@@ -1,8 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import type { BuildBrowserCall } from "#domain/conversation/browser-tools";
-import type { DesktopCall } from "#domain/conversation/desktop-tools";
-import { RuntimeParentOperationError } from "#domain/runtime/errors";
+import type { BuildBrowserCall, DesktopCall } from "#domain/agent-execution";
+import { RuntimeParentOperationError } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { createReviewMedia } from "../../coding/review/api";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";

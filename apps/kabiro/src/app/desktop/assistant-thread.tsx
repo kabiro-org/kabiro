@@ -1,8 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { z } from "zod";
-import { requirementContentInput } from "#domain/requirement/content";
-import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./agent-view-state";
-import { followConversation } from "./assistant-interaction";
+import { requirementContentInput } from "#domain/requirement";
 import type { SpecProposalSnapshot } from "../../agents/conversations/client";
 import {
   ChangeAgentActivityGroup,
@@ -10,12 +8,14 @@ import {
   ConversationEntryCard,
   MARKDOWN_BODY_CLASS,
 } from "../../agents/conversations/conversation-components";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { markdownHTML } from "../../planning/editor/client";
+import { repositoryLink } from "../../planning/knowledge/source-link";
+import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import { repositoryLink } from "../../planning/knowledge/source-link";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { ticketReference } from "../../planning/projects/ticket-content";
+import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./agent-view-state";
+import { followConversation } from "./assistant-interaction";
 import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { OrchestratorActionCards } from "./orchestrator-chrome";

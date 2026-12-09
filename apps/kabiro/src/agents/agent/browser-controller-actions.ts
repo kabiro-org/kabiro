@@ -1,10 +1,10 @@
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { buildBrowserSession, candidateReview } from "#db/schema";
 import {
-  type BuildBrowserResult,
   buildBrowserCallInput,
+  type BuildBrowserResult,
   buildBrowserResultInput,
-} from "#domain/conversation/browser-tools";
+} from "#domain/agent-execution";
 import { CommandError } from "../../shared/command-error";
 import type { BrowserExecutionAuthority } from "../../coding/runtime/api";
 import { beginBrowserRecording } from "./browser-controller-media";

@@ -1,4 +1,4 @@
-import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface/background";
+import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface";
 
 const LAST_BACKGROUND_KEY = "kabiro:bg:last";
 const PROJECT_BACKGROUND_PREFIX = "kabiro:bg:project:";

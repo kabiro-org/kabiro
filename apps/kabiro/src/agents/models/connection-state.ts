@@ -3,8 +3,9 @@ import type {
   ModelConnectionWrite,
   ModelProbeResult,
   ModelProvider,
-} from "#domain/conversation/model-connection";
-import type { ModelSettingsView, PlanningReasoning } from "#domain/conversation/model-settings";
+  ModelSettingsView,
+  PlanningReasoning,
+} from "#domain/models";
 import type { getModelConnections } from "../../platform/server-functions/models";
 import { modelProbeExplanation } from "./probe-explanation";
 

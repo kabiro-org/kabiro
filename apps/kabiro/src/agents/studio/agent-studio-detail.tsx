@@ -12,7 +12,7 @@ import {
   type RepoToolSummary,
   type RepoWorkflowSummary,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";

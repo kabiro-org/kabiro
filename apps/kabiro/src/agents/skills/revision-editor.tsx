@@ -1,7 +1,11 @@
 import { createPatch } from "diff";
 import { createSignal, For, Show, untrack } from "solid-js";
-import type { SkillLibraryEntry, SkillScope } from "#domain/conversation/skill-library";
-import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
+import {
+  type SkillContent,
+  skillContentInput,
+  type SkillLibraryEntry,
+  type SkillScope,
+} from "#domain/skills-and-mcp";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t, tRich } from "../../app/i18n/client";

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { StudioFocus } from "#domain/conversation/conversation";
+import type { StudioFocus } from "#domain/conversation";
 
 export type PersonalCodingSpace = "ide" | "system" | "agents";
 

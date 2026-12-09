@@ -1,4 +1,4 @@
-import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation/conversation";
+import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation";
 import type { Ticket } from "../../coding/change/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import type { SplitPaneSlot } from "./desktop-space-state";

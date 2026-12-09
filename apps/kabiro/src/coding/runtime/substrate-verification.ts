@@ -2,8 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, exists, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { auditEvent, runtimeAttempt, substrateProvision, verification } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
-import { runtimeIdentity } from "#domain/runtime/identity";
+import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import {
   createPersistentSubstrateControl,
   type SubstrateCall,

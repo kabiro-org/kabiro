@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
-import type {
-  WikiGenerationOutput,
-  WikiGenerationProgress,
-  WikiPageSnapshot,
-} from "#domain/knowledge/generation";
+import {
+  mergeGeneratedDocument,
+  type WikiGenerationOutput,
+  type WikiGenerationProgress,
+  type WikiPageSnapshot,
+} from "#domain/knowledge";
 import { knownModelRejection } from "../../agents/models/execution-policy";
-import type { WikiGenerationInput } from "./generation-contracts";
-import { overviewHardLimit } from "./generation-prompts";
+import { overviewHardLimit, type WikiGenerationInput } from "./generation-prompts";
 import { generateWiki, maximumTopicConcurrency, wikiPlanReviewSchema } from "./generation-workflow";
 import { prepareWikiPublication, WikiPublicationConflict } from "./publication";
 

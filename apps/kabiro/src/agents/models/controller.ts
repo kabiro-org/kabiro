@@ -2,24 +2,22 @@ import { and, sql as drizzleSQL, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, modelConnectionVersion, modelSettings } from "#db/schema";
-import { modelProvider } from "#domain/conversation/model-connection";
-import {
-  type InheritedModelSettingsView,
-  type ModelRole,
-  modelRoles,
-  type PersonalModelSettings,
-  type ProjectModelSettings,
-  personalModelInput,
-  projectModelInput,
-  resolveRoleModel,
-} from "#domain/conversation/model-inheritance";
 import {
   approvedModelCatalogue,
   codingReasoningInput,
-  type ModelSettingsView,
+  type InheritedModelSettingsView,
   type modelDefaultsInput,
+  modelProvider,
+  type ModelRole,
+  modelRoles,
   modelRulesInput,
-} from "#domain/conversation/model-settings";
+  type ModelSettingsView,
+  personalModelInput,
+  type PersonalModelSettings,
+  projectModelInput,
+  type ProjectModelSettings,
+  resolveRoleModel,
+} from "#domain/models";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { providerCatalogue } from "./native";

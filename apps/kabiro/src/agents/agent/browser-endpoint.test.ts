@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildBrowserResultInput } from "#domain/conversation/browser-tools";
-import { verificationToolCatalogue } from "#domain/conversation/verification";
-import { RuntimeParentOperationError } from "#domain/runtime/errors";
+import { buildBrowserResultInput, verificationToolCatalogue } from "#domain/agent-execution";
+import { RuntimeParentOperationError } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import {

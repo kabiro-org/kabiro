@@ -1,10 +1,10 @@
 import {
   type DeployPlanAction,
   type DeployPlanDiff,
-  type DeployPlanResource,
   deployPlanDiffSchema,
+  type DeployPlanResource,
   summarizeDeployPlan,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 
 const MAX_LOG_BYTES = 16_384;
 const JSON_BEGIN = "__KABIRO_PULUMI_JSON_BEGIN__";

@@ -2,7 +2,7 @@ import { and, desc, eq, sql as expression } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision } from "#db/schema";
-import { knowledgeEditInput } from "#domain/knowledge/knowledge";
+import { knowledgeEditInput } from "#domain/knowledge";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 

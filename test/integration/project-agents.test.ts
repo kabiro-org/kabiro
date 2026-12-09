@@ -3,7 +3,7 @@ import {
   DEFAULT_AGENT_CAPABILITIES,
   type ProjectAgentCapabilities,
   projectAgentUpdateInput,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { createDeployTargetsController } from "../../apps/kabiro/src/coding/deploy-targets/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";

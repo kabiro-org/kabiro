@@ -4,7 +4,7 @@ import type {
   ProjectAgentWorkflowStepState,
   RepoWorkflowNode,
   RepoWorkflowSummary,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";

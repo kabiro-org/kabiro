@@ -12,16 +12,16 @@ import {
   PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES,
   PROJECT_AGENT_MAX_KNOWLEDGE_DOCS,
   type ProjectAgentCreate,
+  projectAgentCreateInput,
   type ProjectAgentKnowledgeUpload,
+  projectAgentKnowledgeUploadInput,
   type ProjectAgentsStudioSnapshot,
   type ProjectAgentUpdate,
+  projectAgentUpdateInput,
   type ProjectAgentView,
   type ProjectMcpOption,
-  projectAgentCreateInput,
-  projectAgentKnowledgeUploadInput,
-  projectAgentUpdateInput,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";

@@ -14,7 +14,7 @@ import {
   executionPolicy,
   executionPolicyCommand,
   tighterExecutionPolicy,
-} from "#domain/conversation/execution-policy";
+} from "#domain/usage";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../../shared/command-error";
 import { computeAllocationIn } from "./allocation";

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { WikiPageSnapshot } from "#domain/knowledge/generation";
+import type { WikiPageSnapshot } from "#domain/knowledge";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { publishWikiPackage } from "../../apps/kabiro/src/planning/knowledge/publication";

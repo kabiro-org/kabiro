@@ -1,4 +1,4 @@
-import type { RequirementContent } from "#domain/requirement/content";
+import type { RequirementContent } from "#domain/requirement";
 
 const ACCEPTANCE_HEADING = /^#{1,3}\s+(?:acceptance\s+criteri(?:a|on)|akzeptanzkriterien)\s*$/i;
 const NON_GOAL_HEADING =

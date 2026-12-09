@@ -16,9 +16,8 @@ import {
   changeAgentPromptInput,
   changeAgentRepairInput,
   changeAgentStartInput,
-} from "#domain/conversation/agent-turn";
-import type { ModelConnectionReference } from "#domain/conversation/model-connection";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
+} from "#domain/agent-execution";
+import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { requireDeliveredPrerequisites } from "../../coding/change/api";
 import { CommandError } from "../../shared/command-error";

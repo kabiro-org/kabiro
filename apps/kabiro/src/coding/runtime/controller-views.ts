@@ -21,8 +21,8 @@ import {
   substrateProvision,
   workspaceShare,
 } from "#db/schema";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
-import { parseSystemContract } from "#domain/system-contract/system-contract";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
+import { parseSystemContract } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "./hub";
 import type { RuntimeAttemptView } from "./types";

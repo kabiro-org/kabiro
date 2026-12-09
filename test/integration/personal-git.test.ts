@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   type RuntimeHub,
   RuntimeParentOperationError,

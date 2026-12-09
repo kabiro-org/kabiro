@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { z } from "zod";
-import type { ConversationEntry } from "#domain/conversation/conversation-view";
-import { requirementContentInput } from "#domain/requirement/content";
+import type { ConversationEntry } from "#domain/conversation";
+import { requirementContentInput } from "#domain/requirement";
 import { markdownHTML } from "../../planning/editor/client";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";

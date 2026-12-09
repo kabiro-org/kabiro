@@ -9,10 +9,10 @@ import {
   workspaceShare,
 } from "#db/schema";
 import {
-  type WorkspaceShareInput,
   workspaceShareInput,
+  type WorkspaceShareInput,
   workspaceShareView,
-} from "#domain/workspace/sharing";
+} from "#domain/workspace";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";

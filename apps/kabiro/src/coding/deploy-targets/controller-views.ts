@@ -10,13 +10,13 @@ import {
   type DeployReleaseArtifactRef,
   type DeployTargetView,
   type StoredPromotionPayload,
-  type StoredTargetPayload,
   storedPromotionPayloadSchema,
   storedPromotionResultSchema,
+  type StoredTargetPayload,
   storedTargetPayloadSchema,
   storedTargetResultSchema,
-} from "#domain/project/deploy-targets";
-import { releaseArtifact, releasePackageOwner } from "#domain/project/release";
+} from "#domain/deploy-targets";
+import { releaseArtifact, releasePackageOwner } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtimeConnectorTokens } from "#domain/runtime/identity";
+import { runtimeConnectorTokens } from "#domain/runtime";
 import {
   nativeActor,
   type SubstrateCall,

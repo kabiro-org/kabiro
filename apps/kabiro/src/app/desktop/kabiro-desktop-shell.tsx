@@ -1,7 +1,7 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
-import { localAgentPrompt } from "#domain/workspace/ssh";
+import { localAgentPrompt } from "#domain/workspace";
 import { AttachmentProvider } from "../../planning/attachments/ui";
 import { t } from "../i18n/client";
 import { MentionSupport } from "../../planning/inbox/mentions";

@@ -2,15 +2,15 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent } from "#db/schema";
-import { attachmentURL } from "#domain/conversation/attachments";
+import { attachmentURL } from "#domain/conversation";
 import type { createBuildBrowserController } from "../../agents/agent/api";
-import { createAttachmentTools } from "../../planning/attachments/api";
-import { CommandError } from "../../shared/command-error";
-import { json } from "../../platform/server/http";
 import type { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
+import { createAttachmentTools } from "../../planning/attachments/api";
+import { json } from "../../platform/server/http";
+import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "./connections";
-import { mcpDigest } from "./controller";
+import { mcpDigest } from "./controller-library";
 import type { MCPSourceTool } from "./source-tool-contract";
 
 export function mcpSourceAlias(connectionId: string, name: string) {

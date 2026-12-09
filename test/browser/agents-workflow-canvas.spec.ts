@@ -5,7 +5,7 @@ import type {
   ProjectAgentWorkflowRunInput,
   ProjectAgentWorkflowRunResult,
   ProjectAgentWorkflowStepState,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import {
   buildMastraAnnaSnapshot,
   buildWorkflowCanvasSnapshot,

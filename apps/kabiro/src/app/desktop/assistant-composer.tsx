@@ -1,12 +1,12 @@
 import { createMemo, Show } from "solid-js";
 import { AgentBlockers } from "../../agents/agent/configuration";
-import { buildAgentStatus } from "./agent-view-state";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
+import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
-import { Icon } from "../ui/icon";
-import { ticketReference } from "../../planning/projects/ticket-content";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
+import { Icon } from "../ui/icon";
+import { buildAgentStatus } from "./agent-view-state";
 import { BuildComposerSection, ConversationComposerForm } from "./assistant-composer-forms";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";

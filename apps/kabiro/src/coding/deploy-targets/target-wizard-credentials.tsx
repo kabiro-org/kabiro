@@ -4,7 +4,7 @@ import {
   type DeployTargetProvider,
   type ProviderSetupGuide,
   providerSupportsOidc,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import { t } from "../../app/i18n/client";
 import { CodeSnippetBlock } from "../../agents/studio/code-snippet-block";
 import { Input, Textarea } from "../../app/ui/input";

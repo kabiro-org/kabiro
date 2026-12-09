@@ -10,7 +10,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";

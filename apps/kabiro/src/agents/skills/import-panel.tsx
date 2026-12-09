@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import type { SkillContent } from "#domain/conversation/skills";
+import type { SkillContent } from "#domain/skills-and-mcp";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { serverCall } from "../../platform/server-functions/result";

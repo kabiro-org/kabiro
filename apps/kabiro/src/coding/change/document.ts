@@ -22,9 +22,13 @@ import {
   ticket as ticketTable,
 } from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
-import { requirementContentInput } from "#domain/requirement/content";
-import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
-import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
+import {
+  canonicalRequirementContent,
+  requirementContentInput,
+  type TicketDocumentInput,
+  type TicketFollowUpInput,
+} from "#domain/requirement";
+import { requirementDigest } from "#domain/digests";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 

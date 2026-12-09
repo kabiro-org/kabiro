@@ -29,7 +29,29 @@ import {
   verification,
 } from "#db/schema";
 import { currentPromotionSubquery } from "../delivery/api";
-import type { ChangeView } from "./types";
+
+export type ChangeView = {
+  id: string;
+  projectId: string;
+  ticketId: string;
+  requirementApprovalId: string;
+  branchName: string;
+  baseSha: string;
+  state: string;
+  version: number;
+  runtimeAttemptId: string | null;
+  failure: string | null;
+  branchState: string;
+  branchHeadSha: string | null;
+  runtimeState: string | null;
+  verificationState: string | null;
+  buildTurnState: string | null;
+  buildTurnPurpose?: string | null;
+  implementationState: string | null;
+  deliveryApprovedAt: string | null;
+  mergeState: string | null;
+  promotionState: string | null;
+};
 
 type Database = ReturnType<typeof createDatabase>;
 

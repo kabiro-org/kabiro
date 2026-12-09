@@ -1,9 +1,13 @@
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, libraryRevision } from "#db/schema";
-import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
-import { librarySkillAssignments, skillChoiceInput } from "#domain/conversation/skill-library";
-import type { SkillRevision, SkillRole } from "#domain/conversation/skills";
+import { agentTurnAuthorityInput } from "#domain/agent-execution";
+import {
+  librarySkillAssignments,
+  skillChoiceInput,
+  type SkillRevision,
+  type SkillRole,
+} from "#domain/skills-and-mcp";
 import { projectAuthorityIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {

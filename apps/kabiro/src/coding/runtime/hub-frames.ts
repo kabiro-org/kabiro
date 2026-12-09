@@ -1,7 +1,7 @@
 import { kabiroRequestURL } from "../../platform/server/request-origin";
 import type { RuntimeProcessSnapshot } from "./process-contract";
 
-export { RuntimeParentOperationError } from "#domain/runtime/errors";
+export { RuntimeParentOperationError } from "#domain/runtime";
 
 export const HUB_PROTOCOL = "kabiro-runtime-connector-v1";
 const MAX_RESPONSE_COOKIES = 128;

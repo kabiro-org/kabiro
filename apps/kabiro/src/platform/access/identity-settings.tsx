@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { z } from "zod";
-import { identityConfiguration } from "#domain/identity/configuration";
+import { identityConfiguration } from "#domain/identity";
 import { protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";

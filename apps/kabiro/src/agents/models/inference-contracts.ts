@@ -1,6 +1,5 @@
-import type { ModelProvider } from "#domain/conversation/model-connection";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
-import type { UsageCounters } from "#domain/conversation/usage";
+import type { CodingReasoning, ModelProvider } from "#domain/models";
+import type { UsageCounters } from "#domain/usage";
 
 export type ResolvedModelConnection = {
   provider?: ModelProvider;

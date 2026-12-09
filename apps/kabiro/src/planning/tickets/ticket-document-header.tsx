@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { ProjectAgentEvalSummary } from "#domain/project/agents";
+import type { ProjectAgentEvalSummary } from "#domain/project-agents";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { type ReviewActions, ReviewThreadStatus } from "../../coding/review/panel";

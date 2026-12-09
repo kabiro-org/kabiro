@@ -9,9 +9,8 @@ import {
   monitoringIncident,
   ticket,
 } from "#db/schema";
-import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import { resolveMCPChoice } from "#domain/conversation/mcp-library";
-import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
+import { defaultAutofixInstructions, type inputDelegation } from "#domain/monitoring";
+import { type MCPAssignment, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createMCPLibrary } from "../mcp/library-service";

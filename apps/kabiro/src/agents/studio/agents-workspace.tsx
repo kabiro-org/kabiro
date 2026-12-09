@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, Match, Show, Switch, untrack } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
+import type { StudioFocus } from "#domain/conversation";
 import {
   isAgentSyncedWithRepo,
   type ProjectAgentsStudioSnapshot,
@@ -7,7 +7,7 @@ import {
   type RepoAgentSummary,
   type RepoWorkflowSummary,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
 import {

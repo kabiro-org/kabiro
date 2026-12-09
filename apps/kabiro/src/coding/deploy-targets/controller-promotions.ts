@@ -2,17 +2,17 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { deployPromotion, deployTarget, projectAgent, projectRelease } from "#db/schema";
 import {
   canApproveDeployTarget,
+  deployPlanDiffSchema,
   type DeployPlanResource,
   type DeployPromotionState,
   type DeployPromotionView,
   type DeployTargetView,
-  deployPlanDiffSchema,
   type StoredPromotionPayload,
   storedPromotionPayloadSchema,
   storedPromotionResultSchema,
   summarizeDeployPlan,
-} from "#domain/project/deploy-targets";
-import { releasePackageOwner } from "#domain/project/release";
+} from "#domain/deploy-targets";
+import { releasePackageOwner } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import {
   computeDeployPlanHash,

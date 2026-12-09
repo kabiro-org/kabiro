@@ -9,7 +9,7 @@ import {
   verificationChangeScope,
   verificationDiagnosisInput,
   verificationRepairInstructions,
-} from "#domain/conversation/verification";
+} from "#domain/agent-execution";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import {

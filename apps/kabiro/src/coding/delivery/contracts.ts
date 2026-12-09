@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
+import { candidateReviewResultInput } from "#domain/review";
 import { optionalEnum, optionalString } from "../../shared/optional-values";
 
 export const deliveryViewSchema = z.object({

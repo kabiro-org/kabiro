@@ -1,4 +1,4 @@
-import type { CodingReasoning } from "#domain/conversation/model-settings";
+import type { CodingReasoning } from "#domain/models";
 
 // Reviewed Azure model/version: gpt-6.1-sol-2026-09-29. Keep the selected
 // deployment's native context independent of a retained models.dev cache.

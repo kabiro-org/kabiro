@@ -2,18 +2,19 @@ import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
-import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
-import type { WikiPageSnapshot } from "#domain/knowledge/generation";
+import { isStructuredOutputFailure } from "#domain/conversation";
+import type { WikiPageSnapshot } from "#domain/knowledge";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
 import type { ResolvedModelConnection } from "../../agents/models/inference-contracts";
 import { type modelProviderOptions, nativeModel } from "../../agents/models/native";
 import { createMastraUsage } from "../../platform/usage/api";
 import { findReadableCodePaths } from "./code-read";
-import type { WikiGenerationInput } from "./generation-contracts";
 import {
   describeStructuredFailure,
+  type RateLimitState,
   rejectedWikiStructuredResult,
+  retryRateLimited,
   type StructuredFailure,
   structuredFailure,
   WikiSourceEvidenceError,
@@ -21,7 +22,6 @@ import {
   WikiTopicCoverageError,
   WikiTopicPlanError,
 } from "./generation-failure";
-import type { WikiMetrics } from "./generation-metrics";
 import {
   type CoverageFinding,
   outputTokens,
@@ -31,6 +31,8 @@ import {
   structuredCorrectionBounds,
   type Topic,
   toolRoundLimits,
+  type WikiGenerationInput,
+  type WikiMetrics,
   type WikiPlan,
   wikiInstructions,
   wikiPlanFinalReviewTask,
@@ -39,10 +41,13 @@ import {
   wikiPlanReviewSchema,
   wikiPlanReviewTask,
 } from "./generation-prompts";
-import { type RateLimitState, retryRateLimited } from "./provider-retry";
-import { documentedReaderAreas } from "./reader-areas";
-import { listDirectory, type repositoryMap } from "./repository-map";
-import { promptSources, sourceExcerpt } from "./source-excerpt";
+import {
+  documentedReaderAreas,
+  listDirectory,
+  promptSources,
+  type repositoryMap,
+  sourceExcerpt,
+} from "./generation-support";
 
 export type SourceFile = { path: string; content: string };
 type AskOptions = { toolRounds?: number; merged?: boolean };

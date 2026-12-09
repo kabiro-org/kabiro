@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
-import { ticketReference } from "../../planning/projects/ticket-content";
+import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
 import { bindSurfaceLayer } from "../ui/popover";

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project/project";
+import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project";
 import { projectBackgroundInput } from "../../planning/board/contracts";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";

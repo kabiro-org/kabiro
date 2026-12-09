@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { APIRequestError, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";

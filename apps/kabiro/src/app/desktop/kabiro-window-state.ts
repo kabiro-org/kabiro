@@ -1,6 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type ProjectWorkspaceState, selectedWorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";

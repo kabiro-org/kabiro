@@ -1,9 +1,6 @@
 import { Agent } from "@mastra/core/agent";
 import { z } from "zod";
-import {
-  type ProjectAgentProgress,
-  projectAgentProgressInput,
-} from "#domain/conversation/turn-observation";
+import { type ProjectAgentProgress, projectAgentProgressInput } from "#domain/conversation";
 import {
   createMastraRuntime,
   getKabiroMastraRuntime,

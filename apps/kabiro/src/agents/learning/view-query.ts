@@ -31,9 +31,8 @@ import {
   learningTarget,
   learningView,
   maxCalibrationGrades,
-} from "#domain/conversation/learning";
+} from "#domain/learning";
 import { CommandError } from "../../shared/command-error";
-import { readLearningCaseSnapshot, readLearningReviewInput } from "./blobs";
 import {
   caseVisibility,
   type LearningAccess,
@@ -45,7 +44,11 @@ import {
   reviewVisibility,
   tryAuthorizeTarget,
 } from "./command-ledger";
-import { pendingReviewRequests } from "./requests";
+import {
+  pendingReviewRequests,
+  readLearningCaseSnapshot,
+  readLearningReviewInput,
+} from "./support";
 import { learningEditDigest } from "./targets";
 
 const reviewFields = {

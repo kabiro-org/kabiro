@@ -4,7 +4,7 @@ import {
   repositoryMirrorCommand,
   repositoryMirrorCreate,
   repositoryMirrorRemove,
-} from "#domain/project/repository-mirror";
+} from "#domain/project";
 import { kabiroFreshWrite, kabiroRead } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

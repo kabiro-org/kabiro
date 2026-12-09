@@ -3,12 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  hashConnectorToken,
-  runtimeConnectorTokens,
-  runtimeIdentity,
-} from "#domain/runtime/identity";
-import { parseSystemContract } from "#domain/system-contract/system-contract";
+import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
+import { parseSystemContract } from "#domain/system-contract";
 import {
   type NativeActor,
   nativeActor,

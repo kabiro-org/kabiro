@@ -4,12 +4,12 @@ import { projectAgent } from "#db/schema";
 import {
   normalizeProjectAgentCapabilities,
   type ProjectAgentChatRequest,
+  projectAgentChatRequestInput,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
   type ProjectAgentWorkflowRunInput,
   type ProjectAgentWorkflowRunResult,
-  projectAgentChatRequestInput,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";

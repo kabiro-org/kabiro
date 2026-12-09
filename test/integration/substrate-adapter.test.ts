@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
 import {
   type NativeActor,
   nativeActor,

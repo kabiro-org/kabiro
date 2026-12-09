@@ -2,7 +2,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { DatabaseTransaction } from "#db/client";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { monitoringDigest } from "../../apps/kabiro/src/integrations/monitoring/payload";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/integrations/monitoring/routes";

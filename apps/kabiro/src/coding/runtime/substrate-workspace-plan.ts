@@ -13,15 +13,15 @@ import {
   substrateProvision,
   ticket as ticketModel,
 } from "#db/schema";
-import { computeTierResources } from "#domain/conversation/execution-policy";
-import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import {
   runtimeBuildBrowserToken,
   runtimeIdentity,
   runtimeModelToken,
-} from "#domain/runtime/identity";
-import type { SystemContract } from "#domain/system-contract/system-contract";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+  substrateKabiroURL,
+} from "#domain/runtime";
+import type { SystemContract } from "#domain/system-contract";
+import { computeTierResources } from "#domain/usage";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeAgentProcess } from "#runtime-kubernetes/agent-process";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import {

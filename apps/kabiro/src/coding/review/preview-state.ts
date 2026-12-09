@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type ReviewFeedback, reviewRegion } from "#domain/conversation/visual-review";
+import { type ReviewFeedback, reviewRegion } from "#domain/review";
 import type { PanelReviewCapture } from "./panel-state";
 
 export type PreviewBridgeMode = { kind: "idle" } | { kind: "connecting" } | { kind: "selecting" };

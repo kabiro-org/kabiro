@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
-import { attachmentIDs } from "#domain/conversation/attachments";
+import { attachmentIDs } from "#domain/conversation";
 
 export type AttachmentBindingDB = Pick<
   ReturnType<typeof createDatabase>["db"],

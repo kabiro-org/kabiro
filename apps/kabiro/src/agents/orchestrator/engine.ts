@@ -4,17 +4,17 @@ import type { LLMStepResult } from "@mastra/core/stream";
 import { createTool } from "@mastra/core/tools";
 import { formatSkillActivation } from "@mastra/core/workspace";
 import { z } from "zod";
+import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   attachmentListInput,
   attachmentReadInput,
   type attachmentToolCallInput,
-} from "#domain/conversation/attachments";
-import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
-import { sourceCitationInput } from "#domain/conversation/conversation";
-import type { SkillRevision } from "#domain/conversation/skills";
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
-import type { TurnUsage } from "#domain/conversation/turn-usage";
-import type { TechnicalPlanningBase } from "#domain/requirement/technical-design";
+  type ProjectAgentProgress,
+  sourceCitationInput,
+} from "#domain/conversation";
+import type { TechnicalPlanningBase } from "#domain/requirement";
+import type { SkillRevision } from "#domain/skills-and-mcp";
+import type { TurnUsage } from "#domain/usage";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput, codeReadResult } from "../../planning/knowledge/contracts";
 import { getKabiroMastraRuntime } from "../mastra/api";

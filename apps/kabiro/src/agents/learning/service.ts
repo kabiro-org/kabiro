@@ -11,6 +11,7 @@ import {
   ticketConversation,
 } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
+import { requirementDigest } from "#domain/digests";
 import {
   learningDecisionCommand,
   learningPolicyCommand,
@@ -19,13 +20,11 @@ import {
   learningRollbackCommand,
   learningTarget,
   validateLearningResult,
-} from "#domain/conversation/learning";
-import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
+} from "#domain/learning";
+import { canonicalRequirementContent } from "#domain/requirement";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { learningAuthorityIn, learningEnabledIn } from "./authority";
-import { readLearningReviewInput } from "./blobs";
 import {
   advisoryLock,
   type LearningAccess,
@@ -37,7 +36,12 @@ import {
   recordLearningCommand,
   replayLearningCommand,
 } from "./command-ledger";
-import { pendingReviewRequests } from "./requests";
+import {
+  learningAuthorityIn,
+  learningEnabledIn,
+  pendingReviewRequests,
+  readLearningReviewInput,
+} from "./support";
 import { createLearningTargets, learningActivation, learningEditDigest } from "./targets";
 import { loadLearningView } from "./view-query";
 

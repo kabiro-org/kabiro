@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { knownModelRejection } from "../../agents/models/execution-policy";
-import { type RetryOptions, rateLimitRefusal, retryRateLimited } from "./provider-retry";
+import { type RetryOptions, rateLimitRefusal, retryRateLimited } from "./generation-failure";
 
 const refusal = (headers: Record<string, string> = {}, statusCode = 429) =>
   Object.assign(new Error("Provider refused"), { statusCode, responseHeaders: headers });

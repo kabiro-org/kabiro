@@ -1,8 +1,5 @@
 import { z } from "zod";
-import {
-  type TechnicalDesignContent,
-  technicalDesignContentInput,
-} from "#domain/requirement/technical-design";
+import { type TechnicalDesignContent, technicalDesignContentInput } from "#domain/requirement";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { technicalDesignProblem } from "../../agents/conversations/client";
 

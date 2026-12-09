@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { ProjectAgentWorkflowStepState, RepoWorkflowNode } from "#domain/project/agents";
+import type { ProjectAgentWorkflowStepState, RepoWorkflowNode } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { AgentOrb } from "./agent-orb";

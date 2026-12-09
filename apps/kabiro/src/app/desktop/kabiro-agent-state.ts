@@ -1,27 +1,27 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { z } from "zod";
-import { interviewAnswerInput } from "#domain/conversation/conversation";
-import { type CodingReasoning, codingReasoningInput } from "#domain/conversation/model-settings";
-import { deliveryBlocker } from "#domain/interface/ticket-progress";
+import { interviewAnswerInput } from "#domain/conversation";
+import { deliveryBlocker } from "#domain/interface";
+import { type CodingReasoning, codingReasoningInput } from "#domain/models";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
-import { createAgentCommandIds } from "./agent-command-ids";
-import { type AgentSnapshot, createAgentReadFence, retainAgentActivity } from "./agent-view-state";
-import { type followConversation, resizeComposer } from "./assistant-interaction";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
+import type { Change, Ticket } from "../../coding/change/contracts";
+import { runtimeStateLabel } from "../../coding/runtime/client";
+import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
+import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import {
   readAttachmentContent,
   restoreAttachmentContent,
 } from "../../planning/attachments/composer";
-import type { Change, Ticket } from "../../coding/change/contracts";
+import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../i18n/client";
-import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { ticketReference } from "../../planning/projects/ticket-content";
-import { runtimeStateLabel } from "../../coding/runtime/client";
-import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
 import type { WorkspaceTab, WorkspaceView } from "../../shared/workspace-tabs";
+import { t } from "../i18n/client";
+import { createAgentCommandIds } from "./agent-command-ids";
+import { type AgentSnapshot, createAgentReadFence, retainAgentActivity } from "./agent-view-state";
+import { type followConversation, resizeComposer } from "./assistant-interaction";
 import type { DesktopProject, TicketDetail } from "./contracts";
 
 function createComposerState(input: {

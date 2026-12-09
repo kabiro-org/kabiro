@@ -1,14 +1,14 @@
 import { z } from "zod";
-import { desktopBackgroundKeys } from "#domain/interface/background";
-import {
-  knowledgeIcons,
-  knowledgePageIconInput,
-  moveKnowledgePageInput,
-} from "#domain/knowledge/page-tree";
+import { desktopBackgroundKeys } from "#domain/interface";
+import { knowledgeIcons, knowledgePageIconInput, moveKnowledgePageInput } from "#domain/knowledge";
 import { posInt, trimmed } from "#domain/schema-primitives";
-import { ticketDependencyInput } from "#domain/ticket/dependency";
-import { assignTicketEpicInput, createEpicInput, updateEpicInput } from "#domain/ticket/epic";
-import { createTicketInput } from "#domain/ticket/ticket";
+import {
+  assignTicketEpicInput,
+  createEpicInput,
+  createTicketInput,
+  ticketDependencyInput,
+  updateEpicInput,
+} from "#domain/ticket";
 
 export {
   assignTicketEpicInput,

@@ -1,11 +1,11 @@
 import type { z } from "zod";
-import type { MCPLibraryView } from "#domain/conversation/mcp-library";
 import {
   defaultInputInstructions,
   type monitoringChange,
   type monitoringSave,
   type monitoringView,
-} from "#domain/conversation/monitoring";
+} from "#domain/monitoring";
+import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { formatDateTime, type TranslationKey, t } from "../../app/i18n/client";
 
 export type MonitoringView = z.infer<typeof monitoringView>;

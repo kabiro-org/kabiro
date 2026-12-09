@@ -14,7 +14,7 @@ import type {
   ConversationMode,
   NonTicketConversationSpace,
   sourceCitationInput,
-} from "#domain/conversation/conversation";
+} from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { contextIn } from "./contexts";

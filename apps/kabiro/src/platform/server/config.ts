@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { projectImportOrigins } from "#domain/project/setup";
+import { projectImportOrigins } from "#domain/project";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const DEFAULT_IDENTITY_ALLOWED_ORIGINS = ["https://login.microsoftonline.com"] as const;

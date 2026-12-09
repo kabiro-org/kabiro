@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { createDatabase } from "#db/client";
-import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace/ssh";
+import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { json, readBoundedJSON } from "../../platform/server/http";

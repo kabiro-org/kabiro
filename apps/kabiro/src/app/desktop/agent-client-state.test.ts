@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { turnObservationInput } from "#domain/conversation/turn-observation";
+import { turnObservationInput } from "#domain/conversation";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";

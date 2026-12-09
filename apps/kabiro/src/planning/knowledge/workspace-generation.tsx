@@ -1,9 +1,9 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
+import { Icon } from "../../app/ui/icon";
 import type { KnowledgeGeneration } from "./contracts";
-import { wikiGenerationProgress } from "./wiki-progress";
+import { wikiGenerationProgress } from "./draft";
 
 const MAX_GENERATION_START_TIMES = 64;
 const generationStartTimes = new Map<string, number>();

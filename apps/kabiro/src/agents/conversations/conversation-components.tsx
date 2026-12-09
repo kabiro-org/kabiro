@@ -1,6 +1,5 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type { InterviewAnswer, InterviewQuestion } from "#domain/conversation/conversation";
-import type { ConversationEntry } from "#domain/conversation/conversation-view";
+import type { ConversationEntry, InterviewAnswer, InterviewQuestion } from "#domain/conversation";
 import type { AgentMessage } from "../agent/contracts";
 import { markdownHTML } from "../../planning/editor/client";
 import { t } from "../../app/i18n/client";

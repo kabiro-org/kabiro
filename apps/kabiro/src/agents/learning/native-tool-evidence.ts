@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import { buildBrowserToolCatalogue } from "#domain/conversation/browser-tools";
-import { candidateReviewToolCatalogue } from "#domain/conversation/candidate-review";
-import type { LearningCase } from "#domain/conversation/learning";
-import { readNativeSessionArchive } from "../agent/api";
+import { buildBrowserToolCatalogue } from "#domain/agent-execution";
+import type { LearningCase } from "#domain/learning";
+import { candidateReviewToolCatalogue } from "#domain/review";
 import { objectDigest, type PrivateObjects } from "../../platform/storage/objects";
+import { readNativeSessionArchive } from "../agent/api";
 
 export const nativeToolEvidenceMaximumBytes = 4_000;
 export type SavedNativeToolArchive = {

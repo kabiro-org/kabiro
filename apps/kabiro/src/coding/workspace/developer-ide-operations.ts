@@ -1,4 +1,4 @@
-import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
+import type { DeveloperIDEState } from "#domain/workspace";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import {

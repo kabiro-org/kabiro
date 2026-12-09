@@ -4,7 +4,7 @@ import {
   interviewQuestionInput,
   projectAgentOutput,
   sourceCitationInput,
-} from "#domain/conversation/conversation";
+} from "#domain/conversation";
 
 const fields = sourceCitationInput.shape;
 const projectCitation = z
@@ -144,4 +144,4 @@ export class ProjectAgentOutputError extends Error {
   }
 }
 
-export { isStructuredOutputFailure } from "#domain/conversation/structured-output";
+export { isStructuredOutputFailure } from "#domain/conversation";

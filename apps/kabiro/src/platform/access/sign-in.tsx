@@ -1,5 +1,5 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";

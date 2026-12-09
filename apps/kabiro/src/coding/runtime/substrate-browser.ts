@@ -3,12 +3,8 @@ import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { operation as operationTable, runtimeAttempt, substrateProvision } from "#db/schema";
-import {
-  type ComputeSize,
-  computeTierResources,
-  nextOomStepUp,
-} from "#domain/conversation/execution-policy";
-import { systemContract } from "#domain/system-contract/system-contract";
+import { systemContract } from "#domain/system-contract";
+import { type ComputeSize, computeTierResources, nextOomStepUp } from "#domain/usage";
 import {
   connectSubstrateBrowser,
   type SubstrateBrowserOperation,

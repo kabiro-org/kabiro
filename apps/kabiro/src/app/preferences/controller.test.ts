@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type postgres from "postgres";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { defaultDesktopBackgroundKey } from "#domain/interface/background";
+import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { createUIPreferenceController } from "./controller";
 
 test.each([

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { SkillRevision } from "#domain/conversation/skills";
+import type { SkillRevision } from "#domain/skills-and-mcp";
 
 export const nativeSkillId = (revision: SkillRevision) => `kabiro-${revision.id}`;
 export function invokedSkills(prompt: string, revisions: SkillRevision[]) {

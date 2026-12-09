@@ -2,7 +2,7 @@ import { and, desc, eq, sql as expression, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { change, operation, runtimeAttempt } from "#db/schema";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { type WorkspaceAuthority, workspaceAuthorityIn } from "../../platform/access/workspace";

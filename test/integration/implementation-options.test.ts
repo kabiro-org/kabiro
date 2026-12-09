@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { canonicalRequirementContent } from "#domain/requirement";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { callKabiroFunction } from "../fixtures/server-functions";
 

@@ -10,8 +10,8 @@ import {
   project,
   runtimeAttempt,
 } from "#db/schema";
-import { substrateKabiroURL } from "#domain/runtime/endpoints";
-import { personalGitStatus } from "#domain/workspace/git-status";
+import { substrateKabiroURL } from "#domain/runtime";
+import { personalGitStatus } from "#domain/workspace";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";

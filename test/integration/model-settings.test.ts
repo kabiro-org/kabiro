@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { modelSettingsView } from "#domain/conversation/model-settings";
-import { runtimeModelToken } from "#domain/runtime/identity";
+import { modelSettingsView } from "#domain/models";
+import { runtimeModelToken } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";

@@ -6,7 +6,7 @@ import {
   type ReviewFeedback,
   type reviewRegion,
   type VisualReview,
-} from "#domain/conversation/visual-review";
+} from "#domain/review";
 import { reviewTime, timedScenarios } from "./playback";
 
 export const pendingCommand = z.discriminatedUnion("action", [

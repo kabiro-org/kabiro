@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { desktopBackgroundKeys } from "#domain/interface/background";
+import { desktopBackgroundKeys } from "#domain/interface";
+import { type RequirementContent, requirementContentInput } from "#domain/requirement";
+import type { RequirementRevision } from "../../coding/change/contracts";
 import type { PlanningEpic } from "../board/contracts";
 
 export type Epic = Pick<
@@ -19,3 +21,17 @@ export const projectSchema = z.object({
 });
 
 export type ProjectSummary = z.infer<typeof projectSchema>;
+
+export function requirementContent(revision?: RequirementRevision): RequirementContent | undefined {
+  if (!revision) return undefined;
+  try {
+    const parsed = requirementContentInput.safeParse(JSON.parse(revision.canonicalContent));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function ticketReference(ticketID: string) {
+  return `TCK-${ticketID.replaceAll("-", "").slice(0, 6).toUpperCase()}`;
+}

@@ -1,7 +1,7 @@
 import { type AnyColumn, desc, eq } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { requirementRevision } from "#db/schema";
-import type { AttentionCapability } from "#domain/ticket/attention";
+import type { AttentionCapability } from "#domain/ticket";
 import { plainFailureMessage } from "../../shared/command-error";
 import type { InboxItem } from "./contracts";
 

@@ -1,10 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { pageSiblings } from "#domain/knowledge/page-tree";
-import { plainErrorMessage } from "../../shared/command-error";
+import { pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { KnowledgePageOutline, RepositoryDocument } from "./contracts";
-import { defaultExpandedKeys } from "./page-tree-state";
+import { defaultExpandedKeys } from "./draft";
 
 export type PageMove = { pageId: string; parentId: string | null; beforeId: string | null };
 type Folder = { path: string; name: string; folders: Folder[]; documents: RepositoryDocument[] };

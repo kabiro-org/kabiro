@@ -6,7 +6,7 @@ import type {
   ProjectAgentKnowledgeUpload,
   ProjectAgentUpdate,
   ProjectAgentWorkflowRunInput,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

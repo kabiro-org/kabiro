@@ -1,15 +1,11 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import type {
-  DeployTargetConnectionTestResult,
-  DeployTargetView,
-} from "#domain/project/deploy-targets";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { DeployTargetConnectionTestResult, DeployTargetView } from "#domain/deploy-targets";
 import { formatTime, t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
-import type { SystemDeployData } from "../system-topology/system-studio-workspace";
 import {
   deleteProjectDeployTarget,
   listProjectDeployTargets,
@@ -18,6 +14,7 @@ import {
 } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
+import type { SystemDeployData } from "../system-topology/system-studio-workspace";
 import { ProviderIcon } from "./provider-icon";
 import { DeployTargetDialog } from "./target-wizard";
 import { deployProviderLabel } from "./target-wizard-state";
@@ -33,71 +30,51 @@ export function DeployTargetSettings(props: {
   onAutoOpenConsumed?: (() => void) | undefined;
   onTargetsChanged?: (() => void) | undefined;
 }) {
-  const [localData, setLocalData] = createSignal<SystemDeployData | null>(null);
-  const [localLoading, setLocalLoading] = createSignal(true);
   const [scaffoldingId, setScaffoldingId] = createSignal<string | null>(null);
   const [testingId, setTestingId] = createSignal<string | null>(null);
   const [testResults, setTestResults] = createSignal<
     Record<string, DeployTargetConnectionTestResult>
   >({});
   const [notice, setNotice] = createSignal("");
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [formOpen, setFormOpen] = createSignal(false);
   const [editingTarget, setEditingTarget] = createSignal<DeployTargetView | undefined>(undefined);
 
   const isControlled = () => props.sharedDeployData !== undefined;
+  const query = createLiveQuery<SystemDeployData>({
+    scope: () =>
+      !isControlled() && props.active !== false && props.projectID ? props.projectID : undefined,
+    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+    fetch: (projectID, signal) =>
+      serverCall(listProjectDeployTargets({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: "Deploy targets could not load.",
+    formatError: (cause) =>
+      plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
+  });
+
   const activeData = createMemo(() =>
-    isControlled() ? (props.sharedDeployData ?? localData()) : localData(),
+    isControlled() ? (props.sharedDeployData ?? query.data() ?? null) : (query.data() ?? null),
   );
   const targets = createMemo(() => activeData()?.targets ?? []);
   const canManage = createMemo(() => Boolean(activeData()?.canManage));
   const oidcIssuerUrl = createMemo(() => activeData()?.oidcIssuerUrl ?? null);
   const oidcPublicHttpsReady = createMemo(() => Boolean(activeData()?.oidcPublicHttpsReady));
+  const error = () => actionError() || query.error();
   const loading = createMemo(() =>
-    isControlled() ? Boolean(props.sharedLoading) && !activeData() : localLoading(),
+    isControlled()
+      ? Boolean(props.sharedLoading) && !activeData()
+      : !activeData() && !query.error() && Boolean(props.projectID),
   );
 
-  let refreshGeneration = 0;
-
-  async function refresh(silent = false) {
-    const projectID = props.projectID;
-    if (!projectID) return;
+  async function refresh() {
+    if (!props.projectID) return;
     if (isControlled() && props.onTargetsChanged) {
       props.onTargetsChanged();
       return;
     }
-    const generation = ++refreshGeneration;
-    if (!silent) setLocalLoading(true);
-    setError("");
-    try {
-      const data = await serverCall(listProjectDeployTargets({ data: [projectID] }));
-      if (props.projectID === projectID && generation === refreshGeneration) setLocalData(data);
-    } catch (cause) {
-      if (props.projectID === projectID && generation === refreshGeneration)
-        setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    } finally {
-      if (!silent && generation === refreshGeneration) setLocalLoading(false);
-    }
+    setActionError("");
+    await query.reload();
   }
-
-  const hasReadProvider = Boolean(useKabiroReadStatus());
-
-  createEffect(
-    () => [props.projectID, props.active] as const,
-    ([id, active]) => {
-      refreshGeneration++;
-      if (!id || active === false || isControlled() || hasReadProvider) return;
-      void refresh();
-    },
-  );
-
-  observeKabiroRead(
-    () =>
-      !isControlled() && props.active !== false && props.projectID
-        ? { projectId: props.projectID, scope: "system", resourceId: props.projectID }
-        : null,
-    () => refresh(Boolean(untrack(localData))),
-  );
 
   createEffect(
     () => [props.active, props.autoOpenNew, canManage(), loading()] as const,
@@ -110,31 +87,31 @@ export function DeployTargetSettings(props: {
 
   function openNew() {
     setEditingTarget(undefined);
-    setError("");
+    setActionError("");
     setFormOpen(true);
   }
 
   function openEdit(target: DeployTargetView) {
     setEditingTarget(target);
-    setError("");
+    setActionError("");
     setFormOpen(true);
   }
 
   async function removeTarget(target: DeployTargetView) {
-    setError("");
+    setActionError("");
     setNotice("");
     try {
       await serverCall(deleteProjectDeployTarget({ data: [props.projectID, target.id] }));
       await refresh();
       if (!isControlled()) props.onTargetsChanged?.();
     } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+      setActionError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     }
   }
 
   async function scaffoldTarget(target: DeployTargetView) {
     setScaffoldingId(target.id);
-    setError("");
+    setActionError("");
     setNotice("");
     try {
       const res = await serverCall(
@@ -144,7 +121,7 @@ export function DeployTargetSettings(props: {
         t("desktop.deployTargetsScaffolded", { branch: res.branch, dir: target.workingDir }),
       );
     } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+      setActionError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setScaffoldingId(null);
     }
@@ -152,14 +129,14 @@ export function DeployTargetSettings(props: {
 
   async function testTarget(target: DeployTargetView) {
     setTestingId(target.id);
-    setError("");
+    setActionError("");
     try {
       const res = await serverCall(
         testDeployTargetConnection({ data: [props.projectID, target.id] }),
       );
       setTestResults((prev) => ({ ...prev, [target.id]: res }));
     } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+      setActionError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setTestingId(null);
     }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type TurnUsage, unavailableTurnUsage } from "#domain/conversation/turn-usage";
+import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const tokensInput = z.object({

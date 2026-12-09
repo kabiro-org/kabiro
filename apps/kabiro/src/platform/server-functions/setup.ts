@@ -3,10 +3,10 @@ import { z } from "zod";
 import {
   projectSetupCreate,
   projectSetupSave,
-  type SetupTask,
   setupInspectionCommand,
   setupTask,
-} from "#domain/project/setup";
+  type SetupTask,
+} from "#domain/project";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

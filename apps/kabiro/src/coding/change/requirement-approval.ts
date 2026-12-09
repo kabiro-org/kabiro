@@ -7,7 +7,7 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
+import type { CodingReasoning } from "#domain/models";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 

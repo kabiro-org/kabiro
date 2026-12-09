@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { candidateReview } from "#db/schema";
-import type { BuildBrowserCall, BuildBrowserResult } from "#domain/conversation/browser-tools";
-import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
+import type { BuildBrowserCall, BuildBrowserResult } from "#domain/agent-execution";
+import { candidateReviewCallInput } from "#domain/review";
 import { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
 import {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { developerIDEIdentity } from "#domain/workspace/developer-ide";
+import { developerIDEIdentity } from "#domain/workspace";
 import { fixtureValue } from "../../../test/fixtures/value";
 import {
   createDeveloperIDEClient,

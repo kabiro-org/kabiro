@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import type { Client } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { nativeActor } from "#runtime-kubernetes/substrate-control";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 

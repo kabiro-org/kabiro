@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { identityConfiguration } from "#domain/identity/configuration";
+import { identityConfiguration } from "#domain/identity";
 import { createIdentityConfiguration } from "../../apps/kabiro/src/platform/access/identity-configuration";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { oidcProviderFixture } from "../fixtures/oidc-provider";

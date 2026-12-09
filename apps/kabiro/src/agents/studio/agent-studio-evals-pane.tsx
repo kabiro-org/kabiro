@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { ProjectAgentEvalView } from "#domain/project/agents";
+import type { ProjectAgentEvalView } from "#domain/project-agents";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";

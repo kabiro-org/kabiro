@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type EnvironmentBundle, environmentBundle } from "#domain/project/environment";
+import { environmentBundle, type EnvironmentBundle } from "#domain/project";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 
 const storedEnvironment = z

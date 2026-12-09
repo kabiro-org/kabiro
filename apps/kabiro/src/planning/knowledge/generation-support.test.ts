@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { z } from "zod";
-import { documentationLanguage } from "#domain/knowledge/language";
+import { documentationLanguage } from "#domain/knowledge";
 import { ModelExecutionBoundError } from "../../agents/models/execution-policy";
 import { knowledgeGenerationSchema } from "./contracts";
+import { wikiElapsed, wikiGenerationProgress } from "./draft";
 import { generateWiki } from "./generation-agent";
 import {
   describeStructuredFailure,
@@ -16,14 +17,19 @@ import {
   WikiTopicQualityError,
   wikiGenerationFailureMessage,
 } from "./generation-failure";
-import { createWikiMetrics } from "./generation-metrics";
-import { stripSourcesFooter, unlinkUnavailableGuides } from "./page-tidy";
-import { documentedReaderAreas } from "./reader-areas";
-import { searchSnippet } from "./search-snippet";
-import { pageExcerpt, promptSources, sourceExcerpt } from "./source-excerpt";
-import { wikiLinkIssues } from "./wiki-links";
-import { wikiElapsed, wikiGenerationProgress } from "./wiki-progress";
-import { factTokens, wordingOnlyChange } from "./wording-change";
+import { createWikiMetrics } from "./generation-prompts";
+import {
+  documentedReaderAreas,
+  factTokens,
+  pageExcerpt,
+  promptSources,
+  sourceExcerpt,
+  stripSourcesFooter,
+  unlinkUnavailableGuides,
+  wikiLinkIssues,
+  wordingOnlyChange,
+} from "./generation-support";
+import { searchSnippet } from "./page-operations";
 
 test("metrics, page tidying, wikiLinkIssues, documentedReaderAreas, and wordingOnlyChange", () => {
   let now = 0;

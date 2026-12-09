@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SystemContractError } from "#domain/system-contract/system-contract";
+import { SystemContractError } from "#domain/system-contract";
 import { CommandError } from "../../../shared/command-error";
 import { logFailure } from "../failure-log";
 import { json } from "../http";

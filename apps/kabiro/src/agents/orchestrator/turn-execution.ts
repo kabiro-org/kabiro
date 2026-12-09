@@ -1,11 +1,8 @@
 import { z } from "zod";
-import { interviewQuestionInput, type ProjectAgentOutput } from "#domain/conversation/conversation";
-import { modelProvider } from "#domain/conversation/model-connection";
-import type { SkillRevision } from "#domain/conversation/skills";
-import {
-  type TechnicalPlanningBase,
-  technicalPlanningBaseInput,
-} from "#domain/requirement/technical-design";
+import { interviewQuestionInput, type ProjectAgentOutput } from "#domain/conversation";
+import { modelProvider } from "#domain/models";
+import { type TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
+import type { SkillRevision } from "#domain/skills-and-mcp";
 import type { createAgentTurnStore } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../../shared/command-error";

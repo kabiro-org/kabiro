@@ -20,11 +20,7 @@ import {
   withAdvisoryLock,
 } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import {
-  hashConnectorToken,
-  runtimeConnectorTokens,
-  runtimeIdentity,
-} from "#domain/runtime/identity";
+import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
 import {
   createPersistentSubstrateControl,
   type NativeActor,

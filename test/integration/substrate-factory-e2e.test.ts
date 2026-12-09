@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
-import { parseTerminalCast } from "#domain/conversation/terminal-replay";
+import { parseTerminalCast } from "#domain/terminal-replay";
+import { defaultExecutionPolicy } from "#domain/usage";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";

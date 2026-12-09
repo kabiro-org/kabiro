@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inheritedModelSettingsView } from "#domain/conversation/model-inheritance";
+import { inheritedModelSettingsView } from "#domain/models";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";

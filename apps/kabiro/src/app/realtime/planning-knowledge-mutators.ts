@@ -1,6 +1,6 @@
 import { type Accessor, type StoreSetter, snapshot, untrack } from "solid-js";
 import type { z } from "zod";
-import { movePageOrder } from "#domain/knowledge/page-tree";
+import { movePageOrder } from "#domain/knowledge";
 import {
   knowledgePageIconInput,
   moveKnowledgePageInput,

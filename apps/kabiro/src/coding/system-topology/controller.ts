@@ -8,14 +8,14 @@ import {
   projectAgentRun,
   projectRelease,
 } from "#db/schema";
-import { isMastraCandidatePath } from "#domain/project/agents";
+import { isMastraCandidatePath } from "#domain/project-agents";
+import { synthesizeSystemTopology } from "#domain/system-topology";
 import {
   isPulumiInfraPath,
   type SystemNodePosition,
   type SystemTopologyReleaseSummary,
   type SystemTopologySnapshot,
-  synthesizeSystemTopology,
-} from "#domain/project/system-topology";
+} from "#domain/system-topology-discovery";
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";

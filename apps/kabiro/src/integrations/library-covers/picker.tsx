@@ -1,9 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import {
   type LibraryCover,
-  type LibraryCoverKey,
   libraryCoverCatalog,
-} from "#domain/conversation/library-covers";
+  type LibraryCoverKey,
+} from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { libraryCoverURL } from "./catalog";
 

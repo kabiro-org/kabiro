@@ -1,9 +1,9 @@
 import {
   type ConversationStreamEvent,
-  type ConversationView,
   conversationStreamEventSchema,
-} from "#domain/conversation/conversation-view";
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+  type ConversationView,
+  type ProjectAgentProgress,
+} from "#domain/conversation";
 import { CommandError } from "../../shared/command-error";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;

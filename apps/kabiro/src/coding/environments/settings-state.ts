@@ -2,7 +2,7 @@ import {
   type EnvironmentSettingsView,
   type EnvironmentWrite,
   parseEnvironmentPaste,
-} from "#domain/project/environment";
+} from "#domain/project";
 import { t } from "../../app/i18n/client";
 
 export const grants = ["runtime", "verification"] as const;

@@ -1,10 +1,11 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
+  comparisonCases,
   type LearningResult,
   LearningResultRejected,
+  learningComparisonPlan,
   validateLearningResult,
-} from "#domain/conversation/learning";
-import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
+} from "#domain/learning";
 import { calibratedResult } from "../../../../../test/fixtures/learning";
 import {
   comparisonAfter,
@@ -14,18 +15,17 @@ import {
 import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { isBlobRef } from "../../platform/storage/objects";
+import { calibrationCases, calibrationPassed } from "./calibration";
+import { reviewWork, workReviewInstructions } from "./judge";
 import {
   readLearningCaseSnapshot,
   readLearningReviewInput,
   storeLearningCaseSnapshot,
   storeLearningReviewInput,
-} from "./blobs";
-import { calibrationCases, calibrationPassed } from "./calibration";
+} from "./support";
 
 let modelResult: LearningResult;
-mock.module("./judge-engine", () => ({ reviewWorkWithModel: async () => modelResult }));
-const { reviewWork } = await import("./judge");
-const { workReviewInstructions } = await import("./judge-contract");
+const runMockModel = async () => modelResult;
 
 const target = {
   kind: "skill",
@@ -83,18 +83,18 @@ const gradedWithCrossArmFinding = (): LearningResult => ({
 
 test("reviewWork strips cross-arm findings in comparison mode and rejects cross-case citations elsewhere", async () => {
   modelResult = gradedWithCrossArmFinding();
-  const graded = await reviewWork({ ...input, comparison: true });
+  const graded = await reviewWork({ ...input, comparison: true }, runMockModel);
   expect(graded.cases).toHaveLength(6);
   expect(graded.findings).toEqual([]);
   expect(graded.proposals).toEqual([]);
 
-  const rejected = await reviewWork(input).catch((cause: unknown) => cause);
+  const rejected = await reviewWork(input, runMockModel).catch((cause: unknown) => cause);
   expect(rejected).toBeInstanceOf(LearningResultRejected);
   expect((rejected as Error).message).toBe("Work review cited unobserved evidence");
 
   modelResult = gradedWithCrossArmFinding();
   fixtureValue(modelResult.cases[0], "c0").evidenceIds = ["response:1:0"];
-  await expect(reviewWork({ ...input, comparison: true })).rejects.toBeInstanceOf(
+  await expect(reviewWork({ ...input, comparison: true }, runMockModel)).rejects.toBeInstanceOf(
     LearningResultRejected,
   );
 });

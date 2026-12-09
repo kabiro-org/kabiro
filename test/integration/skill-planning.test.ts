@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { type SkillContent, skillRevisionInput } from "#domain/conversation/skills";
+import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";

@@ -4,7 +4,7 @@ import {
   type LearningView,
   learningBatchSize,
   maxCalibrationGrades,
-} from "#domain/conversation/learning";
+} from "#domain/learning";
 import {
   formatCurrency,
   formatDate,

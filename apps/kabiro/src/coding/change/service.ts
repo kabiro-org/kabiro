@@ -11,10 +11,13 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import type { implementationInput } from "#domain/change/implementation";
-import { sourceCitationInput } from "#domain/conversation/conversation";
-import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
-import type { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
+import type { implementationInput } from "#domain/change";
+import { sourceCitationInput } from "#domain/conversation";
+import type {
+  saveTechnicalDesignInput,
+  TicketDocumentInput,
+  TicketFollowUpInput,
+} from "#domain/requirement";
 import type { createAgentController } from "../../agents/agent/api";
 import type { createProjectAgentController } from "../../agents/orchestrator/api";
 import {

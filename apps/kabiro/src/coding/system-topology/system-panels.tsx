@@ -1,11 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
+import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
 import type {
   SystemTopologyIncidentRef,
   SystemTopologyReleaseSummary,
   SystemTopologySnapshot,
-} from "#domain/project/system-topology";
+} from "#domain/system-topology-discovery";
 import { plainErrorMessage } from "../../shared/command-error";
 import { ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../../app/i18n/client";

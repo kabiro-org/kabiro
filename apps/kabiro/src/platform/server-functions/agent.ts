@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { changeAgentPromptInput, changeAgentStartInput } from "#domain/conversation/agent-turn";
+import { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

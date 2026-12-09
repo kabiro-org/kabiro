@@ -1,9 +1,9 @@
 import type {
+  SkillContent,
   SkillLibraryEntry,
   SkillLibraryView,
   SkillScope,
-} from "#domain/conversation/skill-library";
-import type { SkillContent } from "#domain/conversation/skills";
+} from "#domain/skills-and-mcp";
 import { matchesSkill, type SkillFilters } from "./gallery-state";
 
 export type SkillEditorDraft = {

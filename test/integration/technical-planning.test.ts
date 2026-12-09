@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
+import { technicalPlanningBaseInput } from "#domain/requirement";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";

@@ -8,7 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { pendingReviewThreads, type ReviewFeedback } from "#domain/conversation/visual-review";
+import { pendingReviewThreads, type ReviewFeedback } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { observeKabiroRead } from "../../app/realtime/reads";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
-import { environmentMetadata } from "#domain/project/environment";
+import { environmentMetadata } from "#domain/project";
+import { candidateReviewCallInput } from "#domain/review";
 import { createReviewExecutionReader } from "../../apps/kabiro/src/agents/agent/review-execution";
 import type {
   EnvironmentSecrets,

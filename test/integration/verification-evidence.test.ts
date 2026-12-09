@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { VerificationDiagnosis } from "#domain/conversation/verification";
+import type { VerificationDiagnosis } from "#domain/agent-execution";
 import type { createForgejoClient } from "#forge/forge";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";

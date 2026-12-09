@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
-import type { ProjectAgentOutput } from "#domain/conversation/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation";
 import {
   verifyExportPrerequisite,
   verifyProfilePlacement,

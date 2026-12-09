@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createPublicKey, createVerify } from "node:crypto";
-import type { DeployTargetView } from "#domain/project/deploy-targets";
+import type { DeployTargetView } from "#domain/deploy-targets";
 import { createKabiroDeployOidcIssuer } from "./oidc";
 import { buildLocalRunnerProcessEnv } from "./pulumi-local";
 import { buildRunnerShellScript, shellQuote } from "./pulumi-output";

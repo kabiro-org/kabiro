@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { createDatabase } from "#db/client";
-import type { LearningEdit } from "#domain/conversation/learning";
+import type { LearningEdit } from "#domain/learning";
 import { createLearningAutomation } from "../../apps/kabiro/src/agents/learning/automation";
 import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
-import type { WorkReviewInput } from "../../apps/kabiro/src/agents/learning/judge-contract";
+import type { WorkReviewInput } from "../../apps/kabiro/src/agents/learning/judge";
 import { priorProposalEvidence } from "../../apps/kabiro/src/agents/learning/prior-proposals";
-import type { ReplayInput } from "../../apps/kabiro/src/agents/learning/replay-contract";
+import type { ReplayInput } from "../../apps/kabiro/src/agents/learning/replay";
 import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
 import {
   createLearningTargets,

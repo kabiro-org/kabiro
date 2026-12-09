@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { architectureDiagramInput } from "#domain/requirement/technical-design";
+import { architectureDiagramInput } from "#domain/requirement";
 import {
   diagramRendererVersion,
   renderArchitectureDiagram,

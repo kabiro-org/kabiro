@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
+import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { nativeProjectBootstrap } from "./native-project";

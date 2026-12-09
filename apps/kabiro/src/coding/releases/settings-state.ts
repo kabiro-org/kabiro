@@ -1,7 +1,7 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
+import { type ReleaseSettingsView, releaseVersion } from "#domain/project";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
+import { createLiveQuery } from "../../app/realtime/reads";
 import {
   createReleaseAccess,
   endProjectPublication,
@@ -72,18 +72,15 @@ export function focusDecision(trigger: HTMLElement) {
 }
 
 export function createReleaseSettingsState(props: { projectID: string; active: boolean }) {
-  const [view, setView] = createSignal<ReleaseSettingsView>();
   const [version, setVersion] = createSignal("");
   const [notes, setNotes] = createSignal("");
   const [name, setName] = createSignal("");
   const [scope, setScope] = createSignal<"git" | "packages">("git");
-  const [loadError, setLoadError] = createSignal("");
   const [dialog, setDialog] = createSignal<ReleaseDialog>({ kind: "none" });
   const [command, setCommand] = createSignal<ReleaseCommandState>({ kind: "idle" });
 
   let alive = true;
   let generation = 0;
-  let readSequence = 0;
   let shownProject = "";
   let accessCommand: AccessCommand | undefined;
 
@@ -91,6 +88,17 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     alive = false;
     generation++;
   });
+
+  const releases = createLiveQuery<ReleaseSettingsView>({
+    scope: () => (props.active && props.projectID ? props.projectID : undefined),
+    readSource: (projectId) => ({ projectId, scope: "releases", resourceId: projectId }),
+    fetch: (projectID, signal) =>
+      serverCall(getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: "Could not refresh releases. Refresh to try again.",
+    formatError: () => "Could not refresh releases. Refresh to try again.",
+  });
+  const view = releases.data;
+  const loadError = releases.error;
 
   const busy = () => command().kind === "busy";
   const error = () => {
@@ -102,36 +110,6 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     return current.kind === "notice" ? current.message : "";
   };
 
-  async function load(projectID = props.projectID, signal?: AbortSignal) {
-    const current = generation;
-    const sequence = ++readSequence;
-    try {
-      const value = await serverCall(
-        getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) }),
-      );
-      if (
-        !alive ||
-        !props.active ||
-        props.projectID !== projectID ||
-        current !== generation ||
-        sequence !== readSequence ||
-        signal?.aborted
-      )
-        return;
-      setView(value);
-      setLoadError("");
-    } catch {
-      if (
-        alive &&
-        props.active &&
-        props.projectID === projectID &&
-        current === generation &&
-        sequence === readSequence
-      )
-        setLoadError("Could not refresh releases. Refresh to try again.");
-    }
-  }
-
   async function runAction(execute: (current: () => boolean) => Promise<string | undefined>) {
     if (busy()) return;
     const epoch = generation;
@@ -139,7 +117,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     setCommand({ kind: "busy" });
     try {
       const nextNotice = await execute(current);
-      if (current()) await load();
+      if (current()) await releases.reload();
       if (current()) {
         setCommand(nextNotice ? { kind: "notice", message: nextNotice } : { kind: "idle" });
       }
@@ -156,36 +134,22 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     }
   }
 
-  const hasReadProvider = Boolean(useKabiroReadStatus());
-
   createEffect(
     () => [props.projectID, props.active] as const,
-    ([projectID, active]) => {
+    ([projectID]) => {
       generation++;
       setDialog({ kind: "none" });
       accessCommand = undefined;
       if (shownProject !== projectID) {
         shownProject = projectID;
-        setView(undefined);
         setVersion("");
         setNotes("");
         setName("");
-        setLoadError("");
         setCommand({ kind: "idle" });
       } else if (untrack(command).kind === "busy") {
         setCommand({ kind: "idle" });
       }
-      if (!active || hasReadProvider) return;
-      void load(projectID);
     },
-  );
-
-  observeKabiroRead(
-    () =>
-      props.active && props.projectID
-        ? { projectId: props.projectID, scope: "releases", resourceId: props.projectID }
-        : null,
-    (signal) => load(props.projectID, signal),
   );
 
   const activePublication = () =>

@@ -10,7 +10,7 @@ import {
   type ProjectAgentView,
   type RepoAgentSummary,
   slugifyAgentName,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import type { createForgejoClient } from "#forge/forge";
 import type { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";

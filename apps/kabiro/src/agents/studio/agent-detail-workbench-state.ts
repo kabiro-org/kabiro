@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, type Setter } from "solid-js";
-import type { ProjectAgentChatMessage } from "#domain/project/agents";
+import type { ProjectAgentChatMessage } from "#domain/project-agents";
 import {
   compareProjectAgentPrompt,
   createProjectAgentEval,

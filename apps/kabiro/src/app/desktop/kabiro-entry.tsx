@@ -10,7 +10,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { defaultDesktopBackgroundKey } from "#domain/interface/background";
+import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { SignIn } from "../../platform/access/sign-in";
 import { loadBootstrap } from "../bootstrap/client";
 import { plainErrorFor } from "../../shared/command-error";

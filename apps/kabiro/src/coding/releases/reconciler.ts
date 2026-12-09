@@ -7,12 +7,8 @@ import {
   releaseAccessGrant,
   runtimeAttempt,
 } from "#db/schema";
-import {
-  type ReleaseArtifact,
-  releaseArtifact,
-  releasePackageOwner,
-} from "#domain/project/release";
-import { runtimePublicationToken } from "#domain/runtime/identity";
+import { releaseArtifact, type ReleaseArtifact, releasePackageOwner } from "#domain/project";
+import { runtimePublicationToken } from "#domain/runtime";
 import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";

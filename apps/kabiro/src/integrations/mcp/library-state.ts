@@ -1,11 +1,131 @@
+import { type Accessor, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
 import type {
+  LibraryCover,
   MCPDefinition,
   MCPLibraryView,
   MCPRole,
   mcpSaveInput,
-} from "#domain/conversation/mcp-library";
-import type { MCPDraft, MCPEntry, MCPMonitoringSetup, MCPScope } from "./library-shared";
+} from "#domain/skills-and-mcp";
+import { t } from "../../app/i18n/client";
+import { libraryCoverURL } from "../library-covers/catalog";
+
+export type MCPScope = "personal" | "project" | "system";
+export type MCPEntry = MCPLibraryView["entries"][number];
+export type MCPDraft = {
+  content: MCPDefinition;
+  scope: MCPScope;
+  projectId?: string;
+  projectName?: string;
+  entry?: MCPEntry;
+};
+export type MCPMonitoringSetup = {
+  id: string;
+  projectId: string;
+  projectName: string;
+};
+
+export const cover = (provider: string, selected?: LibraryCover | null) =>
+  selected
+    ? libraryCoverURL(selected.key, "mcp")
+    : `/art/mcp/${provider === "sentry" || provider === "datadog" ? provider : "custom"}.webp`;
+
+export const endpointHost = (endpoint: string | undefined) =>
+  endpoint ? new URL(endpoint).host : "";
+
+export function localizedMCPRole(role: MCPRole) {
+  return role === "planning" ? t("settingsOps.rolePlanning") : t("settingsOps.roleBuild");
+}
+
+export function localizedMCPScope(scope: MCPScope) {
+  return scope === "personal"
+    ? t("settingsOps.scopePersonal")
+    : scope === "project"
+      ? t("settingsOps.scopeProject")
+      : t("settingsOps.scopeKabiro");
+}
+
+export function localizedMCPState(state: string | undefined) {
+  switch (state ?? "disconnected") {
+    case "authorizing":
+      return t("settingsOps.mcpStateAuthorizing");
+    case "review":
+      return t("settingsOps.mcpStateReview");
+    case "ready":
+      return t("settingsOps.mcpStateReady");
+    case "reconnect":
+      return t("settingsOps.mcpStateReconnect");
+    case "revoked":
+      return t("settingsOps.mcpStateRevoked");
+    default:
+      return t("settingsOps.mcpStateDisconnected");
+  }
+}
+
+type Navigation = {
+  scope: "personal" | "project" | "system";
+  query: string;
+  owner: string;
+  workType: string;
+  filters: boolean;
+  selected: string | undefined;
+  editor: boolean;
+};
+
+const initialNavigation = (scope: Navigation["scope"]): Navigation => ({
+  scope,
+  query: "",
+  owner: "all",
+  workType: "all",
+  filters: false,
+  selected: undefined,
+  editor: false,
+});
+
+export function createMCPNavigation(setupID: Accessor<string | undefined>) {
+  const [normal, setNormal] = createSignal(initialNavigation("personal"));
+  const [setup, setSetup] = createSignal(() => ({
+    id: setupID(),
+    ...initialNavigation("project"),
+  }));
+  const current = () => (setupID() ? setup() : normal());
+  function field<K extends keyof Navigation>(key: K) {
+    return [
+      () => current()[key],
+      (value: Navigation[K] | ((previous: Navigation[K]) => Navigation[K])) => {
+        const patch = (previous: Navigation) => ({
+          ...previous,
+          [key]: typeof value === "function" ? value(previous[key]) : value,
+        });
+        if (untrack(setupID)) setSetup((previous) => ({ ...previous, ...patch(previous) }));
+        else setNormal(patch);
+      },
+    ] as const;
+  }
+  const [scope, setScope] = field("scope");
+  const [query, setQuery] = field("query");
+  const [owner, setOwner] = field("owner");
+  const [workType, setWorkType] = field("workType");
+  const [filters, setFilters] = field("filters");
+  const [selected, setSelected] = field("selected");
+  const [editor, setEditor] = field("editor");
+  return {
+    scope,
+    setScope,
+    query,
+    setQuery,
+    owner,
+    setOwner,
+    workType,
+    setWorkType,
+    filters,
+    setFilters,
+    selected,
+    setSelected,
+    editor,
+    setEditor,
+  };
+}
 
 export type MCPActivityState =
   | { kind: "idle"; message: string; error: string; readError: string }

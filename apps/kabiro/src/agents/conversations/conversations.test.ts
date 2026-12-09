@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  ConversationStreamEvent,
-  ConversationView,
-} from "#domain/conversation/conversation-view";
-import { epicProposalInput } from "#domain/conversation/epic-proposal";
-import { technicalDesignContentInput } from "#domain/requirement/technical-design";
+import {
+  type ConversationStreamEvent,
+  type ConversationView,
+  epicProposalInput,
+} from "#domain/conversation";
+import { technicalDesignContentInput } from "#domain/requirement";
 import { loadLocaleDictionary, setLocalePreference } from "../../app/i18n/client";
 import { CommandError } from "../../shared/command-error";
 import type { AgentMessage } from "../agent/contracts";

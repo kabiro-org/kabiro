@@ -5,7 +5,7 @@ import {
   modelRoles,
   type PersonalModelSettings,
   type ProjectModelSettings as ProjectSettings,
-} from "#domain/conversation/model-inheritance";
+} from "#domain/models";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import {

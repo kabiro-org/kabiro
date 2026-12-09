@@ -15,12 +15,13 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type {
-  LibraryChoice,
-  SkillLibraryEntry,
-  SkillLibraryView,
-} from "#domain/conversation/skill-library";
-import { type SkillRevision, skillContentInput } from "#domain/conversation/skills";
+import {
+  type LibraryChoice,
+  skillContentInput,
+  type SkillLibraryEntry,
+  type SkillLibraryView,
+  type SkillRevision,
+} from "#domain/skills-and-mcp";
 import { installSkills } from "../../../../../deploy/opencode-server/install-skills.mjs";
 import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../../test/fixtures/value";

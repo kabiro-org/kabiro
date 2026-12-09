@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { DesktopBackgroundKey } from "#domain/interface";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { desktopBackgrounds } from "./artworks";
 import { plainErrorMessage } from "../../shared/command-error";

@@ -2,7 +2,7 @@ import { and, eq, ne, notInArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
-import { type WorkspaceTransferInput, workspaceTransferInput } from "#domain/workspace/files";
+import { workspaceTransferInput, type WorkspaceTransferInput } from "#domain/workspace";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";

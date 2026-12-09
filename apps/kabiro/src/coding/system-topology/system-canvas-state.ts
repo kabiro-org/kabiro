@@ -1,16 +1,16 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
+import type { StudioFocus } from "#domain/conversation";
 import type {
   DeployPlanAction,
   DeployPromotionView,
   DeployTargetView,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import type {
   SystemComponentCatalogItem,
   SystemTopologyEdge,
   SystemTopologyNode,
   SystemTopologySnapshot,
-} from "#domain/project/system-topology";
+} from "#domain/system-topology-discovery";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import {

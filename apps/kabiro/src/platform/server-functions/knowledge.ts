@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { knowledgeEditInput } from "#domain/knowledge/knowledge";
+import { knowledgeEditInput } from "#domain/knowledge";
 import {
   knowledgePageIconInput,
   moveKnowledgePageInput,

@@ -3,13 +3,13 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
+import { projectResearchTools } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
-import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { mcpDigest } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import {
   createMCPSourceEndpoint,
   mcpSourceAlias,
 } from "../../apps/kabiro/src/integrations/mcp/sources";
-import { projectResearchTools } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMonitoringDelegation } from "../fixtures/monitoring";
 

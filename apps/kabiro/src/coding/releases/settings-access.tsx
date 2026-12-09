@@ -1,5 +1,5 @@
 import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
-import type { ReleaseSettingsView } from "#domain/project/release";
+import type { ReleaseSettingsView } from "#domain/project";
 import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { CopyButton } from "../../app/ui/feedback";

@@ -20,7 +20,7 @@ import {
   stagingPromotion,
   verification as verificationModel,
 } from "#db/schema";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { workspaceWriteAuthorityIn } from "../../platform/access/change-writer";

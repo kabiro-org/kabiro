@@ -1,10 +1,10 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import {
+  confirmEpicProposalInput,
   conversationMessageInput,
   interviewAnswerCommandInput,
-} from "#domain/conversation/conversation";
-import { confirmEpicProposalInput } from "#domain/conversation/epic-proposal";
+} from "#domain/conversation";
 import {
   conversationObserveInput,
   conversationReadInput,

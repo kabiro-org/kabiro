@@ -4,12 +4,12 @@ import type { createDatabase } from "#db/client";
 import { agentTurn } from "#db/schema";
 import {
   type AgentTurnAuthority,
-  type AgentTurnCommand,
-  type AgentTurnRecord,
-  type AgentTurnState,
   agentTurnAuthorityInput,
+  type AgentTurnCommand,
   agentTurnCommandInput,
-} from "#domain/conversation/agent-turn";
+  type AgentTurnRecord,
+} from "#domain/agent-execution";
+import type { AgentTurnState } from "#domain/conversation";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type TurnRow = typeof agentTurn.$inferSelect;

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { runtimeIdentity } from "#domain/runtime/identity";
-import { developerIDEIdentity } from "#domain/workspace/developer-ide";
+import { runtimeIdentity } from "#domain/runtime";
+import { developerIDEIdentity } from "#domain/workspace";
 import {
   createSubstrateControl,
   type SubstrateCall,

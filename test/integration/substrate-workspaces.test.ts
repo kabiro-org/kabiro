@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
+import { defaultExecutionPolicy } from "#domain/usage";
 import {
   nativeActor,
   type SubstrateCall,

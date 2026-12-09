@@ -3,7 +3,7 @@ import postgres from "postgres";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { drizzleTransaction } from "#db/client";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
-import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
+import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
 import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/objects";
 import {

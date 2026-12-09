@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createDatabase } from "#db/client";
-import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually } from "../fixtures/kabiro-process";

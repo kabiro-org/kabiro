@@ -16,7 +16,7 @@ import {
   storedPromotionResultSchema,
   storedTargetPayloadSchema,
   storedTargetResultSchema,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import type { MCPSourceTool } from "../../integrations/mcp/source-tool-contract";
 
 const inspectSystemInput = z

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { setupFeedbackKey } from "#domain/project/setup";
+import { setupFeedbackKey } from "#domain/project";
 import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
 import { configurationPath } from "../../apps/kabiro/src/platform/setup/configuration";
 import { requireSetupReady } from "../../apps/kabiro/src/platform/setup/execution-gate";

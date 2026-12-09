@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
-import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace/ssh";
+import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
 import { getSSHGatewayInfo } from "../../platform/server-functions/access";
 import { serverCall } from "../../platform/server-functions/result";

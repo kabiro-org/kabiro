@@ -1,22 +1,15 @@
-import {
-  type Accessor,
-  createEffect,
-  createMemo,
-  createSignal,
-  onCleanup,
-  untrack,
-} from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
-import { type MCPLibraryView, resolveMCPChoice } from "#domain/conversation/mcp-library";
-import { monitoringSave, type monitoringView } from "#domain/conversation/monitoring";
-import { observeKabiroRead, useKabiroReadStatus } from "../../app/realtime/reads";
+import { monitoringSave, type monitoringView } from "#domain/monitoring";
+import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
+import { createLiveQuery } from "../../app/realtime/reads";
+import { getMCPLibrary } from "../../platform/server-functions/mcp";
 import {
   disableProjectMonitoring,
   getProjectMonitoring,
   rotateProjectMonitoring,
   saveProjectMonitoring,
 } from "../../platform/server-functions/monitoring";
-import { getMCPLibrary } from "../../platform/server-functions/mcp";
 import { serverCall } from "../../platform/server-functions/result";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -34,112 +27,32 @@ import { monitoringSourceAvailable } from "./sources";
 
 type View = z.infer<typeof monitoringView>;
 
-function createReadChannel<T>(options: {
-  scope: Accessor<string | undefined>;
-  getGeneration: () => number;
-  fetch: (id: string, signal?: AbortSignal) => Promise<T>;
-  fallbackError: string;
-}) {
-  const [data, setData] = createSignal<{ projectID: string; view: T }>();
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  let version = 0;
-
-  async function read(id: string, signal?: AbortSignal) {
-    const epoch = options.getGeneration();
-    const request = ++version;
-    const current = () =>
-      epoch === options.getGeneration() &&
-      request === version &&
-      untrack(options.scope) === id &&
-      !signal?.aborted;
-    setBusy(true);
-    try {
-      const view = await options.fetch(id, signal);
-      if (current()) {
-        setData({ projectID: id, view });
-        setError("");
-      }
-    } catch (cause) {
-      if (current()) {
-        setError(cause instanceof Error ? plainErrorMessage(cause.message) : options.fallbackError);
-      }
-    } finally {
-      if (current()) setBusy(false);
-    }
-  }
-
-  function reset() {
-    setError("");
-    setBusy(false);
-  }
-
-  return { data, error, busy, read, reset };
-}
-
 // Activity and source configuration invalidate independently. Neither observer
 // admits a command, repeats a failed command or discards an editable Input draft.
 function createInputReads(projectID: Accessor<string | undefined>, active: Accessor<boolean>) {
   const scope = createMemo(() => (active() ? projectID() : undefined));
-  let generation = 0;
-
-  const inputs = createReadChannel<View>({
+  const inputs = createLiveQuery<View>({
     scope,
-    getGeneration: () => generation,
+    readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
     fetch: (id, signal) =>
       serverCall(getProjectMonitoring({ data: [id], ...(signal ? { signal } : {}) })),
     fallbackError: "Inputs could not load.",
   });
-  const sources = createReadChannel<MCPLibraryView>({
+  const sources = createLiveQuery<MCPLibraryView>({
     scope,
-    getGeneration: () => generation,
+    readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
     fetch: (id, signal) => serverCall(getMCPLibrary({ data: [id], ...(signal ? { signal } : {}) })),
     fallbackError: "Sources could not load.",
   });
 
   async function reload(id = untrack(scope)) {
-    if (id) await Promise.all([inputs.read(id), sources.read(id)]);
+    if (id) await Promise.all([inputs.reload(id), sources.reload(id)]);
   }
 
-  const hasReadProvider = Boolean(useKabiroReadStatus());
-
-  onCleanup(() => {
-    generation++;
-  });
-
-  createEffect(scope, (id) => {
-    generation++;
-    inputs.reset();
-    sources.reset();
-    if (id && !hasReadProvider) void reload(id);
-  });
-
-  observeKabiroRead(
-    () => {
-      const id = scope();
-      return id ? { projectId: id, scope: "inputs", resourceId: id } : null;
-    },
-    (signal) => {
-      const id = untrack(scope);
-      return id ? inputs.read(id, signal) : Promise.resolve();
-    },
-  );
-
-  observeKabiroRead(
-    () => {
-      const id = scope();
-      return id ? { projectId: id, scope: "sources", resourceId: id } : null;
-    },
-    (signal) => {
-      const id = untrack(scope);
-      return id ? sources.read(id, signal) : Promise.resolve();
-    },
-  );
-
   return {
-    view: () => (inputs.data()?.projectID === projectID() ? inputs.data()?.view : undefined),
-    sources: () => (sources.data()?.projectID === projectID() ? sources.data()?.view : undefined),
-    loading: () => inputs.busy() || sources.busy(),
+    view: inputs.data,
+    sources: sources.data,
+    loading: () => inputs.loading() || sources.loading(),
     error: () => inputs.error() || sources.error(),
     reload,
   };

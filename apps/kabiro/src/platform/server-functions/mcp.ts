@@ -1,12 +1,12 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import type { libraryCoverInput } from "#domain/conversation/library-covers";
 import type {
+  libraryCoverInput,
   mcpChoiceInput,
   mcpConnectInput,
   mcpReviewInput,
   mcpSaveInput,
-} from "#domain/conversation/mcp-library";
+} from "#domain/skills-and-mcp";
 import type { mcpGrantInput } from "../../integrations/mcp/commands";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";

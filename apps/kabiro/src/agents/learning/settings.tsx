@@ -1,8 +1,12 @@
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
-import type { LearningView } from "#domain/conversation/learning";
-import { APIRequestError } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
+import type { LearningView } from "#domain/learning";
 import { t } from "../../app/i18n/client";
+import {
+  SettingsAuthorityBadge,
+  SettingsCardSkeleton,
+  type SettingsScopeOption,
+  SettingsScopeTabs,
+} from "../../app/ui/settings-controls";
 import {
   decideLearning,
   getLearning,
@@ -11,12 +15,8 @@ import {
   saveLearning,
 } from "../../platform/server-functions/learning";
 import { serverCall } from "../../platform/server-functions/result";
-import {
-  SettingsAuthorityBadge,
-  SettingsCardSkeleton,
-  type SettingsScopeOption,
-  SettingsScopeTabs,
-} from "../../app/ui/settings-controls";
+import { APIRequestError } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
 import { LearningDashboard } from "./dashboard";
 
 type InsightsScope = "project" | "personal" | "system";

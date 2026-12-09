@@ -1,9 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import type {
-  DeployTargetSaveInput,
-  DeployTargetVerifyDraftInput,
-} from "#domain/project/deploy-targets";
+import type { DeployTargetSaveInput, DeployTargetVerifyDraftInput } from "#domain/deploy-targets";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

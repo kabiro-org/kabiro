@@ -6,20 +6,18 @@ import {
   learningProposal as proposalTable,
 } from "#db/schema";
 import {
-  type LearningResult,
-  LearningResultRejected,
-  validateLearningResult,
-} from "#domain/conversation/learning";
-import {
   comparisonCases,
   comparisonPassed,
+  type LearningResult,
+  LearningResultRejected,
   type ReplayAnswers,
+  validateLearningResult,
   validateReplayAnswers,
-} from "#domain/conversation/learning-comparison";
-import { CommandError } from "../../shared/command-error";
-import { knownModelRejection } from "../models/execution-policy";
+} from "#domain/learning";
 import { createUsageJournal } from "../../platform/usage/api";
 import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { CommandError } from "../../shared/command-error";
+import { knownModelRejection } from "../models/execution-policy";
 import {
   type AdmittedTrial,
   type AutomationDependencies,
@@ -34,11 +32,9 @@ import {
   parseCandidateRow,
   queryCandidateRows,
 } from "./automation-candidates";
-import { reviewWork } from "./judge";
-import { workReviewInstructions } from "./judge-contract";
-import { learningRejectionReason } from "./rejection-reason";
-import { replayPlanning } from "./replay";
-import { replayInstructions } from "./replay-contract";
+import { reviewWork, workReviewInstructions } from "./judge";
+import { replayInstructions, replayPlanning } from "./replay";
+import { learningRejectionReason } from "./support";
 import { createLearningTargets, learningEditDigest } from "./targets";
 
 async function settleTrialOutcome(

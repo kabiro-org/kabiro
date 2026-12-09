@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as timers from "node:timers/promises";
-import type { ProjectAgentOutput } from "#domain/conversation/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import {
   appendConversationEntry,

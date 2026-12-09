@@ -1,11 +1,11 @@
 import { For, Show } from "solid-js";
-import type { DeployPlanAction, DeployTargetView } from "#domain/project/deploy-targets";
+import type { DeployPlanAction, DeployTargetView } from "#domain/deploy-targets";
 import type {
   SystemNodeHealth,
   SystemNodeKind,
   SystemTopologyNode,
   SystemTopologySnapshot,
-} from "#domain/project/system-topology";
+} from "#domain/system-topology-discovery";
 import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";

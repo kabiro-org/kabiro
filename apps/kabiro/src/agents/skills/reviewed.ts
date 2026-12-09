@@ -1,4 +1,4 @@
-import type { SkillContent } from "#domain/conversation/skills";
+import type { SkillContent } from "#domain/skills-and-mcp";
 
 // Reviewed, adapted text only. Publication remains an explicit System Manager command.
 export const requirementsInterviewSkill = {

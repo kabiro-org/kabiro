@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { personalWorkspaceIdentity } from "#domain/digests";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeProcessProtocol } from "../fixtures/native-process-protocol";

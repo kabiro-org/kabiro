@@ -1141,3 +1141,119 @@ test("PlanningProvider hydrates scoped IDB cache, isolates optimistic background
   expect(stderr).toBe("");
   expect(status).toBe(0);
 });
+
+test("createLiveQuery handles abort-on-scope-change, error formatting, mutate, and reload", async () => {
+  const readsPath = new URL("./reads.tsx", import.meta.url).pathname;
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { createRoot, createSignal, flush, untrack } from "solid-js";
+      import { createLiveQuery } from ${JSON.stringify(readsPath)};
+
+      const gates = new Map();
+      const signals = [];
+      let callCount = 0;
+      let nextMode = "gate";
+
+      let query;
+      let setScope;
+      const dispose = createRoot((end) => {
+        const [scope, updateScope] = createSignal("scope-a");
+        setScope = updateScope;
+        query = createLiveQuery({
+          scope,
+          readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
+          fetch: async (id, signal) => {
+            const idx = ++callCount;
+            signals.push({ id, signal });
+            if (nextMode === "error") throw new Error("Boom");
+            if (nextMode === "non-error") throw "weird";
+            if (nextMode === "direct") return { id, n: idx };
+            const gate = Promise.withResolvers();
+            gates.set(id + ":" + idx, gate);
+            return await gate.promise;
+          },
+          fallbackError: "Fallback failure.",
+        });
+        return end;
+      });
+      flush();
+
+      try {
+        // 1. Scope change aborts in-flight request and ignores its late result.
+        assert.equal(untrack(query.loading), true);
+        assert.equal(signals.length, 1);
+        assert.equal(signals[0].signal.aborted, false);
+
+        setScope("scope-b");
+        flush();
+        assert.equal(signals[0].signal.aborted, true);
+        assert.equal(signals.length, 2);
+        assert.equal(signals[1].id, "scope-b");
+
+        gates.get("scope-a:1").resolve({ id: "scope-a", n: 1 });
+        await Bun.sleep(5);
+        flush();
+        assert.equal(untrack(query.data), undefined);
+        assert.equal(untrack(query.loading), true);
+
+        gates.get("scope-b:2").resolve({ id: "scope-b", n: 2 });
+        await Bun.sleep(5);
+        flush();
+        assert.deepEqual(untrack(query.data), { id: "scope-b", n: 2 });
+        assert.equal(untrack(query.loading), false);
+        assert.equal(untrack(query.error), "");
+
+        // 2. Error handling uses Error message or fallbackError, and clears on reload.
+        nextMode = "error";
+        await query.reload();
+        flush();
+        assert.equal(untrack(query.error), "Boom");
+
+        nextMode = "non-error";
+        await query.reload();
+        flush();
+        assert.equal(untrack(query.error), "Fallback failure.");
+
+        nextMode = "direct";
+        await query.reload();
+        flush();
+        assert.equal(untrack(query.error), "");
+        assert.deepEqual(untrack(query.data), { id: "scope-b", n: 5 });
+
+        // 3. mutate() updates data immediately and aborts any in-flight read.
+        nextMode = "gate";
+        const pending = query.reload();
+        assert.equal(signals.at(-1).signal.aborted, false);
+        query.mutate({ id: "scope-b", n: 99 });
+        flush();
+        assert.equal(signals.at(-1).signal.aborted, true);
+        assert.deepEqual(untrack(query.data), { id: "scope-b", n: 99 });
+        assert.equal(untrack(query.loading), false);
+        gates.get("scope-b:6").resolve({ id: "scope-b", n: 6 });
+        await pending;
+        flush();
+        assert.deepEqual(untrack(query.data), { id: "scope-b", n: 99 });
+
+        // 4. Cleanup aborts any in-flight read.
+        void query.reload();
+        const lastSignal = signals.at(-1).signal;
+        assert.equal(lastSignal.aborted, false);
+        dispose();
+        assert.equal(lastSignal.aborted, true);
+      } finally {
+        dispose();
+      }
+      `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect(stderr).toBe("");
+  expect(status).toBe(0);
+});

@@ -4,7 +4,7 @@ import type {
   feedbackCreateInput,
   feedbackDispatchInput,
   feedbackUpdateInput,
-} from "#domain/conversation/visual-review";
+} from "#domain/review";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

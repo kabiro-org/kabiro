@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { projectEnvironment } from "#db/schema";
-import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
-import type { SystemContract } from "#domain/system-contract/system-contract";
+import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime";
+import type { SystemContract } from "#domain/system-contract";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import {
   parseSubstrateProjectTemplate,

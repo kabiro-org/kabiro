@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
+import { defaultExecutionPolicy } from "#domain/usage";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createContractRates } from "../../apps/kabiro/src/platform/usage/contract-rates";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";

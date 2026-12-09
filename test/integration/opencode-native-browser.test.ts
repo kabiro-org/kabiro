@@ -5,10 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import {
-  buildBrowserCallInput,
-  buildBrowserToolCatalogue,
-} from "#domain/conversation/browser-tools";
+import { buildBrowserCallInput, buildBrowserToolCatalogue } from "#domain/agent-execution";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import {
   confirmSettledOpenCodeInput,

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { externalAccessInput, publishRelease } from "#domain/project/release";
+import { externalAccessInput, publishRelease } from "#domain/project";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

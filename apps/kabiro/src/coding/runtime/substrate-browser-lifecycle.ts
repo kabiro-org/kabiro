@@ -8,13 +8,9 @@ import {
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
-import { buildBrowserResultInput } from "#domain/conversation/browser-tools";
-import {
-  type ComputeSize,
-  computeTierResources,
-  nextOomStepUp,
-} from "#domain/conversation/execution-policy";
-import { type SystemContract, systemContract } from "#domain/system-contract/system-contract";
+import { buildBrowserResultInput } from "#domain/agent-execution";
+import { systemContract, type SystemContract } from "#domain/system-contract";
+import { type ComputeSize, computeTierResources, nextOomStepUp } from "#domain/usage";
 import type { connectSubstrateBrowser } from "#runtime-kubernetes/substrate-browser-client";
 import {
   nativeActor,

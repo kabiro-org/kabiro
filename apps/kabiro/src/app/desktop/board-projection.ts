@@ -1,15 +1,11 @@
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo } from "solid-js";
-import {
-  type BoardStage,
-  ticketBoardStage,
-  ticketBoardStatus,
-} from "#domain/interface/ticket-board";
+import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
 import {
   dependencyWouldCycle,
-  type PrerequisiteView,
   prerequisiteIsDelivered,
-} from "#domain/ticket/dependency";
+  type PrerequisiteView,
+} from "#domain/ticket";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import { t } from "../i18n/client";
 import type { createProjectPlanning } from "../../planning/projects/planning";

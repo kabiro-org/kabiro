@@ -8,8 +8,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
-import { ticketReference } from "../../planning/projects/ticket-content";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
 import { CopyButton, PaneBoundary } from "../ui/feedback";
 import { AssistantPanel } from "./assistant-panel";

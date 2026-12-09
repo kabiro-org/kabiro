@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";

@@ -1,4 +1,4 @@
-import { attachmentIDs } from "#domain/conversation/attachments";
+import { attachmentIDs } from "#domain/conversation";
 import { readableMentions, serializeMentions } from "./mention-text";
 
 // Markdown remains the persisted format. The prose field and file controls edit

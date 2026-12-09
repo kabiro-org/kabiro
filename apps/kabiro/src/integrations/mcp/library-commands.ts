@@ -1,12 +1,11 @@
 import type { Accessor } from "solid-js";
-import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import {
+  type LibraryCoverKey,
   type MCPChoice,
   type MCPLibraryView,
   type MCPRole,
   mcpSaveContent,
-} from "#domain/conversation/mcp-library";
-import { plainErrorMessage } from "../../shared/command-error";
+} from "#domain/skills-and-mcp";
 import {
   connectMCP,
   disconnectMCP,
@@ -18,7 +17,7 @@ import {
   saveMCPDefinition,
 } from "../../platform/server-functions/mcp";
 import { serverCall } from "../../platform/server-functions/result";
-import type { MCPEntry, MCPScope } from "./library-shared";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   applyMCPConnectResult,
   beginMCPLoad,
@@ -30,6 +29,8 @@ import {
   type MCPActivityState,
   type MCPDetailInteractionState,
   type MCPDraftState,
+  type MCPEntry,
+  type MCPScope,
   resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
 } from "./library-state";

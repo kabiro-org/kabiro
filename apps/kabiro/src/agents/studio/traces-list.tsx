@@ -3,7 +3,7 @@ import type {
   ProjectAgentRunStep,
   ProjectAgentRunView,
   ProjectAgentView,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { markdownHTML } from "../../planning/editor/client";
 import { formatPlural, formatTime, t } from "../../app/i18n/client";

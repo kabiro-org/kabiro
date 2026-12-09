@@ -29,7 +29,7 @@ import {
   ticketDependency,
 } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
-import { canPlanTicket } from "#domain/ticket/ticket";
+import { canPlanTicket } from "#domain/ticket";
 import type { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import {

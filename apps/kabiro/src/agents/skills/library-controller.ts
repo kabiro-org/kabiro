@@ -2,21 +2,20 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, exists, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, agentTurn, libraryChoice, libraryItem, libraryRevision } from "#db/schema";
-import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
+  defaultLibraryCover,
+  libraryCoverInput,
   resolveLibraryChoice,
-  type SkillLibraryView,
   skillChoiceInput,
   skillChoiceView,
-  skillLibrarySaveInput,
-  skillScopeInput,
-} from "#domain/conversation/skill-library";
-import {
   type SkillContent,
-  type SkillRevision,
   skillContentInput,
+  skillLibrarySaveInput,
+  type SkillLibraryView,
+  type SkillRevision,
   skillRevisionInput,
-} from "#domain/conversation/skills";
+  skillScopeInput,
+} from "#domain/skills-and-mcp";
 import {
   initializeLibraryCoverIn,
   libraryCoversIn,

@@ -3,7 +3,7 @@ import type {
   ProjectAgentCapabilities,
   ProjectAgentsStudioSnapshot,
   RepoWorkflowNode,
-} from "#domain/project/agents";
+} from "#domain/project-agents";
 
 export async function insertStudioProject(
   database: ReturnType<typeof createDatabase>,

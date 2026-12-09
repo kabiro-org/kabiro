@@ -5,10 +5,10 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, conversationEntry, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
-import { CommandError } from "../../shared/command-error";
 import { appendConversationEntry } from "../../agents/conversations/api";
 import type { projectReadInput, projectSearchInput } from "../../agents/orchestrator/api";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
+import { CommandError } from "../../shared/command-error";
 
 const actionKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 

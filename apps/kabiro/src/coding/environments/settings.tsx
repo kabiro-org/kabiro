@@ -4,7 +4,7 @@ import type {
   EnvironmentSettingsView,
   EnvironmentWrite,
   ProjectEnvironment,
-} from "#domain/project/environment";
+} from "#domain/project";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import {

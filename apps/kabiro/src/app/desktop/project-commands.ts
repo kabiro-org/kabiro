@@ -1,6 +1,10 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import type { PersonalTicketDraft, Ticket, TicketDraft } from "../../coding/change/contracts";
-import { readPersonalTicketDraft } from "../../coding/change/drafts";
+import {
+  type PersonalTicketDraft,
+  readPersonalTicketDraft,
+  type Ticket,
+  type TicketDraft,
+} from "../../coding/change/contracts";
 import type { createWorkspaceState } from "../../coding/workspace/state";
 import type { Epic } from "../../planning/projects/contracts";
 import type { EpicEdit } from "../../planning/tickets/epic-controls";

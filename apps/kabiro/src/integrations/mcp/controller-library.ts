@@ -9,23 +9,24 @@ import {
   libraryRevision,
   type MCPProjectGrantRecord,
 } from "#db/schema";
-import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
+  defaultLibraryCover,
+  libraryCoverInput,
   type MCPTool,
   mcpChoiceInput,
   mcpDefinition,
   mcpLibraryView,
   mcpRevision,
   mcpSaveInput,
-} from "#domain/conversation/mcp-library";
+} from "#domain/skills-and-mcp";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
+import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import {
   initializeLibraryCoverIn,
   libraryCoversIn,
   saveLibraryCoverIn,
 } from "../library-covers/api";
-import { type BlobRef, readJsonBlob } from "../../platform/storage/objects";
 
 export function canonicalMCPJSON(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalMCPJSON).join(",")}]`;

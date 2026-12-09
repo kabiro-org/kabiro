@@ -1,11 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
-import type { TicketBoardInput } from "#domain/interface/ticket-board";
-import type { DeliveryBlock } from "#domain/interface/ticket-progress";
-import type { RequirementContent } from "#domain/requirement/content";
-import { ticketDocumentInput } from "#domain/requirement/document";
-import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
-import type { PrerequisiteView } from "#domain/ticket/dependency";
+import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
+import {
+  type RequirementContent,
+  type TechnicalDesignContent,
+  ticketDocumentInput,
+} from "#domain/requirement";
+import type { PrerequisiteView } from "#domain/ticket";
 import type {
   RequirementProposal,
   TechnicalDesignRevision,

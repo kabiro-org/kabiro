@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
+import type { StudioFocus } from "#domain/conversation";
 import { readAttachmentContent } from "../../planning/attachments/composer";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";

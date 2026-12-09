@@ -6,7 +6,7 @@ import {
   withAdvisoryLock,
 } from "#db/client";
 import { accountAccess, operation, projectMembership } from "#db/schema";
-import { type DeveloperIDEState, developerIDEIdentity } from "#domain/workspace/developer-ide";
+import { developerIDEIdentity, type DeveloperIDEState } from "#domain/workspace";
 import {
   createDeveloperIDEClient,
   type DeveloperIDEClient,

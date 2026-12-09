@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
+import type { CodingReasoning } from "#domain/models";
 import { CommandError } from "../../shared/command-error";
 import type { BroadcastPhraser } from "../conversations/api";
 import { reportFailure } from "../../platform/server/failure-log";

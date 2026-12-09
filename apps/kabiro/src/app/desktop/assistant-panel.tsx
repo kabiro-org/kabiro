@@ -1,9 +1,9 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { WriterView } from "../../agents/agent/contracts";
+import { ChangeWriterStatus } from "../../coding/workspace/writer-status";
+import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import { ticketReference } from "../../planning/projects/ticket-content";
-import { ChangeWriterStatus } from "../../coding/workspace/writer-status";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
 import { useDesktopWorkspace } from "./desktop-workspace-context";

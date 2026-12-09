@@ -2,10 +2,11 @@ import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import {
   modelConnectionWrite,
+  modelDefaultsInput,
   modelRoleConnectionInput,
-} from "#domain/conversation/model-connection";
-import { personalModelInput, projectModelInput } from "#domain/conversation/model-inheritance";
-import { modelDefaultsInput } from "#domain/conversation/model-settings";
+  personalModelInput,
+  projectModelInput,
+} from "#domain/models";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

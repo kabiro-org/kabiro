@@ -9,13 +9,10 @@ import {
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
-import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/conversation/agent-turn";
-import {
-  interviewQuestionInput,
-  normalizeInterviewAnswer,
-} from "#domain/conversation/conversation";
-import type { ModelConnectionReference } from "#domain/conversation/model-connection";
-import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
+import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/agent-execution";
+import { interviewQuestionInput, normalizeInterviewAnswer } from "#domain/conversation";
+import type { ModelConnectionReference } from "#domain/models";
+import { technicalPlanningBaseInput } from "#domain/requirement";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "../agent/turn-record";

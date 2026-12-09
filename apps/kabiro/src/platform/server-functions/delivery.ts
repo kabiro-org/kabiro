@@ -1,10 +1,7 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { promotionRetryInput } from "#domain/change/delivery";
-import {
-  candidateReviewRetryInput,
-  verificationResumeInput,
-} from "#domain/conversation/candidate-review";
+import { promotionRetryInput } from "#domain/change";
+import { candidateReviewRetryInput, verificationResumeInput } from "#domain/review";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

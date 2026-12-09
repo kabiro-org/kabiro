@@ -1,6 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import { studioFocusInput } from "#domain/conversation/conversation";
-import type { ConversationEntry } from "#domain/conversation/conversation-view";
+import { type ConversationEntry, studioFocusInput } from "#domain/conversation";
 import { StudioFocusChip } from "../../app/desktop/studio-focus-chip";
 import { markdownHTML } from "../../planning/editor/client";
 import { formatTime, t } from "../../app/i18n/client";

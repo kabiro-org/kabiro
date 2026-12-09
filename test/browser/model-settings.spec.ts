@@ -1,7 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
-import type { ModelConnectionView } from "#domain/conversation/model-connection";
-import { modelSettingsView } from "#domain/conversation/model-settings";
+import { type ModelConnectionView, modelSettingsView } from "#domain/models";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";

@@ -8,7 +8,7 @@ import {
   untrack,
 } from "solid-js";
 import type { z } from "zod";
-import type { ReviewFeedback, reviewRegion } from "#domain/conversation/visual-review";
+import type { ReviewFeedback, reviewRegion } from "#domain/review";
 import { attachmentText, readAttachmentContent } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/client";

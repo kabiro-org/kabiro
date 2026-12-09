@@ -1,12 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import type { StudioFocus } from "#domain/conversation/conversation";
-import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
+import type { StudioFocus } from "#domain/conversation";
+import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
 import {
   SYSTEM_COMPONENT_CATALOG,
   type SystemComponentCatalogItem,
   type SystemTopologySnapshot,
-} from "#domain/project/system-topology";
+} from "#domain/system-topology-discovery";
 import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";

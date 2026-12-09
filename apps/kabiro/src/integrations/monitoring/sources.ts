@@ -1,1 +1,1 @@
-export { monitoringSourceAvailable } from "#domain/conversation/monitoring";
+export { monitoringSourceAvailable } from "#domain/monitoring";

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import type { SkillRevision } from "#domain/conversation/skills";
-import { monitoringDiagnosis, monitoringDigest } from "#domain/monitoring/diagnosis";
+import { monitoringDiagnosis } from "#domain/monitoring";
+import { monitoringDigest } from "#domain/digests";
+import type { MCPAssignment, SkillRevision } from "#domain/skills-and-mcp";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createKnowledgeController } from "../../planning/knowledge/api";

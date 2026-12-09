@@ -2,9 +2,9 @@ import {
   type LibraryChoice,
   resolveLibraryChoice,
   type SkillLibraryEntry,
+  type SkillRole,
   type SkillScope,
-} from "#domain/conversation/skill-library";
-import type { SkillRole } from "#domain/conversation/skills";
+} from "#domain/skills-and-mcp";
 
 const skillScopeLabel = (scope: SkillScope) =>
   scope === "personal" ? "Only me" : scope === "project" ? "Project" : "Kabiro";

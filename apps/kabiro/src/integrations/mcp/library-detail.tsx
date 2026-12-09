@@ -1,19 +1,19 @@
 import { createSignal, For, Show } from "solid-js";
-import type { LibraryCoverKey } from "#domain/conversation/library-covers";
+import { monitoringSourceAvailable } from "#domain/monitoring";
 import {
+  type LibraryCoverKey,
   type MCPChoice,
   type MCPDefinition,
   type MCPRole,
   resolveMCPChoice,
-} from "#domain/conversation/mcp-library";
-import { monitoringSourceAvailable } from "#domain/conversation/monitoring";
+} from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { LibraryCoverPicker } from "../library-covers/picker";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
+import { LibraryCoverPicker } from "../library-covers/picker";
 import {
   cover,
   localizedMCPRole,
@@ -21,7 +21,7 @@ import {
   localizedMCPState,
   type MCPEntry,
   type MCPScope,
-} from "./library-shared";
+} from "./library-state";
 
 function availabilityHeading(scope: MCPScope, projectName: string | undefined) {
   if (scope === "personal") {

@@ -8,8 +8,8 @@ import {
   environmentManifest,
   environmentMetadata,
   type ProjectEnvironment,
-} from "#domain/project/environment";
-import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime/identity";
+} from "#domain/project";
+import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { CommandError } from "../../shared/command-error";
 import { json } from "../../platform/server/http";

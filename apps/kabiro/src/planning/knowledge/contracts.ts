@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { wikiGenerationProgress } from "#domain/knowledge/generation";
+import { wikiGenerationProgress } from "#domain/knowledge";
 import { optionalNumber, optionalString } from "../../shared/optional-values";
 import type { PlanningKnowledgePage, PlanningKnowledgePageOutline } from "../board/contracts";
 

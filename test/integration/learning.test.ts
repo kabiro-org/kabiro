@@ -1,17 +1,20 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { LearningCase, LearningResult } from "#domain/conversation/learning";
 import {
+  type LearningCase,
+  type LearningResult,
   LearningResultRejected,
   learningCase,
   sampleLearningCase,
-} from "#domain/conversation/learning";
-import { retainLearningArtifactsIn } from "../../apps/kabiro/src/agents/learning/artifacts";
-import { learningEnabledIn } from "../../apps/kabiro/src/agents/learning/authority";
+} from "#domain/learning";
 import { calibrationCases } from "../../apps/kabiro/src/agents/learning/calibration";
-import { pendingReviewRequests } from "../../apps/kabiro/src/agents/learning/requests";
 import { createLearningService } from "../../apps/kabiro/src/agents/learning/service";
 import { collectLearningCases } from "../../apps/kabiro/src/agents/learning/sources";
+import {
+  learningEnabledIn,
+  pendingReviewRequests,
+  retainLearningArtifactsIn,
+} from "../../apps/kabiro/src/agents/learning/support";
 import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/worker";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { runtimeIdentity } from "#domain/runtime/identity";
+import { runtimeIdentity } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";

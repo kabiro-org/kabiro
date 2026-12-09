@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import {
   acknowledgeDraft,
+  defaultExpandedKeys,
   draftDirty,
   draftFrom,
   pageSnapshot,
   readDraft,
   reconcileDraft,
 } from "./draft";
-import { defaultExpandedKeys } from "./page-tree-state";
 
 test("revisioned drafts adopt clean updates, merge disjoint edits, preserve conflicts, and ignore stale acks", () => {
   const base = { id: "page", version: 1, title: "Guide", body: "First.\nLast." };

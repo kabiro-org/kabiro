@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { runtimeIdentity } from "#domain/runtime/identity";
+import { runtimeIdentity } from "#domain/runtime";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
 
 const admission = z.strictObject({

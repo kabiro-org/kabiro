@@ -1,15 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { withoutRepeatedTitle } from "#domain/knowledge/document-merge";
-import type { knowledgeIcons } from "#domain/knowledge/page-tree";
-import { MarkdownEditor } from "../editor/markdown-editor";
-import { MarkdownReader } from "../editor/markdown-reader";
+import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { SaveFeedback } from "../../app/ui/feedback";
+import { Icon } from "../../app/ui/icon";
 import { Textarea } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
+import { MarkdownEditor } from "../editor/markdown-editor";
+import { MarkdownReader } from "../editor/markdown-reader";
 import type {
   KnowledgeGeneration,
   KnowledgePage,

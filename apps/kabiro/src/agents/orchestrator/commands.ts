@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { nonTicketConversationSpaceInput } from "#domain/conversation/conversation";
+import { nonTicketConversationSpaceInput } from "#domain/conversation";
 
 export const conversationReadInput = z.strictObject({
   ticketId: z.uuid().optional(),

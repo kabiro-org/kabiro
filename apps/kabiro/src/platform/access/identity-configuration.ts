@@ -6,12 +6,12 @@ import { createKabiroAuth } from "#auth/server";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, authSession, installationSetting, operation } from "#db/schema";
 import {
-  type IdentityConfiguration,
   identityConfiguration,
+  type IdentityConfiguration,
   identityConfigurationView,
   identityConfigurationWrite,
   identityMetadata,
-} from "#domain/identity/configuration";
+} from "#domain/identity";
 import { CommandError } from "../../shared/command-error";
 import { createOpenBaoKV } from "../secrets/openbao";
 import { requireActiveAccountIn } from "./authority";

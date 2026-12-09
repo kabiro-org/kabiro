@@ -1,11 +1,11 @@
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import {
-  defaultExecutionPolicy,
-  type ExecutionPolicy,
-} from "#domain/conversation/execution-policy";
-import type { EnvironmentSettingsView, EnvironmentWrite } from "#domain/project/environment";
-import type { ReleaseSettingsView } from "#domain/project/release";
+import type {
+  EnvironmentSettingsView,
+  EnvironmentWrite,
+  ReleaseSettingsView,
+} from "#domain/project";
+import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
 import { test } from "../fixtures/browser-test";

@@ -3,15 +3,15 @@ import { deployTarget } from "#db/schema";
 import {
   type DeployPromotionView,
   type DeployTargetConnectionTestResult,
-  type DeployTargetSaveInput,
-  type DeployTargetVerifyDraftInput,
-  type DeployTargetView,
   deployTargetSaveInput,
+  type DeployTargetSaveInput,
   deployTargetSlug,
   deployTargetVerifyDraftInput,
+  type DeployTargetVerifyDraftInput,
+  type DeployTargetView,
   generatePulumiStarterFiles,
   type StoredTargetPayload,
-} from "#domain/project/deploy-targets";
+} from "#domain/deploy-targets";
 import { CommandError } from "../../shared/command-error";
 import { pollPromotionRow } from "./controller-promotions";
 import {

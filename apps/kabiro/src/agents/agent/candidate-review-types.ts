@@ -1,9 +1,6 @@
 import type { createDatabase } from "#db/client";
-import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
-import {
-  type candidateReviewCallInput,
-  candidateReviewToolCatalogue,
-} from "#domain/conversation/candidate-review";
+import type { BuildBrowserResult } from "#domain/agent-execution";
+import { type candidateReviewCallInput, candidateReviewToolCatalogue } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
 
 export type Database = ReturnType<typeof createDatabase>;

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isDesktopBackgroundKey } from "#domain/interface/background";
+import { isDesktopBackgroundKey } from "#domain/interface";
 import { createForgejoClient } from "#forge/forge";
 import {
   assertRepositoryIntentMutable,

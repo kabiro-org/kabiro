@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import type { BoardStage } from "#domain/interface/ticket-board";
-import { epicFamilyIds } from "#domain/ticket/epic";
+import type { BoardStage } from "#domain/interface";
+import { epicFamilyIds } from "#domain/ticket";
 import type { Ticket } from "../../coding/change/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import type { InboxItem } from "../inbox/contracts";

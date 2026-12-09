@@ -25,7 +25,7 @@ import {
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
-import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
+import { validateTerminalCastBytes } from "#domain/terminal-replay";
 import { CommandError } from "../../shared/command-error";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { reviewChangeIn } from "./controller";

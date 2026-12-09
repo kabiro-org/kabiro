@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { MCPAssignment } from "#domain/conversation/mcp-library";
+import type { MCPAssignment } from "#domain/skills-and-mcp";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 

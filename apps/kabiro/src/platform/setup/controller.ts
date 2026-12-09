@@ -9,11 +9,11 @@ import {
 } from "#db/schema";
 import {
   isStarterProjectKind,
-  type ProjectSetupView,
   projectImportURL,
   projectSetupCreate,
   projectSetupSave,
-} from "#domain/project/setup";
+  type ProjectSetupView,
+} from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { createAccessController } from "../access/api";

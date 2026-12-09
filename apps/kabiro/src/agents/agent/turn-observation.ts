@@ -7,8 +7,8 @@ import {
   modelConnectionVersion,
   ticketConversation,
 } from "#db/schema";
-import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
-import { turnObservationInput } from "#domain/conversation/turn-observation";
+import { agentTurnAuthorityInput } from "#domain/agent-execution";
+import { turnObservationInput } from "#domain/conversation";
 
 type Database = ReturnType<typeof createDatabase>;
 type Target =

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { operation, projectRelease, releaseAccessGrant } from "#db/schema";
-import { releaseContract } from "#domain/project/release";
+import { releaseContract } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";

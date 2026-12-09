@@ -1,4 +1,4 @@
-import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
+import type { AgentTurnCommand } from "#domain/agent-execution";
 import type { ConversationEntry } from "../conversations/api";
 
 export function isRequirementsInterview(

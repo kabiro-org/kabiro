@@ -10,7 +10,7 @@ import {
   modelProvider,
   type modelRoleConnectionInput,
   modelRoleConnectionView,
-} from "#domain/conversation/model-connection";
+} from "#domain/models";
 import { CommandError } from "../../shared/command-error";
 import {
   CONNECTION_SCOPE_TYPE,

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { change as changeModel } from "#db/schema";
-import { changeIdentity } from "#domain/change/change";
+import { changeIdentity } from "#domain/change";
 import type { createForgejoClient } from "#forge/forge";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { requireDeliveredPrerequisites } from "../../apps/kabiro/src/coding/change/api";
