@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AgentTurnCommand } from "#domain/agent-execution";
 import type { ConversationEntry } from "../conversations/store";
-import { isRequirementsInterview } from "./interview-intent";
-import { canAdvanceInterviewRound } from "./interview-round";
+import { canAdvanceInterviewRound, isRequirementsInterview } from "./turn-execution";
 
 const ids = {
   commandId: crypto.randomUUID(),

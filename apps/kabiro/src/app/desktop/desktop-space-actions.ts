@@ -1,9 +1,9 @@
 import type { Setter, SourceAccessor } from "solid-js";
 import { onSettled } from "solid-js";
-import { t } from "../i18n/client";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { serverCall } from "../../platform/server-functions/result";
 import { startTicketWorkspace } from "../../platform/server-functions/runtime";
+import { t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createConversationState } from "./conversation-state";
 import type { DesktopSpaceKind, SplitPaneSlot } from "./desktop-space-state";

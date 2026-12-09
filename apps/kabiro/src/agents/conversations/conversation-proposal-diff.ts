@@ -1,3 +1,5 @@
+import type { EpicProposal, InterviewQuestion } from "#domain/conversation";
+
 export interface SpecProposalSnapshot {
   readonly title?: string | undefined;
   readonly summary: string;
@@ -89,4 +91,78 @@ export function diffSpecProposals(
     addedCount,
     removedCount,
   };
+}
+
+export function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
+  const parts: Array<{ code: boolean; text: string }> = [];
+  let last = 0;
+  for (const match of text.matchAll(/`([^`\n]+)`/g)) {
+    const start = match.index ?? 0;
+    if (start > last) parts.push({ code: false, text: text.slice(last, start) });
+    parts.push({ code: true, text: match[1] ?? "" });
+    last = start + match[0].length;
+  }
+  if (last < text.length) parts.push({ code: false, text: text.slice(last) });
+  return parts;
+}
+
+export function interviewOptions(question: InterviewQuestion) {
+  if (question.type === "free-text")
+    return { options: [], customOptionIds: [], customDescription: "" };
+  const custom = question.allowCustom
+    ? question.options.filter((option) =>
+        ["something else", "other"].includes(option.label.trim().toLowerCase()),
+      )
+    : [];
+  const customOptionIds = custom.map((option) => option.id);
+  return {
+    options: question.options.filter((option) => !customOptionIds.includes(option.id)),
+    customOptionIds,
+    customDescription: custom.find((option) => option.description)?.description ?? "",
+  };
+}
+
+// The schema's own messages name no field; say which part of the proposal needs attention.
+export function epicProposalProblem(proposal: EpicProposal, fallback: string | undefined) {
+  if (!proposal.epic.title.trim()) return "Give the Epic a title.";
+  const index = proposal.members.findIndex(
+    (member) =>
+      !member.title.trim() ||
+      !member.requirement.summary.trim() ||
+      !member.requirement.acceptanceCriteria.some((criterion) => criterion.trim()),
+  );
+  const member = proposal.members[index];
+  if (member) {
+    const part = !member.title.trim()
+      ? "a title"
+      : !member.requirement.summary.trim()
+        ? "an outcome"
+        : "at least one acceptance criterion";
+    return `Proposed Ticket ${index + 1} needs ${part}.`;
+  }
+  return fallback ?? "Review the proposed work.";
+}
+
+const designFields: Record<string, string> = {
+  context: "Current system",
+  proposedChanges: "Proposed changes",
+  decisions: "Decisions",
+  assumptions: "Assumptions",
+  risks: "Risks",
+  validation: "Validation",
+  diagrams: "Diagram",
+};
+
+// The schema's own messages name no field. Say which part of the design needs attention.
+export function technicalDesignProblem(issue: {
+  code: string;
+  message: string;
+  path: readonly PropertyKey[];
+}) {
+  if (issue.code === "custom") return issue.message;
+  const field = designFields[String(issue.path[0])];
+  if (!field) return "Complete the technical design before saving.";
+  if (issue.code === "too_small") return `${field} cannot be empty.`;
+  if (issue.code === "too_big") return `${field} is too long. Shorten it to save the design.`;
+  return `Check ${field} before saving.`;
 }

@@ -8,9 +8,8 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
-import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createDeliveryCoordination } from "../../apps/kabiro/src/coding/delivery/coordination";
 import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
@@ -27,9 +26,10 @@ import {
 } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
-import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
+import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/api";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import {
   nativeProjectBootstrap,

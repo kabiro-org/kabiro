@@ -1,22 +1,24 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { boardGroups, type BoardStage, boardStages } from "#domain/interface";
+import { type BoardStage, boardGroups, boardStages } from "#domain/interface";
 import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
-import type { Ticket } from "../../coding/change/contracts";
 import { formatNumber, formatPlural, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import type { Ticket } from "../../coding/change/contracts";
 import type { InboxItem } from "../inbox/contracts";
 import type { Epic } from "../projects/contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
-import { EpicFolderCard, EpicFolderDialog, TicketBoardCard } from "./ticket-board-cards";
 import {
   BOARD_STAGE_KEYS,
   createBoardKeyboardTriage,
   createStageImpactTracker,
+  EpicFolderCard,
+  EpicFolderDialog,
   emptyRootEpics,
   formatLocalizedBoardStatus,
   indexNeedsYouByTicketID,
   sortStageTickets,
-} from "./ticket-board-helpers";
+  TicketBoardCard,
+} from "./ticket-board-cards";
 
 export const localizeBoardStatus = (status: string): string => formatLocalizedBoardStatus(status);
 

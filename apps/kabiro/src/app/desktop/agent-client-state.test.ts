@@ -3,21 +3,21 @@ import { turnObservationInput } from "#domain/conversation";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
-import { createAgentCommandIds } from "./agent-command-ids";
+import { generateProjectResponse } from "../../agents/orchestrator/adapter";
+import { diagnoseMonitoringIncident } from "../../integrations/monitoring/diagnosis";
+import { generateWiki } from "../../planning/knowledge/generation-agent";
+import { inspectConfiguration } from "../../platform/setup/inspection-agent";
+import { composerKeyDown, followConversation } from "./assistant-interaction";
 import {
   buildAgentActivityStopped,
   buildAgentEmptyMessage,
   buildAgentHint,
   buildAgentNeedsStart,
   buildAgentStatus,
+  createAgentCommandIds,
   createAgentReadFence,
   retainAgentActivity,
-} from "./agent-view-state";
-import { composerKeyDown, followConversation } from "./assistant-interaction";
-import { generateWiki } from "../../planning/knowledge/generation-agent";
-import { diagnoseMonitoringIncident } from "../../integrations/monitoring/diagnosis";
-import { generateProjectResponse } from "../../agents/orchestrator/adapter";
-import { inspectConfiguration } from "../../platform/setup/inspection-agent";
+} from "./kabiro-agent-state";
 
 const loaded: AgentView = {
   state: "working",

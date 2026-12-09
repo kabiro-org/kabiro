@@ -1,7 +1,5 @@
 import { z } from "zod";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
-import { APIRequestError, protocolRequest } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { serverCall } from "../../platform/server-functions/result";
 import {
@@ -9,25 +7,25 @@ import {
   sendReviewRevision,
   updateReviewFeedback,
 } from "../../platform/server-functions/review";
+import { APIRequestError, protocolRequest } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
+  buildFeedbackAnnotation,
   type ComposerPhase,
+  clearPendingCommand,
+  getRetainedReviewView,
+  hasConflictingStoredCommand,
   initialComposerPhase,
   initialDraftState,
+  matchesPendingCommand,
+  pendingCommand,
+  persistPendingCommand,
   type ReviewBannerState,
   type ReviewCommandState,
   type ReviewDraftState,
   type ReviewSessionTracker,
   resetComposerAfterSave,
   restoreComposerPhase,
-} from "./panel-machine";
-import {
-  buildFeedbackAnnotation,
-  clearPendingCommand,
-  getRetainedReviewView,
-  hasConflictingStoredCommand,
-  matchesPendingCommand,
-  pendingCommand,
-  persistPendingCommand,
   restorePendingCommand,
   saveRetainedReviewView,
 } from "./panel-state";

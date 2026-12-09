@@ -1,10 +1,10 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import type { DocumentEditor } from "../editor/client";
 import { t } from "../../app/i18n/client";
 import type { ReviewActions } from "../../coding/review/panel";
+import type { DocumentEditor } from "../editor/client";
 import { TicketDocumentHeader } from "./ticket-document-header";
-import { documentChangedSinceImplementation } from "./ticket-document-notice";
 import { TicketChapterNavigation } from "./ticket-planning";
+import { documentChangedSinceImplementation } from "./ticket-section-state";
 import { createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
 import {

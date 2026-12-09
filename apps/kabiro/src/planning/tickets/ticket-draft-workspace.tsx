@@ -1,4 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
+import { t } from "../../app/i18n/client";
+import { Textarea } from "../../app/ui/input";
+import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import type { PersonalTicketDraft } from "../../coding/change/contracts";
 import {
   type DocumentBlock,
@@ -15,9 +18,6 @@ import {
   placeFloatingEditorPopover,
 } from "../editor/document-editor-popovers";
 import { RichDocumentSurface } from "../editor/rich-document-surface";
-import { t } from "../../app/i18n/client";
-import { Textarea } from "../../app/ui/input";
-import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 
 export function TicketDraftWorkspace(props: {
   storageKey: string;

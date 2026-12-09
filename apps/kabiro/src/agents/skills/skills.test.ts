@@ -17,20 +17,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type LibraryChoice,
-  skillContentInput,
   type SkillLibraryEntry,
   type SkillLibraryView,
   type SkillRevision,
+  skillContentInput,
 } from "#domain/skills-and-mcp";
 import { installSkills } from "../../../../../deploy/opencode-server/install-skills.mjs";
 import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { CommandError } from "../../shared/command-error";
 import { isBlobRef } from "../../platform/storage/objects";
-import { insertSkillInvocation, skillInvocationQuery } from "./chat-invocation";
-import type { createSkillController } from "./controller";
-import { skillCover, skillSummary } from "./cover";
-import { matchesSkill, type SkillFilters, skillAvailability } from "./gallery-state";
+import { CommandError } from "../../shared/command-error";
+import {
+  type createSkillController,
+  nativeInputSkills,
+  nativeSkillId,
+  nativeSkillManifest,
+  observedNativeSkillIds,
+} from "./controller";
 import {
   decodeSkillContentFromStorage,
   encodeSkillContentForStorage,
@@ -50,22 +53,23 @@ import {
   initialSkillActivity,
   initialSkillSurface,
   initialSkillViewMode,
+  insertSkillInvocation,
+  matchesSkill,
   openSkillEditor,
   openSkillImport,
   resolveManagementScope,
   resolveSkillScope,
+  type SkillFilters,
   selectSkillEntry,
   setSkillManageTarget,
   skillActivityBusy,
   skillActivityLoading,
   skillActivityStatusText,
+  skillAvailability,
+  skillCover,
+  skillInvocationQuery,
+  skillSummary,
 } from "./library-state";
-import {
-  nativeInputSkills,
-  nativeSkillId,
-  nativeSkillManifest,
-  observedNativeSkillIds,
-} from "./native";
 import { requirementsInterviewSkill } from "./reviewed";
 import { createSkillService } from "./service";
 import { starterSkills } from "./starters";

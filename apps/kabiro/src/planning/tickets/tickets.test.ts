@@ -3,17 +3,10 @@ import { createRoot } from "solid-js";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
 import {
-  appendRequirementSectionMarkdown,
-  composeRequirementMarkdown,
-  parseRequirementMarkdown,
-} from "./requirement-markdown";
-import { approvedDocument, documentChangedSinceImplementation } from "./ticket-document-notice";
-import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
-import { formatTechnicalDesignHTML } from "./ticket-planning-markdown";
-import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
   buildTicketChapters,
+  formatTechnicalDesignHTML,
   initialTechnicalDesignEditorState,
   isTechnicalDesignEditing,
   isTechnicalDesignSaving,
@@ -25,24 +18,30 @@ import {
   validateTechnicalDesignForSave,
 } from "./ticket-planning-state";
 import {
+  approvedDocument,
+  documentChangedSinceImplementation,
+  effectiveOpenReviewThreads,
   formatAgentEvalGateLine,
   hasSuppressedTicketCheckAlert,
+  isActiveTurnState,
   localizePromotionState,
+  resolveHeaderPlanningBadges,
   resolveTicketActivityNotice,
   resolveTicketProgressBanner,
   resolveTicketSaveError,
   resolveTicketSaveFeedback,
   resolveTicketTechnicalBadge,
-} from "./ticket-section-state";
-import {
-  effectiveOpenReviewThreads,
-  isActiveTurnState,
   technicalDesignStale,
-} from "./ticket-state-helpers";
+} from "./ticket-section-state";
 import {
   createTicketWorkspaceActions,
   selectPrimaryHeaderActionId,
 } from "./ticket-workspace-actions";
+import {
+  appendRequirementSectionMarkdown,
+  composeRequirementMarkdown,
+  parseRequirementMarkdown,
+} from "./ticket-workspace-draft";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const noop = () => {};

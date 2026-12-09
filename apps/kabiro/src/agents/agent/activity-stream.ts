@@ -1,6 +1,6 @@
 import { CommandError } from "../../shared/command-error";
 import type { ActivityEvent } from "./contracts";
-import { createActivityWake } from "./opencode-events";
+import { createActivityWake } from "./opencode-helpers";
 
 function waitAbortable(signal: AbortSignal, ms: number) {
   return new Promise<void>((resolve) => {

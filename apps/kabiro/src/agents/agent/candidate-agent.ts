@@ -21,11 +21,11 @@ import {
   ticketConversation,
 } from "#db/schema";
 import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
-import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../../coding/runtime/api";
+import { CommandError } from "../../shared/command-error";
 import { advanceCandidateCommit, earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
-import { createAgentCommitTransport } from "./commit-transport";
 import { bounded, readableError } from "./native-errors";
+import { createAgentCommitTransport } from "./transport";
 import { createAgentTurnStore } from "./turn-store";
 
 type Database = ReturnType<typeof createDatabase>;

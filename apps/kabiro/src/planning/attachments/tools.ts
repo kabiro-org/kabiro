@@ -7,9 +7,9 @@ import {
   attachmentToolCallInput,
   attachmentToolCatalogue,
 } from "#domain/conversation";
-import { CommandError } from "../../shared/command-error";
-import { readTextBlob } from "../../platform/storage/objects";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
+import { readTextBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { attachmentContextIn, createAttachmentStore, readableAttachmentIn } from "./store";
 
 export function createAttachmentTools(

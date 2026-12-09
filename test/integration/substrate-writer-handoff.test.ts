@@ -8,7 +8,7 @@ import {
   dispatchActorRPCIn,
   intendActorRPCIn,
   observeActorRPCIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-rpc-facts";
+} from "../../apps/kabiro/src/coding/runtime/substrate-exec-actor";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { substrateFixture } from "../fixtures/substrate";
 

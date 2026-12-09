@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { WriterActivity, writerIdleMilliseconds } from "./change-writer";
 import { ownProfileInput } from "./commands";
 import { sessionSchema } from "./contracts";
-import { WriterActivity, writerIdleMilliseconds } from "./writer-activity";
 
 describe("access profile contracts and writer activity", () => {
   test("ownProfileInput and sessionSchema validate display names and raster avatar data URLs", () => {

@@ -8,17 +8,21 @@ import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs";
-import type { SplitPaneSlot } from "./desktop-space-state";
-import { useDesktopWorkspace } from "./desktop-workspace-context";
-import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";
+import {
+  browserWarmupEnvironment,
+  type SplitPaneSlot,
+  scheduleWarmup,
+  setActiveIDEContext,
+  setActiveIDEFile,
+} from "./desktop-space-state";
+import { useDesktopWorkspace } from "./kabiro-view-models";
 import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
-import { WindowHeader } from "./window-header";
 import {
   LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
   prefetchDeveloperWorkspaceChunks,
   LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
-} from "./workspace-chunks";
-import { browserWarmupEnvironment, scheduleWarmup } from "./workspace-warmup";
+} from "./runtime-navigation";
+import { WindowHeader } from "./window-header";
 
 function splitChannelLabel(label: string): { channel?: string; title: string } {
   const separator = label.indexOf(" · ");

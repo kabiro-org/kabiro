@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { t } from "../i18n/client";
-import { Icon } from "./icon";
 import {
   Dialog,
   DialogBackdrop,
@@ -10,6 +9,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "./dialog";
+import { Icon } from "./icon";
 
 export function SettingsDialog(props: {
   open: boolean;

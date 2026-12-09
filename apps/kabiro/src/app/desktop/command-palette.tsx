@@ -13,8 +13,11 @@ import {
   CommandItem,
   CommandItemIcon,
   CommandList,
-} from "../ui/command";
-import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "../ui/dialog";
+  Dialog,
+  DialogBackdrop,
+  DialogContent,
+  DialogTitle,
+} from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 

@@ -12,7 +12,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
-import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-project-configuration";
+import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import { createSubstrateVerification } from "../../apps/kabiro/src/coding/runtime/substrate-verification";
 import type { SubstrateWorkspaceConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeInstallationFixture } from "./native-installation";

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadImage } from "@napi-rs/canvas";
 import { libraryCoverCatalog } from "#domain/skills-and-mcp";
-import { skillCover } from "../../agents/skills/cover";
+import { skillCover } from "../../agents/skills/library-state";
 import { libraryCoverURL } from "./catalog";
 
 test("thirty shipped illustrations have distinct optimized portrait and landscape renditions", async () => {

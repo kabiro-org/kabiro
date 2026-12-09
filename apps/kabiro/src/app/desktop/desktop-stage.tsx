@@ -10,8 +10,8 @@ import {
 } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
-import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
 import { CopyButton, PaneBoundary } from "../ui/feedback";
+import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import { AssistantPanel } from "./assistant-panel";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
@@ -20,8 +20,8 @@ import {
   type SplitPaneSlot,
   shouldSwapForLeftSlot,
 } from "./desktop-space-state";
-import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { DocumentWindowPanels } from "./document-window-panels";
+import { useDesktopWorkspace } from "./kabiro-view-models";
 import { ProjectBoard } from "./project-board";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";

@@ -9,7 +9,7 @@ import {
 } from "@ui-sdk/solid/toggle";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
-import { mergePartClass } from "./class-name";
+import { mergePartClass } from "./client";
 
 export const Tabs = PrimitiveTabs;
 export const Toggle = PrimitiveToggle;

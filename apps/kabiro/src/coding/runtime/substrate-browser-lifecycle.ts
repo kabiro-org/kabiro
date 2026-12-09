@@ -21,10 +21,7 @@ import { policyIn } from "../../platform/usage/api";
 import { admitComputeIn } from "../../platform/usage/compute";
 import type { RuntimeHub } from "./hub";
 import { substrateTemplateSHA256 } from "./substrate";
-import {
-  absentBoundNativeResource,
-  boundNativeCreateRejected,
-} from "./substrate-bound-provisioning";
+import { absentBoundNativeResource, boundNativeCreateRejected } from "./substrate-configuration";
 import {
   BROWSER_KIND,
   BROWSER_SCOPE_TYPE,
@@ -50,7 +47,7 @@ import {
 import {
   renderSubstrateBrowserTemplate,
   substrateBrowserResources as resources,
-} from "./substrate-browser-template";
+} from "./substrate-template";
 import type { SubstrateInstallationConfiguration } from "./substrate-workspaces";
 
 const OOM_MESSAGE_PATTERN =

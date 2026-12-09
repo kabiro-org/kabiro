@@ -11,10 +11,7 @@ import {
   treeTouchGesture,
 } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
 import { luminance } from "../../../../../test/support/visual-contrast";
-import { developmentPreviewMessage } from "./ide-messages";
-import { appResponseNotice, boundedCause, previewStatus } from "../runtime/preview-status";
-import { selectedSourcePreparation } from "./selected-source-preparation";
-import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
+import { scheduleWarmup, type WarmupEnvironment } from "../../app/desktop/desktop-space-state";
 import {
   isThemePreference,
   readStoredThemePreference,
@@ -22,6 +19,7 @@ import {
   THEME_STORAGE_KEY,
   writeStoredThemePreference,
 } from "../../app/ui/theme";
+import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   closeWorkspaceTabState,
   followStagingPromotion,
@@ -30,7 +28,8 @@ import {
   type WorkspaceTab,
   workspaceTabRuntimeURL,
 } from "../../shared/workspace-tabs";
-import { scheduleWarmup, type WarmupEnvironment } from "../../app/desktop/workspace-warmup";
+import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runtime-workspace-state";
+import { developmentPreviewMessage, selectedSourcePreparation } from "./ide-messages";
 
 const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000001";
 const WORKSPACE_ID = "01994a7d-0000-7000-8000-000000000002";

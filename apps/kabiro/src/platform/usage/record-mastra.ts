@@ -1,7 +1,6 @@
 import type { createDatabase } from "#db/client";
 import { createContractRates } from "./contract-rates";
-import { createUsageJournal, type UsageOperation } from "./journal";
-import type { MastraUsageSink } from "./mastra";
+import { createUsageJournal, type MastraUsageSink, type UsageOperation } from "./journal";
 
 export function recordedMastraUsage(
   database: ReturnType<typeof createDatabase>,

@@ -1,10 +1,10 @@
-export { createSkillController } from "./controller";
-export { decodeSkillContentFromStorage } from "./library-controller";
 export {
+  createSkillController,
   invokedSkills,
   nativeInputSkills,
   nativeSkillId,
   nativeSkillManifest,
   observedNativeSkillIds,
   skillAdvertisement,
-} from "./native";
+} from "./controller";
+export { decodeSkillContentFromStorage } from "./library-controller";

@@ -10,8 +10,8 @@ import {
   dispatchActorRPCIn,
   intendActorRPCIn,
   observeActorRPCIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-rpc-facts";
-import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/lifecycle";
+} from "../../apps/kabiro/src/coding/runtime/substrate-exec-actor";
+import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { nativeInstallationFixture } from "../fixtures/native-installation";

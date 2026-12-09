@@ -4,11 +4,12 @@ import {
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { createUsageJournal, type UsageEntry } from "../../apps/kabiro/src/platform/usage/journal";
 import {
+  createUsageJournal,
   drainOpenCodeUsage,
   openCodeUsageEntry,
-} from "../../apps/kabiro/src/platform/usage/opencode";
+  type UsageEntry,
+} from "../../apps/kabiro/src/platform/usage/journal";
 import { createRecordedOpenCodeUsage } from "../../apps/kabiro/src/platform/usage/record-opencode";
 import upstream from "../../upstream.json";
 import { candidateReviewFixture } from "../fixtures/candidate-review";

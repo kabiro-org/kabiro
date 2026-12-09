@@ -1,12 +1,16 @@
 export type { createBuildBrowserController } from "./browser-controller";
-export { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "./candidate";
-export { publishWorkspaceCandidate, submittedCandidate } from "./candidate-state";
+export {
+  publishWorkspaceCandidate,
+  recordWorkspaceCandidateIn,
+  submittedCandidate,
+  submitWorkspaceCandidate,
+} from "./candidate";
 export type { createAgentController } from "./controller";
 export {
   createOpenCodeClient,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
-export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-shutdown";
+export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-lifecycle";
 export { readNativeSessionArchive } from "./session-archive";
 export {
   confirmUndispatchedReviewStopsIn,
@@ -15,6 +19,5 @@ export {
   requirePendingWriterHandoffIn,
   requireStoppedAgentInputsIn,
 } from "./stop";
-export { readTurnObservation } from "./turn-observation";
+export { createUsageObservations, readTurnObservation } from "./turn-observation";
 export { createAgentTurnStore } from "./turn-store";
-export { createUsageObservations } from "./usage-observations";

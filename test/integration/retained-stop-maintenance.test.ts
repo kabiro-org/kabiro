@@ -12,7 +12,7 @@ import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   dispatchActorRPCIn,
   intendActorRPCIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate-rpc-facts";
+} from "../../apps/kabiro/src/coding/runtime/substrate-exec-actor";
 import {
   createSubstrateWorkspaces,
   type SubstrateWorkspaceConfiguration,

@@ -2,8 +2,7 @@ import type { TransactionSql } from "postgres";
 import type { createDatabase } from "#db/client";
 import { effectiveComputeReservation } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
-import { type ComputeResources, computeAllocationIn } from "./allocation";
-import { lockUsageIn, policyIn } from "./policy";
+import { type ComputeResources, computeAllocationIn, lockUsageIn, policyIn } from "./policy";
 
 type SQL = ReturnType<typeof createDatabase>["client"] | TransactionSql;
 

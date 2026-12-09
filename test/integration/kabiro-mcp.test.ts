@@ -5,12 +5,15 @@ import {
   appendConversationEntry,
   ensureConversationIn,
 } from "../../apps/kabiro/src/agents/conversations/store";
+import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
+import {
+  readResearch,
+  searchResearch,
+} from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import {
   connectKabiroMCP,
   createKabiroTicketCommand,
 } from "../../apps/kabiro/src/integrations/mcp/kabiro";
-import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
-import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 function toolOf(mcp: Awaited<ReturnType<typeof connectKabiroMCP>>, name: string) {

@@ -11,12 +11,16 @@ import {
   type DesktopVncSocketData,
 } from "../../apps/kabiro/src/coding/runtime/desktop-vnc";
 import { createIdleCompute } from "../../apps/kabiro/src/coding/runtime/idle";
-import { classifyWorkspaceProvisionPhase } from "../../apps/kabiro/src/coding/runtime/substrate-workspace-plan";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import {
+  classifyWorkspaceProvisionPhase,
+  substrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
-import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/allocation";
-import { createUsagePolicy } from "../../apps/kabiro/src/platform/usage/policy";
+import {
+  computeAllocationIn,
+  createUsagePolicy,
+} from "../../apps/kabiro/src/platform/usage/policy";
 import { substrateFixture } from "../fixtures/substrate";
 
 interface MockResource {

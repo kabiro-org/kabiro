@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  buildBrowserCallInput,
   type BuildBrowserResult,
+  buildBrowserCallInput,
   buildBrowserToolCatalogue,
   type DesktopCall,
   desktopCallInput,
@@ -10,10 +10,10 @@ import {
 } from "#domain/agent-execution";
 import { attachmentToolCallInput } from "#domain/conversation";
 import { candidateReviewCallInput, feedbackToolCallInput } from "#domain/review";
-import type { createAttachmentTools } from "../../planning/attachments/api";
-import { CommandError } from "../../shared/command-error";
-import { json } from "../../platform/server/http";
 import type { createVisualReviewController } from "../../coding/review/api";
+import type { createAttachmentTools } from "../../planning/attachments/api";
+import { json } from "../../platform/server/http";
+import { CommandError } from "../../shared/command-error";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
 import type { createVerificationTools } from "./verification-tools";

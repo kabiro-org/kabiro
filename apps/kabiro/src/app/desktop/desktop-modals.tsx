@@ -1,14 +1,14 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { For, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
+import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import { deriveWorkspaceID } from "../../coding/workspace/client";
+import { type createProjectSetupInteraction, ProjectSetupPanel } from "../../platform/setup/panel";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
-import type { RuntimeAttempt } from "../../coding/runtime/contracts";
-import { type createProjectSetupInteraction, ProjectSetupPanel } from "../../platform/setup/panel";
-import { SettingsDialog } from "../ui/settings-dialog";
-import { deriveWorkspaceID } from "../../coding/workspace/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
+import { SettingsDialog } from "../ui/settings-dialog";
 
 type SyncQueries = Parameters<typeof PlanningSyncStatus>[0]["queries"];
 

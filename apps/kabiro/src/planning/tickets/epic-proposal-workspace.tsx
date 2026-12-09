@@ -1,12 +1,12 @@
 import { createSignal, For, Show } from "solid-js";
 import { type EpicProposal, epicProposalInput } from "#domain/conversation";
 import { epicProposalProblem } from "../../agents/conversations/client";
-import { MarkdownEditor } from "../editor/markdown-editor";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Textarea } from "../../app/ui/input";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
+import { MarkdownEditor } from "../editor/markdown-editor";
 
 const PROPOSAL_LABEL_CLASS = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
 

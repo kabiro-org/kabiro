@@ -4,12 +4,15 @@ import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import type { EpicProposal } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
-import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import {
   createEpicConfirmation,
   proposalIdentity,
 } from "../../apps/kabiro/src/agents/orchestrator/epic-confirmation";
-import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research";
+import {
+  readResearch,
+  searchResearch,
+} from "../../apps/kabiro/src/agents/orchestrator/research-service";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";

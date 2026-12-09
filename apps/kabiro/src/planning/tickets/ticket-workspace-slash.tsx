@@ -1,4 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
+import { t } from "../../app/i18n/client";
+import { Textarea } from "../../app/ui/input";
+import { VoiceInputButton } from "../../integrations/voice/client";
 import {
   type DocumentEditor,
   type DocumentFormat,
@@ -16,9 +19,6 @@ import {
   placeFloatingEditorPopover,
 } from "../editor/document-editor-popovers";
 import { RichDocumentSurface } from "../editor/rich-document-surface";
-import { t } from "../../app/i18n/client";
-import { Textarea } from "../../app/ui/input";
-import { VoiceInputButton } from "../../integrations/voice/client";
 import type {
   SelectionToolbar,
   SlashBlock,

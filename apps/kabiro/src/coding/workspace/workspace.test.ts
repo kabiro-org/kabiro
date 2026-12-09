@@ -1,33 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { deriveWorkspaceID } from "./client";
-import {
-  applyEditorObservedReady,
-  editorFrameOverlayMessage,
-  editorPlaceholderMessage,
-  initialEditorPhase,
-  markEditorFailed,
-  markEditorReadyMessage,
-  markEditorWorkspaceSelected,
-  resetEditorForScopeChange,
-  resumeEditorFromFailure,
-  setEditorSlowPhase,
-} from "./developer-ide-model";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import {
-  createDeveloperIDESession,
-  createWaitTimers,
-  postWorkspaceSelection,
-} from "./developer-ide-session";
-import {
+  applyEditorObservedReady,
   applySourceChecked,
   applySourceObserved,
   beginSourceCheck,
   beginSourceObservation,
+  createDeveloperIDESession,
+  createWaitTimers,
+  editorFrameOverlayMessage,
+  editorPlaceholderMessage,
+  initialEditorPhase,
   initialSourcePhase,
+  markEditorFailed,
+  markEditorReadyMessage,
+  markEditorWorkspaceSelected,
+  postWorkspaceSelection,
+  resetEditorForScopeChange,
+  resumeEditorFromFailure,
+  setEditorSlowPhase,
   sourceWaitDetailMessage,
-} from "./developer-ide-source-model";
-import { boundedSourceBody } from "./source-body";
+} from "./ide-messages";
+import { boundedSourceBody } from "./source-controller";
 import { createWorkspaceSourceProtocol } from "./source-protocol";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {

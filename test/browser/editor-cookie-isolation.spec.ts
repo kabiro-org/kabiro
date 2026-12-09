@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { developerIDEPath } from "../../apps/kabiro/src/coding/workspace/developer-ide-access";
+import { developerIDEPath } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import { developerIDEOrigin } from "../../apps/kabiro/src/coding/workspace/developer-ide-origin";
 import { test } from "../fixtures/browser-test";
 

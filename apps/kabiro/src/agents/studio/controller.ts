@@ -12,22 +12,29 @@ import {
   PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES,
   PROJECT_AGENT_MAX_KNOWLEDGE_DOCS,
   type ProjectAgentCreate,
-  projectAgentCreateInput,
   type ProjectAgentKnowledgeUpload,
-  projectAgentKnowledgeUploadInput,
   type ProjectAgentsStudioSnapshot,
   type ProjectAgentUpdate,
-  projectAgentUpdateInput,
   type ProjectAgentView,
   type ProjectMcpOption,
+  projectAgentCreateInput,
+  projectAgentKnowledgeUploadInput,
+  projectAgentUpdateInput,
   slugifyAgentName,
 } from "#domain/project-agents";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
-import { createWorkspaceAgentExecutor, findAwakeWorkspaceID } from "./agent-workspace-exec";
-import { createEvalOperations } from "./controller-evals";
-import { createRunOperations, createToolBindingsLoader } from "./controller-runs";
+import {
+  createWorkspaceAgentExecutor,
+  createWorkspaceStepExecutor,
+  findAwakeWorkspaceID,
+} from "./agent-workspace-exec";
+import {
+  createEvalOperations,
+  createRunOperations,
+  createToolBindingsLoader,
+} from "./controller-runs";
 import {
   type AgentRow,
   appendAgentRevision,
@@ -46,7 +53,6 @@ import {
   uniqueAgentSlug,
 } from "./controller-views";
 import { createProjectAgentRepoSync } from "./repo-sync";
-import { createWorkspaceStepExecutor } from "./workflow-workspace-exec";
 
 export type { ProjectAgentsControllerDependencies } from "./controller-views";
 

@@ -7,7 +7,6 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
-import { createChangeAgentTransport } from "./change-transport";
 import {
   type AgentActivity,
   type AgentAdmission,
@@ -33,6 +32,7 @@ import {
   promptRecordedOpenCodeInput,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
+import { createChangeAgentTransport } from "./transport";
 import {
   type AgentIntent,
   assertOpenCodeSessionMatches,

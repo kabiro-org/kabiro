@@ -1,5 +1,5 @@
-import { CommandError } from "../../shared/command-error";
 import { json, readBoundedRequestBody } from "../../platform/server/http";
+import { CommandError } from "../../shared/command-error";
 import type { createAttachmentStore } from "./store";
 
 async function boundedBody(request: Request, limit: number) {

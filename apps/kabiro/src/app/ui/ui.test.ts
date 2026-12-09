@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { copyFeedbackLabel, saveFeedback } from "./feedback-state";
-import { computeGlassPointerState } from "./glass-motion";
 import {
   computeTooltipPlacement,
+  copyFeedbackLabel,
   defaultTooltipTiming,
   resolveTooltipDelay,
-} from "./tooltip-timing";
+  saveFeedback,
+} from "./client";
+import { computeGlassPointerState } from "./theme";
 
 describe("UI motion, tooltip timing/placement, and feedback states", () => {
   test("computeGlassPointerState tracks lift magnet, wide pill attenuation, sheen/highlight, and clamping", () => {

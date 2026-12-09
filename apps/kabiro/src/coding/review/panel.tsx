@@ -10,8 +10,8 @@ import {
 } from "solid-js";
 import { pendingReviewThreads, type ReviewFeedback } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
-import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { observeKabiroRead } from "../../app/realtime/reads";
+import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { serverCall } from "../../platform/server-functions/result";
 import { getVisualReview } from "../../platform/server-functions/review";
 import { ReviewComposer } from "./feedback-item";
@@ -25,16 +25,16 @@ import {
   seekFeedbackOnStage,
   submitReviewFeedback,
 } from "./panel-commands";
-import * as machine from "./panel-machine";
+import * as machine from "./panel-state";
 import {
   calculateAddFeedbackPosition,
   countOpenThreads,
   type PanelReviewCapture,
   type PendingReviewCommand,
   reviewCommandKey,
+  reviewTime,
   reviewViewKey,
 } from "./panel-state";
-import { reviewTime } from "./playback";
 import type { RecordingStageHandle } from "./player-controls";
 
 export type ReviewRevisionAction = {

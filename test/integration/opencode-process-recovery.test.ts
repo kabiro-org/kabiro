@@ -5,7 +5,7 @@ import {
   decodeOpenCodeAdmission,
   promptRecordedOpenCodeInput,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { classifyAgentTurn } from "../../apps/kabiro/src/agents/agent/turn-outcome";
+import { classifyAgentTurn } from "../../apps/kabiro/src/agents/agent/turn-lifecycle";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import upstream from "../../upstream.json";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";

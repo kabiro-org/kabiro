@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { highlightedCode } from "../../planning/editor/client";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import { highlightedCode } from "../../planning/editor/client";
 
 function escapeHtml(raw: string): string {
   return raw.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");

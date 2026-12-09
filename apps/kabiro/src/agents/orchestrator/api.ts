@@ -6,6 +6,6 @@ export {
   inputClarification,
   type inputSkillAssignment,
 } from "./input";
-export { projectReadInput, projectSearchInput } from "./research";
+export { projectReadInput, projectSearchInput } from "./research-service";
 export { ProjectAgentOutputError } from "./structured-output";
 export { admittedProjectContext } from "./ticket-context";

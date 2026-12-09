@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
 import { chromium, expect as visible } from "@playwright/test";
-import { createAccountRevocation } from "../../apps/kabiro/src/platform/access/account-revocation";
-import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
-import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { createDeveloperIDEController } from "../../apps/kabiro/src/coding/workspace/developer-ide-controller";
 import {
   createDeveloperIDEEdge,
@@ -11,6 +7,12 @@ import {
 } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import {
+  createAccessRevocation,
+  createAccountRevocation,
+} from "../../apps/kabiro/src/platform/access/revocation";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 

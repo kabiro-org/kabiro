@@ -9,15 +9,15 @@ import {
 } from "solid-js";
 import type { z } from "zod";
 import type { ReviewFeedback, reviewRegion } from "#domain/review";
+import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
+import { Icon } from "../../app/ui/icon";
+import { Textarea } from "../../app/ui/input";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { attachmentText, readAttachmentContent } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/client";
-import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
-import { Textarea } from "../../app/ui/input";
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-import { reviewTime } from "./playback";
+import { reviewTime } from "./panel-state";
 
 const REVIEW_TEXT_ACTION_BASE =
   "review-text-action inline-flex items-center gap-1 min-h-[var(--control-height)] p-0 border-0 rounded-xs shadow-none bg-transparent text-river-deep [font:inherit] cursor-pointer text-start hover:not-disabled:bg-transparent hover:not-disabled:underline hover:not-disabled:underline-offset-[0.2em] pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-2";

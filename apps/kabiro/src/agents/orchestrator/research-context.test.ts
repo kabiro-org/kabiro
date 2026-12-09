@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { nativeInputSize } from "../models/execution-policy";
-import { compactResearchPrompt, createResearchContextProcessor } from "./research-context";
+import { compactResearchPrompt, createResearchContextProcessor } from "./research-service";
 
 type Prompt = Parameters<typeof compactResearchPrompt>[0];
 type ReqParam = Parameters<

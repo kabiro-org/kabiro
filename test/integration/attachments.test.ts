@@ -6,18 +6,18 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
-import {
-  type AttachmentObjects,
-  attachmentDigest,
-} from "../../apps/kabiro/src/planning/attachments/objects";
+import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createAttachmentRoutes } from "../../apps/kabiro/src/planning/attachments/routes";
 import {
   attachmentContextIn,
   createAttachmentStore,
   freezeAttachmentContextIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
+import {
+  type AttachmentObjects,
+  attachmentDigest,
+} from "../../apps/kabiro/src/planning/attachments/store-context";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
-import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
   type ServerResult,

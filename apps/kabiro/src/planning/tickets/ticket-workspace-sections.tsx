@@ -1,11 +1,11 @@
 import { type Accessor, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
-import { markdownHTML } from "../editor/client";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { ChangeGuide } from "../../coding/review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
+import { markdownHTML } from "../editor/client";
 import { TechnicalDesignSections } from "./ticket-planning";
 import { resolveTicketSaveError } from "./ticket-section-state";
 import type { TicketDraftController } from "./ticket-workspace-draft";

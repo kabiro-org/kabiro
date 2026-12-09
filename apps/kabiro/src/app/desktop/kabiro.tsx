@@ -16,10 +16,8 @@ import { PlanningProvider, usePlanning } from "../realtime/planning-state";
 import { KabiroReadProvider } from "../realtime/reads";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
-import { createDesktopCommandState } from "./command-state";
 import type { KabiroDesktopProps } from "./contracts";
 import { createConversationState } from "./conversation-state";
-import { DesktopWorkspaceProvider } from "./desktop-workspace-context";
 import { createKabiroAgentState } from "./kabiro-agent-state";
 import {
   appendCompletedReceipt,
@@ -27,15 +25,18 @@ import {
   createKabiroStudioState,
 } from "./kabiro-desktop-persistence";
 import { KabiroDesktopShell } from "./kabiro-desktop-shell";
-import { createKabiroViewModels } from "./kabiro-view-models";
-import { createKabiroWindowState } from "./kabiro-window-state";
+import { createKabiroViewModels, DesktopWorkspaceProvider } from "./kabiro-view-models";
+import {
+  createDesktopCommandState,
+  createDesktopLifecycleGuard,
+  createKabiroWindowState,
+} from "./kabiro-window-state";
 import { createKabiroWorkspaceCommands } from "./kabiro-workspace-commands";
 import {
   createKabiroProjectPermissions,
   createKabiroWorkspaceControllers,
   createKabiroWorkspaceSignals,
 } from "./kabiro-workspace-state";
-import { createDesktopLifecycleGuard } from "./window-state-machine";
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
   return (

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge-routes";
+import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge";
 import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 

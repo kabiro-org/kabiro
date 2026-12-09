@@ -2,17 +2,17 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   type ConversationEntry,
   type InterviewAnswer,
-  interviewAnswerInput,
   type InterviewQuestion,
+  interviewAnswerInput,
   interviewQuestionInput,
 } from "#domain/conversation";
 import { composerKeyDown, resizeComposer } from "../../app/desktop/assistant-interaction";
-import { attachmentText, readAttachmentContent } from "../../planning/attachments/composer";
-import { TextareaAttachments } from "../../planning/attachments/ui";
-import { markdownHTML } from "../../planning/editor/client";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Textarea } from "../../app/ui/input";
+import { attachmentText, readAttachmentContent } from "../../planning/attachments/composer";
+import { TextareaAttachments } from "../../planning/attachments/ui";
+import { markdownHTML } from "../../planning/editor/client";
 import {
   conversationCitationRefs,
   delegateCitationClick,
@@ -23,7 +23,7 @@ import {
   USER_BUBBLE_BASE,
   USER_MARKDOWN_BODY_CLASS,
 } from "./conversation-message-parts";
-import { interviewOptions } from "./interview-options";
+import { interviewOptions } from "./conversation-proposal-diff";
 
 const INTERVIEW_OPTIONS_CLASS =
   "interview-options grid min-w-0 m-0 p-0 border-0 gap-1.5 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-1.5 [&>label]:px-2 [&>label]:border [&>label]:border-line-subtle [&>label]:rounded-xs [&>label]:bg-input [&>label]:cursor-pointer [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-1 [&>label>span]:text-sm [&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.45] [&_small]:tracking-normal [&_small]:normal-case";

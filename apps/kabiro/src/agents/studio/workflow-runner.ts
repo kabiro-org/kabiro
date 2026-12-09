@@ -3,23 +3,23 @@ import type { createDatabase } from "#db/client";
 import { projectAgent, projectAgentRun } from "#db/schema";
 import {
   type ProjectAgentRunStep,
-  projectAgentWorkflowRunInput,
   type ProjectAgentWorkflowRunInput,
   type ProjectAgentWorkflowRunResult,
   type ProjectAgentWorkflowStepState,
+  projectAgentWorkflowRunInput,
   type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project-agents";
 import { evaluateWorkflowBranchLabel } from "#domain/project-agents-repo";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
+import type { WorkspaceStepExecutor } from "./agent-workspace-exec";
 import {
+  executeProjectAgentChat,
   readAgentKnowledgeDocs,
   storeAgentRunOutput,
   storeAgentRunSteps,
 } from "./controller-views";
-import { executeProjectAgentChat } from "./runtime";
-import type { WorkspaceStepExecutor } from "./workflow-workspace-exec";
 
 type WorkflowRunOptions = {
   database: ReturnType<typeof createDatabase>;

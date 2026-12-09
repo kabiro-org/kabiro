@@ -2,19 +2,19 @@ import { createPatch } from "diff";
 import { createSignal, For, Show, untrack } from "solid-js";
 import {
   type SkillContent,
-  skillContentInput,
   type SkillLibraryEntry,
   type SkillScope,
+  skillContentInput,
 } from "#domain/skills-and-mcp";
-import { APIRequestError } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t, tRich } from "../../app/i18n/client";
-import { serverCall } from "../../platform/server-functions/result";
-import { saveSkill } from "../../platform/server-functions/skills";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { serverCall } from "../../platform/server-functions/result";
+import { saveSkill } from "../../platform/server-functions/skills";
+import { APIRequestError } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
 import { decodeUploadedFile } from "./library-state";
 
 async function readSkillAttachmentFile(

@@ -9,9 +9,12 @@ import {
   nativeProjectDefinition,
 } from "../../../../../test/fixtures/native-project";
 import { createDesktopVncHandler, type DesktopVncSocketData } from "./desktop-vnc";
-import { renderSubstrateBrowserTemplate } from "./substrate-browser-template";
 import { substrateResourceReservation } from "./substrate-resources";
-import { renderSubstrateTemplate, substrateBootstrapCA } from "./substrate-template";
+import {
+  renderSubstrateBrowserTemplate,
+  renderSubstrateTemplate,
+  substrateBootstrapCA,
+} from "./substrate-template";
 
 const img = (name: string, ch: string) => `registry.test/${name}@sha256:${ch.repeat(64)}`;
 const repoURL = "https://kabiro.test/internal/runtime-source/owned/repository-capability";

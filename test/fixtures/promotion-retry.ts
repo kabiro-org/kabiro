@@ -1,6 +1,6 @@
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
-import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/agent-command-ids";
+import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/kabiro-agent-state";
 import { deliveryViewSchema } from "../../apps/kabiro/src/coding/delivery/contracts";
 
 // Separate process: replacements never affect another test or a running Kabiro.

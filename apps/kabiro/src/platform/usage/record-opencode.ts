@@ -5,8 +5,7 @@ import { agentTurn, modelConnectionVersion, usageOperation } from "#db/schema";
 import { unknownCounters } from "#domain/usage";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { createContractRates } from "./contract-rates";
-import { createUsageJournal } from "./journal";
-import { drainOpenCodeUsage, listOpenCodeSessionTree } from "./opencode";
+import { createUsageJournal, drainOpenCodeUsage, listOpenCodeSessionTree } from "./journal";
 
 type Database = ReturnType<typeof createDatabase>;
 type Client = ReturnType<typeof createOpenCodeClient>;

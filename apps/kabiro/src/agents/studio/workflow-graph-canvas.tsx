@@ -2,14 +2,14 @@ import { For, Show } from "solid-js";
 import type { ProjectAgentWorkflowStepState, RepoWorkflowNode } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { AgentOrb } from "./agent-orb";
 import {
   cubicPoint,
   type GraphEdge,
   NODE_HEIGHT,
   NODE_WIDTH,
   type PositionedNode,
-} from "./workflow-layout";
+} from "./agent-detail-helpers";
+import { AgentOrb } from "./agent-orb";
 
 type NodeVisualMeta = {
   label: string;

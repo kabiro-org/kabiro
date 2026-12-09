@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { isDesktopBackgroundKey } from "#domain/interface";
 import { createForgejoClient } from "#forge/forge";
+import type { ImportCredential } from "../../apps/kabiro/src/platform/setup/controller";
 import {
   assertRepositoryIntentMutable,
   createProjectSetupController,
 } from "../../apps/kabiro/src/platform/setup/controller";
-import type { ImportCredential } from "../../apps/kabiro/src/platform/setup/secrets";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 const uid = () => crypto.randomUUID();

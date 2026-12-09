@@ -3,16 +3,16 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
+import type { RuntimeHub } from "../../coding/runtime/api";
+import { reportFailure } from "../../platform/server/failure-log";
+import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { CommandError } from "../../shared/command-error";
 import type { BroadcastPhraser } from "../conversations/api";
-import { reportFailure } from "../../platform/server/failure-log";
 import {
   createModelConnections,
   createModelSettingsController,
   createOpenBaoModelSecrets,
 } from "../models/api";
-import type { RuntimeHub } from "../../coding/runtime/api";
-import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
 import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
@@ -29,9 +29,9 @@ import {
   readAgentRow,
 } from "./controller-types";
 import { createAgentViews } from "./controller-views";
-import { createOpenCodeEvents } from "./opencode-events";
+import { createOpenCodeEvents } from "./opencode-helpers";
 import { createReviewAdmission } from "./review-admission";
-import { createSessionArchives } from "./session-archive-store";
+import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop, type PendingWriterHandoff } from "./stop";
 import { createAgentTurnStore } from "./turn-store";
 import { createWorkerWatchdog } from "./watchdog";

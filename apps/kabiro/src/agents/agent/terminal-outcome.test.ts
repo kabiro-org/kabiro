@@ -5,7 +5,7 @@ import {
   type TerminalInput,
   terminalOutcomeInput,
   validateTerminalMessages,
-} from "./terminal-outcome";
+} from "./turn-lifecycle";
 
 const input: TerminalInput = {
   turnID: "078c949f-0458-4834-9382-a59268aa360c",

@@ -1,9 +1,9 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import { kabiroIdentityClient } from "../../shared/auth-client";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { Input } from "../../app/ui/input";
+import { kabiroIdentityClient } from "../../shared/auth-client";
+import { plainErrorMessage } from "../../shared/command-error";
 
 export function SignIn(props: {
   error: string;

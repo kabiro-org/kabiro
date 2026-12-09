@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { RepoWorkflowNode } from "#domain/project-agents";
-import { type EvalImportParseResult, estimateCostPer1kRuns, parseEvalImportText } from "./format";
 import {
   cubicPoint,
+  type EvalImportParseResult,
+  estimateCostPer1kRuns,
   layoutWorkflowHorizontalDAG,
   NODE_HEIGHT,
   NODE_WIDTH,
-} from "./workflow-layout";
-import { parseWorkspaceStepStdout } from "./workflow-workspace-exec";
+  parseEvalImportText,
+} from "./agent-detail-helpers";
+import { parseWorkspaceStepStdout } from "./agent-workspace-exec";
 
 describe("workflow layout, stdout parser, eval import, and cost estimation", () => {
   test("horizontal DAG layout handles empty/diamond graphs without overlap and interpolates cubic Bezier", () => {

@@ -1,9 +1,110 @@
 import { ticketProgress } from "#domain/interface";
 import type { ProjectAgentEvalSummary } from "#domain/project-agents";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { isActiveTurnState, technicalDesignStale } from "./ticket-state-helpers";
+import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
+
+export function isActiveTurnState(state: string | undefined): boolean {
+  return state === "pending" || state === "dispatching" || state === "running";
+}
+
+export function effectiveOpenReviewThreads(
+  liveCount: number | undefined,
+  deliveryCount: number | undefined,
+): number | undefined {
+  return liveCount ?? deliveryCount;
+}
+
+export function technicalDesignStale(
+  technical: Pick<TechnicalDesignRevision, "requirementRevisionId"> | undefined,
+  latestRevisionID: string | undefined,
+): boolean {
+  return Boolean(technical && technical.requirementRevisionId !== latestRevisionID);
+}
+
+export function resolveHeaderPlanningBadges(options: {
+  technicalBadge: TicketTechnicalBadgeState;
+  hasChange: boolean;
+  hasProposal: boolean;
+  technicalPlanningPending: boolean;
+  planningBusy: boolean;
+  canInterview: boolean;
+  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
+}): {
+  technicalBadge: { label: string; live: boolean } | undefined;
+  clarificationStatus: string | undefined;
+} {
+  const clarificationWorking =
+    options.clarificationAction.working ??
+    (options.clarificationAction.label === "Clarification in progress" ||
+      options.clarificationAction.label === t("tickets.actionClarificationInProgress"));
+  const technicalPlanningActive = Boolean(
+    !options.hasChange &&
+      !options.hasProposal &&
+      options.technicalPlanningPending &&
+      (options.planningBusy || (options.clarificationAction.status && clarificationWorking)),
+  );
+  const technicalBadge =
+    options.technicalBadge.kind === "hidden"
+      ? undefined
+      : options.technicalBadge.kind === "planning-required" && technicalPlanningActive
+        ? { label: "Technical planning in progress", live: true }
+        : { label: options.technicalBadge.label, live: false };
+  const clarificationStatus =
+    options.canInterview && options.clarificationAction.status && !technicalPlanningActive
+      ? options.clarificationAction.label
+      : undefined;
+  return { technicalBadge, clarificationStatus };
+}
+
+type DocumentFields = {
+  id: string;
+  ordinal: number;
+  createdAt?: string | undefined;
+  title: string;
+  description: string;
+  canonicalContent: string;
+  requirementRevisionId: string | null;
+};
+type ImplementationFields = { id: string; approvedAt?: string | null | undefined };
+
+function documentSignature(document: DocumentFields) {
+  return JSON.stringify([document.title, document.description, document.canonicalContent]);
+}
+
+// The document that was current when the implementation's requirements were approved.
+export function approvedDocument(
+  documents: readonly DocumentFields[],
+  implementation: ImplementationFields,
+) {
+  const approvedAt = Date.parse(implementation.approvedAt ?? "");
+  if (Number.isNaN(approvedAt)) return undefined;
+  const before = documents
+    .filter((document) => Date.parse(document.createdAt ?? "") <= approvedAt)
+    .sort(
+      (a, b) =>
+        Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || b.ordinal - a.ordinal,
+    );
+  return (
+    before.find((document) => document.requirementRevisionId === implementation.id) ?? before[0]
+  );
+}
+
+// Compares what the document says, not when it was saved: writing the approved text back
+// after an edit leaves nothing to announce. Without a recorded baseline the later save time
+// is the only evidence, so the notice stays.
+export function documentChangedSinceImplementation(
+  documents: readonly DocumentFields[],
+  implementation: ImplementationFields | undefined,
+) {
+  const current = documents[0];
+  if (!current || !implementation?.approvedAt) return false;
+  const approvedAt = Date.parse(implementation.approvedAt);
+  if (Number.isNaN(approvedAt) || !(Date.parse(current.createdAt ?? "") > approvedAt)) return false;
+  const baseline = approvedDocument(documents, implementation);
+  if (!baseline) return true;
+  return baseline.id !== current.id && documentSignature(baseline) !== documentSignature(current);
+}
 
 export type TicketTechnicalBadgeState =
   | { kind: "hidden" }

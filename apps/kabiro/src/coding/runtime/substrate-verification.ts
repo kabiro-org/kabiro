@@ -16,20 +16,18 @@ import {
   substrateTemplateSHA256,
 } from "./substrate";
 import {
-  type BoundNativeProvisioningFacts,
-  readProvisionResources,
-} from "./substrate-bound-provisioning";
-import {
   assertCurrentSubstrateDatabase,
+  type BoundNativeProvisioningFacts,
   buildBoundSubstrateBase,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
   type ProjectConfigurationReader,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
+  readProvisionResources,
   renderBoundSubstrateTemplate,
   substrateAtespaceName,
-} from "./substrate-provisioning-shared";
+} from "./substrate-configuration";
 import { substrateVerificationAuthorityIn } from "./substrate-verification-grant";
 import {
   retainedSubstrateConfiguration,

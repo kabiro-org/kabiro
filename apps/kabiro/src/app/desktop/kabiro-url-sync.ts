@@ -1,22 +1,22 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, flush, untrack } from "solid-js";
-import { takeSettingsReturn } from "../../platform/access/settings-return";
+import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Change } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
-import { t } from "../i18n/client";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
-import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
-import { type KabiroLocation, kabiroPath } from "../navigation/location";
-import type { KabiroNavigation } from "../navigation/router";
-import type { ConversationView } from "../../agents/orchestrator/contracts";
-import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";
+import type { createKnowledgeState } from "../../planning/knowledge/state";
+import type { createProjectPlanning } from "../../planning/projects/planning";
+import { takeSettingsReturn } from "../../platform/access/settings-return";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";
 import type {
   ProjectWorkspaceState,
   WorkspaceTab,
   WorkspaceView,
 } from "../../shared/workspace-tabs";
+import { t } from "../i18n/client";
+import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
+import { type KabiroLocation, kabiroPath } from "../navigation/location";
+import type { KabiroNavigation } from "../navigation/router";
 import type { ReadTicketDetail, TicketDetail } from "./contracts";
 
 export interface KabiroUrlSyncDependencies {

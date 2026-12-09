@@ -4,10 +4,9 @@ import { formatPlural, t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import type { SplitPaneSlot } from "./desktop-space-state";
-import { useDesktopWorkspace } from "./desktop-workspace-context";
-import type { TopDockModel } from "./kabiro-view-models";
+import { type TopDockModel, useDesktopWorkspace } from "./kabiro-view-models";
+import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "./runtime-navigation";
 import { DockProfileMenu, DockProjectMenu } from "./top-dock-menus";
-import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "./workspace-chunks";
 
 export type DockDragPayload =
   | { kind: "orchestrator" }

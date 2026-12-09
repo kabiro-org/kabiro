@@ -2,7 +2,7 @@ import { createEffect, For, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import { adjacentScenario, reviewTime, timedScenarios } from "./playback";
+import { adjacentScenario, reviewTime, timedScenarios } from "./panel-state";
 
 export type RecordingStageHandle = {
   pause(): void;

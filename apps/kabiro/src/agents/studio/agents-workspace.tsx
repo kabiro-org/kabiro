@@ -18,12 +18,13 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { errorText } from "./agent-detail-helpers";
 import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detail";
-import { AgentsCatalogHome, CreateAgentDialog } from "./agents-workspace-catalog";
 import {
+  AgentsCatalogHome,
   AgentsWorkspaceSidebar,
+  CreateAgentDialog,
   type StudioSection,
   type UnifiedAgentEntry,
-} from "./agents-workspace-sidebar";
+} from "./agents-workspace-catalog";
 import { ActivityCatalogView, ToolsAndMcpsCatalogView } from "./studio-catalog-views";
 import { WorkflowGraphView } from "./workflow-graph-view";
 

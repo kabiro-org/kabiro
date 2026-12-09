@@ -2,16 +2,20 @@ import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { plainErrorMessage } from "../../shared/command-error";
-import { type ProjectWorkspaceState, selectedWorkspaceTab } from "../../shared/workspace-tabs";
+import {
+  type ProjectWorkspaceState,
+  selectedWorkspaceTab,
+  type WorkspaceView,
+} from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { PlanningClient } from "../realtime/planning-state";
-import { orderedDesktopBackgrounds } from "./artworks";
 import {
+  orderedDesktopBackgrounds,
   projectIDFromPathname,
   readCachedDesktopBackground,
   writeCachedDesktopBackground,
-} from "./background-cache";
-import type { DesktopProject } from "./contracts";
+} from "./artworks";
+import type { DesktopMutation, DesktopProject } from "./contracts";
 import {
   type RuntimeSplitMode,
   resolveDesktopSpace,
@@ -19,27 +23,237 @@ import {
   type SplitPaneSlot,
   type TicketArtifactMode,
 } from "./desktop-space-state";
-import {
-  createBackgroundPickerState,
-  createDesktopDomRefs,
-  createFocusOpenerState,
-  createInitialDesktopChromeState,
-  type DesktopChromeEvent,
-  type DesktopDomRefs,
-  type DesktopMenuOverlay,
-  deferEffect,
-  type FocusOpenerState,
-  isFocusableElement,
-  resolveDesktopTitle,
-  resolveNoticesInset,
-  selectWorkspaceFocusSelector,
-  shouldCancelWorkspaceFocusHandoff,
-  shouldRestoreWorkspaceFocus,
-  transitionDesktopChrome,
-  updateBackgroundPickerExpanded,
-} from "./window-state-machine";
 
-export type { DesktopMenuOverlay } from "./window-state-machine";
+export type DesktopMenuOverlay = "none" | "project-menu" | "wallpaper-menu" | "profile-menu";
+
+export interface DesktopChromeState {
+  readonly activeMenu: DesktopMenuOverlay;
+  readonly narrowViewport: boolean;
+}
+
+export type DesktopChromeEvent =
+  | { type: "toggle-menu"; menu: Exclude<DesktopMenuOverlay, "none"> }
+  | { type: "set-menu"; menu: DesktopMenuOverlay }
+  | { type: "close-menus" }
+  | { type: "viewport-changed"; narrow: boolean };
+
+export function createInitialDesktopChromeState(): DesktopChromeState {
+  return {
+    activeMenu: "none",
+    narrowViewport: false,
+  };
+}
+
+export function transitionDesktopChrome(
+  state: DesktopChromeState,
+  event: DesktopChromeEvent,
+): DesktopChromeState {
+  switch (event.type) {
+    case "toggle-menu":
+      return {
+        ...state,
+        activeMenu: state.activeMenu === event.menu ? "none" : event.menu,
+      };
+    case "set-menu":
+      return state.activeMenu === event.menu ? state : { ...state, activeMenu: event.menu };
+    case "close-menus":
+      return state.activeMenu === "none" ? state : { ...state, activeMenu: "none" };
+    case "viewport-changed":
+      return {
+        activeMenu: "none",
+        narrowViewport: event.narrow,
+      };
+  }
+}
+
+interface DesktopDomRefs {
+  workspaceElement: HTMLElement | undefined;
+  desktopElement: HTMLElement | undefined;
+  noticesElement: HTMLDivElement | undefined;
+}
+
+function createDesktopDomRefs(): DesktopDomRefs {
+  return {
+    workspaceElement: undefined,
+    desktopElement: undefined,
+    noticesElement: undefined,
+  };
+}
+
+interface FocusOpenerState {
+  workspace: HTMLElement | undefined;
+}
+
+function createFocusOpenerState(): FocusOpenerState {
+  return {
+    workspace: undefined,
+  };
+}
+
+export interface BackgroundPickerState {
+  readonly firstKey: DesktopBackgroundKey;
+  readonly expanded: boolean;
+}
+
+export function createBackgroundPickerState(firstKey: DesktopBackgroundKey): BackgroundPickerState {
+  return { firstKey, expanded: false };
+}
+
+export function updateBackgroundPickerExpanded(
+  state: BackgroundPickerState,
+  next: boolean | ((previous: boolean) => boolean),
+): BackgroundPickerState {
+  const expanded = typeof next === "function" ? next(state.expanded) : next;
+  return expanded === state.expanded ? state : { ...state, expanded };
+}
+
+export function shouldRestoreWorkspaceFocus(
+  nextVisible: boolean,
+  wasVisible: boolean,
+  focusInsideWorkspaceOrBody: boolean,
+): boolean {
+  return !nextVisible && wasVisible && focusInsideWorkspaceOrBody;
+}
+
+export function selectWorkspaceFocusSelector(view: WorkspaceView | undefined): string | null {
+  if (view === "ticket-draft") return '.ticket-inline-title, [aria-label="Ticket title"]';
+  if (view === "ticket") return "article.ticket-document:not([hidden])";
+  return null;
+}
+
+export function shouldCancelWorkspaceFocusHandoff(params: {
+  panelContainsActive: boolean;
+  activeMenu: DesktopMenuOverlay;
+  activeIsExternalControl: boolean;
+}): boolean {
+  return (
+    params.panelContainsActive || params.activeMenu !== "none" || params.activeIsExternalControl
+  );
+}
+
+export function resolveDesktopTitle(
+  tabLabel: string | undefined,
+  projectName: string | undefined,
+): string {
+  return [tabLabel, projectName, "Kabiro"].filter(Boolean).join(" · ");
+}
+
+function resolveNoticesInset(children: Iterable<Element>): string {
+  const lasting = Array.from(children).filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && !child.hasAttribute("data-transient"),
+  );
+  const last = lasting.at(-1);
+  return last ? `${last.offsetTop + last.offsetHeight + 8}px` : "0px";
+}
+
+function isFocusableElement(element: HTMLElement | undefined): boolean {
+  return Boolean(
+    element?.isConnected && !element.closest("[inert]") && element.getClientRects().length > 0,
+  );
+}
+
+export function deferEffect(
+  schedule: (callback: () => void) => void,
+  setup: (signal: AbortSignal) => (() => void) | undefined,
+): () => void {
+  const controller = new AbortController();
+  const cleanups: Array<() => void> = [];
+  schedule(() => {
+    if (controller.signal.aborted) return;
+    const teardown = setup(controller.signal);
+    if (teardown) cleanups.push(teardown);
+  });
+  return () => {
+    controller.abort();
+    for (const teardown of cleanups.splice(0)) teardown();
+  };
+}
+
+export interface DesktopLifecycleGuard {
+  disposed: boolean;
+  ticketReadGeneration: number;
+  bumpTicketReadGeneration(): number;
+  beginModelAvailabilityRead(): number;
+  isCurrentModelAvailabilityRead(generation: number): boolean;
+  dispose(): void;
+}
+
+export function createDesktopLifecycleGuard(): DesktopLifecycleGuard {
+  const state = {
+    disposed: false,
+    ticketReadGeneration: 0,
+    modelAvailabilityReadGeneration: 0,
+  };
+  return {
+    get disposed() {
+      return state.disposed;
+    },
+    set disposed(value: boolean) {
+      state.disposed = value;
+    },
+    get ticketReadGeneration() {
+      return state.ticketReadGeneration;
+    },
+    set ticketReadGeneration(value: number) {
+      state.ticketReadGeneration = value;
+    },
+    bumpTicketReadGeneration() {
+      state.ticketReadGeneration += 1;
+      return state.ticketReadGeneration;
+    },
+    beginModelAvailabilityRead() {
+      state.modelAvailabilityReadGeneration += 1;
+      return state.modelAvailabilityReadGeneration;
+    },
+    isCurrentModelAvailabilityRead(generation: number) {
+      return !state.disposed && generation === state.modelAvailabilityReadGeneration;
+    },
+    dispose() {
+      state.disposed = true;
+    },
+  };
+}
+
+export function resolveBesideCompanion(
+  windowState: ReturnType<typeof createKabiroWindowState>,
+): SplitPaneSlot {
+  const currentSpace = windowState.desktopSpace();
+  if (currentSpace === "chat" || windowState.secondaryPane() === "chat") return "chat";
+  if (currentSpace === "my-ide" || windowState.secondaryPane() === "ide") return "ide";
+  if (currentSpace === "live-app" || windowState.secondaryPane() === "preview") return "preview";
+  return "board";
+}
+
+export function createDesktopCommandState(contextKey: () => string) {
+  const [error, setError] = createSignal("");
+  const [pendingContexts, setPendingContexts] = createSignal<Record<string, number>>({});
+  const mutate: DesktopMutation = async (operation, contextIsCurrent, key = contextKey()) => {
+    const isCurrent = contextIsCurrent ?? (() => contextKey() === key);
+    setPendingContexts((contexts) => ({ ...contexts, [key]: (contexts[key] ?? 0) + 1 }));
+    setError("");
+    try {
+      return { ok: true, value: await operation() };
+    } catch (cause) {
+      if (isCurrent())
+        setError(
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("desktop.errKabiroCommandFailed"),
+        );
+      return { ok: false };
+    } finally {
+      setPendingContexts((contexts) => {
+        const next = { ...contexts };
+        const remaining = (contexts[key] ?? 1) - 1;
+        if (remaining > 0) next[key] = remaining;
+        else delete next[key];
+        return next;
+      });
+    }
+  };
+  return { error, setError, pendingContexts, mutate };
+}
 
 function createDesktopFocusController(options: {
   refs: DesktopDomRefs;

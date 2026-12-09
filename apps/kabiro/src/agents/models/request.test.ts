@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ModelRequestError, readModelRequest } from "./request";
+import { ModelRequestError, readModelRequest } from "./relay";
 
 async function withRoot(prefix: string, run: (root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), prefix));

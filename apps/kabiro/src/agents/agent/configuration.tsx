@@ -6,7 +6,7 @@ import { t } from "../../app/i18n/client";
 import { getProjectModels } from "../../platform/server-functions/models";
 import { serverCall } from "../../platform/server-functions/result";
 import { getSkillLibrary } from "../../platform/server-functions/skills";
-import { projectFailureNotice } from "./failure-notice";
+import { projectFailureNotice } from "./native-errors";
 
 export function AgentBlockers(props: {
   projectID: string | undefined;

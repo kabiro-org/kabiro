@@ -10,8 +10,8 @@ import {
 } from "@ui-sdk/solid/select";
 import type { ComponentProps } from "solid-js";
 import { For, omit, Show } from "solid-js";
+import { joinClass, mergePartClass } from "./client";
 import { Icon } from "./icon";
-import { joinClass, mergePartClass } from "./class-name";
 
 export const Select = PrimitiveSelect;
 export const SelectTrigger = PrimitiveSelectTrigger;

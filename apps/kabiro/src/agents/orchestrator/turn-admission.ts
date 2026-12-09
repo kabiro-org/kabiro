@@ -1,7 +1,7 @@
 import { and, desc, eq, exists, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   conversationEntry,
   requirementRevision,
@@ -10,25 +10,96 @@ import {
   ticketRevision,
 } from "#db/schema";
 import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/agent-execution";
-import { interviewQuestionInput, normalizeInterviewAnswer } from "#domain/conversation";
+import {
+  interviewQuestionInput,
+  normalizeInterviewAnswer,
+  type ProjectAgentProgress,
+} from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
 import { technicalPlanningBaseInput } from "#domain/requirement";
+import type { createMCPConnections } from "../../integrations/mcp/api";
+import type { createKnowledgeController } from "../../planning/knowledge/api";
+import type { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import type { createAgentTurnStore, createUsageObservations } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { offloadTurnMetaBlobs } from "../turn-authority/api";
 import {
   appendConversationEntry,
+  type BroadcastPhraser,
+  type ConversationEntry,
   type ConversationRow,
   ensureConversationIn,
   lockConversation,
 } from "../conversations/api";
+import type { createModelConnections, createModelSettingsController } from "../models/api";
+import type { createSkillController } from "../skills/api";
+import { offloadTurnMetaBlobs } from "../turn-authority/api";
+import type { ProjectStreamRuntime } from "./stream-runtime";
 import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
-import type {
-  ProjectAgentDatabase,
-  ProjectTurnAdmissionDeps,
-  ProjectTurnRequest,
-} from "./turn-types";
+
+export type ProjectAgentDatabase = ReturnType<typeof createDatabase>;
+
+export type ProjectResponseObserver = {
+  admitted(turnId: string): void;
+  progress?(turnId: string, progress: ProjectAgentProgress): void;
+  answerText(turnId: string, text: string): void;
+};
+
+export type WorkerCoordinator = {
+  promptWorker(changeID: string, text: string, userID: string, commandID: string): Promise<unknown>;
+  stopWorker(changeID: string): Promise<unknown>;
+};
+
+export type ProjectKnowledgeTools = Pick<
+  ReturnType<typeof createKnowledgeController>,
+  "codePaths" | "code"
+>;
+
+export type RetainedMessagesReader = (
+  conversationID: string,
+  contextID?: string,
+) => Promise<{ messages: unknown[]; messagesAvailable: boolean } | undefined>;
+
+export type ProjectTurnRequest =
+  | Omit<Extract<AgentTurnCommand, { kind: "project-message" }>, "conversationId">
+  | Omit<Extract<AgentTurnCommand, { kind: "project-answer" }>, "conversationId">;
+
+export type ProjectTurnAdmissionDeps = {
+  database: ProjectAgentDatabase;
+  turns: ReturnType<typeof createAgentTurnStore>;
+  modelSettings: ReturnType<typeof createModelSettingsController>;
+  modelConnections: ReturnType<typeof createModelConnections>;
+  skills: ReturnType<typeof createSkillController>;
+};
+
+export type ProjectTurnExecutionDeps = {
+  database: ProjectAgentDatabase;
+  access: ReturnType<typeof createAccessController>;
+  turns: ReturnType<typeof createAgentTurnStore>;
+  modelConnections: ReturnType<typeof createModelConnections>;
+  skills: ReturnType<typeof createSkillController>;
+  usage: ReturnType<typeof createUsageObservations>;
+  progress: Map<string, ProjectAgentProgress>;
+  responses: Set<AbortController>;
+  getStreamRuntime: () => Promise<ProjectStreamRuntime>;
+  setDeveloperRestricted?: (turnID: string, check: () => boolean) => void;
+  isClosed: () => boolean;
+  onDispatchStarted: (turnID: string) => void;
+  knowledge?: ProjectKnowledgeTools;
+  mcp?: ReturnType<typeof createMCPConnections>;
+  coordinator?: WorkerCoordinator;
+  broadcastPhraser?: BroadcastPhraser;
+};
+
+export function filterVisibleEntries(history: ConversationEntry[], developer: boolean) {
+  if (developer) return history;
+  return history.filter(
+    (entry) =>
+      entry.payload["visibility"] !== "developer" &&
+      !entry.citations.some((citation) => citation.source === "code"),
+  );
+}
 
 type AdmittedTicketContext = Awaited<ReturnType<typeof admittedTicketContext>>;
 type AdmittedProjectContext = Awaited<ReturnType<typeof admittedProjectContext>>;

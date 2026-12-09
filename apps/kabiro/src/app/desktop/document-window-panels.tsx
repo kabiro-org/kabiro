@@ -15,9 +15,8 @@ import { serverCall } from "../../platform/server-functions/result";
 import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { resolveLocalConnectContext } from "./desktop-modals";
-import { useDesktopWorkspace } from "./desktop-workspace-context";
-import type { DocumentWindowModel } from "./kabiro-view-models";
-import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./workspace-chunks";
+import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
+import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
 const InboxWorkspace = lazy(async () => ({
   default: (await import("../../planning/inbox/workspace")).InboxWorkspace,

@@ -15,10 +15,22 @@ import {
 import { attachmentIDs, attachmentLimits, attachmentSummary } from "#domain/conversation";
 import type { AgentTurnRecord } from "../../agents/agent/turn-record";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { type BlobRef, readJsonBlob, readTextBlob } from "../../platform/storage/objects";
+import {
+  objectDigest as attachmentDigest,
+  type BlobRef,
+  type PrivateObjects,
+  readJsonBlob,
+  readTextBlob,
+} from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import type { ConvertedAttachment } from "./conversion";
-import { type AttachmentObjects, attachmentDigest } from "./objects";
+
+export {
+  createPrivateObjects as createAttachmentObjects,
+  objectDigest as attachmentDigest,
+} from "../../platform/storage/objects";
+
+export type AttachmentObjects = Pick<PrivateObjects, "put" | "read" | "remove">;
 
 export type AttachmentDatabase = ReturnType<typeof createDatabase>;
 export type AttachmentDrizzle = ReturnType<typeof drizzleTransaction>;

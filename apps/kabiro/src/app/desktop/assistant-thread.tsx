@@ -14,9 +14,9 @@ import { repositoryLink } from "../../planning/knowledge/source-link";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./agent-view-state";
 import { followConversation } from "./assistant-interaction";
 import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
+import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { OrchestratorActionCards } from "./orchestrator-chrome";
 import {

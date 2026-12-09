@@ -8,7 +8,7 @@ import {
 } from "@ui-sdk/solid/trigger-menu";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
-import { mergePartClass } from "./class-name";
+import { mergePartClass } from "./client";
 
 export { textFieldAdapter };
 export const TriggerMenu = PrimitiveTriggerMenu;

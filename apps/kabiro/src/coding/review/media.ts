@@ -26,8 +26,8 @@ import {
   runtimeAttempt,
 } from "#db/schema";
 import { validateTerminalCastBytes } from "#domain/terminal-replay";
-import { CommandError } from "../../shared/command-error";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
 import { reviewChangeIn } from "./controller";
 
 export const maximumRecordingBytes = 96 * 1024 * 1024;

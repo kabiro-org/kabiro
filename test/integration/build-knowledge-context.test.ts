@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { buildKnowledgeContext } from "../../apps/kabiro/src/agents/agent/knowledge-context";
+import {
+  buildKnowledgeContext,
+  createChangeAdmission,
+} from "../../apps/kabiro/src/agents/agent/change-admission";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 
 test("Build freezes only authorized active Project Knowledge in its exact dispatch input", async () => {

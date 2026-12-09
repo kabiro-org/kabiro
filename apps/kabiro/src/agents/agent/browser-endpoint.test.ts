@@ -7,7 +7,7 @@ import {
   isTransientRenewalFailure,
   reopenableBrowserFailure,
   safeBrowserFailureMessage,
-} from "./browser-controller-types";
+} from "./browser-controller-session";
 import {
   browserMcpResult,
   createBuildBrowserEndpoint,

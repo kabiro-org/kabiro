@@ -4,22 +4,20 @@ import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { resolvedLocale, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import {
+  buildWebVttCaptions,
+  getRetainedReviewView,
   initialMediaState,
   markMediaFailed,
   markMediaLoaded,
+  type PanelReviewCapture,
   type RecordingMediaState,
   resetMediaForRecording,
+  scenarioAt,
   setMediaPaused,
   setMediaPlayhead,
-  updateMediaMetadata,
-} from "./panel-machine";
-import {
-  buildWebVttCaptions,
-  getRetainedReviewView,
-  type PanelReviewCapture,
   shouldPreservePausedScenario,
+  updateMediaMetadata,
 } from "./panel-state";
-import { scenarioAt } from "./playback";
 import {
   handlePlayerKeyDown,
   RecordingScenarioSummary,

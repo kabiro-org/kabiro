@@ -1,11 +1,18 @@
 import { z } from "zod";
-import { interviewQuestionInput, type ProjectAgentOutput } from "#domain/conversation";
+import type { AgentTurnCommand } from "#domain/agent-execution";
+import {
+  type InterviewAnswer,
+  type InterviewQuestion,
+  interviewQuestionInput,
+  type ProjectAgentOutput,
+} from "#domain/conversation";
 import { modelProvider } from "#domain/models";
 import { type TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { SkillRevision } from "#domain/skills-and-mcp";
+import { recordedMastraUsage } from "../../platform/usage/record-mastra";
+import { CommandError } from "../../shared/command-error";
 import type { createAgentTurnStore } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../../shared/command-error";
 import {
   appendConversationEntry,
   type ConversationEntry,
@@ -14,21 +21,58 @@ import {
 } from "../conversations/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { installationPlanningConnection } from "../models/resolver";
-import { recordedMastraUsage } from "../../platform/usage/record-mastra";
 import { generateProjectResponse } from "./adapter";
-import { isRequirementsInterview, planningRequest } from "./interview-intent";
-import { canAdvanceInterviewRound } from "./interview-round";
+import {
+  filterVisibleEntries,
+  type ProjectResponseObserver,
+  type ProjectTurnExecutionDeps,
+} from "./turn-admission";
 import { classifyExecutionFailure, publishProjectOutput } from "./turn-publication";
 import {
   assembleTurnTools,
   createTurnObservationState,
   type ProjectTurnCommand,
 } from "./turn-tools";
-import {
-  filterVisibleEntries,
-  type ProjectResponseObserver,
-  type ProjectTurnExecutionDeps,
-} from "./turn-types";
+
+// Declared independent choices are safe to advance without inference. A custom
+// choice leaves that declaration; explicit corrections of free text also replan.
+// This is a conservative dispatch rule, not a semantic classifier.
+export function canAdvanceInterviewRound(question: InterviewQuestion, answer: InterviewAnswer) {
+  if (question.type !== "free-text" && answer.customText) return false;
+  return !/(?:^|[.!?]\s*)(?:actually\b|instead\b|correction\b|change (?:of )?direction\b|forget (?:that|the)\b|on second thought\b|korrektur\b|stattdessen\b|eigentlich\b|richtungswechsel\b|anders als\b)/iu.test(
+    answer.customText,
+  );
+}
+
+export function isRequirementsInterview(
+  command: Extract<AgentTurnCommand, { kind: "project-message" | "project-answer" }>,
+  history: readonly ConversationEntry[],
+) {
+  if (command.kind === "project-message")
+    return command.intent === "requirements-interview" || command.intent === "full-planning";
+  const question = history.find((entry) => entry.id === command.questionEntryId);
+  // Project planning also uses question controls. Follow the request which
+  // produced this question, not the fact that the next command is an answer.
+  // Research during a paused interview does not replace its original intent.
+  const request = question
+    ? history.findLast((entry) => entry.ordinal < question.ordinal && entry.kind === "user-message")
+    : undefined;
+  return request
+    ? ["requirements-interview", "full-planning"].includes(String(request.payload["intent"]))
+    : Boolean(command.ticketId);
+}
+
+function planningRequest(
+  command: Extract<AgentTurnCommand, { kind: "project-message" | "project-answer" }>,
+  history: readonly ConversationEntry[],
+) {
+  if (command.kind === "project-message")
+    return history.find((entry) => entry.payload["commandId"] === command.commandId);
+  const question = history.find((entry) => entry.id === command.questionEntryId);
+  return question
+    ? history.findLast((entry) => entry.ordinal < question.ordinal && entry.kind === "user-message")
+    : undefined;
+}
 
 async function tryAdvanceInterviewRound(
   turns: ReturnType<typeof createAgentTurnStore>,

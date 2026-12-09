@@ -4,7 +4,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import { confirmSettledOpenCodeInput } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { connectOpenCodeBrowser } from "../../apps/kabiro/src/agents/agent/opencode-browser";
+import { connectOpenCodeBrowser } from "../../apps/kabiro/src/agents/agent/opencode-helpers";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { docker, observe, pinnedOpenCode } from "../fixtures/pinned-opencode";

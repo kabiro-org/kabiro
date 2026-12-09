@@ -1,12 +1,13 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
-  projectSetupFields,
   type ProjectSetupFields,
   type ProjectSetupView,
+  projectSetupFields,
 } from "#domain/project";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import { Input } from "../../app/ui/input";
+import { plainErrorMessage } from "../../shared/command-error";
 import { serverCall } from "../server-functions/result";
 import {
   beginSetupDraft,
@@ -17,9 +18,7 @@ import {
   saveSetupDraft,
   startAnotherSetupDraft,
 } from "../server-functions/setup";
-import { Input } from "../../app/ui/input";
-import { SetupInspection } from "./inspection-panel";
-import { SetupReadiness } from "./readiness-panel";
+import { SetupInspection, SetupReadiness } from "./inspection-panel";
 
 const slugifySetupName = (value: string) =>
   value

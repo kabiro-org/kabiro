@@ -1,10 +1,10 @@
 import { mock } from "bun:test";
 import { strict as assert } from "node:assert";
-import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/agent-command-ids";
 import {
   type ConversationView,
   conversationViewSchema,
 } from "../../apps/kabiro/src/agents/orchestrator/contracts";
+import { createAgentCommandIds } from "../../apps/kabiro/src/app/desktop/kabiro-agent-state";
 
 // Each test runs this fixture in a separate process. Transport replacements must
 // never leak into another test or the live Kabiro.

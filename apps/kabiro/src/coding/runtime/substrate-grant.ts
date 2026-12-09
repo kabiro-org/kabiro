@@ -3,11 +3,13 @@ import {
   desc,
   eq,
   sql as expression,
+  gt,
   inArray,
   isNotNull,
   isNull,
   notExists,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -15,6 +17,7 @@ import {
   changeCommitOperation,
   developmentWorkspace,
   runtimeAttempt,
+  substrateProvision,
 } from "#db/schema";
 import { createAgentTurnStore } from "../../agents/agent/api";
 import { retainedSourcePreparationIn } from "../../platform/access/api";
@@ -22,6 +25,11 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { substrateIsolatedGrantIn, substrateIsolatedPrincipalIn } from "./substrate-isolated-grant";
+import {
+  substrateVerificationGrantIn,
+  substrateVerificationPrincipalIn,
+} from "./substrate-verification-grant";
 
 export const substrateBootstrapContinuationBlocked =
   "Initial startup has an unsettled outcome with Source retained in its original Actor. Reconcile the startup outcome before continuing; no Feature or lifecycle hook was repeated.";
@@ -404,4 +412,169 @@ export async function substrateWorkspaceSourceIn(
   const principal = await substrateRuntimePrincipalIn(sql, attemptID);
   await substrateWorkspaceGrantIn(database, sql, scope.workspaceID, principal, true);
   return scope.repository;
+}
+
+type ProjectEntry = {
+  projectTemplate: unknown;
+  actorUID: string;
+  workspaceID: string | null;
+};
+
+// Resolve only the admitted native owner's immutable bytes. Provisioning is not
+// product authority: isolated owners must still pass their existing exact-job
+// grants. Workspace writer/Source grants remain with the caller, which has its
+// database owner and must distinguish a pending Source lease from revocation.
+export async function nativeProjectEntryIn(
+  sql: DatabaseTransaction,
+  attemptID: string,
+): Promise<ProjectEntry> {
+  const denied = () =>
+    new CommandError("forbidden", "Current native Project entry grant is unavailable");
+  const db = drizzleTransaction(sql);
+  const attempt = alias(runtimeAttempt, "attempt");
+  const newerAttempt = alias(runtimeAttempt, "newer");
+  const [binding] = await db
+    .select({
+      projectID: attempt.projectId,
+      generation: expression<number>`${attempt.generation}::float8`,
+      actorUID: expression<string>`${attempt.actorUid}`,
+      workspaceID: attempt.workspaceId,
+      isolatedKind: attempt.isolatedKind,
+      verificationID: attempt.verificationId,
+    })
+    .from(attempt)
+    .where(
+      and(
+        eq(attempt.id, attemptID),
+        inArray(attempt.state, ["starting", "ready"]),
+        isNull(attempt.stopIntendedAt),
+        isNotNull(attempt.actorUid),
+        expression`(${attempt.meta}->>'createAttemptedAt') IS NOT NULL`,
+        expression`NOT COALESCE((${attempt.meta}->>'createRejected')::boolean, false)`,
+        isNull(attempt.deleteIntendedAt),
+        isNull(attempt.deletedAt),
+        notExists(
+          db
+            .select({ id: newerAttempt.id })
+            .from(newerAttempt)
+            .where(
+              and(
+                eq(newerAttempt.workspaceId, attempt.workspaceId),
+                gt(newerAttempt.generation, attempt.generation),
+              ),
+            ),
+        ),
+      ),
+    )
+    .for("share", { of: attempt });
+  if (!binding) throw denied();
+  const result = (projectTemplate: unknown): ProjectEntry => ({
+    projectTemplate,
+    actorUID: binding.actorUID,
+    workspaceID: binding.workspaceID,
+  });
+  if (binding.workspaceID) {
+    const [provision] = await db
+      .select({
+        projectTemplate: expression<unknown>`${substrateProvision.intent}->'projectTemplate'`,
+      })
+      .from(substrateProvision)
+      .where(
+        and(
+          eq(substrateProvision.ownerId, binding.workspaceID),
+          eq(substrateProvision.kind, "workspace"),
+          eq(substrateProvision.generation, binding.generation),
+        ),
+      )
+      .for("share");
+    if (!provision) throw denied();
+    return result(provision.projectTemplate);
+  }
+  if (binding.isolatedKind === "verification" && binding.verificationID) {
+    const provisionRow = alias(substrateProvision, "provision");
+    const newerProvision = alias(substrateProvision, "newer");
+    const [provision] = await db
+      .select({
+        projectTemplate: expression<unknown>`${provisionRow.intent}->'projectTemplate'`,
+      })
+      .from(provisionRow)
+      .where(
+        and(
+          eq(provisionRow.kind, "verification"),
+          eq(provisionRow.runtimeAttemptId, attemptID),
+          eq(provisionRow.ownerId, binding.verificationID),
+          eq(provisionRow.generation, binding.generation),
+          notExists(
+            db
+              .select({ id: newerProvision.runtimeAttemptId })
+              .from(newerProvision)
+              .where(
+                and(
+                  eq(newerProvision.ownerId, provisionRow.ownerId),
+                  eq(newerProvision.kind, "verification"),
+                  gt(newerProvision.generation, provisionRow.generation),
+                ),
+              ),
+          ),
+        ),
+      )
+      .for("share", { of: provisionRow });
+    if (!provision) throw denied();
+    const principal = await substrateVerificationPrincipalIn(sql, attemptID);
+    await substrateVerificationGrantIn(
+      sql,
+      binding.projectID,
+      binding.verificationID,
+      attemptID,
+      principal,
+    );
+    return result(provision.projectTemplate);
+  }
+  if (binding.isolatedKind === "staging" || binding.isolatedKind === "publication") {
+    const provisionRow = alias(substrateProvision, "provision");
+    const newerProvision = alias(substrateProvision, "newer");
+    const [provision] = await db
+      .select({
+        projectTemplate: expression<unknown>`${provisionRow.intent}->'projectTemplate'`,
+        isolatedID: provisionRow.ownerId,
+        promotionID: expression<string | null>`${provisionRow.intent}->>'promotionID'`,
+      })
+      .from(provisionRow)
+      .where(
+        and(
+          eq(provisionRow.runtimeAttemptId, attemptID),
+          eq(provisionRow.projectId, binding.projectID),
+          eq(provisionRow.kind, binding.isolatedKind),
+          eq(provisionRow.generation, binding.generation),
+          notExists(
+            db
+              .select({ id: newerProvision.runtimeAttemptId })
+              .from(newerProvision)
+              .where(
+                and(
+                  eq(newerProvision.ownerId, provisionRow.ownerId),
+                  eq(newerProvision.kind, provisionRow.kind),
+                  gt(newerProvision.generation, provisionRow.generation),
+                ),
+              ),
+          ),
+        ),
+      )
+      .for("share", { of: provisionRow });
+    if (!provision) throw denied();
+    const principal = await substrateIsolatedPrincipalIn(sql, attemptID);
+    await substrateIsolatedGrantIn(
+      sql,
+      binding.projectID,
+      {
+        isolatedKind: binding.isolatedKind,
+        isolatedID: provision.isolatedID,
+        promotionID: provision.promotionID,
+      },
+      attemptID,
+      principal,
+    );
+    return result(provision.projectTemplate);
+  }
+  throw denied();
 }

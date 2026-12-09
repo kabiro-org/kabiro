@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SystemContract } from "#domain/system-contract";
-import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/previews";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
+import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

@@ -19,7 +19,7 @@ import {
   type PreviewReviewData,
   parsePreviewBridgeMessage,
   readPreviewTheme,
-} from "./preview-state";
+} from "./panel-state";
 
 function localizedToggleLabel(mode: PreviewBridgeMode, draft: PreviewDraftState): string {
   if (mode.kind !== "idle") return t("workspace.previewDoneCommenting");

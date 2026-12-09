@@ -1,10 +1,10 @@
 import { createEffect, createSignal, Show } from "solid-js";
+import { t } from "../../app/i18n/client";
+import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../../app/i18n/client";
 import { getAuthenticationState } from "../server-functions/access";
 import { type ServerValue, serverCall } from "../server-functions/result";
-import { Input } from "../../app/ui/input";
 
 export function FreshAuthentication(props: {
   active?: boolean | undefined;

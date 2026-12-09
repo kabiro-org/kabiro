@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
-import type { Ticket } from "../../coding/change/contracts";
 import { t } from "../../app/i18n/client";
+import type { Ticket } from "../../coding/change/contracts";
 
 export function TrashWorkspace(props: {
   tickets: readonly Ticket[];

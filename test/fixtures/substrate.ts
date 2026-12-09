@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { createDatabase } from "#db/client";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { runtimeIdentity } from "#domain/runtime";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/runtime-shutdown";
+import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/runtime-lifecycle";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {

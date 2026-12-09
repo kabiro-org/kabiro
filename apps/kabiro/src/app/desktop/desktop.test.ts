@@ -5,7 +5,6 @@ import { splitInlineCode } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createAssistantPresentation } from "./assistant-presentation";
-import { createDesktopCommandState } from "./command-state";
 import {
   clearProvisionalUserMessage,
   createConversationState,
@@ -20,10 +19,14 @@ import {
   resolveTimelineItemChapter,
   shouldSwapForLeftSlot,
 } from "./desktop-space-state";
-import { DesktopWorkspaceProvider, useDesktopWorkspace } from "./desktop-workspace-context";
-import type { KabiroViewModels } from "./kabiro-view-models";
+import {
+  DesktopWorkspaceProvider,
+  type KabiroViewModels,
+  useDesktopWorkspace,
+} from "./kabiro-view-models";
 import {
   createBackgroundPickerState,
+  createDesktopCommandState,
   createDesktopLifecycleGuard,
   createInitialDesktopChromeState,
   deferEffect,
@@ -33,7 +36,7 @@ import {
   shouldRestoreWorkspaceFocus,
   transitionDesktopChrome,
   updateBackgroundPickerExpanded,
-} from "./window-state-machine";
+} from "./kabiro-window-state";
 
 function withConversationState<T>(
   fn: (ctx: {

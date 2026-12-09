@@ -3,11 +3,8 @@ import { z } from "zod";
 import type { EpicProposal } from "#domain/conversation";
 import { type CodingReasoning, codingReasoningInput } from "#domain/models";
 import type { TechnicalDesignContent } from "#domain/requirement";
-import type { createAgentCommandIds } from "./agent-command-ids";
 import type { Change, Ticket, TicketDraft } from "../../coding/change/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import type { DeliveryView } from "../../coding/delivery/contracts";
-import { t } from "../i18n/client";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import { confirmEpicProposal } from "../../platform/server-functions/conversations";
 import {
@@ -27,9 +24,11 @@ import {
   saveTicketTechnicalDesign,
   trashTicket,
 } from "../../platform/server-functions/tickets";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
+import { t } from "../i18n/client";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
-import type { ImplementationPreparation } from "./kabiro-agent-state";
+import type { createAgentCommandIds, ImplementationPreparation } from "./kabiro-agent-state";
 
 interface TicketCommandsDependencies {
   detail: Accessor<TicketDetail | undefined>;

@@ -10,10 +10,13 @@ import type {
   ProjectAgentProgress,
   StudioFocus,
 } from "#domain/conversation";
+import type { createMCPConnections } from "../../integrations/mcp/api";
 import { createAccessController } from "../../platform/access/api";
+import { reportFailure } from "../../platform/server/failure-log";
+import { createUsageJournal } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore, createUsageObservations, readTurnObservation } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { CommandError } from "../../shared/command-error";
 import {
   type BroadcastPhraser,
   type ConversationRow,
@@ -27,32 +30,30 @@ import {
   readConversation,
   readConversationEntries,
 } from "../conversations/api";
-import { reportFailure } from "../../platform/server/failure-log";
-import type { createMCPConnections } from "../../integrations/mcp/api";
 import {
   createModelConnections,
   createModelSettingsController,
   createOpenBaoModelSecrets,
 } from "../models/api";
 import { createSkillController } from "../skills/api";
-import { createUsageJournal } from "../../platform/usage/api";
 import { createEpicConfirmation } from "./epic-confirmation";
-import { searchResearch } from "./research";
+import { searchResearch } from "./research-service";
 import type { ProjectStreamRuntime } from "./stream-runtime";
-import { admitProjectTurn, hasCurrentTechnicalDesign } from "./turn-admission";
-import { executeProjectTurn } from "./turn-execution";
-import { ProjectTurnStoppedError } from "./turn-publication";
 import {
+  admitProjectTurn,
   filterVisibleEntries,
+  hasCurrentTechnicalDesign,
   type ProjectAgentDatabase,
   type ProjectKnowledgeTools,
   type ProjectResponseObserver,
   type RetainedMessagesReader,
   type WorkerCoordinator,
-} from "./turn-types";
+} from "./turn-admission";
+import { executeProjectTurn } from "./turn-execution";
+import { ProjectTurnStoppedError } from "./turn-publication";
 
 export { projectAgentStructuredOutput } from "./adapter";
-export type { ProjectResponseObserver } from "./turn-types";
+export type { ProjectResponseObserver } from "./turn-admission";
 
 export const searchProjectKnowledge = (
   database: ProjectAgentDatabase,

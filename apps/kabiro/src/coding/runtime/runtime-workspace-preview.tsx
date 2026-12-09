@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import { appProcessCause, appResponseNotice, previewStatus } from "./preview-status";
+import { appProcessCause, appResponseNotice, previewStatus } from "./runtime-workspace-state";
 import { ReviewPanel } from "../review/panel";
 import { PreviewReview } from "../review/preview";
 import { type VncConnectionState, VncStage } from "../review/vnc-stage";

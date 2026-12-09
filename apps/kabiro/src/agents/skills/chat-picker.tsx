@@ -1,9 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { SkillRole } from "#domain/skills-and-mcp";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
-import { type ServerValue, serverCall } from "../../platform/server-functions/result";
-import { getSkillInvocations } from "../../platform/server-functions/skills";
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -12,6 +9,9 @@ import {
   TriggerMenuList,
   textFieldAdapter,
 } from "../../app/ui/trigger-menu";
+import { type ServerValue, serverCall } from "../../platform/server-functions/result";
+import { getSkillInvocations } from "../../platform/server-functions/skills";
+import { plainErrorMessage } from "../../shared/command-error";
 
 export function ChatSkillPicker(props: {
   projectID: string | undefined;

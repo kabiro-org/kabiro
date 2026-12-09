@@ -3,7 +3,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
-import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/lifecycle";
+import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { substrateFixture } from "../fixtures/substrate";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";

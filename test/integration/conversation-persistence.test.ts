@@ -4,17 +4,15 @@ import { createDatabase } from "#db/client";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
   activateCodingContextIn,
+  appendConversationEntry,
   archiveContextIn,
   contextCommandIn,
   contextIn,
   contextsIn,
   contextTranscriptIn,
-  insertContextIn,
-} from "../../apps/kabiro/src/agents/conversations/contexts";
-import {
-  appendConversationEntry,
   ensureConversationIn,
   findConversation,
+  insertContextIn,
   lockConversation,
   readConversation,
   readConversationEntries,

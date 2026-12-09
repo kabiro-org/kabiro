@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { json, readBoundedJSON } from "../../platform/server/http";
+import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import type { createProjectAgentsController } from "./controller";
 
 const STREAM_PATH =

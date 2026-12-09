@@ -2,6 +2,7 @@ import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createMemo, onCleanup, untrack } from "solid-js";
 import type { NonTicketConversationSpace } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
+import { type Observation, observeAgentStream } from "../../agents/agent/observe-stream";
 import { observeConversationStream } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Change } from "../../coding/change/contracts";
@@ -10,7 +11,7 @@ import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts"
 import type { createWorkspaceState } from "../../coding/workspace/state";
 import type { createKnowledgeState } from "../../planning/knowledge/state";
 import { isActiveTurnState } from "../../planning/tickets/client";
-import { getAgentView } from "../../platform/server-functions/agent";
+import { getAgentActivity, getAgentView } from "../../platform/server-functions/agent";
 import {
   getConversation,
   observeConversationTurn,
@@ -29,9 +30,15 @@ import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
 import { createInvalidatedRead } from "../realtime/invalidated-read";
 import { observeKabiroRead } from "../realtime/reads";
-import { observeAgentActivity } from "./agent-activity-stream";
 import type { TicketDetail } from "./contracts";
 import type { createConversationState } from "./conversation-state";
+
+function observeAgentActivity(options: Observation & { changeID: string }) {
+  // Only the named read reconnects. No execution command enters this loop.
+  return observeAgentStream(options, (signal) =>
+    serverCall(getAgentActivity({ ...{ signal }, data: [options.changeID] })),
+  );
+}
 
 interface DesktopReadsDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;

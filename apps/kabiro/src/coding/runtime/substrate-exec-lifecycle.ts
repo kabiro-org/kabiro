@@ -33,17 +33,23 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { removeRuntimeRepository } from "./git-http";
 import {
+  type ActorRPC,
+  actorRPCIn,
+  actorRPCOrigin,
   allow,
   assertUnchangedPauseSnapshot,
   type Binding,
   binding,
   currentGrant,
   type Database,
+  dispatchActorRPCIn,
   egress,
   getActor,
   insertAttemptIntentIn,
+  intendActorRPCIn,
   noNewerWorkspaceAttempt,
   observe,
+  observeActorRPCIn,
   profile,
   type RecordedPauseSnapshot,
   remember,
@@ -58,14 +64,6 @@ import {
 } from "./substrate-exec-actor";
 import { substrateUnsettledBootstrapIn, substrateWorkspaceGrantIn } from "./substrate-grant";
 import { substrateIsolatedGrantIn } from "./substrate-isolated-grant";
-import {
-  type ActorRPC,
-  actorRPCIn,
-  actorRPCOrigin,
-  dispatchActorRPCIn,
-  intendActorRPCIn,
-  observeActorRPCIn,
-} from "./substrate-rpc-facts";
 import { substrateVerificationGrantIn } from "./substrate-verification-grant";
 
 export async function createVerificationStartIntentIn(

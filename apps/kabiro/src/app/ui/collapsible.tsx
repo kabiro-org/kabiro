@@ -5,7 +5,7 @@ import {
 } from "@ui-sdk/solid/collapsible";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
-import { mergePartClass } from "./class-name";
+import { mergePartClass } from "./client";
 
 export const Collapsible = PrimitiveCollapsible;
 

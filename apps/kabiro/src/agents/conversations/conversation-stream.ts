@@ -1,7 +1,7 @@
 import {
   type ConversationStreamEvent,
-  conversationStreamEventSchema,
   type ConversationView,
+  conversationStreamEventSchema,
   type ProjectAgentProgress,
 } from "#domain/conversation";
 import { CommandError } from "../../shared/command-error";

@@ -15,7 +15,7 @@ import {
 import {
   connectOpenCodeBrowser,
   connectOpenCodeSources,
-} from "../../apps/kabiro/src/agents/agent/opencode-browser";
+} from "../../apps/kabiro/src/agents/agent/opencode-helpers";
 import upstream from "../../upstream.json";
 import { ownedBrowserJPEG } from "../fixtures/browser-image";
 import { buildModelID } from "../fixtures/change-agent-turns";

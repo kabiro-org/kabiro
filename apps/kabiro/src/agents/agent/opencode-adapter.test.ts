@@ -1,5 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { buildGoalInstructions } from "./build-completion";
 import {
   cancelQueuedOpenCodeInput,
   confirmEmptyOpenCodeSession,
@@ -15,9 +14,12 @@ import {
   readOpenCodeWorkspace,
   syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
-import { connectOpenCodeBrowser, connectOpenCodeSources } from "./opencode-browser";
-import { checkTerminalOpenCodeInbox } from "./opencode-terminal";
-import { assertOpenCodeSessionMatches } from "./turn-lifecycle";
+import {
+  checkTerminalOpenCodeInbox,
+  connectOpenCodeBrowser,
+  connectOpenCodeSources,
+} from "./opencode-helpers";
+import { assertOpenCodeSessionMatches, buildGoalInstructions } from "./turn-lifecycle";
 
 const sid = "ses_owned";
 const pid = "msg_owned";

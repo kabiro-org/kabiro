@@ -1,19 +1,19 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
-import { desktopBackgrounds } from "./artworks";
-import { plainErrorMessage } from "../../shared/command-error";
-import { isLocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
-import { Icon } from "../ui/icon";
 import { getSignOutDestination } from "../../platform/server-functions/access";
 import { serverCall } from "../../platform/server-functions/result";
-import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
+import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
+import { isLocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
 import { Button } from "../ui/button";
+import { Icon } from "../ui/icon";
 import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { ChoiceSelect } from "../ui/select";
 import { Toggle, ToggleGroup } from "../ui/tabs";
+import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
+import { desktopBackgrounds } from "./artworks";
 import type { KabiroDesktopProps } from "./contracts";
 import type { TopDockModel } from "./kabiro-view-models";
 

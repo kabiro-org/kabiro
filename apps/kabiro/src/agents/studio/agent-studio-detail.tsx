@@ -14,7 +14,6 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";
 import {
   Dialog,
@@ -23,6 +22,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "../../app/ui/dialog";
+import { Icon } from "../../app/ui/icon";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsScopeTabs } from "../../app/ui/settings-controls";
 import {
@@ -36,12 +36,11 @@ import {
   type AgentDraftState,
   useAgentDraftState,
   useAgentRepoActions,
-} from "./agent-detail-state";
-import { useAgentWorkbenchState } from "./agent-detail-workbench-state";
+  useAgentWorkbenchState,
+} from "./agent-detail-workbench-state";
 import { AgentExtensionsStrip } from "./agent-extensions-strip";
 import { AgentOrb } from "./agent-orb";
-import { AgentStudioChatPane } from "./agent-studio-chat-pane";
-import { AgentStudioEvalsPane } from "./agent-studio-evals-pane";
+import { AgentStudioChatPane, AgentStudioEvalsPane } from "./agent-studio-evals-pane";
 
 export interface UnifiedAgentOption {
   key: string;

@@ -3,10 +3,10 @@ import { and, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import { operation, type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
-import { setupTask, type SetupTask } from "#domain/project";
+import { type SetupTask, setupTask } from "#domain/project";
+import type { createEnvironmentController } from "../../coding/environments/api";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
-import type { createEnvironmentController } from "../../coding/environments/api";
 import { reportFailure } from "../server/failure-log";
 
 export function createSetupReadiness(input: {

@@ -5,7 +5,6 @@ import { drizzleTransaction } from "#db/client";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agents/agent/turn-record";
-import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/objects";
 import {
   assertMessageAttachmentsIn,
   attachmentContextIn,
@@ -13,6 +12,7 @@ import {
   freezeAttachmentContextIn,
   freezeFeedbackAttachmentsIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
+import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
 import { attachmentReferenceCases } from "../fixtures/attachment-references";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { memoryPrivateObjects } from "../fixtures/private-objects";

@@ -8,13 +8,10 @@ import {
   type ProjectAgentProgress,
   type StudioFocus,
 } from "#domain/conversation";
-import type { createAgentCommandIds } from "./agent-command-ids";
-import { readAttachmentContent } from "../../planning/attachments/composer";
-import type { Change, Ticket } from "../../coding/change/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import { streamConversation } from "../../agents/conversations/client";
-import { t } from "../i18n/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
+import type { Change, Ticket } from "../../coding/change/contracts";
+import { readAttachmentContent } from "../../planning/attachments/composer";
 import {
   answerConversationQuestion,
   sendConversationMessage as commissionConversationMessage,
@@ -22,6 +19,8 @@ import {
   stopConversationTurn,
 } from "../../platform/server-functions/conversations";
 import { serverCall } from "../../platform/server-functions/result";
+import { plainErrorMessage } from "../../shared/command-error";
+import { t } from "../i18n/client";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
 import {
   clearProvisionalUserMessage as clearActiveProvisionalUserMessage,
@@ -30,6 +29,7 @@ import {
   publishProvisionalUserMessage as publishActiveProvisionalUserMessage,
 } from "./conversation-state";
 import type { SplitPaneSlot } from "./desktop-space-state";
+import type { createAgentCommandIds } from "./kabiro-agent-state";
 
 function savedResponseNotice(turn: ConversationView["turn"], commandID: string) {
   if (turn?.commandId === commandID) {

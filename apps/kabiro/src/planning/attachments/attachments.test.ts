@@ -22,14 +22,6 @@ import {
 import { convertAttachment, validateAttachmentType } from "./conversion";
 import {
   chooseMention,
-  mentionEndingAt,
-  readableMentions,
-  serializeMentions,
-} from "./mention-text";
-import { processAttachment } from "./process";
-import { createAttachmentRoutes } from "./routes";
-import type { createAttachmentStore } from "./store";
-import {
   createUploadDraftRegistry,
   detectAttachmentFileType,
   draftError,
@@ -40,7 +32,12 @@ import {
   formatSelectionSummary,
   formatSizeRestrictions,
   isDraftBusy,
-} from "./upload-state";
+  mentionEndingAt,
+  readableMentions,
+  serializeMentions,
+} from "./mention-text";
+import { createAttachmentRoutes } from "./routes";
+import { type createAttachmentStore, processAttachment } from "./store";
 
 const converters = [
   ["in-process", convertAttachment],
@@ -165,7 +162,7 @@ describe("attachment conversion and worker isolation", () => {
         runner,
         `
         import assert from "node:assert/strict";
-        import { processAttachment } from ${JSON.stringify(new URL("./process.ts", import.meta.url).href)};
+        import { processAttachment } from ${JSON.stringify(new URL("./store.ts", import.meta.url).href)};
         assert.equal(globalThis.kabiroConversionPreloaded, true);
         assert.equal(process.env.KABIRO_CONVERSION_TEST_CREDENTIAL, "owned-test-credential");
         const probe = URL.createObjectURL(new Blob([\`

@@ -9,9 +9,9 @@ import {
   runtimeAttempt,
   ticketConversation,
 } from "#db/schema";
+import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { RuntimeHub } from "../../coding/runtime/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import {
   type AgentActivity,
@@ -24,7 +24,7 @@ import { createCodingContexts } from "./conversation-contexts";
 import { navigationMessages, projectMessages } from "./message-projection";
 import { bounded } from "./native-errors";
 import { readOpenCodeWorkspace } from "./opencode-adapter";
-import { observeOpenCodeUsage } from "./opencode-usage";
+import { observeOpenCodeUsage } from "./opencode-helpers";
 import { readTurnObservation } from "./turn-observation";
 
 const ZOD_FAILURE_REPLACEMENT =

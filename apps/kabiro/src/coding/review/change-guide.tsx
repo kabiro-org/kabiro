@@ -2,16 +2,16 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
 import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { forgejoSsoURL } from "../../shared/source-review";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import {
   buildCriteriaMatrix,
   classifyReviewPath,
   type FindingFilter,
   filterReviewFindings,
   summarizeFindingsScope,
-} from "./change-guide-model";
+} from "./panel-state";
 
 const PILL_TONE_CLASS = {
   passed: "text-success",

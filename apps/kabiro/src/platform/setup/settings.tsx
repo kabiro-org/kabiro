@@ -1,7 +1,6 @@
 import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { SetupInspection } from "./inspection-panel";
-import { SetupReadiness } from "./readiness-panel";
+import { SetupInspection, SetupReadiness } from "./inspection-panel";
 
 export function ProjectSetupSettings(props: {
   active?: boolean | undefined;

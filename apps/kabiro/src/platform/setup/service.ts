@@ -3,15 +3,15 @@ import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation } from "#db/schema";
 import {
+  type ProjectSetupView,
   type projectSetupCreate,
   type projectSetupSave,
-  type ProjectSetupView,
   type SetupInspectionView,
-  setupReadiness,
   type SetupTask,
+  setupReadiness,
 } from "#domain/project";
-import { createAccessController } from "../access/api";
 import { CommandError } from "../../shared/command-error";
+import { createAccessController } from "../access/api";
 import type { createProjectSetupController } from "./controller";
 import type { createSetupInspection } from "./inspection";
 import type { createSetupReadiness } from "./readiness";

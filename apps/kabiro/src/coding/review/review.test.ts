@@ -1,62 +1,57 @@
 import { describe, expect, test } from "bun:test";
-import {
-  buildCriteriaMatrix,
-  classifyReviewPath,
-  filterReviewFindings,
-  summarizeFindingsScope,
-} from "./change-guide-model";
-import { reviewRequestBody } from "./http";
 import { jpegDimensions } from "./media";
-import { createReviewMediaRoutes } from "./media-routes";
+import { createReviewMediaRoutes, reviewRequestBody } from "./media-routes";
 import {
+  activeFeedbackID,
+  adjacentScenario,
+  attachPreviewContextImage,
+  buildCriteriaMatrix,
+  buildFeedbackAnnotation,
+  buildPreviewPins,
   cancelComposer,
   cancelVideoMarking,
+  classifyReviewPath,
+  composerSourceLabel,
+  createPreviewCapture,
   createReviewSessionTracker,
+  defaultReviewStageTab,
   dismissComposer,
+  ensurePopoverMounted,
+  filterReviewFindings,
+  hasPreviewDraft,
   initialComposerPhase,
   initialMediaState,
   isCommandBusy,
   isCommandLocked,
+  isFeedbackSeekable,
+  isPopoverMounted,
+  isPopoverOpen,
   isSendingRevision,
   markMediaFailed,
   markMediaLoaded,
   markReviewLoadFailed,
   openComposerAt,
   openComposerWithCapture,
+  type PanelReviewCapture,
+  parsePreviewBridgeMessage,
   pendingRetryCommand,
+  previewHintMessage,
+  previewToggleLabel,
   resetComposerAfterSave,
   resetMediaForRecording,
+  resolveReviewStagePresentation,
   restoreComposerPhase,
+  reviewTime,
   reviewViewOf,
+  scenarioAt,
   selectVideoFramePoint,
   setMediaPaused,
   setMediaPlayhead,
   startVideoMarking,
+  summarizeFindingsScope,
   updateMediaMetadata,
-} from "./panel-machine";
-import {
-  buildFeedbackAnnotation,
-  composerSourceLabel,
-  isFeedbackSeekable,
-  type PanelReviewCapture,
 } from "./panel-state";
-import { adjacentScenario, reviewTime, scenarioAt } from "./playback";
-import { previewBridge } from "./preview-bridge";
-import { createBridgeSession } from "./preview-bridge-state";
-import {
-  activeFeedbackID,
-  attachPreviewContextImage,
-  buildPreviewPins,
-  createPreviewCapture,
-  ensurePopoverMounted,
-  hasPreviewDraft,
-  isPopoverMounted,
-  isPopoverOpen,
-  parsePreviewBridgeMessage,
-  previewHintMessage,
-  previewToggleLabel,
-} from "./preview-state";
-import { defaultReviewStageTab, resolveReviewStagePresentation } from "./stage-mode";
+import { createBridgeSession, previewBridge } from "./preview-bridge";
 
 const sha = "a".repeat(40);
 const recordingCapture: PanelReviewCapture = {

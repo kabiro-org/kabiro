@@ -3,9 +3,8 @@ import { drizzleTransaction } from "#db/client";
 import { agentTurn, candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
-import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import { createChangeAgentTransport } from "./change-transport";
+import { CommandError } from "../../shared/command-error";
 import {
   type AgentActivity,
   type AgentAdmission,
@@ -32,10 +31,13 @@ import {
   observeOpenCodeWork,
   readOpenCodeInputMessages,
 } from "./opencode-adapter";
-import { createActivityWake } from "./opencode-events";
-import { checkTerminalOpenCodeInbox } from "./opencode-terminal";
-import { captureTerminalOutcome, validateTerminalMessages } from "./terminal-outcome";
-import type { classifyAgentTurn } from "./turn-outcome";
+import { checkTerminalOpenCodeInbox, createActivityWake } from "./opencode-helpers";
+import { createChangeAgentTransport } from "./transport";
+import {
+  captureTerminalOutcome,
+  type classifyAgentTurn,
+  validateTerminalMessages,
+} from "./turn-lifecycle";
 
 export type AgentMonitorDeps = {
   database: Database;

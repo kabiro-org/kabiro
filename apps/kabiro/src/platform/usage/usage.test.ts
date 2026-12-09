@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
-import type { UsageEntry } from "./journal";
-import { createMastraUsage, mastraCounters } from "./mastra";
-import { codingAllowanceDenial, drainOpenCodeUsage, openCodeUsageEntry } from "./opencode";
-import { catalogueRate, createUsageCatalogue } from "./rates";
+import { catalogueRate, createUsageCatalogue } from "./contract-rates";
+import {
+  codingAllowanceDenial,
+  createMastraUsage,
+  drainOpenCodeUsage,
+  mastraCounters,
+  openCodeUsageEntry,
+  type UsageEntry,
+} from "./journal";
 
 describe("OpenCode usage accounting", () => {
   const mkEvent = (

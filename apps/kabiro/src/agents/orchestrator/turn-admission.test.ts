@@ -2,9 +2,8 @@ import { expect, test } from "bun:test";
 import type { DatabaseTransaction } from "#db/client";
 import type { ModelConnectionReference, ModelRole } from "#domain/models";
 import { CommandError } from "../../shared/command-error";
-import { resolveTechnicalDesignModel } from "./turn-admission";
+import { type ProjectTurnAdmissionDeps, resolveTechnicalDesignModel } from "./turn-admission";
 import { resolveEnvTechnicalConnection } from "./turn-execution";
-import type { ProjectTurnAdmissionDeps } from "./turn-types";
 
 const scope = { projectID: crypto.randomUUID(), userID: crypto.randomUUID() };
 const tx = {} as DatabaseTransaction;

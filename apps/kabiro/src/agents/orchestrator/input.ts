@@ -1,20 +1,20 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { monitoringDiagnosis } from "#domain/monitoring";
 import { monitoringDigest } from "#domain/digests";
+import { monitoringDiagnosis } from "#domain/monitoring";
 import type { MCPAssignment, SkillRevision } from "#domain/skills-and-mcp";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
-import type { createKnowledgeController } from "../../planning/knowledge/api";
 import {
   type createMCPConnections,
   createMCPLibrary,
   mcpSourceAlias,
 } from "../../integrations/mcp/api";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
+import type { createKnowledgeController } from "../../planning/knowledge/api";
+import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { MastraUsageSink } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
+import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { generateProjectResponse } from "./adapter";
-import { readResearch, searchResearch } from "./research";
+import { readResearch, searchResearch } from "./research-service";
 
 export const inputClarification = monitoringDiagnosis.extend({
   outcome: z.enum(["ticket", "fix", "insufficient-context", "not-application-defect"]),

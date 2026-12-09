@@ -5,11 +5,12 @@ import {
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
   type ProjectAgentSkill,
+  type RepoWorkflowNode,
   slugifyAgentName,
 } from "#domain/project-agents";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
-import type { AgentStudioChatTurn } from "./agent-studio-chat-pane";
+import { plainErrorMessage } from "../../shared/command-error";
+import type { AgentStudioChatTurn } from "./agent-studio-evals-pane";
 
 export function errorText(cause: unknown): string {
   return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
@@ -281,4 +282,352 @@ export async function streamAgentChatTurn(input: {
   }
 
   if (streamError) throw new Error(streamError);
+}
+
+export type ParsedEvalCase = {
+  name: string;
+  prompt: string;
+  expected: string;
+};
+
+export type EvalImportParseResult =
+  | { ok: true; cases: readonly ParsedEvalCase[] }
+  | { ok: false; error: string };
+
+const MAX_IMPORT_EVAL_CASES = 100;
+
+export function formatDuration(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${Math.round(ms)} ms`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/**
+ * Rough model-tier USD pricing per 1M tokens for quick prompt-regression cost visibility.
+ */
+function pricingPerMillionTokens(modelId?: string | null): { input: number; output: number } {
+  const normalized = (modelId ?? "").toLowerCase();
+  if (/(?:mini|nano|haiku|flash|small|lite)/.test(normalized)) {
+    return { input: 0.4, output: 1.6 };
+  }
+  if (/(?:opus|o1|o3|pro|ultra)/.test(normalized)) {
+    return { input: 10, output: 30 };
+  }
+  return { input: 3, output: 12 };
+}
+
+/**
+ * Estimates USD cost per 1,000 runs from average input/output tokens and optional model hint.
+ * Returns null when token counts are absent or both zero.
+ */
+export function estimateCostPer1kRuns(input: {
+  avgInputTokens: number | null;
+  avgOutputTokens: number | null;
+  modelId?: string | null | undefined;
+}): { usdPer1k: number; label: string } | null {
+  if (input.avgInputTokens === null && input.avgOutputTokens === null) return null;
+  const inTokens = Math.max(0, input.avgInputTokens ?? 0);
+  const outTokens = Math.max(0, input.avgOutputTokens ?? 0);
+  if (inTokens === 0 && outTokens === 0) return null;
+  const pricing = pricingPerMillionTokens(input.modelId);
+  const usdPer1k = (inTokens / 1000) * pricing.input + (outTokens / 1000) * pricing.output;
+  const formatted = usdPer1k < 0.01 ? "<$0.01" : `~$${usdPer1k.toFixed(2)}`;
+  return {
+    usdPer1k,
+    label: `${formatted} / 1k`,
+  };
+}
+
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  const pushRow = () => {
+    row.push(field);
+    rows.push(row);
+    row = [];
+    field = "";
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') inQuotes = false;
+      else field += ch;
+    } else if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i += 1;
+      pushRow();
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) pushRow();
+  return rows.filter((r) => r.some((cell) => cell.trim().length > 0));
+}
+
+function normalizeEvalCase(raw: {
+  name: string;
+  prompt: string;
+  expected: string;
+}): ParsedEvalCase | null {
+  const name = raw.name.trim().slice(0, 120);
+  const prompt = raw.prompt.trim().slice(0, 4000);
+  const expected = raw.expected.trim().slice(0, 4000);
+  return name && prompt && expected ? { name, prompt, expected } : null;
+}
+
+function parseEvalImportJson(text: string): EvalImportParseResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "Invalid JSON: check brackets and quotes." };
+  }
+  const obj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  const list = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(obj?.["cases"])
+      ? obj["cases"]
+      : Array.isArray(obj?.["evals"])
+        ? obj["evals"]
+        : null;
+  if (!list) {
+    return { ok: false, error: "Expected a JSON array of { name, prompt, expected } objects." };
+  }
+  if (list.length === 0) return { ok: false, error: "No test cases found." };
+  if (list.length > MAX_IMPORT_EVAL_CASES) {
+    return {
+      ok: false,
+      error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
+    };
+  }
+
+  const cases: ParsedEvalCase[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const rec =
+      list[i] && typeof list[i] === "object" ? (list[i] as Record<string, unknown>) : null;
+    if (
+      typeof rec?.["name"] !== "string" ||
+      typeof rec["prompt"] !== "string" ||
+      typeof rec["expected"] !== "string"
+    ) {
+      return { ok: false, error: `Row ${i + 1} must include name, prompt, and expected.` };
+    }
+    const normalized = normalizeEvalCase({
+      name: rec["name"],
+      prompt: rec["prompt"],
+      expected: rec["expected"],
+    });
+    if (!normalized) {
+      return {
+        ok: false,
+        error: `Row ${i + 1} must include non-empty name, prompt, and expected.`,
+      };
+    }
+    cases.push(normalized);
+  }
+  return { ok: true, cases };
+}
+
+function parseEvalImportCsv(text: string): EvalImportParseResult {
+  const rows = parseCsvRows(text);
+  if (rows.length === 0) return { ok: false, error: "No test cases found." };
+
+  const header = (rows[0] ?? []).map((cell) => cell.trim().toLowerCase());
+  const nameIdx = header.findIndex((c) => c === "name" || c === "title" || c === "test");
+  const promptIdx = header.findIndex((c) => c === "prompt" || c === "input" || c === "message");
+  const expectedIdx = header.findIndex(
+    (c) => c === "expected" || c === "expectation" || c === "criteria",
+  );
+  const hasHeader = nameIdx !== -1 && promptIdx !== -1 && expectedIdx !== -1;
+  const cols = hasHeader ? [nameIdx, promptIdx, expectedIdx] : [0, 1, 2];
+  const startRow = hasHeader ? 1 : 0;
+  const dataRows = rows.slice(startRow);
+  if (dataRows.length === 0) return { ok: false, error: "No test cases found after header row." };
+  if (dataRows.length > MAX_IMPORT_EVAL_CASES) {
+    return {
+      ok: false,
+      error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
+    };
+  }
+
+  const cases: ParsedEvalCase[] = [];
+  for (let i = 0; i < dataRows.length; i += 1) {
+    const cells = dataRows[i] ?? [];
+    const normalized = normalizeEvalCase({
+      name: cells[cols[0] ?? 0] ?? "",
+      prompt: cells[cols[1] ?? 1] ?? "",
+      expected: cells[cols[2] ?? 2] ?? "",
+    });
+    if (!normalized) {
+      return {
+        ok: false,
+        error: `Row ${i + 1 + startRow} must include name, prompt, and expected columns.`,
+      };
+    }
+    cases.push(normalized);
+  }
+  return { ok: true, cases };
+}
+
+/**
+ * Parses a batch of agent eval test cases from either a JSON array
+ * (`[{ name, prompt, expected }]`) or CSV text (`name,prompt,expected` with optional header
+ * and RFC-4180 quoted fields).
+ */
+export function parseEvalImportText(raw: string): EvalImportParseResult {
+  const text = raw.replace(/^\uFEFF/, "").trim();
+  if (!text) return { ok: false, error: "Paste JSON or CSV rows to import." };
+  if (text.startsWith("[") || text.startsWith("{")) return parseEvalImportJson(text);
+  return parseEvalImportCsv(text);
+}
+
+export const NODE_WIDTH = 248;
+export const NODE_HEIGHT = 84;
+const LAYER_GAP_X = 348;
+const ROW_GAP_Y = 116;
+const PAD_X = 48;
+const PAD_Y = 48;
+
+export type PositionedNode = {
+  node: RepoWorkflowNode;
+  x: number;
+  y: number;
+  layer: number;
+};
+
+export type GraphEdge = {
+  id: string;
+  from: PositionedNode;
+  to: PositionedNode;
+  label?: string | undefined;
+};
+
+export function cubicPoint(tVal: number, p0: number, p1: number, p2: number, p3: number): number {
+  const u = 1 - tVal;
+  return (
+    u * u * u * p0 + 3 * u * u * tVal * p1 + 3 * u * tVal * tVal * p2 + tVal * tVal * tVal * p3
+  );
+}
+
+function computeDepthLayers(
+  nodes: readonly RepoWorkflowNode[],
+  nodeMap: ReadonlyMap<string, RepoWorkflowNode>,
+  incoming: ReadonlyMap<string, string[]>,
+): Map<number, RepoWorkflowNode[]> {
+  const depthMap = new Map<string, number>();
+  const roots = nodes.filter((n) => (incoming.get(n.id)?.length ?? 0) === 0);
+  for (const root of roots.length > 0 ? roots : nodes.slice(0, 1)) depthMap.set(root.id, 0);
+
+  const relaxOnce = () => {
+    let changed = false;
+    for (const node of nodes) {
+      const currentDepth = depthMap.get(node.id);
+      if (currentDepth === undefined) continue;
+      for (const nextId of node.nextIds) {
+        if (!nodeMap.has(nextId) || nextId === node.id) continue;
+        const proposed = currentDepth + 1;
+        if (proposed > (depthMap.get(nextId) ?? -1) && proposed <= nodes.length) {
+          depthMap.set(nextId, proposed);
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  };
+  for (let iter = 0; iter < Math.max(nodes.length * 3, 12) && relaxOnce(); iter += 1) {}
+
+  let fallbackDepth = Math.max(0, ...depthMap.values());
+  for (const node of nodes) if (!depthMap.has(node.id)) depthMap.set(node.id, ++fallbackDepth);
+
+  const layers = new Map<number, RepoWorkflowNode[]>();
+  for (const node of nodes) {
+    const d = depthMap.get(node.id) ?? 0;
+    const list = layers.get(d) ?? [];
+    list.push(node);
+    layers.set(d, list);
+  }
+  return layers;
+}
+
+export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]): {
+  positioned: PositionedNode[];
+  edges: GraphEdge[];
+  width: number;
+  height: number;
+} {
+  if (nodes.length === 0) return { positioned: [], edges: [], width: 480, height: 240 };
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
+  for (const n of nodes) {
+    for (const target of n.nextIds) if (nodeMap.has(target)) incoming.get(target)?.push(n.id);
+  }
+
+  const layers = computeDepthLayers(nodes, nodeMap, incoming);
+  const sortedDepths = [...layers.keys()].sort((a, b) => a - b);
+  const maxRows = Math.max(1, ...sortedDepths.map((d) => layers.get(d)?.length ?? 1));
+  const width = Math.max(640, PAD_X * 2 + (sortedDepths.length - 1) * LAYER_GAP_X + NODE_WIDTH);
+  const height = Math.max(340, PAD_Y * 2 + (maxRows - 1) * ROW_GAP_Y + NODE_HEIGHT);
+
+  const positioned: PositionedNode[] = [];
+  const posById = new Map<string, PositionedNode>();
+  const avgPredY = (id: string) => {
+    const ys = (incoming.get(id) ?? [])
+      .map((pid) => posById.get(pid)?.y)
+      .filter((v): v is number => v !== undefined);
+    return ys.length > 0 ? ys.reduce((acc, v) => acc + v, 0) / ys.length : 0;
+  };
+
+  sortedDepths.forEach((depth, colIdx) => {
+    const layerNodes = [...(layers.get(depth) ?? [])];
+    if (colIdx > 0 && layerNodes.length > 1) {
+      layerNodes.sort((a, b) => avgPredY(a.id) - avgPredY(b.id));
+    }
+    const startY = Math.max(
+      PAD_Y,
+      (height - ((layerNodes.length - 1) * ROW_GAP_Y + NODE_HEIGHT)) / 2,
+    );
+    layerNodes.forEach((node, rowIdx) => {
+      const item: PositionedNode = {
+        node,
+        x: PAD_X + colIdx * LAYER_GAP_X,
+        y: startY + rowIdx * ROW_GAP_Y,
+        layer: colIdx,
+      };
+      positioned.push(item);
+      posById.set(node.id, item);
+    });
+  });
+
+  const edges: GraphEdge[] = positioned.flatMap((item) =>
+    item.node.nextIds.flatMap((nextId) => {
+      const target = posById.get(nextId);
+      return target
+        ? [
+            {
+              id: `${item.node.id}->${target.node.id}`,
+              from: item,
+              to: target,
+              label: item.node.edgeLabels?.[nextId],
+            },
+          ]
+        : [];
+    }),
+  );
+
+  return { positioned, edges, width, height };
 }

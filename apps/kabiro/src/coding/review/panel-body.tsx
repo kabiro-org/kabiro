@@ -12,19 +12,20 @@ import {
 } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
+import { Icon } from "../../app/ui/icon";
 import { FeedbackItem, ReviewComposer } from "./feedback-item";
 import { executeReviewCommand, type PanelCommandContext } from "./panel-commands";
-import * as machine from "./panel-machine";
+import * as machine from "./panel-state";
 import {
   calculateComposerPosition,
+  defaultReviewStageTab,
   isFeedbackSeekable,
   type PanelReviewCapture,
+  resolveReviewStagePresentation,
 } from "./panel-state";
 import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-controls";
 import { RecordingStage } from "./recording-stage";
-import { defaultReviewStageTab, resolveReviewStagePresentation } from "./stage-mode";
 import { TerminalReplayStage } from "./terminal-replay-stage";
 
 const VncStage = lazy(async () => ({

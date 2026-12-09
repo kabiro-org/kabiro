@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { createChangeAgentTransport } from "../../apps/kabiro/src/agents/agent/change-transport";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createChangeAgentTransport } from "../../apps/kabiro/src/agents/agent/transport";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   beginInstallationMaintenance,
   finishInstallationMaintenance,
   installationInMaintenance,
 } from "../../apps/kabiro/src/platform/installation/maintenance";
-import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { observe } from "../fixtures/pinned-opencode";
 

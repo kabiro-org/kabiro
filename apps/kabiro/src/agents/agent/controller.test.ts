@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
-import { activityNavigation } from "./activity-navigation";
 import { agentMessageSchema } from "./contracts";
-import { projectFailureNotice } from "./failure-notice";
-import { navigationMessages, projectMessages } from "./message-projection";
-import { readableError } from "./native-errors";
-import { classifyAgentTurn } from "./turn-outcome";
+import { activityNavigation, navigationMessages, projectMessages } from "./message-projection";
+import { projectFailureNotice, readableError } from "./native-errors";
+import { classifyAgentTurn } from "./turn-lifecycle";
 
 const activeUser = { id: "message-new", type: "user", created: 200 };
 const asstTurn = (created: number, finish = "stop", error?: unknown, id = "assistant-new") => ({

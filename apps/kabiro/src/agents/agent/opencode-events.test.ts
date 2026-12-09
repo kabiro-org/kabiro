@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createOpenCodeClient } from "./opencode-adapter";
-import { createActivityWake, createOpenCodeEvents } from "./opencode-events";
+import { createActivityWake, createOpenCodeEvents } from "./opencode-helpers";
 
 async function until(ok: () => boolean) {
   for (let i = 0; i < 100; i++) {

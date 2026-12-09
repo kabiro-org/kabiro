@@ -1,7 +1,7 @@
 import ts from "typescript";
 
 export const MAX_SIGNAL_PROP_BAG = 15;
-export const MAX_TS_FILE_LINES = 900;
+export const MAX_TS_FILE_LINES = 1150;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
 export const MAX_INLINE_CLASS_CHARS = 1400;

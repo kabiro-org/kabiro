@@ -40,7 +40,7 @@ import {
 import {
   renderSubstrateBrowserTemplate,
   substratePreviewDesktopResources,
-} from "./substrate-browser-template";
+} from "./substrate-template";
 import type { SubstrateInstallationConfiguration } from "./substrate-workspaces";
 
 export type { BrowserExecutionAuthority, BrowserExecutionScope };

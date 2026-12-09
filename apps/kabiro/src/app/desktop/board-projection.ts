@@ -3,13 +3,13 @@ import { createMemo } from "solid-js";
 import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
 import {
   dependencyWouldCycle,
-  prerequisiteIsDelivered,
   type PrerequisiteView,
+  prerequisiteIsDelivered,
 } from "#domain/ticket";
 import type { Change, Ticket } from "../../coding/change/contracts";
-import { t } from "../i18n/client";
-import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import type { createProjectPlanning } from "../../planning/projects/planning";
+import { t } from "../i18n/client";
 import type { TicketDetail } from "./contracts";
 
 interface BoardProjectionDependencies {

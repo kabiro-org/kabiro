@@ -1,5 +1,3 @@
-import type { Session } from "../../platform/access/contracts";
-import type { Bootstrap } from "../bootstrap/contracts";
 import type {
   RequirementProposal,
   RequirementRevision,
@@ -8,6 +6,8 @@ import type {
   TicketDocumentRevision,
 } from "../../coding/change/contracts";
 import type { ProjectSummary } from "../../planning/projects/contracts";
+import type { Session } from "../../platform/access/contracts";
+import type { Bootstrap } from "../bootstrap/contracts";
 
 export type KabiroDesktopProps = Pick<
   Bootstrap,

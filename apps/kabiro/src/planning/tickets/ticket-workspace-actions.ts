@@ -1,14 +1,14 @@
 import { createMemo } from "solid-js";
 import { ticketBoardStatus } from "#domain/interface";
-import type { RequirementProposal, TechnicalDesignRevision } from "../../coding/change/contracts";
 import { t } from "../../app/i18n/client";
-import type { ReviewActions } from "../../coding/review/panel";
 import type { TicketHeaderAction } from "../../app/ui/ticket-action-bar";
+import type { RequirementProposal, TechnicalDesignRevision } from "../../coding/change/contracts";
+import type { ReviewActions } from "../../coding/review/panel";
 import {
   effectiveOpenReviewThreads,
   isActiveTurnState,
   technicalDesignStale,
-} from "./ticket-state-helpers";
+} from "./ticket-section-state";
 import {
   canEditTicketSpecification,
   type TicketDocumentRevisionView,

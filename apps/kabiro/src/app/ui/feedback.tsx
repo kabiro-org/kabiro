@@ -3,13 +3,13 @@ import { createEffect, createMemo, createSignal, Errored, Loading, Show } from "
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { Button } from "./button";
-import { createClipboardFeedback } from "./clipboard";
 import {
+  createClipboardFeedback,
   type FeedbackState,
   feedbackAcknowledgementMs,
   type SaveFeedbackState,
   saveFeedback,
-} from "./feedback-state";
+} from "./client";
 
 function localizedSaveFeedbackMessage(state: SaveFeedbackState): string {
   switch (state) {

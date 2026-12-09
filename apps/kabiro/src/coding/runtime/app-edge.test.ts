@@ -4,7 +4,7 @@ import type { ServerWebSocket } from "bun";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./app-origins";
+import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./substrate-configuration";
 import { appRequestFailureResponse } from "./app-request-failure";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";

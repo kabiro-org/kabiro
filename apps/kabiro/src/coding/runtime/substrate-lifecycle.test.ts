@@ -5,7 +5,7 @@ import {
   nativeProjectDefinition,
 } from "../../../../../test/fixtures/native-project";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
-import { selectRuntimeOwner } from "./controller-lifecycle";
+import { selectRuntimeOwner } from "./controller";
 import { drainNativeOperations, trackNativeOperation } from "./native-lock";
 import {
   requireDurableROOTFS,
@@ -21,7 +21,7 @@ import {
   boundNativeProvisioningKinds,
   boundNativeProvisioningResource,
   provisionBoundNativeResources,
-} from "./substrate-bound-provisioning";
+} from "./substrate-configuration";
 import {
   classifyActorState,
   classifyTemplateState,

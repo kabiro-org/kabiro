@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { stripUnsupportedCitationReferences } from "./citations";
+import { stripUnsupportedCitationReferences } from "./turn-publication";
 
 test.each([
   ["First claim.[^2] Second claim.[^5]", [2, 5], "First claim.[^2] Second claim.[^5]"],

@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";
 

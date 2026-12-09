@@ -5,11 +5,11 @@ import {
   type ConnectorMessage,
   isAppProcessName,
   type ProcessMap,
+  RuntimeProcessEvents,
+  type RuntimeProcessSnapshot,
   type RuntimeSocketData,
   type StatusObservation,
 } from "./hub-frames";
-import type { RuntimeProcessSnapshot } from "./process-contract";
-import { RuntimeProcessEvents } from "./process-events";
 
 export class RuntimeChannelState {
   readonly terminalSockets = new WeakSet<ServerWebSocket<RuntimeSocketData>>();

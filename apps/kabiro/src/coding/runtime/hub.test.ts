@@ -11,8 +11,7 @@ import {
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
 } from "./hub";
-import type { RuntimeProcessSnapshot } from "./process-contract";
-import { RuntimeProcessEvents } from "./process-events";
+import { RuntimeProcessEvents, type RuntimeProcessSnapshot } from "./hub-frames";
 
 const LoopbackWS = WebSocket as typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;

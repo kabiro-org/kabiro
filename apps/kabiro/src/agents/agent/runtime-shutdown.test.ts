@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { RuntimeHub } from "../../coding/runtime/hub";
-import { waitForBuildSandbox } from "./runtime-readiness";
-import { createCodingRuntimeShutdown } from "./runtime-shutdown";
+import { createCodingRuntimeShutdown, waitForBuildSandbox } from "./runtime-lifecycle";
 
 const db = {} as ReturnType<typeof createDatabase>;
 const a1 = "01994a7d-0000-7000-8000-000000000001";

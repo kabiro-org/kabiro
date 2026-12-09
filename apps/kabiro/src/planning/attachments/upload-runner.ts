@@ -4,14 +4,14 @@ import {
   attachmentSummary,
   attachmentURL,
 } from "#domain/conversation";
-import { apiUpload } from "../../shared/api-client";
-import { plainErrorMessage } from "../../shared/command-error";
 import {
   beginAttachment,
   getAttachmentMetadata,
   getAttachmentUsage,
 } from "../../platform/server-functions/attachments";
 import { serverCall } from "../../platform/server-functions/result";
+import { apiUpload } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   type AttachmentLimits,
   BUSY_UPLOAD_MESSAGE,
@@ -21,7 +21,7 @@ import {
   type FileTransferState,
   formatFileSize,
   type UploadDraftRegistry,
-} from "./upload-state";
+} from "./mention-text";
 
 type DetectedAttachmentMediaType = NonNullable<ReturnType<typeof detectAttachmentFileType>>;
 

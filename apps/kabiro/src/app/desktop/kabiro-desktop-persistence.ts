@@ -1,13 +1,12 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation";
-import type { PersistedReceipt } from "../preferences/contracts";
 import { getDesktopState, saveDesktopState } from "../../platform/server-functions/desktop";
 import { serverCall } from "../../platform/server-functions/result";
 import { startPersonalWorkspace } from "../../platform/server-functions/runtime";
-import type { createKabiroWindowState } from "./kabiro-window-state";
+import type { PersistedReceipt } from "../preferences/contracts";
+import type { createDesktopLifecycleGuard, createKabiroWindowState } from "./kabiro-window-state";
 import type { createDesktopReads } from "./reads";
-import type { createDesktopLifecycleGuard } from "./window-state-machine";
 
 export interface StudioQueuedPromptState {
   text: string;

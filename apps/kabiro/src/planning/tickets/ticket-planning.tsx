@@ -11,20 +11,20 @@ import {
 } from "solid-js";
 import { documentationLanguage } from "#domain/knowledge";
 import type { TechnicalDesignContent } from "#domain/requirement";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
-import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { formatTechnicalDesignHTML } from "./ticket-planning-markdown";
+import type { TechnicalDesignRevision } from "../../coding/change/contracts";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
   beginTechnicalDesignEdit,
   buildTicketChapters,
   clearTechnicalDesignDraft,
+  formatTechnicalDesignHTML,
   initialTechnicalDesignEditorState,
   isTechnicalDesignEditing,
   isTechnicalDesignSaving,
@@ -36,7 +36,7 @@ import {
   updateValidationCheck,
   validateTechnicalDesignForSave,
 } from "./ticket-planning-state";
-import { technicalDesignStale } from "./ticket-state-helpers";
+import { technicalDesignStale } from "./ticket-section-state";
 
 const CHAPTER_SECTION_CLASS =
   "ticket-chapter min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5 [&_h3]:m-0 [&_h3]:font-sans [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:leading-[var(--leading-label)] [&_h3]:text-ink";

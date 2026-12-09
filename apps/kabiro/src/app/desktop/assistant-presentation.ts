@@ -16,8 +16,8 @@ import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { requirementContent } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
-import { buildAgentNeedsStart } from "./agent-view-state";
 import type { TicketDetail } from "./contracts";
+import { buildAgentNeedsStart } from "./kabiro-agent-state";
 
 interface AssistantPresentationDependencies {
   selectedTicketID: SourceAccessor<string | undefined>;

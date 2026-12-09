@@ -2,15 +2,6 @@ import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
-import { AttachmentProvider } from "../../planning/attachments/ui";
-import { t } from "../i18n/client";
-import { MentionSupport } from "../../planning/inbox/mentions";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
-import { unavailableLink } from "../navigation/desktop";
-import type { KabiroNavigation } from "../navigation/router";
-import type { createProjectPlanning } from "../../planning/projects/planning";
-import type { createProjectSetupInteraction } from "../../platform/setup/panel";
-import { SmartTooltipHost } from "../ui/tooltip";
 import {
   closeLocalConnect,
   localConnectState,
@@ -18,6 +9,15 @@ import {
 } from "../../coding/workspace/client";
 import { LocalIDEDialog } from "../../coding/workspace/local-ide-dialog";
 import type { createWorkspaceState } from "../../coding/workspace/state";
+import { AttachmentProvider } from "../../planning/attachments/ui";
+import { MentionSupport } from "../../planning/inbox/mentions";
+import type { createKnowledgeState } from "../../planning/knowledge/state";
+import type { createProjectPlanning } from "../../planning/projects/planning";
+import type { createProjectSetupInteraction } from "../../platform/setup/panel";
+import { t } from "../i18n/client";
+import { unavailableLink } from "../navigation/desktop";
+import type { KabiroNavigation } from "../navigation/router";
+import { SmartTooltipHost } from "../ui/tooltip";
 import { CommandPalette } from "./command-palette";
 import {
   DesktopMenuBackdrop,
@@ -28,9 +28,8 @@ import {
   SkipToBoard,
 } from "./desktop-modals";
 import { DesktopStage } from "./desktop-stage";
-import { useDesktopWorkspace } from "./desktop-workspace-context";
 import type { createKabiroUrlSync } from "./kabiro-url-sync";
-import type { DocumentWindowModel } from "./kabiro-view-models";
+import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
 import type { createKabiroWindowState } from "./kabiro-window-state";
 import { TopDock } from "./top-dock";
 

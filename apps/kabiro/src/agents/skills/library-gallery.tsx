@@ -13,10 +13,14 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import { skillCover, skillSummary } from "./cover";
-import { type SkillFilters, skillAvailability } from "./gallery-state";
-import { activeSkillFilterCount } from "./library-state";
-import { SkillDialogRow, SkillRevisionDetails } from "./revision-details";
+import { SkillDialogRow, SkillRevisionDetails } from "./gallery-detail";
+import {
+  activeSkillFilterCount,
+  type SkillFilters,
+  skillAvailability,
+  skillCover,
+  skillSummary,
+} from "./library-state";
 
 function FilterSelectField(props: {
   label: string;

@@ -1,11 +1,10 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
+import { lazy } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import type { Change } from "../../coding/change/contracts";
-import { plainErrorMessage, untilReachable } from "../../shared/command-error";
-import { t } from "../i18n/client";
-import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import { retryableMainPreview } from "../../coding/runtime/client";
 import type { RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
+import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import { serverCall } from "../../platform/server-functions/result";
 import { ensureStaging } from "../../platform/server-functions/runtime";
 import {
@@ -13,7 +12,9 @@ import {
   ensurePersonalSource,
   ensureWorkspaceSource,
 } from "../../platform/server-functions/workspaces";
+import { plainErrorMessage, untilReachable } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
+import { t } from "../i18n/client";
 import type { DesktopMutation } from "./contracts";
 
 interface RuntimeNavigationDependencies {
@@ -282,4 +283,22 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     ticketPreviewTarget,
     openDevelopmentPreview,
   };
+}
+
+// One loader per developer-only chunk, shared by the lazy components and the idle prefetch.
+export const loadRuntimeWorkspace = () => import("../../coding/runtime/runtime-workspace");
+export const loadDeveloperIDEWorkspace = () =>
+  import("../../coding/workspace/developer-ide-workspace");
+
+export const LazyRuntimeWorkspaceTabs = lazy(async () => ({
+  default: (await loadRuntimeWorkspace()).RuntimeWorkspaceTabs,
+}));
+
+export const LazyDeveloperIDEWorkspace = lazy(async () => ({
+  default: (await loadDeveloperIDEWorkspace()).DeveloperIDEWorkspace,
+}));
+
+export function prefetchDeveloperWorkspaceChunks() {
+  void loadRuntimeWorkspace().catch(() => undefined);
+  void loadDeveloperIDEWorkspace().catch(() => undefined);
 }

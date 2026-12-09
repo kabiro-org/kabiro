@@ -6,7 +6,7 @@ import {
   resolveTooltipDelay,
   type TooltipSpeed,
   type TooltipWarmupState,
-} from "./tooltip-timing";
+} from "./client";
 
 interface ActiveTooltip {
   readonly element: HTMLElement;

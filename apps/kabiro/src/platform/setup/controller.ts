@@ -1,5 +1,7 @@
-import { and, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import { drizzleTransaction, withTryAdvisoryLock } from "#db/client";
+import { createHmac } from "node:crypto";
+import { and, desc, eq, sql as expression, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { z } from "zod";
+import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import {
   accountAccess,
   operation,
@@ -9,40 +11,44 @@ import {
 } from "#db/schema";
 import {
   isStarterProjectKind,
+  type ProjectSetupView,
   projectImportURL,
   projectSetupCreate,
   projectSetupSave,
-  type ProjectSetupView,
+  projectSetupView,
 } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
-import { createAccessController } from "../access/api";
-import { CommandError } from "../../shared/command-error";
-import { reportFailure } from "../server/failure-log";
 import { createProjectIn } from "../../planning/projects/creation";
-import {
-  assertRepositoryIntentMutable,
-  computeRepositoryFingerprint,
-  type Database,
-  initialDraftPayload,
-  listPendingCredentialCleanupIntents,
-  listRecoverableIntents,
-  loadRepositoryIntent,
-  loadSetupDraft,
-  REPOSITORY_INTENT_KIND,
-  type RepositoryIntentResult,
-  type RepositoryIntentSnapshot,
-  type RepositoryIntentState,
-  repositoryIntentKey,
-  setupConflictError,
-  setupUnavailableError,
-  updateActiveDraftState,
-  updateRepositoryIntentState,
-} from "./draft-store";
-import type { ImportSecrets } from "./secrets";
+import { CommandError } from "../../shared/command-error";
+import { createAccessController } from "../access/api";
+import { createTypedOpenBaoStore, type OpenBaoOptions } from "../secrets/openbao";
+import { reportFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
 
-export { assertRepositoryIntentMutable } from "./draft-store";
+const importCredential = z
+  .object({
+    commandID: z.uuid(),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    token: z.string().min(1).max(8192),
+  })
+  .strict();
+export type ImportCredential = z.output<typeof importCredential>;
+export type ImportSecrets = {
+  configured: boolean;
+  read(key: string): Promise<ImportCredential | undefined>;
+  create(key: string, value: ImportCredential): Promise<void>;
+  remove(key: string): Promise<void>;
+};
+export function createImportSecrets(options?: OpenBaoOptions): ImportSecrets {
+  const store = createTypedOpenBaoStore(importCredential, undefined, options);
+  return {
+    configured: store.configured,
+    read: store.read,
+    create: store.create,
+    remove: store.removeImport,
+  };
+}
 
 type SetupCreateInput = typeof projectSetupCreate._output;
 
@@ -546,4 +552,327 @@ export function createProjectSetupController(options: {
   }
 
   return { view, begin, startAnother, save, create, check, retry, recover };
+}
+
+type Database = ReturnType<typeof createDatabase>;
+type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
+
+const REPOSITORY_INTENT_KIND = "projects.repository_intent";
+
+type SetupDraftState = "draft" | "creating" | "checking" | "failed" | "created";
+
+type RepositoryIntentState =
+  | "credential-intended"
+  | "create-intended"
+  | "repository-ready"
+  | "committed"
+  | "uncertain"
+  | "failed";
+
+const RECOVERABLE_INTENT_STATES = [
+  "credential-intended",
+  "create-intended",
+  "repository-ready",
+  "uncertain",
+] as const;
+
+type RepositoryIntentPayload = {
+  setupId: string;
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+  sourceUrl: string;
+  credentialKey: string | null;
+  fingerprint: string;
+};
+
+type RepositoryIntentResult = {
+  defaultBranch?: string | null;
+  credentialRemovedAt?: string | null;
+};
+
+type RepositoryIntentSnapshot = {
+  commandID: string;
+  setupID: string;
+  userID: string;
+  projectID: string;
+  name: string;
+  slug: string;
+  kind: "starter" | "import";
+  sourceURL: string;
+  credentialKey: string | null;
+  fingerprint: string;
+  state: RepositoryIntentState;
+  defaultBranch: string | null;
+  credentialRemovedAt: string | null;
+  createdAt: Date;
+  completedAt: Date | null;
+};
+
+type RepositoryIntentMutation = {
+  commandID?: string;
+  setupID?: string;
+  userID?: string;
+  projectID?: string;
+  name?: string;
+  slug?: string;
+  kind?: "starter" | "import";
+  sourceURL?: string;
+  credentialKey?: string | null;
+  fingerprint?: string;
+  state?: RepositoryIntentState;
+  defaultBranch?: string | null;
+  failure?: string | null;
+  credentialRemovedAt?: string | null;
+  createdAt?: Date;
+  completedAt?: Date | null;
+};
+
+const IMMUTABLE_INTENT_KEYS = [
+  "commandID",
+  "setupID",
+  "userID",
+  "projectID",
+  "name",
+  "slug",
+  "kind",
+  "sourceURL",
+  "credentialKey",
+  "fingerprint",
+] as const;
+
+const repositoryIntentKey = (projectID: string) => `${REPOSITORY_INTENT_KIND}:${projectID}`;
+
+const initialDraftPayload = {
+  version: 1,
+  name: "",
+  slug: "",
+  kind: "starter",
+  sourceURL: "",
+  commandID: null,
+};
+
+const setupConflictError = () =>
+  new CommandError("conflict", "Project setup changed. Reload before continuing.");
+
+const setupUnavailableError = () =>
+  new CommandError(
+    "unavailable",
+    "Repository setup is still being checked. Your setup is retained.",
+  );
+
+function computeRepositoryFingerprint(
+  signingKey: string,
+  input: {
+    setupID: string;
+    name: string;
+    slug: string;
+    kind: "starter" | "import";
+    sourceURL: string;
+    token: string;
+  },
+): string {
+  return createHmac("sha256", signingKey).update(JSON.stringify(input)).digest("hex");
+}
+
+/**
+ * Enforces the immutability invariants formerly checked by the PostgreSQL
+ * `guard_project_repository_intent` trigger: intent identity/inputs are
+ * immutable, committed state/branch/completion are final, and credential
+ * removal timestamp cannot change once recorded.
+ */
+export function assertRepositoryIntentMutable(
+  current: RepositoryIntentSnapshot,
+  next: RepositoryIntentMutation,
+) {
+  const immutableChanged =
+    IMMUTABLE_INTENT_KEYS.some((key) => next[key] !== undefined && next[key] !== current[key]) ||
+    (next.createdAt !== undefined && next.createdAt.getTime() !== current.createdAt.getTime());
+  const committedChanged =
+    current.state === "committed" &&
+    ((next.state !== undefined && next.state !== current.state) ||
+      (next.defaultBranch !== undefined && next.defaultBranch !== current.defaultBranch) ||
+      (next.completedAt !== undefined &&
+        next.completedAt?.getTime() !== current.completedAt?.getTime()));
+  const credentialRemovalChanged =
+    current.credentialRemovedAt !== null &&
+    next.credentialRemovedAt !== undefined &&
+    next.credentialRemovedAt !== current.credentialRemovedAt;
+  if (immutableChanged || committedChanged || credentialRemovalChanged)
+    throw new CommandError("conflict", "Project repository intent is immutable");
+}
+
+function parseDraftRow(row: typeof projectSetupDraft.$inferSelect): ProjectSetupView {
+  const payload = row.payload;
+  const result = row.result;
+  return projectSetupView.parse({
+    id: row.id,
+    version: payload["version"],
+    name: payload["name"],
+    slug: payload["slug"],
+    kind: payload["kind"],
+    sourceURL: payload["sourceURL"],
+    state: row.state,
+    projectID: typeof result?.["projectID"] === "string" ? result["projectID"] : null,
+    commandID: typeof payload["commandID"] === "string" ? payload["commandID"] : null,
+    failure: row.error,
+  });
+}
+
+async function loadSetupDraft(
+  db: SetupDb,
+  userID: string,
+  lock = false,
+): Promise<ProjectSetupView | null> {
+  const base = db
+    .select()
+    .from(projectSetupDraft)
+    .where(
+      and(
+        eq(projectSetupDraft.userId, userID),
+        or(isNull(projectSetupDraft.completedAt), eq(projectSetupDraft.state, "created")),
+      ),
+    )
+    .orderBy(
+      desc(expression`(${projectSetupDraft.completedAt} IS NULL)`),
+      expression`${projectSetupDraft.completedAt} DESC NULLS LAST`,
+      desc(projectSetupDraft.createdAt),
+    )
+    .limit(1);
+  const [row] = lock ? await base.for("update") : await base;
+  return row ? parseDraftRow(row) : null;
+}
+
+async function loadRepositoryIntent(
+  db: SetupDb,
+  commandID: string,
+): Promise<RepositoryIntentSnapshot | undefined> {
+  const [row] = await db
+    .select({
+      commandID: operation.id,
+      userID: operation.createdBy,
+      projectID: operation.scopeId,
+      state: operation.state,
+      payload: operation.payload,
+      result: operation.result,
+      createdAt: operation.createdAt,
+      completedAt: operation.completedAt,
+    })
+    .from(operation)
+    .where(
+      and(
+        eq(operation.id, commandID),
+        eq(operation.kind, REPOSITORY_INTENT_KIND),
+        eq(operation.scopeType, "project"),
+      ),
+    );
+  if (!row?.userID) return undefined;
+  const payload = row.payload as RepositoryIntentPayload;
+  const result = row.result as RepositoryIntentResult | null;
+  return {
+    commandID: row.commandID,
+    setupID: payload.setupId,
+    userID: row.userID,
+    projectID: row.projectID,
+    name: payload.name,
+    slug: payload.slug,
+    kind: payload.kind,
+    sourceURL: payload.sourceUrl,
+    credentialKey: payload.credentialKey ?? null,
+    fingerprint: payload.fingerprint,
+    state: row.state as RepositoryIntentState,
+    defaultBranch: result?.defaultBranch ?? null,
+    credentialRemovedAt: result?.credentialRemovedAt ?? null,
+    createdAt: row.createdAt,
+    completedAt: row.completedAt,
+  };
+}
+
+async function updateRepositoryIntentState(
+  db: SetupDb,
+  commandID: string,
+  patch: {
+    state: RepositoryIntentState;
+    error?: string | null;
+    completed?: boolean;
+    defaultBranch?: string;
+  },
+): Promise<void> {
+  await db
+    .update(operation)
+    .set({
+      state: patch.state,
+      ...(patch.defaultBranch !== undefined
+        ? {
+            result: expression`COALESCE(${operation.result}, '{}'::jsonb) || jsonb_build_object('defaultBranch', ${patch.defaultBranch}::text)`,
+          }
+        : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      updatedAt: expression`now()`,
+      ...(patch.completed !== undefined
+        ? { completedAt: patch.completed ? expression`now()` : null }
+        : {}),
+    })
+    .where(
+      and(
+        eq(operation.id, commandID),
+        eq(operation.kind, REPOSITORY_INTENT_KIND),
+        ne(operation.state, "committed"),
+      ),
+    );
+}
+
+async function updateActiveDraftState(
+  db: SetupDb,
+  setupID: string,
+  userID: string,
+  patch: {
+    state: SetupDraftState;
+    error: string | null;
+    excludeCreated?: boolean;
+  },
+): Promise<void> {
+  await db
+    .update(projectSetupDraft)
+    .set({
+      state: patch.state,
+      error: patch.error,
+      updatedAt: expression`now()`,
+    })
+    .where(
+      and(
+        eq(projectSetupDraft.id, setupID),
+        eq(projectSetupDraft.userId, userID),
+        isNull(projectSetupDraft.completedAt),
+        patch.excludeCreated ? ne(projectSetupDraft.state, "created") : undefined,
+      ),
+    );
+}
+
+async function listRecoverableIntents(db: SetupDb): Promise<{ commandID: string }[]> {
+  return db
+    .select({ commandID: operation.id })
+    .from(operation)
+    .where(
+      and(
+        eq(operation.kind, REPOSITORY_INTENT_KIND),
+        eq(operation.scopeType, "project"),
+        inArray(operation.state, [...RECOVERABLE_INTENT_STATES]),
+      ),
+    );
+}
+
+async function listPendingCredentialCleanupIntents(db: SetupDb): Promise<{ commandID: string }[]> {
+  return db
+    .select({ commandID: operation.id })
+    .from(operation)
+    .where(
+      and(
+        eq(operation.kind, REPOSITORY_INTENT_KIND),
+        eq(operation.scopeType, "project"),
+        inArray(operation.state, ["committed", "failed"]),
+        expression`(${operation.payload}->>'credentialKey') IS NOT NULL`,
+        expression`(${operation.result}->>'credentialRemovedAt') IS NULL`,
+      ),
+    );
 }

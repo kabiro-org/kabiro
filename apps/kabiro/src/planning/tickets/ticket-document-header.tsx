@@ -1,26 +1,25 @@
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { ProjectAgentEvalSummary } from "#domain/project-agents";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { Feedback, SaveFeedback } from "../../app/ui/feedback";
+import { localizeTicketActionLabel, TicketActionBar } from "../../app/ui/ticket-action-bar";
+import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type ReviewActions, ReviewThreadStatus } from "../../coding/review/panel";
 import { getProjectAgentEvalSummary } from "../../platform/server-functions/project-agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { sourceReviewURL } from "../../shared/source-review";
-import { Feedback, SaveFeedback } from "../../app/ui/feedback";
-import { localizeTicketActionLabel, TicketActionBar } from "../../app/ui/ticket-action-bar";
-import { formatLocalizedBoardStatus } from "./ticket-board-helpers";
-import { TicketChecks } from "./ticket-checks";
-import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
-import { TicketSecondaryActions } from "./ticket-secondary-actions";
+import { formatLocalizedBoardStatus } from "./ticket-board-cards";
+import { TicketChecks, TicketSecondaryActions } from "./ticket-checks";
 import {
+  effectiveOpenReviewThreads,
   hasSuppressedTicketCheckAlert,
+  resolveHeaderPlanningBadges,
   resolveTicketActivityNotice,
   resolveTicketChecksFlags,
   resolveTicketProgressBanner,
   resolveTicketSaveFeedback,
   resolveTicketTechnicalBadge,
 } from "./ticket-section-state";
-import { effectiveOpenReviewThreads } from "./ticket-state-helpers";
 import type { TicketWorkspaceActionsController } from "./ticket-workspace-actions";
 import type { TicketDraftController } from "./ticket-workspace-draft";
 import { RichTextSurface } from "./ticket-workspace-slash";

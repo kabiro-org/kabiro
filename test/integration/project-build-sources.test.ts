@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { projectResearchTools } from "../../apps/kabiro/src/agents/orchestrator/build-tools";
-import { readResearch, searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research";
+import {
+  projectResearchTools,
+  readResearch,
+  searchResearch,
+} from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 

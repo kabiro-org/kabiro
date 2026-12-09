@@ -1,5 +1,7 @@
-import { previewSkillImport } from "../../../apps/kabiro/src/agents/skills/import";
-import * as N from "../../../apps/kabiro/src/agents/skills/native";
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import * as N from "../../../apps/kabiro/src/agents/skills/controller";
+import { previewSkillImport } from "../../../apps/kabiro/src/agents/skills/library-controller";
 import { requirementsInterviewSkill } from "../../../apps/kabiro/src/agents/skills/reviewed";
 import { starterSkills } from "../../../apps/kabiro/src/agents/skills/starters";
 import { fixtureValue } from "../../../test/fixtures/value";
@@ -7,8 +9,6 @@ import * as LC from "./skills-and-mcp";
 import * as M from "./skills-and-mcp";
 import * as SK from "./skills-and-mcp";
 import * as SL from "./skills-and-mcp";
-import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 
 const uid = () => crypto.randomUUID();
 

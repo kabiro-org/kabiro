@@ -19,10 +19,227 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab, WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
-import { createAgentCommandIds } from "./agent-command-ids";
-import { type AgentSnapshot, createAgentReadFence, retainAgentActivity } from "./agent-view-state";
 import { type followConversation, resizeComposer } from "./assistant-interaction";
 import type { DesktopProject, TicketDetail } from "./contracts";
+
+const pendingCommandSchema = z.object({
+  scope: z.string().min(1).max(500),
+  input: z.string().max(80_000),
+  commandId: z.uuid(),
+  draft: z.string().max(12_000).optional(),
+});
+const journalSchema = z.array(pendingCommandSchema).max(50);
+
+type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type PendingCommand = z.infer<typeof pendingCommandSchema>;
+
+export function createAgentCommandIds(options: { userId: string; storage: RecoveryStorage }) {
+  const key = `kabiro:agent-commands:${encodeURIComponent(options.userId)}`;
+  function read(): PendingCommand[] {
+    let value: string | null;
+    try {
+      value = options.storage.getItem(key);
+    } catch {
+      throw new Error("Browser recovery storage is unavailable. No agent request was sent.");
+    }
+    if (value === null) return [];
+    try {
+      if (value.length > 4_000_000) throw new Error("Oversized journal");
+      return journalSchema.parse(JSON.parse(value));
+    } catch {
+      throw new Error("Browser recovery data is unreadable. New agent requests are blocked.");
+    }
+  }
+  function write(commands: PendingCommand[]) {
+    const encoded = JSON.stringify(commands);
+    if (encoded.length > 4_000_000)
+      throw new Error("Browser recovery data is full. Recover unconfirmed requests first.");
+    try {
+      if (commands.length) options.storage.setItem(key, encoded);
+      else options.storage.removeItem(key);
+    } catch {
+      throw new Error(
+        "Browser recovery storage is unavailable. Unconfirmed requests are retained.",
+      );
+    }
+  }
+  return {
+    forInput(scope: string, input: string, draft?: string) {
+      const pending = read();
+      const previous = pending.find(
+        (command) => command.scope === scope && command.input === input,
+      );
+      if (previous) return previous.commandId;
+      if (pending.length >= 50)
+        throw new Error("Too many unconfirmed agent requests. Recover existing work first.");
+      const command = pendingCommandSchema.parse({
+        scope,
+        input,
+        commandId: crypto.randomUUID(),
+        ...(draft === undefined ? {} : { draft }),
+      });
+      write([...pending, command]);
+      return command.commandId;
+    },
+    latest(scope: string) {
+      return read().findLast((command) => command.scope === scope);
+    },
+    forget(scope: string, ...commandIds: string[]) {
+      const pending = read();
+      const acknowledged = new Set(commandIds);
+      const remaining = pending.filter(
+        (command) => command.scope !== scope || !acknowledged.has(command.commandId),
+      );
+      if (remaining.length === pending.length) return false;
+      write(remaining);
+      return true;
+    },
+  };
+}
+
+export type AgentSnapshot = { changeID: string; view: AgentView };
+
+export function createAgentReadFence() {
+  let revision = 0;
+  let read = 0;
+  return {
+    beginRead: () => ({ revision, read: ++read }),
+    current: (token: { revision: number; read: number }) =>
+      token.revision === revision && token.read === read,
+    commandPublished: () => {
+      revision++;
+    },
+  };
+}
+
+function agentStatusLabel(state: AgentView["state"]): string {
+  switch (state) {
+    case "idle":
+      return t("desktop.agentStatusIdle");
+    case "starting":
+      return t("desktop.agentStatusStarting");
+    case "working":
+      return t("desktop.agentStatusWorking");
+    case "waiting":
+      return t("desktop.agentStatusWaiting");
+    case "stopped":
+      return t("desktop.agentStatusStopped");
+    case "failed":
+      return t("desktop.agentStatusFailed");
+    case "committed":
+      return t("desktop.agentStatusCommitted");
+  }
+}
+
+export function buildAgentStatus(view: AgentView) {
+  if (view.stopPending) return t("desktop.agentStatusStopUnconfirmed");
+  if (view.state === "stopped") return t("desktop.agentStatusStopped");
+  if (view.commitOperation)
+    return view.commitOperation.lastError
+      ? t("desktop.agentStatusCommitUnconfirmed")
+      : t("desktop.agentStatusSavingCommit");
+  if (view.state === "working" && !view.runtimeConnected)
+    return t("desktop.agentStatusReconnecting");
+  if (view.turn?.purpose === "review") {
+    if (view.state === "working") return t("desktop.agentStatusReviewing");
+    if (view.state === "starting") return t("desktop.agentStatusPreparingReview");
+    if (view.state === "committed") return t("desktop.agentStatusReviewFinished");
+  }
+  return agentStatusLabel(view.state);
+}
+
+export function buildAgentHint(view: AgentView) {
+  if (view.stopPending) return t("desktop.agentHintStopPending");
+  if (view.turn?.purpose === "review") {
+    if (view.state === "working")
+      return view.runtimeConnected
+        ? t("desktop.agentHintReviewWorking")
+        : t("desktop.agentHintReviewReconnecting");
+    if (view.state === "committed") return t("desktop.agentHintReviewFinished");
+    if (view.state === "failed" && view.turn.state !== "uncertain")
+      return t("desktop.agentHintReviewFailed");
+  }
+  if (view.commitOperation)
+    return view.commitOperation.lastError
+      ? t("desktop.agentHintCommitUnconfirmed")
+      : t("desktop.agentHintSavingCommit");
+  if (view.state === "working")
+    return view.runtimeConnected
+      ? t("desktop.agentHintWorking")
+      : t("desktop.agentHintWorkingReconnecting");
+  if (view.state === "stopped" && !view.sessionAvailable)
+    return t("desktop.agentHintStoppedBeforeStart");
+  if (view.state === "stopped") return t("desktop.agentHintStoppedResumable");
+  if (view.state === "committed") return t("desktop.agentHintCommitted");
+  if (view.state === "failed" && !buildAgentNeedsStart(view))
+    return t("desktop.agentHintFailedContinuable");
+  return agentStatusLabel(view.state);
+}
+
+export function buildAgentNeedsStart(view: AgentView) {
+  const retainedFailure =
+    view.state === "failed" &&
+    view.turn?.state === "failed" &&
+    view.sessionAvailable &&
+    !view.stopPending &&
+    !view.commitOperation;
+  return (
+    view.state === "idle" ||
+    (view.state === "failed" && !retainedFailure) ||
+    (view.state === "stopped" && !view.sessionAvailable)
+  );
+}
+
+export function buildAgentEmptyMessage(view: AgentView) {
+  if (view.stopPending) return t("desktop.agentEmptyStopPending");
+  if (view.commitOperation) return t("desktop.agentEmptyCommit");
+  if (view.turn?.purpose === "review") return t("desktop.agentEmptyReview");
+  switch (view.state) {
+    case "idle":
+      return t("desktop.agentEmptyIdle");
+    case "starting":
+      return t("desktop.agentEmptyStarting");
+    case "working":
+      return t("desktop.agentEmptyWorking");
+    case "waiting":
+      return t("desktop.agentEmptyWaiting");
+    case "failed":
+      return t("desktop.agentEmptyFailed");
+    case "stopped":
+      return t("desktop.agentEmptyStopped");
+    case "committed":
+      return t("desktop.agentEmptyCommitted");
+  }
+}
+
+export function buildAgentActivityStopped(view: AgentView) {
+  return view.state === "stopped" && view.runtimeState === "stopped" && !view.stopPending;
+}
+
+export function retainAgentActivity(
+  previous: AgentSnapshot | undefined,
+  changeID: string,
+  view: AgentView,
+  historyRequested = true,
+): AgentSnapshot {
+  return {
+    changeID,
+    view: {
+      ...view,
+      messagesAvailable:
+        !historyRequested && previous?.changeID === changeID
+          ? previous.view.messagesAvailable
+          : view.messagesAvailable,
+      messages:
+        (!historyRequested || !view.messagesAvailable) && previous?.changeID === changeID
+          ? previous.view.messages
+          : view.messages,
+      ...(!historyRequested && previous?.changeID === changeID && previous.view.admittedMessages
+        ? { admittedMessages: previous.view.admittedMessages }
+        : {}),
+    },
+  };
+}
 
 function createComposerState(input: {
   userID: string;

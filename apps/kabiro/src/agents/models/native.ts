@@ -1,9 +1,9 @@
 import type { MastraModelConfig } from "@mastra/core/llm";
 import {
   type ModelConnectionMetadata,
+  type ModelProvider,
   modelIdInput,
   modelProvider,
-  type ModelProvider,
 } from "#domain/models";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";

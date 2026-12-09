@@ -6,8 +6,8 @@ import { createKabiroAuth } from "#auth/server";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, authSession, installationSetting, operation } from "#db/schema";
 import {
-  identityConfiguration,
   type IdentityConfiguration,
+  identityConfiguration,
   identityConfigurationView,
   identityConfigurationWrite,
   identityMetadata,

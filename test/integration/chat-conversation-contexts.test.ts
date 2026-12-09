@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
@@ -8,7 +7,8 @@ import {
   ensureConversationIn,
 } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
-import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/effects";
+import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { fixtureValue } from "../fixtures/value";
 

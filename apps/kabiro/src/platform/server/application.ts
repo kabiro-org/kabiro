@@ -2,7 +2,7 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { createReadInvalidationHub } from "../../app/realtime/invalidation-hub";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-workspaces";
-import { usageCatalogue } from "../usage/rates";
+import { usageCatalogue } from "../usage/contract-rates";
 import { readServerConfig } from "./config";
 import { createWiringHooks } from "./wiring-hooks";
 import { wireProduct, wireServices } from "./wiring-product";

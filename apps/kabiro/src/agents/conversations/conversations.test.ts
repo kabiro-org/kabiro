@@ -14,13 +14,16 @@ import {
   activityGroupState,
   activityGroupSummary,
   activityStatus,
+  conversationTimeline,
   groupConversationActivities,
 } from "./conversation-activity";
-import { diffSpecProposals } from "./conversation-proposal-diff";
+import {
+  diffSpecProposals,
+  epicProposalProblem,
+  interviewOptions,
+  technicalDesignProblem,
+} from "./conversation-proposal-diff";
 import { observeConversationStream, streamConversation } from "./conversation-stream";
-import { conversationTimeline } from "./conversation-timeline";
-import { interviewOptions } from "./interview-options";
-import { epicProposalProblem, technicalDesignProblem } from "./proposal-problems";
 
 describe("conversation stream and observation", () => {
   const conversation: ConversationView = {

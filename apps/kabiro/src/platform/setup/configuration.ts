@@ -1,6 +1,6 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
-import { setupFile, setupInspectionOutput, type SetupInspectionOutput } from "#domain/project";
+import { type SetupInspectionOutput, setupFile, setupInspectionOutput } from "#domain/project";
 import { parseSystemContract } from "#domain/system-contract";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 

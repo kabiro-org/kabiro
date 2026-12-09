@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { observeProjectUsage } from "../orchestrator/usage";
-import { observeOpenCodeUsage } from "./opencode-usage";
-import { createUsageObservations } from "./usage-observations";
+import { observeProjectUsage } from "../orchestrator/adapter";
+import { observeOpenCodeUsage } from "./opencode-helpers";
+import { createUsageObservations } from "./turn-observation";
 
 const tok = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
 const usr = (id: string) => ({ id, type: "user", time: { created: 1 } });

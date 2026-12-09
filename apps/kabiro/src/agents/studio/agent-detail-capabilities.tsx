@@ -8,16 +8,15 @@ import {
   slugifyAgentName,
 } from "#domain/project-agents";
 import { formatTime, t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { toggleListItem } from "./agent-detail-helpers";
-import type { AgentDraftState, useAgentRepoActions } from "./agent-detail-state";
+import { formatBytes, toggleListItem } from "./agent-detail-helpers";
+import type { AgentDraftState, useAgentRepoActions } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
 import type { AgentStudioDetailProps } from "./agent-studio-detail";
-import { formatBytes } from "./format";
 
 export function AgentIdentityPromptSection(props: {
   draft: AgentDraftState;

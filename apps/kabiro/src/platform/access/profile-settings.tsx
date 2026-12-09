@@ -1,10 +1,10 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
-import { updateOwnProfile } from "../server-functions/access";
-import { serverCall } from "../server-functions/result";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
+import { plainErrorMessage } from "../../shared/command-error";
+import { updateOwnProfile } from "../server-functions/access";
+import { serverCall } from "../server-functions/result";
 
 export interface UserProfileSnapshot {
   readonly id: string;

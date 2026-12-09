@@ -3,7 +3,7 @@ import { createDatabase } from "#db/client";
 import { runtimeModelToken } from "#domain/runtime";
 import { runCommand } from "#runtime-kubernetes/command";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
-import { terminalOutcomeInput } from "../../apps/kabiro/src/agents/agent/terminal-outcome";
+import { terminalOutcomeInput } from "../../apps/kabiro/src/agents/agent/turn-lifecycle";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {

@@ -6,7 +6,7 @@ import {
   installedOpenCodeSkillIDs,
   promptRecordedOpenCodeInput,
 } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
-import { nativeSkillId, nativeSkillManifest } from "../../apps/kabiro/src/agents/skills/native";
+import { nativeSkillId, nativeSkillManifest } from "../../apps/kabiro/src/agents/skills/controller";
 import { requirementsInterviewSkill } from "../../apps/kabiro/src/agents/skills/reviewed";
 import upstream from "../../upstream.json";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";

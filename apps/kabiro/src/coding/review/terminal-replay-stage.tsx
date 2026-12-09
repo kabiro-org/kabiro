@@ -8,10 +8,9 @@ import {
   terminalLinesAt,
 } from "#domain/terminal-replay";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import { createClipboardFeedback } from "../../app/ui/client";
-import type { PanelReviewCapture } from "./panel-state";
-import { reviewTime, scenarioAt } from "./playback";
+import { Icon } from "../../app/ui/icon";
+import { type PanelReviewCapture, reviewTime, scenarioAt } from "./panel-state";
 import {
   handlePlayerKeyDown,
   RecordingScenarioSummary,

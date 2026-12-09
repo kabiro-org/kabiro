@@ -5,12 +5,17 @@ import type {
   RepoWorkflowNode,
   RepoWorkflowSummary,
 } from "#domain/project-agents";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { runProjectAgentWorkflow } from "../../platform/server-functions/project-agents";
 import { serverCall } from "../../platform/server-functions/result";
-import { Button } from "../../app/ui/button";
+import { plainErrorMessage } from "../../shared/command-error";
+import {
+  type GraphEdge,
+  layoutWorkflowHorizontalDAG,
+  type PositionedNode,
+} from "./agent-detail-helpers";
 import { AgentOrb } from "./agent-orb";
 import {
   bindWorkflowCanvasEvents,
@@ -18,11 +23,6 @@ import {
   WorkflowGraphNodes,
   WorkflowZoomDock,
 } from "./workflow-graph-canvas";
-import {
-  type GraphEdge,
-  layoutWorkflowHorizontalDAG,
-  type PositionedNode,
-} from "./workflow-layout";
 import { WorkflowGraphHeader, WorkflowInspectorAside } from "./workflow-node-inspector";
 
 type WorkflowInsertCategory = "actions" | "logic" | "human";
