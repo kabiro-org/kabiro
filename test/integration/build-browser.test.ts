@@ -14,8 +14,10 @@ import {
   RuntimeParentOperationError,
   type RuntimeSocketData,
 } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
+import {
+  candidateReviewFixture,
+  createBuildBrowserFixture as createBuildBrowserController,
+} from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { observe } from "../fixtures/pinned-opencode";

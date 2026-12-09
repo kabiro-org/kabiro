@@ -13,7 +13,7 @@ import {
   freezeFeedbackAttachmentsIn,
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { attachmentDigest } from "../../apps/kabiro/src/planning/attachments/store-context";
-import { attachmentReferenceCases } from "../fixtures/attachment-references";
+import { attachmentReferenceCases } from "../fixtures/attachment-files";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 

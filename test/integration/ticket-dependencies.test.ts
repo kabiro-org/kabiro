@@ -7,7 +7,7 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change
 import { requireDeliveredPrerequisites } from "../../apps/kabiro/src/coding/change/api";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 

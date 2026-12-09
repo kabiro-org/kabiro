@@ -9,7 +9,7 @@ import {
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
 const variable = (name: string, verification: boolean) => ({

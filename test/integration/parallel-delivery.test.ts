@@ -4,8 +4,10 @@ import type { createForgejoClient } from "#forge/forge";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
-import { createDeliveryCoordination } from "../../apps/kabiro/src/coding/delivery/coordination";
-import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
+import {
+  createChangeIntegration,
+  createDeliveryCoordination,
+} from "../../apps/kabiro/src/coding/delivery/integration";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture as sharedCandidateReviewFixture } from "../fixtures/candidate-review";
 import { eventually } from "../fixtures/kabiro-process";

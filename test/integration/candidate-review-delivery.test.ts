@@ -2,14 +2,14 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { type CandidateReviewResult, candidateReviewResultInput } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
-import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createDeliveryService } from "../../apps/kabiro/src/coding/delivery/service";
-import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
+import { createMonitoringController } from "../../apps/kabiro/src/integrations/monitoring/controller";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
   type ServerResult,

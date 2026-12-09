@@ -1,12 +1,12 @@
+import { expect, test } from "bun:test";
+import { verificationReceipt } from "../../../test/fixtures/technical-planning";
 import { fixtureValue } from "../../../test/fixtures/value";
-import { verificationReceipt } from "../../../test/fixtures/verification";
 import * as B from "./agent-execution";
 import * as D from "./agent-execution";
 import * as VE from "./agent-execution";
 import * as C from "./review";
 import * as VR from "./review";
 import * as TR from "./terminal-replay";
-import { expect, test } from "bun:test";
 
 const cOk = (name: string, a: unknown) =>
   C.candidateReviewCallInput.safeParse({ name, arguments: a }).success;

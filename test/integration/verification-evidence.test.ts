@@ -7,7 +7,7 @@ import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/veri
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { verificationReceipt } from "../fixtures/verification";
+import { verificationReceipt } from "../fixtures/technical-planning";
 
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;

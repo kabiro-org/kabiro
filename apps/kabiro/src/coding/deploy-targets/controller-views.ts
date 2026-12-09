@@ -21,8 +21,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { deriveDeployOtelToken } from "../../integrations/monitoring/api";
-import type { KabiroDeployOidcIssuer } from "./oidc";
-import type { DeployTargetSecretsStore } from "./openbao";
+import type { DeployTargetSecretsStore, KabiroDeployOidcIssuer } from "./oidc";
 import { oidcAudienceForTarget } from "./pulumi-env";
 import type { DeployExecutionRunner } from "./pulumi-runner";
 

@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forgeBrowserLogoutPage } from "#forge/browser-logout";
+import { forgeBrowserLogoutPage } from "#forge/access";
 
 export async function installForgeBrowserLogout(options: {
   kabiroURL: string;

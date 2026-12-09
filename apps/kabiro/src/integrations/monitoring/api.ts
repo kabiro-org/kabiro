@@ -1,2 +1,2 @@
-export { monitoringCandidate } from "./candidate";
+export { monitoringCandidate } from "./payload";
 export { deriveDeployOtelToken } from "./otel";

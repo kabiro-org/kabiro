@@ -16,7 +16,7 @@ import {
 } from "../../apps/kabiro/src/planning/technical-design/store";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { fixture } from "../fixtures/change-agent-turns";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { planningDesign, planningProduct } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";

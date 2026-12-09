@@ -11,13 +11,14 @@ import {
   learningResult,
   validateLearningResult,
 } from "#domain/learning";
-import { calibratedResult, learningFixture } from "../../../../../test/fixtures/learning";
 import {
+  calibratedResult,
   comparisonAfter,
   comparisonBefore,
   comparisonExample,
-} from "../../../../../test/fixtures/learning-comparison";
-import { learningHistoryFixture } from "../../../../../test/fixtures/learning-history";
+  learningFixture,
+  learningHistoryFixture,
+} from "../../../../../test/fixtures/learning";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { calibrationCases } from "./calibration";
 import { learningFlowLayout, learningFlowPipelineItems, learningFlowRecords } from "./flow";

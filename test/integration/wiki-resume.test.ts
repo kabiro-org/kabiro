@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { ModelExecutionBoundError } from "../../apps/kabiro/src/agents/models/execution-policy";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

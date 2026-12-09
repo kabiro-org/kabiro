@@ -4,9 +4,8 @@ import { createInterface } from "node:readline";
 import { expect } from "@playwright/test";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { test } from "../fixtures/browser-test";
-import { ownedBrowserEnvironment } from "../fixtures/owned-browser-run";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { ownedBrowserEnvironment } from "../fixtures/browser-build";
+import { openProjectMenu, test } from "../fixtures/browser-test";
 import { fixtureValue } from "../fixtures/value";
 
 test("the Home Needs you strip surfaces questions and archives receipts without commissioning work", async ({
@@ -16,7 +15,7 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
   const environment = await ownedBrowserEnvironment();
   const host = spawn(
     "mise",
-    ["exec", "--", "bun", "--no-env-file", "test/fixtures/inbox-browser-host.ts"],
+    ["exec", "--", "bun", "--no-env-file", "test/fixtures/browser-host.ts"],
     {
       env: environment,
       stdio: ["ignore", "pipe", "pipe"],

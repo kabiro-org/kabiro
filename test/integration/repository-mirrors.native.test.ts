@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { parseAllDocuments } from "yaml";
 import { createForgejoClient } from "#forge/forge";
 import { eventually } from "../fixtures/kabiro-process";
-import { ownedMonitoringForge } from "../fixtures/monitoring-native";
+import { ownedMonitoringForge } from "../fixtures/monitoring";
 
 test("pinned Forgejo natively mirrors unmerged branches and tags, survives source loss and removes only the mirror", async () => {
   const id = crypto.randomUUID(),

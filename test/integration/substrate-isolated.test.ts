@@ -12,8 +12,10 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { createDeliveryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
-import { retryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion-retry";
+import {
+  createDeliveryPromotion,
+  retryPromotion,
+} from "../../apps/kabiro/src/coding/delivery/promotion";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import {
   readRepositoryFileAtRevision,
@@ -25,7 +27,7 @@ import {
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate-isolated-grant";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { substrateFixture } from "../fixtures/substrate";
 

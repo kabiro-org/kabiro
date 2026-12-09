@@ -1,14 +1,19 @@
 import { createHash } from "node:crypto";
+import { chmod, lstat, rm } from "node:fs/promises";
+import { connect, createServer, type Socket } from "node:net";
+import { z } from "zod";
 import { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { runtimeIdentity } from "#domain/runtime";
+import { runtimeConnectorTokens, runtimeIdentity, runtimeProjectEntryToken } from "#domain/runtime";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
+import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/runtime-lifecycle";
+import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
@@ -17,8 +22,10 @@ import {
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
+import { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { envForgejoClient } from "./env-forge-client";
+import { envForgejoClient } from "./forge";
+import { nativeProjectBootstrap } from "./native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 
 export const fixtureRuntime: SubstrateConfiguration["runtime"] = {
@@ -311,4 +318,171 @@ export async function startSubstrateFixtureWorkspace(
   });
   await runtime.start(fixture.projectID, fixture.userID);
   return runtime;
+}
+
+// Opaque Unix-socket relay: the owned
+// Docker network cannot dial host listeners through this host's firewall.
+// Neither firewall changes nor TLS termination/credential forwarding is needed.
+export async function substrateTestTransport(path: string, port: number) {
+  const sockets = new Set<Socket>();
+  const server = createServer((incoming) => {
+    const upstream = connect({ host: "127.0.0.1", port });
+    for (const socket of [incoming, upstream]) {
+      sockets.add(socket);
+      socket.on("error", () => {
+        incoming.destroy();
+        upstream.destroy();
+      });
+      socket.once("close", () => sockets.delete(socket));
+    }
+    incoming.on("close", () => upstream.destroy());
+    upstream.on("close", () => incoming.destroy());
+    incoming.pipe(upstream);
+    upstream.pipe(incoming);
+  });
+  await new Promise<void>((accept, reject) => {
+    server.once("error", reject);
+    server.listen(path, accept);
+  });
+  await chmod(path, 0o660);
+  const original = await lstat(path);
+  return async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((accept, reject) =>
+      server.close((error) => (error ? reject(error) : accept())),
+    );
+    const current = await lstat(path).catch(() => undefined);
+    if (!current) return;
+    if (!current.isSocket() || current.ino !== original.ino || current.dev !== original.dev)
+      throw new Error("Owned relay socket identity changed");
+    await rm(path);
+  };
+}
+
+// Pure declaration for the explicit native adapter proof. Production entrypoints,
+// Project admission and native lifecycle are not replaced with fixture launchers.
+export function nativeAdapterTemplate(input: {
+  secret: string;
+  atespace: string;
+  attemptID: string;
+  workspaceID: string;
+  projectID: string;
+  revision: string;
+  branch: string;
+  connectorURL: string;
+  repositoryURL: string;
+  kabiroCA: string;
+  workloadImage: string;
+  workerSelector: Record<string, string>;
+  projectTemplateContent: string;
+}) {
+  const project = parseSubstrateProjectTemplate(input.projectTemplateContent);
+  const projectTemplate = {
+    path: ".kabiro/actor-template.json",
+    content: input.projectTemplateContent,
+    sha256: createHash("sha256").update(input.projectTemplateContent).digest("hex"),
+  };
+  const tokens = runtimeConnectorTokens(input.secret, input.attemptID, 1);
+  const bootstrap = nativeProjectBootstrap({
+    projectTemplate: { path: projectTemplate.path, sha256: projectTemplate.sha256 },
+    assignment: {
+      runtimeAttemptId: input.attemptID,
+      repositoryIdentity: input.projectID,
+      repositoryUrl: input.repositoryURL,
+      revision: input.revision,
+      controlUrl: input.connectorURL,
+      environmentVersion: 0,
+    },
+    source: {
+      workspaceId: input.workspaceID,
+      projectId: input.projectID,
+      repositoryUrl: input.repositoryURL,
+      originUrl: input.repositoryURL,
+      revision: input.revision,
+      branch: input.branch,
+    },
+    parentToken: tokens.parent,
+    childToken: tokens.child,
+    kabiroCA: input.kabiroCA,
+    entryTokens: Object.fromEntries(
+      project.containers.map(({ name }) => [
+        name,
+        runtimeProjectEntryToken(input.secret, input.attemptID, 1, name),
+      ]),
+    ),
+  });
+  const template = renderSubstrateTemplate(
+    input.atespace,
+    { workloadImage: input.workloadImage, workerSelector: input.workerSelector },
+    bootstrap,
+    project,
+  );
+  // This lane deliberately proves cold reconnect. Production still prefers MEMORY;
+  // native MEMORY/process continuity belongs to its separate qualification lane.
+  template.snapshotConfig.preferredFidelity = "SNAPSHOT_FIDELITY_ROOTFS";
+  return { template, projectTemplate };
+}
+
+const uncreatedAdmission = z.strictObject({
+  workspaceID: z.uuid(),
+  generation: z.number().int().positive(),
+  createdBy: z.uuid(),
+  revision: z
+    .string()
+    .regex(/^[a-f0-9]{40}$/)
+    .optional(),
+  parentHash: z.string().regex(/^[a-f0-9]{64}$/),
+  childHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  connectorURL: z.url().refine((value) => {
+    const url = new URL(value);
+    return (
+      url.protocol === "wss:" &&
+      url.pathname === "/internal/runtime-connect" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
+  }),
+  state: z.enum(["create-intended", "starting", "ready", "stopped", "failed"]).default("ready"),
+  recordEnvironment: z.boolean().default(true),
+});
+
+// Controlled controller/transport data only, never native runtime acceptance.
+// No native Create or Actor UID is recorded. Keep the real baseline binding
+// and environment constraints instead of weakening them or using legacy rows.
+export async function recordUncreatedWorkspaceAttempt(
+  database: ReturnType<typeof createDatabase>,
+  value: z.input<typeof uncreatedAdmission>,
+) {
+  const input = uncreatedAdmission.parse(value);
+  const attemptID = runtimeIdentity(input.workspaceID, input.generation).attemptID;
+  await database.client.begin(async (sql) => {
+    const [scope] = await sql<
+      { database: string; projectID: string; changeID: string | null; revision: string }[]
+    >`SELECT current_database() AS database,project_id AS "projectID",
+      change_id AS "changeID",source_revision AS revision
+      FROM kabiro.development_workspace WHERE id=${input.workspaceID}`;
+    if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.database))
+      throw Error("Uncreated native fixture admission requires an owned database and Workspace");
+    await sql`INSERT INTO kabiro.runtime_attempt(
+      id,project_id,change_id,workspace_id,generation,revision,state,
+      created_by,atespace,meta)
+      VALUES(${attemptID},${scope.projectID},${scope.changeID},${input.workspaceID},
+        ${input.generation},${input.revision ?? scope.revision},'create-intended',
+        ${input.createdBy},${`fa-${attemptID.replaceAll("-", "")}`},
+        jsonb_build_object(
+          'parentConnectorTokenHash',${input.parentHash}::text,
+          'createIntendedAt',now()::text,
+          'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
+          'bindingIntent',${JSON.stringify({ connectorURL: input.connectorURL, egressHosts: [] })}::jsonb
+        ))`;
+    if (input.recordEnvironment) await freezeRuntimeEnvironment(sql, attemptID);
+    if (input.state !== "create-intended")
+      await sql`UPDATE kabiro.runtime_attempt SET state=${input.state} WHERE id=${attemptID}`;
+  });
+  return attemptID;
 }

@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { ModelExecutionBoundError } from "../../apps/kabiro/src/agents/models/execution-policy";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { generateWiki } from "../../apps/kabiro/src/planning/knowledge/generation-agent";
 import {
@@ -8,7 +9,6 @@ import {
   WikiTopicQualityError,
 } from "../../apps/kabiro/src/planning/knowledge/generation-failure";
 import { WikiPublicationConflict } from "../../apps/kabiro/src/planning/knowledge/publication";
-import { ModelExecutionBoundError } from "../../apps/kabiro/src/agents/models/execution-policy";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

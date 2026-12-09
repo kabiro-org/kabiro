@@ -11,8 +11,10 @@ import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencod
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
-import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
+import {
+  candidateReviewFixture,
+  createBuildBrowserFixture as createBuildBrowserController,
+} from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";

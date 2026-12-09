@@ -4,8 +4,13 @@ import { formatDateTime, formatNumber, t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
-import type { InboxItem, InboxView } from "./contracts";
-import { type InboxPosition, type InboxSection, inboxSectionItems } from "./navigation";
+import {
+  type InboxItem,
+  type InboxPosition,
+  type InboxSection,
+  type InboxView,
+  inboxSectionItems,
+} from "./contracts";
 
 type ReceiptAction = "read" | "unread" | "archive";
 

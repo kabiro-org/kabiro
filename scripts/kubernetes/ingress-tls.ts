@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommand } from "#runtime-kubernetes/command";
-import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account";
+import { serviceAccountConfiguration } from "#runtime-kubernetes/kubernetes-api";
 
 type Execute = (
   args: readonly string[],

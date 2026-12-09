@@ -6,7 +6,7 @@ import { createChangeController } from "../../apps/kabiro/src/coding/change/cont
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/api";
 import { fixture } from "../fixtures/change-agent-turns";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

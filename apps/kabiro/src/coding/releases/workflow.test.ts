@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { validatePublicationWorkflow } from "./workflow";
+import { validatePublicationWorkflow } from "./access-grants";
 
 const source = `
 on:

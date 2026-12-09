@@ -8,7 +8,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 import { runCommand, runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
-import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account";
+import { serviceAccountConfiguration } from "#runtime-kubernetes/kubernetes-api";
 import {
   type NativeArchitecture,
   nativeArchitecture,

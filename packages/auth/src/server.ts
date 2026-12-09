@@ -1,12 +1,154 @@
-import type { AuthDatabase } from "./adapter-bridge";
-import { createBetterAuthInstance } from "./auth-instance";
-import { forgeBackchannelOrigin } from "./backchannel";
-import { developmentAdministratorPassword } from "./database-hooks";
-import { requireLocalForgeIssuer } from "./local-issuer";
+import { sso } from "@better-auth/sso";
+import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
+import { type AuthDatabase, createOperationBridgedAdapter } from "./adapter-bridge";
+import { forgeBackchannelOrigin, kabiroForgeIssuer, requireLocalForgeIssuer } from "./forge-issuer";
 import { createOidcMcpHelpers } from "./oidc-mcp";
-import type { IdentityPolicy } from "./policy";
+import {
+  developmentAdministratorPassword,
+  directoryProvisioning,
+  emergencyAdministratorID,
+  type IdentityPolicy,
+  identityPolicy,
+  passwordPolicy,
+  requireAccountAccess,
+  resolveIdentity,
+} from "./policy";
 import { createSessionAccessHelpers } from "./session-access";
 import { kabiroSigningSecret } from "./signing-secret";
+
+function createAuthDatabaseHooks(
+  policy: IdentityPolicy,
+  recordIdentitySetupTest: (setupCommandID: string, userId: string) => Promise<void>,
+) {
+  const stripProviderTokens = async <T extends Record<string, unknown>>(account: T) => ({
+    data: { ...account, accessToken: null, refreshToken: null, idToken: null },
+  });
+  return {
+    account: {
+      create: { before: stripProviderTokens },
+      update: { before: stripProviderTokens },
+    },
+    session: {
+      create: {
+        before: async (
+          session: { userId: string },
+          context: { path: string; context: { adapter: DBAdapter } } | null,
+        ) => {
+          if (!context) throw new APIError("FORBIDDEN");
+          await requireAccountAccess(
+            await getCurrentAdapter(context.context.adapter),
+            session.userId,
+          );
+          const ssoLogin = context.path.startsWith("/sso/callback/");
+          if (
+            (policy.provider || policy.emergencyOnly) &&
+            !ssoLogin &&
+            session.userId !== emergencyAdministratorID
+          )
+            throw new APIError("FORBIDDEN", { message: "Use company sign-in" });
+          if (ssoLogin && policy.setupCommandID) {
+            await recordIdentitySetupTest(policy.setupCommandID, session.userId);
+          }
+          return {
+            data: {
+              authenticatedAt: new Date(),
+              loginMethod: policy.setupCommandID
+                ? "identity-test"
+                : ssoLogin
+                  ? "sso"
+                  : policy.provider
+                    ? "emergency"
+                    : "password",
+            },
+          };
+        },
+      },
+    },
+  };
+}
+
+function createBetterAuthInstance(params: {
+  database: AuthDatabase;
+  policy: IdentityPolicy;
+  baseURL: string;
+  secret: string;
+  cookiePrefix: string;
+}) {
+  const { database, policy, baseURL, secret, cookiePrefix } = params;
+  const { databaseAdapter, recordIdentitySetupTest } = createOperationBridgedAdapter(database.db);
+  const identityPolicyPlugin = identityPolicy(policy);
+  const {
+    externalIdentity: _externalIdentity,
+    identitySetup: _identitySetup,
+    ...identityPolicySchema
+  } = identityPolicyPlugin.schema ?? {};
+
+  return betterAuth({
+    appName: "Kabiro",
+    baseURL,
+    basePath: "/api/auth",
+    secret,
+    trustedOrigins: [
+      new URL(baseURL).origin,
+      ...(policy.provider?.oidcConfig ? [new URL(policy.provider.oidcConfig.issuer).origin] : []),
+    ],
+    database: databaseAdapter,
+    logger: { disabled: true },
+    plugins: [
+      { ...identityPolicyPlugin, schema: identityPolicySchema },
+      ...kabiroForgeIssuer(database, secret, baseURL, policy),
+      ...directoryProvisioning(policy),
+      ...(policy.provider
+        ? [
+            sso({
+              defaultSSO: [policy.provider],
+              resolveUser: (input, context) => resolveIdentity(input, context.database, policy),
+            }),
+          ]
+        : []),
+    ],
+    account: {
+      storeStateStrategy: "database",
+      accountLinking: { enabled: false, disableImplicitLinking: true },
+    },
+    databaseHooks: createAuthDatabaseHooks(policy, recordIdentitySetupTest),
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      minPasswordLength: passwordPolicy.minLength,
+      maxPasswordLength: passwordPolicy.maxLength,
+    },
+    session: {
+      expiresIn: 60 * 60 * 24 * policy.sessionDays,
+      updateAge: 60 * 60 * 24,
+      cookieCache: { enabled: false },
+      additionalFields: {
+        authenticatedAt: {
+          type: "date",
+          required: true,
+          input: false,
+          defaultValue: () => new Date(),
+        },
+        loginMethod: { type: "string", required: true, input: false, defaultValue: "password" },
+      },
+    },
+    advanced: {
+      useSecureCookies: baseURL.startsWith("https://"),
+      cookiePrefix,
+      defaultCookieAttributes: {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: baseURL.startsWith("https://"),
+        path: "/",
+      },
+      disableCSRFCheck: false,
+      disableOriginCheck: false,
+      database: { generateId: () => crypto.randomUUID(), joins: false },
+    },
+  });
+}
+
+export type KabiroBetterAuth = ReturnType<typeof createBetterAuthInstance>;
 
 export function createKabiroAuth(
   database: AuthDatabase,

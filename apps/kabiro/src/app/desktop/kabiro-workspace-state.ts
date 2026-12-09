@@ -9,12 +9,12 @@ import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts"
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import type { createWorkspaceState } from "../../coding/workspace/state";
 import { createInboxClient, revealInboxSource } from "../../planning/inbox/client";
-import type { InboxItem } from "../../planning/inbox/contracts";
 import {
+  type InboxItem,
   type InboxQueue,
   initialInboxPosition,
   nextInboxQueueItem,
-} from "../../planning/inbox/navigation";
+} from "../../planning/inbox/contracts";
 import { createKnowledgeState } from "../../planning/knowledge/state";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";

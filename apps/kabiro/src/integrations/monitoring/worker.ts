@@ -47,8 +47,8 @@ import { createSkillController } from "../../agents/skills/api";
 import { createUsageJournal } from "../../platform/usage/api";
 import { monitoringAuthorityIn } from "./authority";
 import type { diagnoseMonitoringIncident } from "./diagnosis";
-import { createIncidentDiagnoser } from "./worker-diagnose";
 import {
+  createIncidentDiagnoser,
   type Database,
   hasBusyProjectIncidentIn,
   type Incident,
@@ -56,7 +56,7 @@ import {
   lockMonitoringProjectIn,
   monitoringUsageId,
   settleIncidentFailure,
-} from "./worker-state";
+} from "./worker-diagnose";
 
 const SWEEPABLE_INCIDENT_STATES = ["queued", "implementing"] as const;
 

@@ -1,8 +1,5 @@
 import { createForgejoDiagnostics } from "./diagnostics";
-import { createForgeActions } from "./forge-actions";
-import { createForgeBranches } from "./forge-branches";
-import { createForgeFiles } from "./forge-files";
-import { createForgeHooks } from "./forge-hooks";
+import { createForgeBranches, createForgeFiles } from "./forge-files";
 import {
   createForgeTransport,
   ForgeAmbiguousWriteError,
@@ -10,7 +7,7 @@ import {
   ForgeConflictError,
 } from "./forge-http";
 import { createForgePullRequests } from "./forge-pulls";
-import { createForgeSetup } from "./forge-setup";
+import { createForgeActions, createForgeHooks, createForgeSetup } from "./forge-setup";
 import { createForgejoPushMirrors } from "./mirrors";
 
 export { ForgeAmbiguousWriteError, ForgeConflictError };

@@ -6,7 +6,7 @@ import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readi
 import { createSetupService } from "../../apps/kabiro/src/platform/setup/service";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { callKabiroFunction } from "../fixtures/server-functions";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 const uid = () => crypto.randomUUID();

@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import solid from "@solidjs/vite-plugin";
 import { createServer, type ViteDevServer } from "vite";
 import { CommandError } from "../../../apps/kabiro/src/shared/command-error";
-import { kabiroFixtureStart } from "../../fixtures/start-plugins";
+import { kabiroFixtureStart } from "../../fixtures/browser-build";
 import { fixtureValue } from "../../fixtures/value";
 
 export const HYDRATION_TICKET_STORAGE_KEY =

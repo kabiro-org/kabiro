@@ -4,8 +4,7 @@ import { createInterface } from "node:readline";
 import { expect } from "@playwright/test";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { test } from "../fixtures/browser-test";
-import { chooseSettingsPage } from "../fixtures/settings-navigation";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
 
 test("owned Kabiro saves thirty-choice covers across reloads without changing content or MCP access", async ({
   page,
@@ -13,7 +12,7 @@ test("owned Kabiro saves thirty-choice covers across reloads without changing co
   test.setTimeout(360_000);
   const host = spawn(
     "mise",
-    ["exec", "--", "bun", "--no-env-file", "test/fixtures/skill-browser-host.ts"],
+    ["exec", "--", "bun", "--no-env-file", "test/fixtures/browser-host.ts"],
     {
       stdio: ["ignore", "pipe", "pipe"],
     },

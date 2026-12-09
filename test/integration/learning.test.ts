@@ -19,8 +19,8 @@ import { createLearningWorker } from "../../apps/kabiro/src/agents/learning/work
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";
+import { verificationReceipt } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
-import { verificationReceipt } from "../fixtures/verification";
 
 type Db = ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
 type Owned = Awaited<ReturnType<typeof fixture>>;

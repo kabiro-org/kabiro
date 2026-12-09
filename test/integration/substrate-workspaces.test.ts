@@ -11,8 +11,10 @@ import {
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agents/agent/transport";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
-import { createDeliveryCoordination } from "../../apps/kabiro/src/coding/delivery/coordination";
-import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
+import {
+  createChangeIntegration,
+  createDeliveryCoordination,
+} from "../../apps/kabiro/src/coding/delivery/integration";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
@@ -30,7 +32,7 @@ import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/wo
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { computeAllocationIn } from "../../apps/kabiro/src/platform/usage/api";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import {
   nativeProjectBootstrap,
   nativeProjectDefinition,

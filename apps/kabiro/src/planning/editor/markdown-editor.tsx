@@ -12,14 +12,12 @@ import {
 import {
   type DocumentEditor,
   type DocumentFormat,
-  supportsDocumentMarkdown,
-} from "./document-model";
-import {
   documentSlash,
   filterDocumentBlocks,
   localizedDocumentBlocks,
+  supportsDocumentMarkdown,
   voiceSlashCommand,
-} from "./document-slash";
+} from "./document-model";
 import { RichDocumentSurface } from "./rich-document-surface";
 
 type MarkdownSlashItem = {

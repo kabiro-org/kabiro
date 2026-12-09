@@ -1,4 +1,4 @@
-import { kabiroRequestURL } from "../../platform/server/request-origin";
+import { kabiroRequestURL } from "../../platform/server/http";
 
 export { RuntimeParentOperationError } from "#domain/runtime";
 

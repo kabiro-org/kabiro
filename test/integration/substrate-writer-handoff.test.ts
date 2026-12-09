@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { type NativeActor, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
@@ -10,6 +9,7 @@ import {
   observeActorRPCIn,
 } from "../../apps/kabiro/src/coding/runtime/substrate-exec-actor";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

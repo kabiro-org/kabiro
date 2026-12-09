@@ -5,9 +5,15 @@ import { accountAccess, inboxReceipt, project, projectMembership } from "#db/sch
 import { receivesAttention } from "#domain/ticket";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { collectActivitySources } from "./activity-sources";
-import type { AttentionSource, InboxDatabase, ProjectScope } from "./attention-types";
-import { collectChangeSources } from "./change-sources";
+import {
+  type AttentionSource,
+  collectActivitySources,
+  collectChangeSources,
+  collectDeliverySources,
+  collectPlanningSources,
+  type InboxDatabase,
+  type ProjectScope,
+} from "./attention-sources";
 import {
   type InboxItem,
   type InboxView,
@@ -15,8 +21,6 @@ import {
   inboxViewSchema,
   type responsibilityInput,
 } from "./contracts";
-import { collectDeliverySources } from "./delivery-sources";
-import { collectPlanningSources } from "./planning-sources";
 import {
   peopleIn,
   readTicketAttentionIn,

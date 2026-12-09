@@ -8,7 +8,7 @@ import { requireSetupReady } from "../../apps/kabiro/src/platform/setup/executio
 import { createSetupInspection } from "../../apps/kabiro/src/platform/setup/inspection";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { ownedMonitoringForge } from "../fixtures/monitoring-native";
+import { ownedMonitoringForge } from "../fixtures/monitoring";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { controlledStarterInput } from "../fixtures/starter";
 

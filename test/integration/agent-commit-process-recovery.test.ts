@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { controlledForgeProtection } from "../fixtures/forge-protection";
+import { controlledForgeProtection } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { nativeBuildProcessFixture } from "../fixtures/native-build-process";
-import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
+import {
+  nativeBuildProcessFixture,
+  nativeProcessProtocol,
+} from "../fixtures/native-process-protocol";
 import { callKabiroFunction } from "../fixtures/server-functions";
 
 test.each(["restore", "mode revoked", "Session replaced"] as const)(

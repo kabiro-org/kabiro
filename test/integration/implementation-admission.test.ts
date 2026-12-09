@@ -4,7 +4,7 @@ import { canonicalRequirementContent } from "#domain/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 

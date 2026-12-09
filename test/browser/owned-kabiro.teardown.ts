@@ -11,7 +11,7 @@ test("remove only this browser run's owned build, database and network", async (
       "--",
       "bun",
       "--no-env-file",
-      "test/fixtures/owned-browser-run.ts",
+      "test/fixtures/browser-build.ts",
       "close",
       process.env["KABIRO_BROWSER_RUN_ID"] ?? "",
     ],

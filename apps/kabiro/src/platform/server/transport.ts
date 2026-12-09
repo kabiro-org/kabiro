@@ -2,10 +2,14 @@ import type { Server, ServerWebSocket } from "bun";
 import { hashConnectorToken } from "#domain/runtime";
 import { runtimeWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../../shared/command-error";
-import { json, maximumHTTPRequestBytes, sameKabiroOrigin } from "./http";
-import { serveKabiro } from "./http-listener";
+import {
+  json,
+  kabiroRequestURL,
+  maximumHTTPRequestBytes,
+  runtimeAppRequest,
+  sameKabiroOrigin,
+} from "./http";
 import { installationInMaintenance } from "../installation/maintenance";
-import { kabiroRequestURL } from "./request-origin";
 import type { DesktopVncSocketData } from "../../coding/runtime/api";
 import { createRuntimeWriterBoundary } from "../../coding/runtime/browser-writer";
 import {
@@ -13,7 +17,6 @@ import {
   RuntimeHub,
   type RuntimeSocketData,
 } from "../../coding/runtime/hub";
-import { runtimeAppRequest } from "./runtime-app-request";
 import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import {
   normalizeVoiceLanguage,
@@ -23,6 +26,33 @@ import {
 import type { DeveloperEditorSocketData } from "../../coding/workspace/developer-ide-edge";
 import type { KabiroApplication } from "./application";
 import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
+
+export function serveKabiro<T>(
+  hostname: string,
+  options: Parameters<typeof Bun.serve<T>>[0] & { unix?: never },
+) {
+  const primaryHost = hostname === "localhost" ? "127.0.0.1" : hostname;
+  const primary = Bun.serve<T>({ ...options, hostname: primaryHost });
+  const port = primary.port;
+  if (port === undefined) {
+    primary.stop(true);
+    throw new Error("Kabiro requires a TCP listener");
+  }
+  const companionHost =
+    primaryHost === "127.0.0.1" || primaryHost === "0.0.0.0"
+      ? "::1"
+      : primaryHost === "::1"
+        ? "127.0.0.1"
+        : undefined;
+  try {
+    return companionHost
+      ? [primary, Bun.serve<T>({ ...options, hostname: companionHost, port })]
+      : [primary];
+  } catch (error) {
+    primary.stop(true);
+    throw error;
+  }
+}
 
 type KabiroSocketData =
   | RuntimeSocketData

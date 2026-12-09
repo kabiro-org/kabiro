@@ -7,8 +7,10 @@ import { createTicketTrashController } from "../../coding/change/trash";
 import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createDeployTargetsController } from "../../coding/deploy-targets/controller";
-import { createKabiroDeployOidcIssuer } from "../../coding/deploy-targets/oidc";
-import { createOpenBaoDeployOidcKeyStore } from "../../coding/deploy-targets/openbao";
+import {
+  createKabiroDeployOidcIssuer,
+  createOpenBaoDeployOidcKeyStore,
+} from "../../coding/deploy-targets/oidc";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createChangeWriterController } from "../../coding/writer/writer-controller";
 import { CommandError } from "../../shared/command-error";

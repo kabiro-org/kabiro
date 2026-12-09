@@ -3,8 +3,8 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { CopyButton } from "../../app/ui/feedback";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
-import { codeLanguages } from "./code-highlighting";
 import type { DocumentBlockState, DocumentEditor, TableCommand } from "./document-model";
+import { codeLanguages } from "./markdown";
 
 const tableActions = [
   ["addColumnBefore", "tickets.editorTableAddColBefore"],

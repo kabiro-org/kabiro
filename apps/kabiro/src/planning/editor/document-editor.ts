@@ -5,13 +5,36 @@ import { TableKit } from "@tiptap/extension-table";
 import { TaskItem } from "@tiptap/extension-task-item";
 import { TaskList } from "@tiptap/extension-task-list";
 import { Markdown } from "@tiptap/markdown";
-import type { SelectionBookmark } from "@tiptap/pm/state";
+import type { Node as DocumentNode } from "@tiptap/pm/model";
+import type { SelectionBookmark, Transaction } from "@tiptap/pm/state";
 import { TextSelection } from "@tiptap/pm/state";
 import { StarterKit } from "@tiptap/starter-kit";
-import { codeBlockHighlighter } from "./code-highlighting";
-import type { DocumentBlockState, DocumentEditor, DocumentFormat } from "./document-model";
-import { preserveDocumentSelection } from "./document-selection";
-import { documentSlash } from "./document-slash";
+import {
+  type DocumentBlockState,
+  type DocumentEditor,
+  type DocumentFormat,
+  documentSlash,
+} from "./document-model";
+import { codeBlockHighlighter } from "./markdown";
+
+// A broad structural replacement may span unchanged prose. Retain positions within
+// an exact unchanged text block; duplicated blocks keep ProseMirror's mapped fallback.
+export function preserveDocumentSelection(transaction: Transaction, selection: TextSelection) {
+  const retain = (position: typeof selection.$anchor) => {
+    const matches: number[] = [];
+    transaction.doc.descendants((node: DocumentNode, offset: number) => {
+      if (node.isTextblock && node.eq(position.parent))
+        matches.push(offset + 1 + position.parentOffset);
+    });
+    if (matches.length === 1) return matches[0];
+    return transaction.mapping.map(position.pos);
+  };
+  const anchor = retain(selection.$anchor),
+    head = retain(selection.$head);
+  if (anchor !== undefined && head !== undefined)
+    transaction.setSelection(TextSelection.create(transaction.doc, anchor, head));
+  return transaction;
+}
 
 export function documentExtensions() {
   return [

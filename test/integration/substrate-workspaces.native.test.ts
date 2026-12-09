@@ -5,8 +5,8 @@ import { createServer } from "node:tls";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
 import { personalWorkspaceIdentity } from "#domain/digests";
+import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
 import {
   createSubstrateControl,
   nativeActor,
@@ -21,21 +21,23 @@ import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/a
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { ownedAttachmentS3 } from "../fixtures/attachment-s3";
+import { ownedMCPAuthorization, ownedMCPAuthProvider } from "../fixtures/auth-providers";
+import { nativeGitHTTP } from "../fixtures/forge";
 import { eventually } from "../fixtures/kabiro-process";
-import { ownedMCPAuthorization, ownedMCPAuthProvider } from "../fixtures/mcp-authorization";
-import { nativeGitHTTP } from "../fixtures/native-git-http";
+import {
+  configuredRuntimeProjectFiles,
+  ownedRuntimeConfiguration,
+} from "../fixtures/native-project";
+import { ownedRuntimeTerminal, runtimeAccessCookie } from "../fixtures/native-runtime";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
-import { ownedRuntimeTerminal, runtimeAccessCookie } from "../fixtures/runtime-access";
-import { ownedRuntimeConfiguration } from "../fixtures/runtime-configuration";
-import { configuredRuntimeProjectFiles } from "../fixtures/runtime-project";
+import { ownedAttachmentS3 } from "../fixtures/private-objects";
 import { callKabiroFunction } from "../fixtures/server-functions";
 import {
   starterActiveObservationSchema,
   starterNativeLifecycle,
-} from "../fixtures/starter-native-lifecycle";
-import { starterProbeCommand } from "../fixtures/starter-runtime-journey";
-import { substrateTestTransport } from "../fixtures/substrate-transport";
+  starterProbeCommand,
+} from "../fixtures/starter";
+import { substrateTestTransport } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
 const b64 = (text: string) => Buffer.from(text).toString("base64");

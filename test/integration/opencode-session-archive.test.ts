@@ -16,8 +16,7 @@ import {
 } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { docker, observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
-import { memoryPrivateObjects } from "../fixtures/private-objects";
-import { retainedArchiveObjects } from "../fixtures/retained-archive-objects";
+import { memoryPrivateObjects, retainedArchiveObjects } from "../fixtures/private-objects";
 
 test("pinned native export/import preserves completed conversation and tool results without executing history", async () => {
   const producer = await pinnedOpenCode();

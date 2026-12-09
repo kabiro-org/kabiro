@@ -5,8 +5,8 @@ import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/coding/environments/runtime";
+import type { ReleaseCredential } from "../../apps/kabiro/src/coding/releases/access-grants";
 import { createReleaseController } from "../../apps/kabiro/src/coding/releases/controller";
-import type { ReleaseCredential } from "../../apps/kabiro/src/coding/releases/secrets";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 

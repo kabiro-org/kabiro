@@ -32,11 +32,9 @@ import {
   resumeDeliveryChecks,
   retryCandidateReview,
 } from "./controller-review";
-import { createDeliveryCoordination } from "./coordination";
-import { createDeliveryPromotion } from "./promotion";
-import { retryPromotion } from "./promotion-retry";
-import { createDeliveryVerification } from "./verification";
-import { retryVerificationBootstrap } from "./verification-retry";
+import { createDeliveryCoordination } from "./integration";
+import { createDeliveryPromotion, retryPromotion } from "./promotion";
+import { createDeliveryVerification, retryVerificationBootstrap } from "./verification";
 
 type DeliveryChange = NonNullable<Awaited<ReturnType<typeof readDeliveryChange>>>;
 

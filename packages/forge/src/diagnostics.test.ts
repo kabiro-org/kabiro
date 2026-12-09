@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readVerificationDiagnostic, sanitizeVerificationOutput } from "./diagnostic-output";
+import { readVerificationDiagnostic, sanitizeVerificationOutput } from "./diagnostics";
 import { createForgejoClient } from "./forge";
 
 const repo = { owner: "owned", name: "app" };

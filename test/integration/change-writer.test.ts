@@ -1,20 +1,19 @@
 import { expect, test } from "bun:test";
 import { runtimeIdentity } from "#domain/runtime";
-import {
-  claimAgentWriterIn,
-  workspaceWriteAuthorityIn,
-} from "../../apps/kabiro/src/platform/access/change-writer";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
-import { buildModelID, fixture } from "../fixtures/change-agent-turns";
+import {
+  claimAgentWriterIn,
+  workspaceWriteAuthorityIn,
+} from "../../apps/kabiro/src/platform/access/change-writer";
+import { buildModelID, fixture, guardWriterCoordination } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
-import { guardWriterCoordination } from "../fixtures/writer-coordination";
 
 type OwnedFixture = Awaited<ReturnType<typeof fixture>>;
 type WriterOptions = Parameters<typeof createChangeWriterController>[0];

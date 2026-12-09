@@ -9,10 +9,12 @@ import type { DesktopVncSocketData } from "../../coding/runtime/desktop-vnc";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
 import { CommandError } from "../../shared/command-error";
-import { createApiProtocol } from "./protocols/api";
-import { createHealthProtocol } from "./protocols/health";
-import { createInternalProtocol } from "./protocols/internal";
-import { createRuntimeProtocol } from "./protocols/runtime";
+import {
+  createApiProtocol,
+  createHealthProtocol,
+  createInternalProtocol,
+  createRuntimeProtocol,
+} from "./protocols";
 import { startKabiroTransport } from "./transport";
 
 const id = "01994a7d-0000-7000-8000-000000000001";

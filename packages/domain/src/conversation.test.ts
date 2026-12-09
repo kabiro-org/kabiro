@@ -1,9 +1,10 @@
-import { attachmentReferenceCases } from "../../../test/fixtures/attachment-references";
+import { expect, test } from "bun:test";
+import { attachmentReferenceCases } from "../../../test/fixtures/attachment-files";
 import { fixtureValue } from "../../../test/fixtures/value";
 import {
+  type AgentTurnCommand,
   agentTurnAuthorityInput,
   agentTurnBoundary,
-  type AgentTurnCommand,
   agentTurnCommandInput,
   assertAgentTurnAuthority,
   changeAgentPromptInput,
@@ -14,7 +15,6 @@ import * as A from "./conversation";
 import * as CL from "./conversation";
 import * as CV from "./conversation";
 import { type EpicProposal, epicProposalInput, turnObservationInput } from "./conversation";
-import { expect, test } from "bun:test";
 
 const uid = () => crypto.randomUUID();
 

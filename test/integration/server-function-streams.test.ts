@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { agentViewSchema } from "../../apps/kabiro/src/agents/agent/contracts";
 import { createAgentService } from "../../apps/kabiro/src/agents/agent/service";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { streamConversation } from "../../apps/kabiro/src/agents/conversations/client";
 import type { ConversationView } from "../../apps/kabiro/src/agents/orchestrator/contracts";
 import { createConversationService } from "../../apps/kabiro/src/agents/orchestrator/service";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import {
   callKabiroFunction,
   compiledKabiroEndpoint,

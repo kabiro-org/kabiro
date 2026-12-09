@@ -16,7 +16,7 @@ import {
   substrateVerificationSourceIn,
 } from "../../apps/kabiro/src/coding/runtime/substrate-verification-grant";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
 import { substrateFixture } from "../fixtures/substrate";
 

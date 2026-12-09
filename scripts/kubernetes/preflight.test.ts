@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pinnedNativeSandboxSpec } from "#runtime-kubernetes/substrate-profile";
 import pins from "../../deploy/substrate/pins.json";
-import { nativeInstallationFixture } from "../../test/fixtures/native-installation";
+import { nativeInstallationFixture } from "../../test/fixtures/native-project";
 import {
   formatPreflight,
   type Kubectl,

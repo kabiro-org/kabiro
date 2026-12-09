@@ -383,6 +383,22 @@ async function checkTSProductHygiene(violations: string[]) {
         if (file.startsWith("apps/kabiro/src/platform/server-functions/")) {
           violations.push(...findFreshWriteAuthViolations(file, source));
         }
+        if (
+          file !== "apps/kabiro/src/shared/command-error.ts" &&
+          /new\s+TextEncoder\(\)\.encode\(serialized\)\.byteLength/.test(clean)
+        ) {
+          violations.push(
+            `duplicate JSON command byte-size guard forbidden (use parseBoundedCommand from shared/command-error): ${file}`,
+          );
+        }
+        if (
+          !file.startsWith("apps/kabiro/src/app/realtime/") &&
+          /\bfunction\s+createReadChannel\s*\(/.test(clean)
+        ) {
+          violations.push(
+            `duplicate createReadChannel helper forbidden (use createLiveQuery from app/realtime/reads): ${file}`,
+          );
+        }
         if (/-api\.ts$/.test(file)) {
           violations.push(
             `*-api.ts sub-barrel forbidden (use a single api.ts per feature): ${file}`,
@@ -584,6 +600,73 @@ async function checkAppRootBoundary(violations: string[]) {
 }
 
 const MAX_NATIVE_SQL_LINES = 350;
+const MAX_PROD_TS_FILES = 785;
+const MAX_TINY_PROD_FILES = 38;
+const MAX_FEATURE_DIR_FILES = 44;
+const MAX_TEST_FIXTURE_FILES = 34;
+
+async function checkFileTreeHygiene(violations: string[]) {
+  let prodTsFiles = 0;
+  let tinyProdFiles = 0;
+  const featureDirCounts = new Map<string, number>();
+
+  for (const base of ["apps/kabiro/src", "packages"]) {
+    for await (const rel of new Bun.Glob("**/*.{ts,tsx}").scan({ cwd: resolve(root, base) })) {
+      const file = `${base}/${rel}`;
+      if (
+        /\.(?:test|spec)\.[cm]?tsx?$/.test(file) ||
+        file === "apps/kabiro/src/routeTree.gen.ts" ||
+        (base === "packages" && !/^packages\/[^/]+\/src\//.test(file))
+      ) {
+        continue;
+      }
+      prodTsFiles += 1;
+      const featureMatch = /^apps\/kabiro\/src\/([^/]+\/[^/]+)\//.exec(file);
+      if (featureMatch?.[1]) {
+        featureDirCounts.set(featureMatch[1], (featureDirCounts.get(featureMatch[1]) ?? 0) + 1);
+      }
+      const isExemptTiny =
+        file.endsWith(".d.ts") ||
+        file.endsWith("/api.ts") ||
+        file.endsWith("/client.ts") ||
+        file.startsWith("apps/kabiro/src/routes/") ||
+        file === "packages/db/src/schema/namespaces.ts";
+      if (!isExemptTiny) {
+        const source = await readFile(resolve(root, file), "utf8");
+        const lineCount = source.trimEnd().split("\n").length;
+        if (lineCount < 25) tinyProdFiles += 1;
+      }
+    }
+  }
+
+  let fixtureFiles = 0;
+  for await (const _ of new Bun.Glob("test/fixtures/*.ts").scan({ cwd: root })) {
+    fixtureFiles += 1;
+  }
+
+  if (prodTsFiles > MAX_PROD_TS_FILES) {
+    violations.push(
+      `prod TS/TSX file count exceeds anti-bloat ratchet ${MAX_PROD_TS_FILES} (${prodTsFiles}) — consolidate cohesive modules instead of shredding into micro-files`,
+    );
+  }
+  if (tinyProdFiles > MAX_TINY_PROD_FILES) {
+    violations.push(
+      `tiny prod TS/TSX files (<25 LOC) exceed anti-shredding ratchet ${MAX_TINY_PROD_FILES} (${tinyProdFiles}) — inline tiny pass-through helpers into their owning module`,
+    );
+  }
+  for (const [feature, count] of [...featureDirCounts.entries()].sort()) {
+    if (count > MAX_FEATURE_DIR_FILES) {
+      violations.push(
+        `feature directory apps/kabiro/src/${feature} exceeds ${MAX_FEATURE_DIR_FILES} prod files (${count})`,
+      );
+    }
+  }
+  if (fixtureFiles > MAX_TEST_FIXTURE_FILES) {
+    violations.push(
+      `test/fixtures/*.ts count exceeds ratchet ${MAX_TEST_FIXTURE_FILES} (${fixtureFiles}) — reuse or extend existing fixture modules`,
+    );
+  }
+}
 
 async function checkDockerfilePinning(violations: string[]) {
   let scanned = 0;
@@ -638,6 +721,7 @@ export async function checkHygiene() {
     checkAppRootBoundary(violations),
     checkDockerfilePinning(violations),
     checkDatabaseHygiene(violations),
+    checkFileTreeHygiene(violations),
   ]);
   return violations;
 }

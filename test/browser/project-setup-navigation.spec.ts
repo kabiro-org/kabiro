@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { projectSetupView, setupInspectionView, setupReadiness } from "#domain/project";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { openProjectMenu } from "../fixtures/browser-test";
 import { mockKabiroFunctions } from "../fixtures/server-functions";
 import {
   nativePreparationReadiness,

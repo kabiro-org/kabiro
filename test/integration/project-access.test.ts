@@ -14,7 +14,7 @@ import { serverCall } from "../../apps/kabiro/src/platform/server-functions/resu
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
 const administrator = "01994a7d-0000-7000-8000-000000000001";

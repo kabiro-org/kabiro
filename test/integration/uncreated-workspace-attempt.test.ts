@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { runtimeIdentity } from "#domain/runtime";
-import { substrateFixture } from "../fixtures/substrate";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt, substrateFixture } from "../fixtures/substrate";
 
 test("controller fixtures retain a deterministic uncreated native binding and immutable environment without dispatching an Actor", async () => {
   const f = await substrateFixture();

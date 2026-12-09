@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "vite";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { nativeInstallationFixture } from "../../test/fixtures/native-installation";
 import {
   type ResetResources,
   requireResetResourcesAbsent,
-} from "../../test/fixtures/reset-resources";
+} from "../../test/fixtures/kabiro-process";
+import { nativeInstallationFixture } from "../../test/fixtures/native-project";
 import { fixtureValue } from "../../test/fixtures/value";
 import upstream from "../../upstream.json";
 import { run } from "../owned-client-process";

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
-import { envForgejoClient } from "../fixtures/env-forge-client";
 import { fixture } from "../fixtures/change-agent-turns";
+import { envForgejoClient } from "../fixtures/forge";
 
 test.each([
   "create-intended",

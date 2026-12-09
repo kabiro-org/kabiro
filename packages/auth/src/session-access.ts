@@ -5,16 +5,16 @@ import { and, DrizzleQueryError, eq, sql as expression, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { accountAccess, authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
-import type { KabiroBetterAuth } from "./auth-instance";
-import { developmentAdministratorPassword } from "./database-hooks";
 import {
   checkPasswordChange,
+  developmentAdministratorPassword,
   emergencyAdministratorID,
   type IdentityPolicy,
   isSessionPolicyDisallowed,
   PasswordChangeError,
   passwordChangeMessage,
 } from "./policy";
+import type { KabiroBetterAuth } from "./server";
 
 const administratorID = emergencyAdministratorID;
 

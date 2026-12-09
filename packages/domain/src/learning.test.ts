@@ -1,17 +1,17 @@
+import { expect, test } from "bun:test";
 import {
   calibrationCases,
   calibrationPassed,
 } from "../../../apps/kabiro/src/agents/learning/calibration";
-import { calibratedResult } from "../../../test/fixtures/learning";
 import {
+  calibratedResult,
   comparisonAfter,
   comparisonBefore,
   comparisonExample,
-} from "../../../test/fixtures/learning-comparison";
+} from "../../../test/fixtures/learning";
 import { fixtureValue } from "../../../test/fixtures/value";
 import * as L from "./learning";
 import * as LC from "./learning";
-import { expect, test } from "bun:test";
 
 const uid = () => crypto.randomUUID();
 

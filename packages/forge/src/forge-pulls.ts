@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { ForgeRepository, PullRequestState } from "./contracts";
-import type { ForgeBranches } from "./forge-branches";
-import type { ForgeFiles } from "./forge-files";
+import type { ForgeBranches, ForgeFiles } from "./forge-files";
 import {
   ForgeAmbiguousWriteError,
   ForgeConflictError,

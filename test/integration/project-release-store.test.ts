@@ -5,10 +5,12 @@ import { operation, projectRelease, releaseAccessGrant } from "#db/schema";
 import { releaseContract } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
+import {
+  publicationWorkflow,
+  type ReleaseCredential,
+} from "../../apps/kabiro/src/coding/releases/access-grants";
 import { createReleaseController } from "../../apps/kabiro/src/coding/releases/controller";
-import type { ReleaseCredential } from "../../apps/kabiro/src/coding/releases/secrets";
-import { publicationWorkflow } from "../../apps/kabiro/src/coding/releases/workflow";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 

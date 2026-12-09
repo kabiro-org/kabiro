@@ -15,12 +15,12 @@ import {
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { calibratedResult } from "../fixtures/learning";
 import {
+  calibratedResult,
   comparisonAfter,
   comparisonBefore,
   comparisonExample,
-} from "../fixtures/learning-comparison";
+} from "../fixtures/learning";
 import { fixtureValue } from "../fixtures/value";
 
 type Db = ReturnType<typeof createDatabase>;

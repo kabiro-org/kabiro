@@ -1,3 +1,5 @@
+import { isolatedRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
+
 // Keep Bun's ordinary 128 MiB HTTP ingress ceiling explicit. Individual
 // protocols can be narrower; a multimodal model history is not a text paste.
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
@@ -98,4 +100,54 @@ export function sameKabiroOrigin(request: Request, kabiroOrigin?: string) {
   } catch {
     return false;
   }
+}
+
+// TLS ends at the operator's Ingress. Restore only the configured public
+// identities from its preserved Host, never a caller's forwarded headers.
+// Internal Services and unrelated listeners retain their actual transport URL.
+export function kabiroRequestURL(request: Request, kabiroOrigin?: string) {
+  const received = new URL(request.url);
+  if (!kabiroOrigin) return received;
+  const configured = new URL(kabiroOrigin);
+  if (
+    !["http:", "https:"].includes(configured.protocol) ||
+    configured.username ||
+    configured.password ||
+    configured.pathname !== "/" ||
+    configured.search ||
+    configured.hash
+  )
+    throw new Error("Kabiro public URL must be an HTTP(S) origin");
+  if (received.protocol !== "http:" || configured.protocol !== "https:") return received;
+  const publicURL = new URL(received);
+  publicURL.protocol = configured.protocol;
+  if (publicURL.host === configured.host) return publicURL;
+  const runtimeSuffix = new URL(isolatedRuntimeOrigin(configured.origin, "request")).hostname.slice(
+    "request".length,
+  );
+  const label = publicURL.hostname.slice(0, -runtimeSuffix.length);
+  if (
+    publicURL.port === configured.port &&
+    publicURL.hostname.endsWith(runtimeSuffix) &&
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
+  )
+    return publicURL;
+  return received;
+}
+
+// An isolated App hostname owns its entire origin. Root-relative pages,
+// framework commands, assets and sockets must never reach Kabiro's document
+// or Server Function handler. The existing authenticated runtime protocol
+// still owns admission and forwarding after this URL normalization.
+export function runtimeAppRequest(request: Request, kabiroOrigin: string) {
+  const url = kabiroRequestURL(request, kabiroOrigin);
+  const app = runtimeAppOriginRoute(kabiroOrigin, url);
+  if (!app) return request;
+  const prefix = `/runtime/${app.attemptID}/preview/${app.channel}`;
+  const existing =
+    url.pathname === prefix ||
+    url.pathname.startsWith(`${prefix}/`) ||
+    (app.channel === "app" && url.pathname.startsWith(`/runtime/${app.attemptID}/app/`));
+  if (!existing) url.pathname = `${prefix}${url.pathname}`;
+  return new Request(url, request);
 }

@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
-import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
+import {
+  candidateReviewFixture,
+  createBuildBrowserFixture as createBuildBrowserController,
+} from "../fixtures/candidate-review";
 import { observe } from "../fixtures/pinned-opencode";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { fixtureValue } from "../fixtures/value";

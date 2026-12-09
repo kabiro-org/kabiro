@@ -3,11 +3,6 @@ import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
 import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import {
-  beginInstallationMaintenance,
-  finishInstallationMaintenance,
-  installationInMaintenance,
-} from "../../apps/kabiro/src/platform/installation/maintenance";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   dispatchActorRPCIn,
@@ -17,6 +12,11 @@ import {
   createSubstrateWorkspaces,
   type SubstrateWorkspaceConfiguration,
 } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import {
+  beginInstallationMaintenance,
+  finishInstallationMaintenance,
+  installationInMaintenance,
+} from "../../apps/kabiro/src/platform/installation/maintenance";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

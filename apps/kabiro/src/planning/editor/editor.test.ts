@@ -4,13 +4,27 @@ import { undo, undoDepth } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import { toHtml } from "hast-util-to-html";
-import { codeBlockHighlighter, codeHighlighter, highlightedCode } from "./code-highlighting";
-import { documentExtensions, insertDocumentText } from "./document-editor";
-import { documentBlocks, supportsDocumentMarkdown } from "./document-model";
-import { preserveDocumentSelection } from "./document-selection";
-import { documentSlash, filterDocumentBlocks, voiceSlashCommand } from "./document-slash";
-import { editorCommandHeight, editorPopoverPosition } from "./editor-popover-position";
-import { documentRepeatsTitle, markdownHTML } from "./markdown";
+import {
+  documentExtensions,
+  insertDocumentText,
+  preserveDocumentSelection,
+} from "./document-editor";
+import {
+  documentBlocks,
+  documentSlash,
+  editorCommandHeight,
+  editorPopoverPosition,
+  filterDocumentBlocks,
+  supportsDocumentMarkdown,
+  voiceSlashCommand,
+} from "./document-model";
+import {
+  codeBlockHighlighter,
+  codeHighlighter,
+  documentRepeatsTitle,
+  highlightedCode,
+  markdownHTML,
+} from "./markdown";
 
 function withEditor<T>(
   content: string,

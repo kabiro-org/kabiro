@@ -18,8 +18,7 @@ import {
 } from "../../apps/kabiro/src/coding/environments/runtime";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
-import { substrateFixture } from "../fixtures/substrate";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt, substrateFixture } from "../fixtures/substrate";
 
 const secret = "owned-native-project-entry-secret";
 const inheritedPostgres = process.env["KABIRO_TEST_POSTGRES"];

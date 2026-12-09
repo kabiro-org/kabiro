@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { connect, createServer } from "node:tls";
 import { runCommand, runEnvironmentCommand } from "#runtime-kubernetes/command";
-import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account";
+import { serviceAccountConfiguration } from "#runtime-kubernetes/kubernetes-api";
 import { renewIngressTLS } from "./ingress-tls";
 
 const hosts = ["*.runtime.kabiro.example", "git.example", "kabiro.example"];

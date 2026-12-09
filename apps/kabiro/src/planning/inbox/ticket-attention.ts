@@ -18,7 +18,7 @@ import {
 import type { AttentionMember } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { InboxTicket, InboxTransactionDB } from "./attention-types";
+import type { InboxTicket, InboxTransactionDB } from "./attention-sources";
 import { type AttentionPerson, type responsibilityInput, ticketAttentionSchema } from "./contracts";
 
 const memberCapabilities = {

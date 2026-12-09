@@ -17,7 +17,7 @@ import {
   connectOpenCodeSources,
 } from "../../apps/kabiro/src/agents/agent/opencode-helpers";
 import upstream from "../../upstream.json";
-import { ownedBrowserJPEG } from "../fixtures/browser-image";
+import { ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 

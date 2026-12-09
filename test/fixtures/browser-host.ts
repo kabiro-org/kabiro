@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
+import { test as browserTest } from "./browser-test";
 
 const readiness = z.object({ fixtureBase: z.url(), id: z.uuid(), databaseURL: z.string() });
 const hostPhase = z.enum([
@@ -15,7 +16,7 @@ const hostPhase = z.enum([
   "cleanup-starting",
   "cleanup-complete",
 ]);
-export type BrowserHost = z.infer<typeof readiness>;
+type BrowserHost = z.infer<typeof readiness>;
 type SpawnHost = (
   command: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
@@ -42,7 +43,7 @@ async function bounded<T>(promise: Promise<T>, milliseconds: number, message: st
 }
 
 /** Each call owns one host. The host owns its fresh database and application. */
-export async function ownedBrowserHost(
+async function ownedBrowserHost(
   options: {
     environment?: NodeJS.ProcessEnv;
     readinessTimeoutMS?: number;
@@ -51,7 +52,7 @@ export async function ownedBrowserHost(
   spawnHost: SpawnHost = spawnProcess,
 ) {
   const host = spawnHost(
-    ["mise", "exec", "--", "bun", "--no-env-file", "test/fixtures/skill-browser-host.ts"],
+    ["mise", "exec", "--", "bun", "--no-env-file", "test/fixtures/browser-host.ts"],
     {
       cwd: resolve(import.meta.dirname, "../.."),
       env: verificationEnvironment(options.environment ?? process.env),
@@ -68,7 +69,7 @@ export async function ownedBrowserHost(
   host.stderr.resume();
   const lines = createInterface({ input: host.stdout });
   lines.on("line", (line) => {
-    const phase = /^Owned Skill host phase: ([a-z-]+) (\d+)ms$/.exec(line);
+    const phase = /^Owned (?:Skill|browser) host phase: ([a-z-]+) (\d+)ms$/.exec(line);
     if (phase && hostPhase.safeParse(phase[1]).success)
       console.info(`Owned browser host phase: ${phase[1]} ${Number(phase[2])}ms`);
     if (!line.startsWith('{"fixtureBase"')) return;
@@ -113,5 +114,76 @@ export async function ownedBrowserHost(
   } catch (cause) {
     await dispose();
     throw cause;
+  }
+}
+
+export const test = browserTest.extend<{ browserHost: BrowserHost }>({
+  browserHost: [
+    async ({ browser }, use) => {
+      if (!browser.isConnected()) throw new Error("Owned browser is disconnected");
+      const fixture = await ownedBrowserHost({ readinessTimeoutMS: 110_000 });
+      try {
+        await use(fixture);
+      } finally {
+        // Independent of context/database cleanup, including a rejected test body.
+        await fixture.dispose();
+      }
+    },
+    { timeout: 120_000 },
+  ],
+});
+
+if (import.meta.main) {
+  const [{ kabiroProcess }, { ownedPostgresServer }] = await Promise.all([
+    import("./kabiro-process"),
+    import("./postgres-server"),
+  ]);
+  const started = performance.now();
+  const phase = (name: string) =>
+    console.info(`Owned browser host phase: ${name} ${Math.round(performance.now() - started)}ms`);
+  const shutdown = Promise.withResolvers<void>();
+  let stopping = false;
+  for (const signal of ["SIGTERM", "SIGINT"] as const)
+    process.once(signal, () => {
+      stopping = true;
+      shutdown.resolve();
+    });
+  phase("postgres-starting");
+  const previous = process.env["KABIRO_TEST_POSTGRES"];
+  let postgres: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
+  let fixture: Awaited<ReturnType<typeof kabiroProcess>> | undefined;
+  try {
+    postgres = previous ? undefined : await ownedPostgresServer();
+    phase("postgres-ready");
+    if (postgres) process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
+    if (!stopping) {
+      phase("kabiro-preparing");
+      fixture = await kabiroProcess();
+      phase("kabiro-prepared");
+    }
+    if (fixture && !stopping) {
+      phase("application-starting");
+      await fixture.start();
+      phase("application-ready");
+      if (!stopping)
+        console.log(
+          JSON.stringify({
+            fixtureBase: fixture.base,
+            id: fixture.id,
+            databaseURL: fixture.databaseURL,
+          }),
+        );
+      await shutdown.promise;
+    }
+  } finally {
+    phase("cleanup-starting");
+    try {
+      await fixture?.dispose();
+    } finally {
+      await postgres?.dispose();
+      if (previous === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
+      else process.env["KABIRO_TEST_POSTGRES"] = previous;
+    }
+    phase("cleanup-complete");
   }
 }

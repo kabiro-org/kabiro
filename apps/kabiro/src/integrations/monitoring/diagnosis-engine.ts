@@ -2,6 +2,7 @@ import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { isStructuredOutputFailure } from "#domain/conversation";
+import { monitoringDiagnosis } from "#domain/monitoring";
 import { applicationFixNonGoals, applicationFixPath } from "#domain/requirement";
 import { codeReadInput, codeReadResult } from "../../planning/knowledge/contracts";
 import { getKabiroMastraRuntime } from "../../agents/mastra/api";
@@ -9,13 +10,12 @@ import { mcpSourceAlias } from "../mcp/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../../agents/models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../../agents/models/native";
 import { createMastraUsage } from "../../platform/usage/api";
-import {
-  MonitoringDiagnosisError,
-  type MonitoringDiagnosisInput,
-  monitoringDiagnosis,
-} from "./diagnosis-contract";
+import type { MonitoringDiagnosisInput } from "./diagnosis";
 
-export async function diagnoseMonitoringIncident(input: MonitoringDiagnosisInput) {
+export async function diagnoseMonitoringIncident(
+  input: MonitoringDiagnosisInput,
+  DiagnosisError: new () => Error,
+) {
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(90_000)]);
   let calls = 0;
   let sourceReads = 0;
@@ -190,7 +190,7 @@ ${JSON.stringify(input.instructions ?? "")}`,
     signal.throwIfAborted();
     if (response.error) throw response.error;
     const parsed = z.object({ diagnosis: monitoringDiagnosis }).safeParse(response.object);
-    if (!parsed.success) throw new MonitoringDiagnosisError();
+    if (!parsed.success) throw new DiagnosisError();
     const result = parsed.data.diagnosis;
     if (result.outcome === "fix") {
       if (
@@ -201,7 +201,7 @@ ${JSON.stringify(input.instructions ?? "")}`,
         new Set(result.code.map((source) => source.commitSha)).size !== 1 ||
         result.code.some((source) => !read.has(`${source.commitSha}:${source.path}`))
       )
-        throw new MonitoringDiagnosisError();
+        throw new DiagnosisError();
       result.requirements.nonGoals = [
         ...new Set([...result.requirements.nonGoals, ...applicationFixNonGoals]),
       ];
@@ -213,7 +213,7 @@ ${JSON.stringify(input.instructions ?? "")}`,
     failed = false;
     return result;
   } catch (cause) {
-    if (isStructuredOutputFailure(cause)) throw new MonitoringDiagnosisError();
+    if (isStructuredOutputFailure(cause)) throw new DiagnosisError();
     throw cause;
   } finally {
     await usage.finish(failed);

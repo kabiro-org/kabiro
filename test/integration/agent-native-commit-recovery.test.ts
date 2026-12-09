@@ -7,8 +7,8 @@ import { resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { disableStarterSkillsIn, fixture } from "../fixtures/change-agent-turns";
+import { nativeGitHTTP } from "../fixtures/forge";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { nativeGitHTTP } from "../fixtures/native-git-http";
 import { observe } from "../fixtures/pinned-opencode";
 
 async function command(args: string[], cwd: string) {

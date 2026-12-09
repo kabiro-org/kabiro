@@ -1,11 +1,10 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { type ModelConnectionView, modelSettingsView } from "#domain/models";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { test } from "../fixtures/browser-test";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
+import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
-import { chooseSettingsPage } from "../fixtures/settings-navigation";
 import { signIn } from "../support/kabiro-fixture";
 
 test.beforeEach(async ({ page }) => {

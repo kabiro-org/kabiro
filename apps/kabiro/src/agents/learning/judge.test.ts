@@ -6,12 +6,12 @@ import {
   learningComparisonPlan,
   validateLearningResult,
 } from "#domain/learning";
-import { calibratedResult } from "../../../../../test/fixtures/learning";
 import {
+  calibratedResult,
   comparisonAfter,
   comparisonBefore,
   comparisonExample,
-} from "../../../../../test/fixtures/learning-comparison";
+} from "../../../../../test/fixtures/learning";
 import { memoryPrivateObjects } from "../../../../../test/fixtures/private-objects";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { isBlobRef } from "../../platform/storage/objects";

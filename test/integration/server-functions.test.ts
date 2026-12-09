@@ -3,13 +3,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect as browserExpect, chromium } from "@playwright/test";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
+import { chooseSettingsPage } from "../fixtures/browser-test";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   decodeKabiroResponse as decodeResponse,
   kabiroFunctionMatches,
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
-import { chooseSettingsPage } from "../fixtures/settings-navigation";
 import { fixtureValue } from "../fixtures/value";
 
 test("production Server Functions use real sessions, durable exact saves and no HTTP usage routes", async () => {

@@ -25,8 +25,8 @@ import { createDesktopStateController } from "../../app/preferences/desktop-stat
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
 import { createRuntimeEnvironmentEndpoint } from "../../coding/environments/runtime";
+import { createReleaseSecrets } from "../../coding/releases/access-grants";
 import { createReleaseController } from "../../coding/releases/controller";
-import { createReleaseSecrets } from "../../coding/releases/secrets";
 import { createVisualReviewController } from "../../coding/review/controller";
 import { createReviewMedia } from "../../coding/review/media";
 import { createReviewMediaRoutes } from "../../coding/review/media-routes";
@@ -69,7 +69,7 @@ import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import { createUsageService } from "../usage/service";
 import type { ServerConfig } from "./config";
 import { logFailure, reportFailure } from "./failure-log";
-import { kabiroRequestURL } from "./request-origin";
+import { kabiroRequestURL } from "./http";
 import type { WiringHooks } from "./wiring-hooks";
 
 export type PlatformWiringInput = {

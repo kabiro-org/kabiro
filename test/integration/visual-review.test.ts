@@ -1,18 +1,20 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { pendingReviewThreads, visualReviewSchema } from "#domain/review";
-import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { createReviewService } from "../../apps/kabiro/src/coding/review/service";
+import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
   type ServerResult,
   serverCall,
 } from "../../apps/kabiro/src/platform/server-functions/result";
-import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
+import {
+  candidateReviewFixture,
+  createBuildBrowserFixture as createBuildBrowserController,
+} from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import {

@@ -2,8 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { expect, type Page, type Request } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
-import { test } from "../fixtures/browser-test";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { openProjectMenu, test } from "../fixtures/browser-test";
 import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 

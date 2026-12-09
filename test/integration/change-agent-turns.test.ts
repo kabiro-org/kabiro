@@ -4,10 +4,6 @@ import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, libraryRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement";
-import {
-  claimAgentWriterIn,
-  lockChangeWriterIn,
-} from "../../apps/kabiro/src/platform/access/change-writer";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
@@ -16,6 +12,10 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-st
 import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
+import {
+  claimAgentWriterIn,
+  lockChangeWriterIn,
+} from "../../apps/kabiro/src/platform/access/change-writer";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";

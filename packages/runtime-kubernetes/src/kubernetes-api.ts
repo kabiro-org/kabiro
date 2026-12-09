@@ -207,3 +207,45 @@ export async function runInClusterKubernetesREST(
   if (args[0] === "delete") return runKubernetesDelete(args, input, requestImpl);
   return null;
 }
+
+// Explicitly select the projected ServiceAccount, rather than relying on a
+// workstation-oriented kubectl loader's fallback to localhost:8080. tokenFile
+// retains Kubernetes token rotation; no token is copied into this configuration.
+export function serviceAccountConfiguration(env: Record<string, string | undefined> = process.env) {
+  const server = inClusterKubernetesBaseURL(env);
+  if (!server) throw new Error("Kubernetes must supply its in-cluster API address");
+  return {
+    apiVersion: "v1",
+    kind: "Config",
+    clusters: [
+      {
+        name: "kabiro",
+        cluster: {
+          server,
+          "certificate-authority": CA_FILE,
+        },
+      },
+    ],
+    users: [{ name: "kabiro", user: { tokenFile: TOKEN_FILE } }],
+    contexts: [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }],
+    "current-context": "kabiro",
+  };
+}
+
+export function runtimeVolumeClaimSpec(
+  size = "8Gi",
+  env: Record<string, string | undefined> = process.env,
+) {
+  const storageClass = env["KABIRO_STORAGE_CLASS"] ?? "";
+  if (
+    storageClass &&
+    (storageClass.length > 253 ||
+      !storageClass.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
+  )
+    throw new Error("Invalid Kabiro runtime StorageClass");
+  return {
+    accessModes: ["ReadWriteOnce"],
+    ...(storageClass ? { storageClassName: storageClass } : {}),
+    resources: { requests: { storage: size } },
+  };
+}

@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import upstream from "../../upstream.json";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { controlledForgeProtection } from "../fixtures/forge-protection";
+import { controlledForgeProtection } from "../fixtures/forge";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { nativeBuildProcessFixture } from "../fixtures/native-build-process";
-import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
+import {
+  nativeBuildProcessFixture,
+  nativeProcessProtocol,
+} from "../fixtures/native-process-protocol";
 import { callKabiroFunction } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 

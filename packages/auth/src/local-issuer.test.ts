@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { requireLocalForgeIssuer } from "./local-issuer";
+import { requireLocalForgeIssuer } from "./forge-issuer";
 
 test("a retained Forge issuer stays exact when its host differs from runtime callbacks", () => {
   const base = "http://127.0.0.1:3000";

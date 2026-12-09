@@ -4,11 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseTransaction } from "#db/client";
 import { CommandError } from "../../shared/command-error";
-import { createBackgroundJobs } from "./background-jobs";
 import { readServerConfig } from "./config";
-import { startKabiroLifecycle } from "./lifecycle";
-import { createPageHint } from "./page-hints";
-import { createStartupDispatchGate } from "./startup-dispatch";
+import { createBackgroundJobs, createStartupDispatchGate, startKabiroLifecycle } from "./lifecycle";
+import { createPageHint } from "./static-assets";
 import { createWiringHooks, type WriterAccess } from "./wiring-hooks";
 
 const preconnect = globalThis.fetch.preconnect;

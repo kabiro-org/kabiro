@@ -5,9 +5,12 @@ import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { runtimeAgentProcess } from "./agent-process";
-import { openCodeModelConfiguration, openCodeModelMetadata } from "./opencode-model";
-import { runtimeVerificationProcess } from "./verification-process";
+import {
+  openCodeModelConfiguration,
+  openCodeModelMetadata,
+  runtimeAgentProcess,
+  runtimeVerificationProcess,
+} from "./agent-process";
 
 type RunnerObs = { argv: string[]; cwd: string; config: string; env: Record<string, string> };
 

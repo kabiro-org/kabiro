@@ -1,9 +1,8 @@
 import { expect, type Page } from "@playwright/test";
 import { projectSetupView, setupReadiness } from "#domain/project";
-import { test as base } from "../../fixtures/browser-test";
+import { test as base, openProjectMenu } from "../../fixtures/browser-test";
 import { kabiroProcess } from "../../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../../fixtures/postgres-server";
-import { openProjectMenu } from "../../fixtures/project-menu";
 import { mockKabiroFunctions } from "../../fixtures/server-functions";
 
 export type SignIn = (page: Page) => Promise<void>;

@@ -1,6 +1,26 @@
 import { strToU8, zipSync } from "fflate";
 import { fixtureValue } from "./value";
 
+export const ownedBrowserJPEG =
+  "/9j/2wCEAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDIBCQkJDAsMGA0NGDIhHCEyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMv/AABEIAAEAAQMBIgACEQEDEQH/xAGiAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+gEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/APn+iiigD//Z";
+
+// One corpus for the feature parser and native publication checks.
+export function attachmentReferenceCases(id: string) {
+  const url = `/api/attachments/${id}`;
+  return [
+    { content: url, ids: [id] },
+    { content: `![Reference](${url})\n[Again](${url})`, ids: [id] },
+    { content: `/API/ATTACHMENTS/${id.toUpperCase()}/previews/0`, ids: [id] },
+    { content: `${url}\n${url}\t${url}\r${url} "${url}" '${url}' ${url}\\`, ids: [id] },
+    { content: `${url}partial ${url}?query ${url}#fragment ${url}-extra`, ids: [] },
+    { content: `\`${url}\``, ids: [] },
+    { content: `\`\`\`md\n${url}\n\`\`\``, ids: [] },
+    { content: `~~~md\n${url}\n~~~`, ids: [] },
+    { content: `\`\`\`md\n${url}\n\`\`\`\n${url}`, ids: [id] },
+    { content: "", ids: [] },
+  ];
+}
+
 function pdf(objects: (string | Uint8Array)[]) {
   const chunks = [Buffer.from("%PDF-1.4\n")];
   const offsets: number[] = [];
@@ -23,6 +43,7 @@ function pdf(objects: (string | Uint8Array)[]) {
   );
   return new Uint8Array(Buffer.concat(chunks));
 }
+
 export function attachmentPDF(text: string) {
   const stream = `BT /F1 18 Tf 30 100 Td (${text}) Tj ET`;
   return pdf([
@@ -33,6 +54,7 @@ export function attachmentPDF(text: string) {
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
   ]);
 }
+
 export function scannedAttachmentPDF(jpeg: Uint8Array, width: number, height: number) {
   const stream = `q ${width} 0 0 ${height} 0 0 cm /Image Do Q`;
   return pdf([
@@ -49,6 +71,7 @@ export function scannedAttachmentPDF(jpeg: Uint8Array, width: number, height: nu
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
   ]);
 }
+
 export function attachmentDOCX(
   content = "<w:p><w:r><w:t>Reference requirement 7319</w:t></w:r></w:p>",
   extra: Record<string, Uint8Array> = {},

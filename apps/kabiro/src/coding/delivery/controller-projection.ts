@@ -24,6 +24,7 @@ import {
   project,
   reviewFeedback,
   runtimeAttempt,
+  stagingPromotion,
   ticket,
   verification as verificationTable,
 } from "#db/schema";
@@ -31,10 +32,36 @@ import type { createForgejoClient } from "#forge/forge";
 import { submittedCandidate } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/types";
-import type { createDeliveryCoordination } from "./coordination";
-import { currentPromotionSubquery } from "./current-promotion";
-import type { createChangeIntegration } from "./integration";
+import type { createChangeIntegration, createDeliveryCoordination } from "./integration";
 import type { createDeliveryVerification } from "./verification";
+
+type PromotionQueryDB = Pick<
+  ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>,
+  "selectDistinctOn"
+>;
+
+export function currentPromotionSubquery(db: PromotionQueryDB, aliasName = "promotion") {
+  return db
+    .selectDistinctOn([stagingPromotion.changeId], {
+      id: stagingPromotion.id,
+      changeId: stagingPromotion.changeId,
+      projectId: stagingPromotion.projectId,
+      commitSha: stagingPromotion.commitSha,
+      previousRuntimeAttemptId: stagingPromotion.previousRuntimeAttemptId,
+      replacementRuntimeAttemptId: stagingPromotion.replacementRuntimeAttemptId,
+      state: stagingPromotion.state,
+      lastError: stagingPromotion.lastError,
+      requestedAt: stagingPromotion.requestedAt,
+      updatedAt: stagingPromotion.updatedAt,
+      completedAt: stagingPromotion.completedAt,
+      ordinal: stagingPromotion.ordinal,
+      supersedesId: stagingPromotion.supersedesId,
+      retryCommandId: stagingPromotion.retryCommandId,
+    })
+    .from(stagingPromotion)
+    .orderBy(stagingPromotion.changeId, desc(stagingPromotion.ordinal))
+    .as(aliasName);
+}
 
 export type Database = ReturnType<typeof createDatabase>;
 export type DrizzleDB = ReturnType<typeof drizzleTransaction>;

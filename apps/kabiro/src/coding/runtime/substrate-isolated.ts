@@ -15,7 +15,7 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
+import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { resolveRepositoryRevision } from "./git-http";

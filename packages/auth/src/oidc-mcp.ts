@@ -5,11 +5,10 @@ import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { accountAccess, oauthClient, operation } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
-import type { KabiroBetterAuth } from "./auth-instance";
-import { forgeBackchannelMetadata } from "./backchannel";
-import { forgeClientID, forgeClientSecret } from "./forge-issuer";
+import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
 import type { IdentityPolicy } from "./policy";
+import type { KabiroBetterAuth } from "./server";
 
 export function createOidcMcpHelpers(deps: {
   database: AuthDatabase;

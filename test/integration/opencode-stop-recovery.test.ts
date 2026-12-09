@@ -5,8 +5,7 @@ import { ensureOpenCodeMessageBoundary } from "../../apps/kabiro/src/agents/agen
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { connectorBoundary } from "../fixtures/connector-boundary";
-import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
+import { connectorBoundary, observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 type Process = Awaited<ReturnType<typeof pinnedOpenCode>>;

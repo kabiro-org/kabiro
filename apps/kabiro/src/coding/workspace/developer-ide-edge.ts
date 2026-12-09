@@ -6,8 +6,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, authUser, authVerification } from "#db/schema";
 import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-ide";
 import { logFailure } from "../../platform/server/failure-log";
-import { json } from "../../platform/server/http";
-import { kabiroRequestURL } from "../../platform/server/request-origin";
+import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import {
   scopeRuntimeEmbedding,

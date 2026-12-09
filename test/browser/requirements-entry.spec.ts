@@ -1,10 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { test as browserTest } from "../fixtures/browser-test";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
+import { test as browserTest, openProjectMenu } from "../fixtures/browser-test";
 import {
   browserBootstrap,
   browserFunction,

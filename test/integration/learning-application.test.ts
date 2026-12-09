@@ -10,8 +10,7 @@ import { createSkillController } from "../../apps/kabiro/src/agents/skills/contr
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { calibratedResult } from "../fixtures/learning";
-import { retainedEditProposal } from "../fixtures/learning-edit";
+import { calibratedResult, retainedEditProposal } from "../fixtures/learning";
 import { fixtureValue } from "../fixtures/value";
 
 const before = "Ask for a hostname before looking at repository sources.";

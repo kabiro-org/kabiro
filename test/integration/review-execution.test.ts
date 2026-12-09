@@ -10,7 +10,7 @@ import { createVisualReviewController } from "../../apps/kabiro/src/coding/revie
 import type { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { eventually } from "../fixtures/kabiro-process";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 type ReviewFixture = Awaited<ReturnType<typeof candidateReviewFixture>>;
 

@@ -7,7 +7,7 @@ import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
 import { z } from "zod";
 import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
 import { unknownCounters, usageCounters } from "#domain/usage";
-import { openCodeModelConfiguration } from "#runtime-kubernetes/opencode-model";
+import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import { createMastraUsage } from "../../platform/usage/api";
 import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "./execution-policy";

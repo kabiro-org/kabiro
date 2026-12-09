@@ -4,7 +4,7 @@ import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createForgejoClient } from "#forge/forge";
 import { eventually } from "../fixtures/kabiro-process";
-import { ownedMonitoringForge } from "../fixtures/monitoring-native";
+import { ownedMonitoringForge } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
 test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native log reads", async () => {

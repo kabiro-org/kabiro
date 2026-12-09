@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { monitoringSourceAvailable } from "#domain/monitoring";
 import type { MCPAssignment, MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { mcpSourceAlias } from "../mcp/sources";
-import { monitoringCandidate } from "./candidate";
 import type { createMonitoringController } from "./controller";
 import { diagnoseMonitoringIncident } from "./diagnosis";
 import {
@@ -12,10 +12,9 @@ import {
   parseOtlpTraces,
   redactOtelText,
 } from "./otel";
-import { monitoringSignals } from "./payload";
+import { monitoringCandidate, monitoringSignals } from "./payload";
 import { createMonitoringRoutes } from "./routes";
 import { monitoringSaveNotice } from "./settings-types";
-import { monitoringSourceAvailable } from "./sources";
 
 const otlpAttr = (
   key: string,

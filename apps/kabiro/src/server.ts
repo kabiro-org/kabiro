@@ -1,7 +1,6 @@
 import { configuredSubstrateInstallation } from "./coding/runtime/substrate-workspaces";
 import { createKabiroApplication } from "./platform/server/application";
-import { startKabiroLifecycle } from "./platform/server/lifecycle";
-import { createStartupDispatchGate } from "./platform/server/startup-dispatch";
+import { createStartupDispatchGate, startKabiroLifecycle } from "./platform/server/lifecycle";
 import { startKabiroTransport } from "./platform/server/transport";
 
 const application = await createKabiroApplication();

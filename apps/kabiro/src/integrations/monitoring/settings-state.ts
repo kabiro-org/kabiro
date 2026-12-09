@@ -1,6 +1,6 @@
 import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
-import { monitoringSave, type monitoringView } from "#domain/monitoring";
+import { monitoringSave, monitoringSourceAvailable, type monitoringView } from "#domain/monitoring";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { getMCPLibrary } from "../../platform/server-functions/mcp";
@@ -23,7 +23,6 @@ import {
   monitoringSaveNotice,
   resolveMonitoringSourceName,
 } from "./settings-types";
-import { monitoringSourceAvailable } from "./sources";
 
 type View = z.infer<typeof monitoringView>;
 

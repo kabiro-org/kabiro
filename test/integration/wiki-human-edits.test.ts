@@ -3,7 +3,7 @@ import type { WikiPageSnapshot } from "#domain/knowledge";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { publishWikiPackage } from "../../apps/kabiro/src/planning/knowledge/publication";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { envForgejoClient } from "../fixtures/forge";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test.each([

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime";
-import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
@@ -11,6 +10,7 @@ import {
 } from "../../apps/kabiro/src/coding/runtime/substrate-exec-actor";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
+import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();

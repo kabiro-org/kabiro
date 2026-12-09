@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
-import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
-import { createWorkspaceLifecycle } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
+import {
+  createDeveloperIDERuntime,
+  createWorkspaceLifecycle,
+} from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
-import { substrateFixture } from "../fixtures/substrate";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { recordUncreatedWorkspaceAttempt, substrateFixture } from "../fixtures/substrate";
 
 type Runtimes = Parameters<typeof createWorkspaceLifecycle>[1];
 

@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { runCommand, runEnvironmentCommand } from "./command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
-import { inClusterKubernetesBaseURL, runInClusterKubernetesREST } from "./kubernetes-api";
-import { serviceAccountConfiguration } from "./service-account";
-import { runtimeVolumeClaimSpec } from "./storage";
+import {
+  inClusterKubernetesBaseURL,
+  runInClusterKubernetesREST,
+  runtimeVolumeClaimSpec,
+  serviceAccountConfiguration,
+} from "./kubernetes-api";
 
 describe("in-cluster Kubernetes REST, ServiceAccount, config and storage", () => {
   test("inClusterKubernetesBaseURL and serviceAccountConfiguration format IPv4/IPv6 safely and reject malformed hosts", () => {

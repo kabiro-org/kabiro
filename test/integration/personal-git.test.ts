@@ -11,7 +11,7 @@ import {
 import { createWorkspaceSharing } from "../../apps/kabiro/src/coding/workspace/sharing";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 test("personal Git retains intent before dispatch, rechecks authority and never replays uncertain writes", async () => {

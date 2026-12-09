@@ -2,10 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
-import { test } from "../fixtures/browser-test";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
 import { kabiroFunctionMatcher, mockKabiroFunctions } from "../fixtures/server-functions";
-import { chooseSettingsPage } from "../fixtures/settings-navigation";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 const evidence = ".kabiro/test-results/responsive-workspaces";

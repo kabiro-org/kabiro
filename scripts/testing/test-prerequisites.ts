@@ -37,7 +37,9 @@ export function needsTheiaTestBuild(source: string) {
 }
 
 export function needsOIDCTestCA(source: string) {
-  return scanImports(source).some(({ path }) => /\/fixtures\/oidc-provider$/.test(path));
+  return scanImports(source).some(({ path }) =>
+    /\/fixtures\/(?:oidc-provider|auth-providers)$/.test(path),
+  );
 }
 
 export async function appendOwnedTestCA(

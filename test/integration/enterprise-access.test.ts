@@ -8,7 +8,7 @@ import { createMembershipCommands } from "../../apps/kabiro/src/platform/access/
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
+import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 test("Product leads manage without code, cannot self-upgrade, and serialize last-manager removal", async () => {
   const process = await kabiroProcess();

@@ -1,7 +1,6 @@
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { test } from "../fixtures/browser-test";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { openProjectMenu, test } from "../fixtures/browser-test";
 import { browserBootstrap } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 

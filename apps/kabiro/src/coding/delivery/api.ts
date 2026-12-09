@@ -1,2 +1,2 @@
 export type { createDeliveryController } from "./controller";
-export { currentPromotionSubquery } from "./current-promotion";
+export { currentPromotionSubquery } from "./controller-projection";

@@ -11,7 +11,7 @@ test("prepare one immutable build and owned PostgreSQL baseline for this browser
       "--",
       "bun",
       "--no-env-file",
-      "test/fixtures/owned-browser-run.ts",
+      "test/fixtures/browser-build.ts",
       "setup",
       process.env["KABIRO_BROWSER_RUN_ID"] ?? "",
     ],

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createAttachmentObjects } from "../../apps/kabiro/src/planning/attachments/store-context";
-import { ownedAttachmentS3 } from "../fixtures/attachment-s3";
+import { ownedAttachmentS3 } from "../fixtures/private-objects";
 
 test("the pinned native S3 service retains private bytes, reconciles exact writes and deletes only the owned key", async () => {
   const owned = await ownedAttachmentS3();

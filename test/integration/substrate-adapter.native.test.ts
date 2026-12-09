@@ -24,10 +24,12 @@ import {
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
-import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols/internal";
-import { substrateFixture } from "../fixtures/substrate";
-import { nativeAdapterTemplate } from "../fixtures/substrate-adapter-native";
-import { substrateTestTransport } from "../fixtures/substrate-transport";
+import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";
+import {
+  nativeAdapterTemplate,
+  substrateFixture,
+  substrateTestTransport,
+} from "../fixtures/substrate";
 
 const liveSchema = z.object({
   owner: z.string().regex(/^subadapter-[a-f0-9]+$/),

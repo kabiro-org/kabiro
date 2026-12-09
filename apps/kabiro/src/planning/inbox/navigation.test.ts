@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
-import type { InboxItem } from "./contracts";
-import { type InboxQueue, inboxSectionItems, nextInboxQueueItem } from "./navigation";
+import {
+  type InboxItem,
+  type InboxQueue,
+  inboxSectionItems,
+  nextInboxQueueItem,
+} from "./contracts";
 
 const item = (id: string, values: Partial<InboxItem> = {}): InboxItem => ({
   id,

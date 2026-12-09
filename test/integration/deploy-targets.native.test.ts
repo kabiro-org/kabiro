@@ -5,7 +5,7 @@ import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import type { KubernetesRESTResult } from "#runtime-kubernetes/kubernetes-api";
 import { createDeployTargetsController } from "../../apps/kabiro/src/coding/deploy-targets/controller";
-import type { StoredDeployTargetSecret } from "../../apps/kabiro/src/coding/deploy-targets/openbao";
+import type { StoredDeployTargetSecret } from "../../apps/kabiro/src/coding/deploy-targets/oidc";
 import { createPulumiDeployRunner } from "../../apps/kabiro/src/coding/deploy-targets/pulumi-runner";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";

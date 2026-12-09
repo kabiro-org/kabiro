@@ -33,10 +33,9 @@ import {
   redactSecrets,
   reportFailure,
 } from "./failure-log";
-import { readBoundedJSON, sameKabiroOrigin } from "./http";
-import { serveKabiro } from "./http-listener";
-import { kabiroRequestURL } from "./request-origin";
+import { kabiroRequestURL, readBoundedJSON, sameKabiroOrigin } from "./http";
 import { createStaticAssets } from "./static-assets";
+import { serveKabiro } from "./transport";
 
 const ID = "01994a7d-0000-7000-8000-000000000001";
 const KABIRO_ORIGIN = "https://kabiro.example.com";

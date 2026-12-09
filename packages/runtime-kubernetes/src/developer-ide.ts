@@ -8,8 +8,11 @@ import {
 } from "./developer-ide-kubernetes";
 import { type DeveloperIDEResources, renderDeveloperIDEResources } from "./developer-ide-manifest";
 import { isInClusterKubernetes, runInClusterKubernetesREST } from "./kubernetes-api";
-import { createOwnedServiceForwards, type OwnedServiceForward } from "./owned-service-forward";
-import { startServiceForward } from "./service-forward";
+import {
+  createOwnedServiceForwards,
+  type OwnedServiceForward,
+  startServiceForward,
+} from "./service-forward";
 
 const metadata = z.object({
   uid: z.string().min(1),

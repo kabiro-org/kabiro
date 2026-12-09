@@ -23,7 +23,7 @@ import {
   type ServerResult,
   serverCall,
 } from "../../apps/kabiro/src/platform/server-functions/result";
-import { ownedBrowserJPEG } from "../fixtures/browser-image";
+import { ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {

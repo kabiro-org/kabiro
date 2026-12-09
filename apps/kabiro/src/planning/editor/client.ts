@@ -2,14 +2,11 @@ export {
   type DocumentBlock,
   type DocumentEditor,
   type DocumentFormat,
-  supportsDocumentMarkdown,
-} from "./document-model";
-export {
   documentSlash,
+  editorPopoverPosition,
   filterDocumentBlocks,
   localizedDocumentBlocks,
+  supportsDocumentMarkdown,
   voiceSlashCommand,
-} from "./document-slash";
-export { editorPopoverPosition } from "./editor-popover-position";
-export { highlightedCode } from "./code-highlighting";
-export { markdownHTML } from "./markdown";
+} from "./document-model";
+export { highlightedCode, markdownHTML } from "./markdown";

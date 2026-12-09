@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { forgeBackchannelMetadata, forgeBackchannelOrigin } from "./backchannel";
+import { forgeBackchannelMetadata, forgeBackchannelOrigin } from "./forge-issuer";
 
 test("cluster discovery retains the public issuer and browser authorization endpoints", () => {
   const publicMetadata = {

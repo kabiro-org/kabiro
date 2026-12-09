@@ -6,12 +6,10 @@ import type {
   ReleaseSettingsView,
 } from "#domain/project";
 import { defaultExecutionPolicy, type ExecutionPolicy } from "#domain/usage";
-import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/platform/server-functions/context";
-import { test } from "../fixtures/browser-test";
-import { openProjectMenu } from "../fixtures/project-menu";
+import { CommandError } from "../../apps/kabiro/src/shared/command-error";
+import { chooseSettingsPage, openProjectMenu, test } from "../fixtures/browser-test";
 import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
-import { chooseSettingsPage } from "../fixtures/settings-navigation";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });

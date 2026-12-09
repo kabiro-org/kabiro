@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { chromium, expect as visible } from "@playwright/test";
 import { appRuntimeHeaders, scopeAppCookies } from "../../apps/kabiro/src/coding/runtime/hub";
 import { eventually } from "../fixtures/kabiro-process";
-import { starterApplication } from "../fixtures/starter-application";
+import { starterApplication } from "../fixtures/starter";
 
 const ClientSocket = WebSocket as typeof WebSocket & {
   new (url: string, protocols: string[], options: Bun.WebSocketOptions): WebSocket;

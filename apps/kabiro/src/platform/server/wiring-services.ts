@@ -20,8 +20,7 @@ import { createServerFunctionEndpoint } from "../server-functions/endpoint";
 import { createSetupService } from "../setup/service";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
-import { createPageHint } from "./page-hints";
-import { createStaticAssets } from "./static-assets";
+import { createPageHint, createStaticAssets } from "./static-assets";
 import {
   type wireCodingAgent,
   type wireProjectAgent,

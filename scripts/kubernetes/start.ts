@@ -10,9 +10,9 @@ import { kubernetesCommand } from "#runtime-kubernetes/config";
 import {
   inClusterKubernetesRequest,
   isInClusterKubernetes,
+  runtimeVolumeClaimSpec,
+  serviceAccountConfiguration,
 } from "#runtime-kubernetes/kubernetes-api";
-import { serviceAccountConfiguration } from "#runtime-kubernetes/service-account";
-import { runtimeVolumeClaimSpec } from "#runtime-kubernetes/storage";
 import { createSubstrateControl, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { finishInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";

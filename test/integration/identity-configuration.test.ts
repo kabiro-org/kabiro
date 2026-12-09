@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { identityConfiguration } from "#domain/identity";
 import { createIdentityConfiguration } from "../../apps/kabiro/src/platform/access/identity-configuration";
+import { oidcProviderFixture } from "../fixtures/auth-providers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { oidcProviderFixture } from "../fixtures/oidc-provider";
 
 test("protected sign-in intent recovers response loss, replays exactly, rejects untested activation and changes session policy live", async () => {
   const fixture = await kabiroProcess();

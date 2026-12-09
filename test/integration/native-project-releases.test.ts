@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { releasePackageOwner } from "#domain/project";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
-import { releasePackageOwner } from "#domain/project";
 import { releaseArgoProof } from "../fixtures/release-argo";
 import { fixtureValue } from "../fixtures/value";
 

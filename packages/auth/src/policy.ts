@@ -22,6 +22,7 @@ export {
   passwordChangeMessage,
   passwordPolicy,
 } from "#domain/identity";
+export const developmentAdministratorPassword = "kabiro-local-password";
 export const emergencyAdministratorID = "01994a7d-0000-7000-8000-000000000001";
 
 export type IdentityPolicy = {
