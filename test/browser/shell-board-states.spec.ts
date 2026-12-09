@@ -307,4 +307,13 @@ test("Connect local agent stays out of the primary Ticket bar and opens cleanly 
   await page.getByRole("option", { name: /Connect local coding agent/ }).click();
   await expect(dialog).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("local-agent-dialog-dark.png") });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // Verify the 1-line MCP endpoint copy row inside the Account popover.
+  await page.locator(".dock-avatar-trigger").click();
+  const profilePopover = page.locator("#profile-popover");
+  await expect(profilePopover).toBeVisible();
+  await expect(profilePopover.locator(".dock-mcp-section code")).toHaveText(/\/api\/mcp$/);
+  await page.screenshot({ path: testInfo.outputPath("profile-popover-mcp-dark.png") });
 });

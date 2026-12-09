@@ -1,15 +1,5 @@
 import type { Server, ServerWebSocket } from "bun";
 import { hashConnectorToken } from "#domain/runtime";
-import { runtimeWriteAuthorityIn } from "../access/change-writer";
-import { CommandError } from "../../shared/command-error";
-import {
-  json,
-  kabiroRequestURL,
-  maximumHTTPRequestBytes,
-  runtimeAppRequest,
-  sameKabiroOrigin,
-} from "./http";
-import { installationInMaintenance } from "../installation/maintenance";
 import type { DesktopVncSocketData } from "../../coding/runtime/api";
 import { createRuntimeWriterBoundary } from "../../coding/runtime/browser-writer";
 import {
@@ -17,14 +7,24 @@ import {
   RuntimeHub,
   type RuntimeSocketData,
 } from "../../coding/runtime/hub";
-import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
+import type { DeveloperEditorSocketData } from "../../coding/workspace/developer-ide-edge";
 import {
   normalizeVoiceLanguage,
   normalizeVoicePrompt,
   type VoiceStreamSocketData,
 } from "../../integrations/voice/stream";
-import type { DeveloperEditorSocketData } from "../../coding/workspace/developer-ide-edge";
+import { CommandError } from "../../shared/command-error";
+import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
+import { runtimeWriteAuthorityIn } from "../access/change-writer";
+import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
+import {
+  json,
+  kabiroRequestURL,
+  maximumHTTPRequestBytes,
+  runtimeAppRequest,
+  sameKabiroOrigin,
+} from "./http";
 import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
 
 export function serveKabiro<T>(
@@ -87,6 +87,11 @@ const PROTOCOL_ROUTE_PATTERN = /^\/(?:api|internal|runtime|editor|health|hooks)(
 const MCP_RESOURCE_METADATA_PATHS = new Set([
   "/.well-known/oauth-protected-resource",
   "/.well-known/oauth-protected-resource/api/mcp",
+]);
+const MCP_DISCOVERY_PATHS = new Set([
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/oauth-authorization-server/api/auth",
+  "/api/auth/.well-known/oauth-authorization-server",
 ]);
 const LIVE_VNC_PATTERN = /^\/api\/changes\/([0-9a-f-]+)\/review\/live-vnc$/;
 const PREVIEW_VNC_PATTERN = /^\/runtime\/([0-9a-f-]+)\/desktop\/vnc$/;
@@ -607,10 +612,7 @@ export function startKabiroTransport(application: KabiroTransportServices) {
     if (request.method === "GET" && MCP_RESOURCE_METADATA_PATHS.has(url.pathname)) {
       return json(await application.kabiroAuth.mcpResourceMetadata());
     }
-    if (
-      request.method === "GET" &&
-      url.pathname === "/.well-known/oauth-authorization-server/api/auth"
-    ) {
+    if (request.method === "GET" && MCP_DISCOVERY_PATHS.has(url.pathname)) {
       return json(await application.kabiroAuth.mcpDiscovery());
     }
     if (url.pathname === "/internal/ssh-gateway/authorize" && request.method === "POST") {

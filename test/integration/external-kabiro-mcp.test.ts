@@ -868,6 +868,17 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
     const metadata = await fetch(`${fixture.base}/.well-known/oauth-protected-resource/api/mcp`);
     expect(metadata.ok).toBe(true);
     expect((await metadata.json()).resource).toBe(`${fixture.base}/api/mcp`);
+    for (const discoveryPath of [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-authorization-server/api/auth",
+      "/api/auth/.well-known/oauth-authorization-server",
+    ]) {
+      const discovery = await fetch(`${fixture.base}${discoveryPath}`);
+      expect(discovery.ok).toBe(true);
+      expect((await discovery.json()).registration_endpoint).toBe(
+        `${fixture.base}/api/auth/mcp/register`,
+      );
+    }
     expect(
       await sql`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${project}`,
     ).toHaveLength(0);

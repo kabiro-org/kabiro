@@ -324,12 +324,23 @@ export function DockProfileMenu(props: {
 }) {
   const [signingOut, setSigningOut] = createSignal(false);
   const [avatarFailed, setAvatarFailed] = createSignal(false);
+  const [mcpCopied, setMcpCopied] = createSignal(false);
   const currentUser = () => props.model.userProfile?.() ?? props.model.bootstrap.session.user;
+  const mcpURL = () =>
+    typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "/api/mcp";
   const rawAvatarSrc = () => userAvatarUrl(currentUser());
   createEffect(rawAvatarSrc, () => {
     setAvatarFailed(false);
   });
   const avatarSrc = () => (avatarFailed() ? undefined : rawAvatarSrc());
+
+  async function copyMcpURL() {
+    const value = mcpURL();
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+    await navigator.clipboard.writeText(value).catch(() => {});
+    setMcpCopied(true);
+    setTimeout(() => setMcpCopied(false), 1800);
+  }
 
   async function signOut() {
     if (signingOut()) return;
@@ -455,6 +466,23 @@ export function DockProfileMenu(props: {
                 </button>
               )}
             </Show>
+          </div>
+          <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2">
+            <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+              {t("workspace.localAgentMcpUrlLabel")}
+            </span>
+            <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-metadata/60 px-2 py-1">
+              <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
+                {mcpURL()}
+              </code>
+              <button
+                type="button"
+                class="flex-none rounded-pill border border-line-default bg-card px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-card-hover"
+                onClick={() => void copyMcpURL()}
+              >
+                {mcpCopied() ? t("workspace.localAgentCopied") : t("workspace.localAgentCopyUrl")}
+              </button>
+            </div>
           </div>
           <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0">
             <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
