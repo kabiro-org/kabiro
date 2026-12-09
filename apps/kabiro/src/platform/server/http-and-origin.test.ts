@@ -859,6 +859,11 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
     expect(appRuntimeOrigin("http://127.0.0.1:58000", ID, "app")).toBe(
       "http://01994a7d000070008000000000000001-app.runtime.localhost:58000",
     );
+    // RFC 6761 named *.localhost subdomains preserve runtime.<host> so they align with
+    // Helm TLS wildcard SANs (*.runtime.kabiro.localhost) and Traefik HostRegexp offline.
+    expect(appRuntimeOrigin("https://kabiro.localhost", ID, "app")).toBe(
+      "https://01994a7d000070008000000000000001-app.runtime.kabiro.localhost",
+    );
     expect(appRuntimeOrigin("http://127.0.0.1:58000", ID, "app")).not.toBe(
       appRuntimeOrigin("http://127.0.0.1:58000", ID, "ide"),
     );

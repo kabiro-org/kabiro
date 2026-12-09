@@ -9,10 +9,8 @@ export function isolatedRuntimeOrigin(kabiroOrigin: string, label: string) {
     !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
   )
     throw new Error("Invalid isolated runtime origin");
-  const local =
-    ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname) ||
-    origin.hostname.endsWith(".localhost");
-  const domain = local ? "runtime.localhost" : `runtime.${origin.hostname}`;
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname);
+  const domain = loopback ? "runtime.localhost" : `runtime.${origin.hostname}`;
   origin.hostname = `${label}.${domain}`;
   if (origin.hostname.length > 253) throw new Error("Runtime hostname exceeds the DNS limit");
   return origin.origin;

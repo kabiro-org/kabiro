@@ -475,13 +475,12 @@ export function DockProfileMenu(props: {
               <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
                 {mcpURL()}
               </code>
-              <button
-                type="button"
-                class="flex-none rounded-pill border border-line-default bg-card px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-card-hover"
+              <Button
+                class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
                 onClick={() => void copyMcpURL()}
               >
                 {mcpCopied() ? t("workspace.localAgentCopied") : t("workspace.localAgentCopyUrl")}
-              </button>
+              </Button>
             </div>
           </div>
           <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0">
