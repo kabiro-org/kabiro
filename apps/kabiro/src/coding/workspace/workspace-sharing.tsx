@@ -1,7 +1,18 @@
-import { type ComponentProps, createEffect, createSignal, For, Show, untrack } from "solid-js";
-import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
+import { type ComponentProps, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, observeKabiroRead } from "../../app/realtime/reads";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+} from "../../app/ui/dialog";
+import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
+import { ChoiceSelect } from "../../app/ui/select";
+import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { serverCall } from "../../platform/server-functions/result";
 import { getRuntimeAttempts } from "../../platform/server-functions/runtime";
 import {
@@ -15,19 +26,7 @@ import {
   submitWorkspace,
 } from "../../platform/server-functions/workspaces";
 import { getChangeWriterStatus } from "../../platform/server-functions/writer";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-} from "../../app/ui/dialog";
-import { SaveFeedback } from "../../app/ui/feedback";
-import { ChoiceSelect } from "../../app/ui/select";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
-import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import { observeKabiroRead } from "../../app/realtime/reads";
-import { openLocalConnect } from "./client";
+import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
 import {
   type AvailableWorkspace,
   accessErrorFromAccess,
@@ -86,7 +85,6 @@ function WorkspaceSharingButtons(props: {
   actionUnavailable: string;
   submissionUnavailable: string;
   openerRef: (el: HTMLButtonElement) => void;
-  onOpenLocal: () => void;
   onManage: () => void;
   onEnableCollaboration: () => void;
   onSubmitCheckout: () => void;
@@ -97,18 +95,6 @@ function WorkspaceSharingButtons(props: {
       : "workspace-action min-h-7 px-2 py-0.5 rounded-xs text-xs pointer-coarse:min-h-[var(--touch-target)]";
   return (
     <>
-      <Show when={props.workspaceID}>
-        <button
-          type="button"
-          class={btnClass()}
-          disabled={props.busy}
-          data-tip={props.compact ? t("workspace.localAgentTip") : undefined}
-          data-tip-speed={props.compact ? "quick" : undefined}
-          onClick={props.onOpenLocal}
-        >
-          {t("workspace.localAgentShortButton")}
-        </button>
-      </Show>
       <Show
         when={
           props.workspaceID &&
@@ -205,15 +191,6 @@ export function WorkspaceSharingBar(props: {
   const submissionUnavailable = () => submissionUnavailableReason(props.workspaceID, access());
   const isCurrentAction = (token: number, workspaceID: string) =>
     token === actionGeneration && untrack(() => props.workspaceID === workspaceID);
-
-  const openLocal = () => {
-    if (!props.workspaceID) return;
-    openLocalConnect({
-      workspaceID: props.workspaceID,
-      projectID: props.projectID,
-      label: available().find((row) => row.workspaceID === props.workspaceID)?.name,
-    });
-  };
 
   function refresh() {
     const [projectID, workspaceID] = untrack(() => [props.projectID, props.workspaceID] as const);
@@ -383,7 +360,7 @@ export function WorkspaceSharingBar(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => [props.projectID, props.workspaceID] as const,
     ([projectID]) => {
       accessGeneration++;
@@ -442,7 +419,6 @@ export function WorkspaceSharingBar(props: {
       openerRef={(element) => {
         opener = element;
       }}
-      onOpenLocal={openLocal}
       onManage={() => void openManage()}
       onEnableCollaboration={() => void enableCollaboration()}
       onSubmitCheckout={() => void startSubmit()}

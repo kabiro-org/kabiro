@@ -7,9 +7,6 @@ export const workspaceEn = {
   ideWaitInStep: "{{ detail }}, {{ elapsed }} in this step.",
   idePausedNotice:
     "Your files and unsaved edits are safe. Opening a file wakes the workspace without starting the coding agent.",
-  ideFileAccessCheck: "File access check",
-  ideStartingWorkspace: "Starting workspace…",
-  ideReconnectingFiles: "Reconnecting workspace files…",
   idePreparingEditor: "Preparing your editor…",
   ideEditorStillOpening: "Your editor is still opening. You can wait or retry the connection.",
   ideOpeningEditor: "Opening your editor…",
@@ -78,9 +75,7 @@ export const workspaceEn = {
     "The Ticket Workspace must be running before submitting saved source. Starting compute is a separate action.",
 
   // Local Coding Agent (MCP)
-  localAgentShortButton: "MCP",
   localAgentMenuAction: "Connect local agent",
-  localAgentTip: "Connect an external coding agent via MCP",
   localAgentTitle: "Connect local agent",
   localAgentPromptLabel: "Prompt for your coding agent",
   localAgentCopyPrompt: "Copy prompt",

@@ -6,6 +6,7 @@ import type {
   RepoWorkflowSummary,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { runProjectAgentWorkflow } from "../../platform/server-functions/project-agents";
@@ -230,7 +231,7 @@ function useWorkflowTestRunner(
   const [runningWorkflow, setRunningWorkflow] = createSignal(false);
   const [resumeNote, setResumeNote] = createSignal("");
 
-  createEffect(
+  createChangeEffect(
     () => props.replayInput?.id,
     (replayId) => {
       if (!replayId || !props.replayInput) return;
@@ -482,9 +483,9 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                 panning() ? "cursor-grabbing select-none" : "cursor-grab"
               }`}
             >
-              <div class="flex min-h-full min-w-full items-center justify-center p-5 pb-20">
+              <div class="flex min-h-full min-w-full w-max p-6 pb-20">
                 <div
-                  class="relative flex-none"
+                  class="relative m-auto flex-none"
                   style={{
                     width: `${Math.ceil(graph().width * zoom())}px`,
                     height: `${Math.ceil(graph().height * zoom())}px`,

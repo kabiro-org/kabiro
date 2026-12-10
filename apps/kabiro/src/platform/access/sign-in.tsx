@@ -1,6 +1,7 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -15,7 +16,7 @@ export function SignIn(props: {
   const [emergency, setEmergency] = createSignal(false);
   let errorElement: HTMLParagraphElement | undefined;
   // On a phone the form sits below the brand text, so a failure can land under the fold.
-  createEffect(
+  createChangeEffect(
     () => props.error,
     (error) => {
       if (error) errorElement?.scrollIntoView({ block: "nearest" });

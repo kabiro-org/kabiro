@@ -7,7 +7,7 @@ import { accountAccess, oauthClient, operation } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
-import type { IdentityPolicy } from "./policy";
+import { emergencyAdministratorID, type IdentityPolicy } from "./policy";
 import type { KabiroBetterAuth } from "./server";
 
 export function createOidcMcpHelpers(deps: {
@@ -105,6 +105,7 @@ export function createOidcMcpHelpers(deps: {
         JOIN auth."oauthClient" oauth ON oauth."clientId"=${clientID}
         WHERE session.id=${sessionID} AND session.user_id=${userID} AND session.expires_at>now()
           AND session.login_method<>'identity-test'
+          AND (${!policy.provider} OR session.login_method<>'password' OR session.user_id=${emergencyAdministratorID})
           AND (session.login_method<>'sso' OR session.authenticated_at>now()-interval '24 hours')
           AND access.disabled_at IS NULL AND access.directory_disabled_at IS NULL AND NOT oauth.disabled
           AND oauth."tokenEndpointAuthMethod"='none'`;

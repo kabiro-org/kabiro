@@ -107,7 +107,7 @@ export const modelConnectionVersion = kabiroSchema.table(
     unique("model_connection_version_secret_key_key").on(table.secretKey),
     check(
       "model_connection_version_provider_check",
-      sql`${table.provider} = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text])`,
+      sql`${table.provider} = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'google'::text])`,
     ),
     check("model_connection_version_version_check", sql`${table.version} > 0`),
   ],

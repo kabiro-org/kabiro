@@ -14,6 +14,19 @@ import {
   startServiceForward,
 } from "./service-forward";
 
+const TERMINAL_CONTAINER_WAITING_REASONS = new Set([
+  "ImagePullBackOff",
+  "CrashLoopBackOff",
+  "CreateContainerConfigError",
+  "InvalidImageName",
+]);
+const containerStatusSchema = z.object({
+  state: z
+    .object({
+      waiting: z.object({ reason: z.string().optional() }).optional(),
+    })
+    .optional(),
+});
 const metadata = z.object({
   uid: z.string().min(1),
   labels: z.record(z.string(), z.string()).default({}),
@@ -26,6 +39,7 @@ const podSchema = z.object({
       phase: z.string(),
       podIP: z.string().optional(),
       conditions: z.array(z.object({ type: z.string(), status: z.string() })).default([]),
+      containerStatuses: z.array(containerStatusSchema).default([]),
     })
     .optional(),
 });
@@ -116,6 +130,11 @@ export function validateDeveloperIDEObservation(
     )
   )
     throw new DeveloperIDEIntentConflict("Developer IDE Pod differs from persisted intent");
+  const terminalContainerFailure =
+    pod.status?.containerStatuses.some((status) => {
+      const reason = status.state?.waiting?.reason;
+      return reason !== undefined && TERMINAL_CONTAINER_WAITING_REASONS.has(reason);
+    }) ?? false;
   return {
     namespaceUID: namespace.uid,
     podUID: pod.metadata.uid,
@@ -123,7 +142,10 @@ export function validateDeveloperIDEObservation(
     ready:
       pod.status?.conditions.some((item) => item.type === "Ready" && item.status === "True") ??
       false,
-    failed: pod.status?.phase === "Failed" || pod.status?.phase === "Succeeded",
+    failed:
+      pod.status?.phase === "Failed" ||
+      pod.status?.phase === "Succeeded" ||
+      terminalContainerFailure,
   };
 }
 

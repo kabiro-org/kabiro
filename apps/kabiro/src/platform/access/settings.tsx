@@ -1,5 +1,6 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -21,6 +22,15 @@ import { memberInput } from "./commands";
 import { FreshAuthentication } from "./fresh-authentication";
 
 type Member = ServerValue<ReturnType<typeof getProjectMembers>>["members"][number];
+type AccessScope = {
+  readonly projectID: string | undefined;
+  readonly systemManager: boolean;
+};
+type AccessData = {
+  readonly members: Member[];
+  readonly users: ServerValue<ReturnType<typeof getAccounts>>["users"];
+  readonly companySignIn: boolean;
+};
 
 function AccountActions(props: {
   name: string;
@@ -84,13 +94,41 @@ export function AccessSettings(props: {
   project?: { id: string; name: string } | undefined;
   beforeCompanySignIn?: () => void;
 }) {
-  const [members, setMembers] = createSignal<Member[]>([]);
+  const scope = createMemo<AccessScope>(() => ({
+    projectID: props.project?.id,
+    systemManager: props.systemManager,
+  }));
+  const query = createLiveQuery<AccessData, AccessScope>({
+    scope,
+    readSource: () => null,
+    fetch: async ({ projectID, systemManager }, signal) => {
+      const opts = signal ? { signal } : {};
+      const [memberResult, userResult, policy] = await Promise.all([
+        projectID
+          ? serverCall(getProjectMembers({ data: [projectID], ...opts }))
+          : Promise.resolve({ members: [] }),
+        systemManager && !projectID
+          ? serverCall(getAccounts({ data: [], ...opts }))
+          : Promise.resolve({ users: [] }),
+        serverCall(getSecurityPolicy({ data: [], ...opts })),
+      ]);
+      return {
+        members: memberResult.members,
+        users: userResult.users,
+        companySignIn: policy.companySignIn,
+      };
+    },
+    fallbackError: t("settingsCore.accessLoadFailed"),
+    staleCacheKey: ({ projectID, systemManager }) =>
+      projectID ? `access:project:${projectID}` : systemManager ? "access:system" : "access:viewer",
+  });
+  const members = () => query.data()?.members ?? [];
+  const users = () => query.data()?.users ?? [];
+  const companySignIn = () => query.data()?.companySignIn ?? false;
+  const loaded = () => query.data() !== undefined;
   const [pendingManagement, setPendingManagement] = createSignal<Record<string, boolean>>({});
-  const [users, setUsers] = createSignal<ServerValue<ReturnType<typeof getAccounts>>["users"]>([]);
-  const [companySignIn, setCompanySignIn] = createSignal(false);
-  const [loaded, setLoaded] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [mutating, setMutating] = createSignal(false);
+  const [actionError, setActionError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   const [removing, setRemoving] = createSignal<string>();
   const [addAccountOpen, setAddAccountOpen] = createSignal(false);
@@ -100,43 +138,29 @@ export function AccessSettings(props: {
     id: string;
     kind: "disable" | "sessions";
   }>();
+  const busy = () => mutating() || query.loading();
+  const error = () => actionError() || query.error();
   let disposed = false;
-  let loadVersion = 0;
-  const currentScope = () => ({ projectID: props.project?.id, systemManager: props.systemManager });
-  async function load({ projectID, systemManager } = currentScope()) {
-    const version = ++loadVersion;
-    const [memberResult, userResult, policy] = await Promise.all([
-      projectID
-        ? serverCall(getProjectMembers({ data: [projectID] }))
-        : Promise.resolve({ members: [] }),
-      systemManager && !projectID
-        ? serverCall(getAccounts({ data: [] }))
-        : Promise.resolve({ users: [] }),
-      serverCall(getSecurityPolicy({ data: [] })),
-    ]);
-    if (!disposed && version === loadVersion) {
-      setMembers(memberResult.members);
-      setUsers(userResult.users);
-      setCompanySignIn(policy.companySignIn);
-      setLoaded(true);
-    }
-  }
+  onCleanup(() => {
+    disposed = true;
+  });
+
   async function act(operation: () => Promise<void>) {
     if (busy()) return;
-    setBusy(true);
-    setError("");
+    setMutating(true);
+    setActionError("");
     setNotice("");
     try {
       await operation();
     } catch (cause) {
       if (!disposed)
-        setError(
+        setActionError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("settingsCore.accessUpdateFailed"),
         );
     } finally {
-      if (!disposed) setBusy(false);
+      if (!disposed) setMutating(false);
     }
   }
   async function addAccount(form: HTMLFormElement) {
@@ -155,15 +179,15 @@ export function AccessSettings(props: {
     if (disposed) return;
     form.reset();
     setAddAccountOpen(false);
-    await load();
-    if (!disposed) setNotice(t("settingsCore.accessAccountCreated"));
+    await query.reload();
+    if (!disposed && !query.error()) setNotice(t("settingsCore.accessAccountCreated"));
   }
   async function setMember(email: string, role: Member["role"], manageProject = false) {
     const projectID = props.project?.id;
     if (!projectID) return;
     await serverCall(saveProjectMember({ data: [projectID, { email, role, manageProject }] }));
-    await load();
-    if (!disposed) setNotice(t("settingsCore.accessProjectSaved"));
+    await query.reload();
+    if (!disposed && !query.error()) setNotice(t("settingsCore.accessProjectSaved"));
   }
   async function removeMember(member: Member) {
     const projectID = props.project?.id;
@@ -171,8 +195,9 @@ export function AccessSettings(props: {
     await serverCall(removeProjectMember({ data: [projectID, member.userId] }));
     if (disposed) return;
     setRemoving(undefined);
-    await load();
-    if (!disposed) setNotice(t("settingsCore.accessMemberRemoved", { name: member.name }));
+    await query.reload();
+    if (!disposed && !query.error())
+      setNotice(t("settingsCore.accessMemberRemoved", { name: member.name }));
   }
   async function changeAccount(userID: string, kind: "access" | "sessions", disabled = true) {
     await serverCall(
@@ -180,49 +205,30 @@ export function AccessSettings(props: {
         ? setAccountAccess({ data: [userID, disabled] })
         : endAccountSessions({ data: [userID] }),
     );
+    if (disposed) return;
     setAccountAction(undefined);
-    await load();
-    setNotice(
-      kind === "sessions"
-        ? t("settingsCore.accessSessionsEnded")
-        : disabled
-          ? t("settingsCore.accessAccountDisabled")
-          : t("settingsCore.accessAccountEnabled"),
-    );
+    await query.reload();
+    if (!disposed && !query.error()) {
+      setNotice(
+        kind === "sessions"
+          ? t("settingsCore.accessSessionsEnded")
+          : disabled
+            ? t("settingsCore.accessAccountDisabled")
+            : t("settingsCore.accessAccountEnabled"),
+      );
+    }
   }
-  createEffect(
+  createChangeEffect(
     () => [props.project?.id, props.systemManager] as const,
-    ([projectID, systemManager]) => {
-      disposed = false;
-      setMembers([]);
-      setUsers([]);
-      setLoaded(false);
+    () => {
       setRemoving(undefined);
       setAccountAction(undefined);
       setAddAccountOpen(false);
       setAddMemberOpen(false);
       setNotice("");
-      setError("");
-      setBusy(true);
-      const loading = load({ projectID, systemManager });
-      const version = loadVersion;
-      void loading
-        .catch((cause) => {
-          if (!disposed && version === loadVersion)
-            setError(
-              cause instanceof Error
-                ? plainErrorMessage(cause.message)
-                : t("settingsCore.accessLoadFailed"),
-            );
-        })
-        .finally(() => {
-          if (!disposed && version === loadVersion) setBusy(false);
-        });
-      return () => {
-        disposed = true;
-        loadVersion++;
-      };
+      setActionError("");
     },
+    { defer: true },
   );
 
   return (
@@ -260,7 +266,7 @@ export function AccessSettings(props: {
                       class="primary-button"
                       disabled={busy()}
                       onClick={() => {
-                        setError("");
+                        setActionError("");
                         setAddAccountOpen(true);
                       }}
                     >
@@ -426,7 +432,7 @@ export function AccessSettings(props: {
                       class="primary-button"
                       disabled={busy()}
                       onClick={() => {
-                        setError("");
+                        setActionError("");
                         setAddMemberOpen(true);
                       }}
                     >
@@ -625,7 +631,10 @@ export function AccessSettings(props: {
               type="button"
               class="quiet-button"
               disabled={busy()}
-              onClick={() => void act(load)}
+              onClick={() => {
+                setActionError("");
+                void query.reload();
+              }}
             >
               {t("settingsCore.accessReloadButton")}
             </button>

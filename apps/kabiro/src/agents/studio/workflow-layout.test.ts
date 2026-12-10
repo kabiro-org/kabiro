@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { RepoWorkflowNode } from "#domain/project-agents";
 import {
+  DEFAULT_AGENT_CAPABILITIES,
+  type RepoWorkflowNode,
+  type RepoWorkflowSummary,
+} from "#domain/project-agents";
+import {
+  buildUnifiedAgentFlow,
   cubicPoint,
   type EvalImportParseResult,
   estimateCostPer1kRuns,
@@ -9,7 +14,9 @@ import {
   NODE_WIDTH,
   parseEvalImportText,
 } from "./agent-detail-helpers";
-import { parseWorkspaceStepStdout } from "./agent-workspace-exec";
+import { parseWorkspaceStepStdout, parseWorkspaceVoiceStdout } from "./agent-workspace-exec";
+import type { createProjectAgentsController } from "./controller";
+import { createProjectAgentRoutes } from "./routes";
 
 describe("workflow layout, stdout parser, eval import, and cost estimation", () => {
   test("horizontal DAG layout handles empty/diamond graphs without overlap and interpolates cubic Bezier", () => {
@@ -181,4 +188,143 @@ describe("workflow layout, stdout parser, eval import, and cost estimation", () 
     ] as const)
       expect(estimateCostPer1kRuns(input)?.label ?? null).toBe(label);
   });
+
+  test.each([
+    [
+      "valid audio/mpeg payload",
+      `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: true, mediaType: "audio/mpeg", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" })}`,
+      { executed: true, mediaType: "audio/mpeg", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" },
+    ],
+    [
+      "disallowed mediaType rejected",
+      `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: true, mediaType: "text/html", audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP" })}`,
+      { executed: false },
+    ],
+    [
+      "unsuccessful synthesis returns executed false",
+      `__KABIRO_AGENT_VOICE_RESULT__:${JSON.stringify({ ok: false })}`,
+      { executed: false },
+    ],
+  ] as const)(
+    "parseWorkspaceVoiceStdout enforces audio MIME & payload bounds: %s",
+    (_label, raw, expected) => {
+      expect(parseWorkspaceVoiceStdout(raw)).toEqual(expected);
+    },
+  );
+
+  test.each([
+    ["valid synthesis", "POST", JSON.stringify({ text: "Hello world", speaker: "Puck" }), 200],
+    ["rejects non-POST", "GET", undefined, 405],
+    ["rejects blank text", "POST", JSON.stringify({ text: "   " }), 400],
+    ["rejects unexpected field", "POST", JSON.stringify({ text: "Hi", extra: true }), 400],
+  ] as const)(
+    "voice/speak route validates method, schema, and no-store security headers: %s",
+    async (_label, method, body, expectedStatus) => {
+      const pid = "11111111-1111-4111-8111-111111111111";
+      const aid = "22222222-2222-4222-8222-222222222222";
+      const routes = createProjectAgentRoutes({
+        speak: async () => ({
+          source: "mastra",
+          mediaType: "audio/mpeg",
+          audioBase64: "SUQzBAAAAAAAI1RTU0UAAAAP",
+        }),
+      } as unknown as ReturnType<typeof createProjectAgentsController>);
+      const res = await routes(
+        new Request(`https://kabiro.test/api/project-agents/${pid}/agents/${aid}/voice/speak`, {
+          method,
+          headers: body ? { "content-type": "application/json" } : {},
+          ...(body ? { body } : {}),
+        }),
+        "user-1",
+      );
+      expect(res?.status).toBe(expectedStatus);
+      if (expectedStatus === 200 || expectedStatus === 400) {
+        expect(res?.headers.get("cache-control")).toBe("no-store");
+        expect(res?.headers.get("x-content-type-options")).toBe("nosniff");
+      }
+    },
+  );
+
+  test.each([
+    [
+      "standalone agent synthesizes Channels -> Guardrails -> Agent -> Tools & MCP -> Output",
+      [],
+      false,
+      [
+        "__channels__",
+        "__guardrails__",
+        "__agent__",
+        "__tool__:fuel-prices",
+        "__mcp__:crm",
+        "__output__",
+      ],
+    ],
+    [
+      "agent referenced by a repo workflow renders the real workflow DAG enriched with channels",
+      [
+        {
+          id: "router-wf",
+          name: "Router",
+          path: "src/mastra/workflows/router.ts",
+          mastraRoot: "src/mastra",
+          sourceCode: "",
+          nodes: [
+            { id: "__start__", label: "Trigger", kind: "start", nextIds: ["route"] },
+            {
+              id: "route",
+              label: "route",
+              kind: "agent",
+              referencedAgentId: "clara",
+              nextIds: ["__end__"],
+            },
+            { id: "__end__", label: "Output", kind: "end", nextIds: [] },
+          ],
+        } satisfies RepoWorkflowSummary,
+      ],
+      true,
+      ["__start__", "route", "__end__"],
+    ],
+  ] as const)(
+    "buildUnifiedAgentFlow unifies simple agents and workflow-backed agents: %s",
+    (_label, repoWorkflows, isRealWorkflow, expectedNodeIds) => {
+      const flow = buildUnifiedAgentFlow({
+        agentName: "Clara",
+        agentSlug: "clara",
+        modelLabel: "gemini-3.1-flash-lite",
+        reasoningEffort: "low",
+        capabilities: {
+          ...DEFAULT_AGENT_CAPABILITIES,
+          tools: ["fuel-prices"],
+          mcpServers: [
+            {
+              id: "crm",
+              name: "CRM API",
+              url: "https://mcp.example.com/sse",
+              authEnvVar: "CRM_MCP_TOKEN",
+              enabled: true,
+            },
+          ],
+          voice: { mode: "realtime", provider: "google-gemini-live" },
+          guardrails: { pii: ["iban"], promptInjection: true, customProcessors: [] },
+        },
+        repoTools: [
+          {
+            id: "fuel-prices",
+            name: "fuel-prices",
+            description: "Live fuel prices",
+            path: "src/mastra/tools/fuel-prices.ts",
+            mastraRoot: "src/mastra",
+            sourceCode: "",
+          },
+        ],
+        subAgentNames: [],
+        knowledgeCount: 0,
+        evalCount: 2,
+        repoWorkflows,
+      });
+      expect(flow.isRealWorkflow).toBe(isRealWorkflow);
+      expect(flow.nodes.map((n) => n.id)).toEqual([...expectedNodeIds]);
+      expect(flow.nodes[0]?.description).toContain("Google Gemini Live");
+    },
+  );
 });

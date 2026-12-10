@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import {
   type ParsedTerminalCast,
@@ -8,6 +8,7 @@ import {
   terminalLinesAt,
 } from "#domain/terminal-replay";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { createClipboardFeedback } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { type PanelReviewCapture, reviewTime, scenarioAt } from "./panel-state";
@@ -104,7 +105,7 @@ export function TerminalReplayStage(props: {
     );
   };
 
-  createEffect(
+  createChangeEffect(
     () => ({ id: recording()?.id, state: recording()?.state }),
     ({ id, state }) => {
       pausePlayback();
@@ -132,7 +133,7 @@ export function TerminalReplayStage(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => props.active,
     (active) => {
       if (active === false) pausePlayback();
@@ -183,7 +184,7 @@ export function TerminalReplayStage(props: {
     return terminalLinesAt(parsed, playheadMs());
   });
 
-  createEffect(
+  createChangeEffect(
     () => ({ count: visibleLines().length, isPaused: paused() }),
     ({ isPaused }) => {
       if (viewportEl && !isPaused) {

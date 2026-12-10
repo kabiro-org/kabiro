@@ -124,6 +124,8 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   profileUploadPhoto: "Foto hochladen",
   profileRemovePhoto: "Foto entfernen",
   profileDisplayNameLabel: "Anzeigename",
+  preferencesLanguageTitle: "Sprache",
+  preferencesLanguageDescription: "Wähle die Anzeigesprache für Kabiro auf diesem Gerät.",
 
   // Access — security settings
   securityLoadFailed: "Sicherheitseinstellungen konnten nicht geladen werden",

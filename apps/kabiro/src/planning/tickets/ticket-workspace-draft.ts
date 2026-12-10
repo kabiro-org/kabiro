@@ -1,10 +1,12 @@
-import { createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { type RequirementContent, ticketDocumentInput } from "#domain/requirement";
-import { t } from "../../app/i18n/client";
+import { type TranslationKey, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
 import {
   canEditTicketSpecification,
   createDraftBlock,
+  type DraftBlock,
   normalizedRequirement,
   parseRequirement,
   sameRequirement,
@@ -17,8 +19,42 @@ export type DraftSaveState =
   | { kind: "saving"; wasEditing: boolean }
   | { kind: "conflict"; error: string };
 
-function toDraftBlocks(items: readonly string[]) {
-  return (items.length ? items : [""]).map(createDraftBlock);
+function toDraftBlocks(items: readonly string[]): DraftBlock[] {
+  return items.map(createDraftBlock);
+}
+
+export function insertStructuredItem<T>(items: readonly T[], item: T, afterIndex?: number): T[] {
+  if (afterIndex === undefined || afterIndex < 0 || afterIndex >= items.length) {
+    return [...items, item];
+  }
+  return [...items.slice(0, afterIndex + 1), item, ...items.slice(afterIndex + 1)];
+}
+
+export function removeStructuredItem<T extends { id: string }>(
+  items: readonly T[],
+  id: string,
+): { next: T[]; focusId: string | undefined } | undefined {
+  const index = items.findIndex((item) => item.id === id);
+  if (index < 0) return undefined;
+  const next = items.filter((item) => item.id !== id);
+  return { next, focusId: next[Math.max(0, index - 1)]?.id };
+}
+
+export function moveStructuredItem<T extends { id: string }>(
+  items: readonly T[],
+  id: string,
+  direction: -1 | 1,
+): T[] | undefined {
+  const index = items.findIndex((item) => item.id === id);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= items.length) return undefined;
+  const next = [...items];
+  const current = next[index];
+  const swap = next[target];
+  if (!current || !swap) return undefined;
+  next[index] = swap;
+  next[target] = current;
+  return next;
 }
 
 function syncStoredTicketDraft(storageKey: string | undefined, draft: TicketDraft | undefined) {
@@ -41,8 +77,12 @@ function readStoredTicketDraft(storageKey: string): TicketDraft | undefined {
       value.requirement &&
       Array.isArray(value.requirement.acceptanceCriteria) &&
       Array.isArray(value.requirement.nonGoals)
-    )
-      return value;
+    ) {
+      return {
+        ...value,
+        requirement: migrateLegacyRequirement(value.requirement, value.description),
+      };
+    }
   } catch {
     /* Ignore invalid user-local draft storage without affecting saved work. */
   }
@@ -56,7 +96,11 @@ function isUnchangedSavedBaseDraft(
 ): boolean {
   if (!draft || proposalID || draft.proposalEntryId) return false;
   const savedBase = documents.find((revision) => revision.id === draft.expectedDocumentId);
-  const savedRequirement = savedBase && parseRequirement(savedBase);
+  const parsedSaved = savedBase ? parseRequirement(savedBase) : undefined;
+  const savedRequirement =
+    savedBase && parsedSaved
+      ? migrateLegacyRequirement(parsedSaved, savedBase.description)
+      : undefined;
   return Boolean(
     savedBase &&
       savedRequirement &&
@@ -109,10 +153,7 @@ function settleDisposedSaveIntoDraft(params: {
   syncStoredTicketDraft(storageKey, next);
 }
 
-export function createTicketDraft(options: {
-  props: TicketWorkspaceProps;
-  onResetPopovers: () => void;
-}) {
+export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   const ownerTicketID = untrack(() => options.props.current.ticket.id);
   const ownerDrafts = untrack(() => options.props.drafts);
   let disposed = false;
@@ -160,19 +201,24 @@ export function createTicketDraft(options: {
   const currentDocument = () => options.props.current.documentRevisions[0];
   const originalRequirement = (): RequirementContent => {
     const document = currentDocument();
-    return (
-      (document ? parseRequirement(document) : options.props.latestRequirement) ?? {
-        summary: options.props.current.ticket.description,
-        acceptanceCriteria: [],
-        nonGoals: [],
-      }
-    );
+    const raw = (document ? parseRequirement(document) : options.props.latestRequirement) ?? {
+      summary: options.props.current.ticket.description,
+      acceptanceCriteria: [],
+      nonGoals: [],
+    };
+    return migrateLegacyRequirement(raw, options.props.current.ticket.description);
   };
-  const draftSource = () => ({
-    requirement: proposal()?.requirement ?? originalRequirement(),
-    title: proposal()?.ticket.title ?? options.props.current.ticket.title,
-    description: proposal()?.ticket.description ?? options.props.current.ticket.description,
-  });
+  const draftSource = () => {
+    const activeProposal = proposal();
+    const description =
+      activeProposal?.ticket.description ?? options.props.current.ticket.description;
+    const rawRequirement = activeProposal?.requirement ?? originalRequirement();
+    return {
+      requirement: migrateLegacyRequirement(rawRequirement, description),
+      title: activeProposal?.ticket.title ?? options.props.current.ticket.title,
+      description,
+    };
+  };
 
   // Saved hydration is the default, not an edit. Only input or a genuinely changed
   // restored draft freezes it; an exact save ACK can stay ahead of a delayed read.
@@ -188,22 +234,32 @@ export function createTicketDraft(options: {
 
   const [draftTitle, setDraftTitle] = draftSignal((source) => source.title);
   const [draftDescription, setDraftDescription] = draftSignal((source) => source.description);
-  const [draftSummary, setDraftSummary] = draftSignal((source) => source.requirement.summary);
-  const [draftAcceptance, setDraftAcceptance] = draftSignal((source) =>
-    toDraftBlocks(source.requirement.acceptanceCriteria),
-  );
-  const [draftNonGoals, setDraftNonGoals] = draftSignal((source) =>
-    toDraftBlocks(source.requirement.nonGoals),
-  );
-  const requirementHeadings = () => ({
-    acceptanceCriteria: t("tickets.acceptanceCriteria"),
-    outOfScope: t("tickets.outOfScope"),
+  const [draftBody, setDraftBody] = createSignal<string>((previous) => {
+    const source = draftSource();
+    const version = options.props.current.ticket.version;
+    if (previous !== undefined && (editing() || version < baseVersion)) {
+      return previous;
+    }
+    if (
+      previous !== undefined &&
+      sameRequirement(
+        parseRequirementMarkdown(previous, { includeStandaloneCheckboxes: false }),
+        source.requirement,
+      )
+    ) {
+      return previous;
+    }
+    return formatRequirementMarkdown(source.requirement);
   });
-  const composeBody = (requirement: RequirementContent, description: string) =>
-    composeRequirementMarkdown(requirement, description, untrack(requirementHeadings));
-  const [draftBodyMarkdown, setDraftBodyMarkdown] = draftSignal((source) =>
-    composeBody(source.requirement, source.description),
+
+  const parsedRequirement = createMemo(() =>
+    parseRequirementMarkdown(draftBody(), { includeStandaloneCheckboxes: false }),
   );
+  const draftSummary = () => parsedRequirement().summary;
+  const draftAcceptance = createMemo<DraftBlock[]>(() =>
+    toDraftBlocks(parsedRequirement().acceptanceCriteria),
+  );
+  const draftNonGoals = createMemo<DraftBlock[]>(() => toDraftBlocks(parsedRequirement().nonGoals));
 
   const separateSummary = () =>
     Boolean((options.props.latestRevision || proposal()) && draftSummary() !== draftDescription());
@@ -212,36 +268,25 @@ export function createTicketDraft(options: {
   // written with the description, so no effect relays one signal into the other.
   function updateDescription(description: string) {
     setDraftDescription(description);
-    if (!options.props.latestRevision && !proposal()) setDraftSummary(description);
-  }
-
-  function updateUnifiedMarkdown(markdown: string) {
-    setDraftBodyMarkdown(markdown);
-    const parsed = parseRequirementMarkdown(markdown);
-    setDraftSummary(parsed.summary);
-    setDraftAcceptance(toDraftBlocks(parsed.acceptanceCriteria));
-    setDraftNonGoals(toDraftBlocks(parsed.nonGoals));
-    if (!separateSummary()) {
-      setDraftDescription(parsed.summary);
+    if (!options.props.latestRevision && !proposal()) {
+      const current = parsedRequirement();
+      setDraftBody(formatRequirementMarkdown({ ...current, summary: description }));
     }
   }
 
-  function insertSectionMarkdown(section: "acceptance" | "non-goal"): string {
-    const next = appendRequirementSectionMarkdown(draftBodyMarkdown(), section);
+  function updateBody(markdown: string) {
+    const wasSeparate = separateSummary();
     beginEditing();
-    updateUnifiedMarkdown(next);
-    onSettled(() => {
-      if (ownsEditor()) scheduleAutosave();
-    });
-    return next;
+    setDraftBody(markdown);
+    if (!wasSeparate) {
+      const nextSummary = parseRequirementMarkdown(markdown, {
+        includeStandaloneCheckboxes: false,
+      }).summary;
+      setDraftDescription(nextSummary);
+    }
   }
 
-  const currentRequirement = (): RequirementContent =>
-    normalizedRequirement({
-      summary: draftSummary(),
-      acceptanceCriteria: draftAcceptance().map((block) => block.value()),
-      nonGoals: draftNonGoals().map((block) => block.value()),
-    });
+  const currentRequirement = (): RequirementContent => normalizedRequirement(parsedRequirement());
   const currentSnapshot = () => ({
     title: draftTitle().trim(),
     description: draftDescription().trim(),
@@ -254,28 +299,19 @@ export function createTicketDraft(options: {
     canEditSpecification() && !sameRequirement(currentRequirement(), originalRequirement());
   const hasChanges = () => planningChanged() || specificationChanged();
 
-  function applyDraftFields(
-    source: { title: string; description: string; requirement: RequirementContent },
-    padEmpty: boolean,
-  ) {
+  function applyDraftFields(source: {
+    title: string;
+    description: string;
+    requirement: RequirementContent;
+  }) {
+    const migrated = migrateLegacyRequirement(source.requirement, source.description);
     setDraftTitle(source.title);
     setDraftDescription(source.description);
-    setDraftSummary(source.requirement.summary);
-    setDraftAcceptance(
-      padEmpty
-        ? toDraftBlocks(source.requirement.acceptanceCriteria)
-        : source.requirement.acceptanceCriteria.map(createDraftBlock),
-    );
-    setDraftNonGoals(
-      padEmpty
-        ? toDraftBlocks(source.requirement.nonGoals)
-        : source.requirement.nonGoals.map(createDraftBlock),
-    );
-    setDraftBodyMarkdown(composeBody(source.requirement, source.description));
+    setDraftBody(formatRequirementMarkdown(migrated));
   }
 
   function resetDrafts(source = draftSource()) {
-    applyDraftFields(source, true);
+    applyDraftFields(source);
     setSaveState((prev) =>
       prev.kind === "pristine"
         ? { kind: "pristine", saved: prev.saved }
@@ -295,11 +331,7 @@ export function createTicketDraft(options: {
         expectedDocumentId: baseDocumentID,
         requirementRevisionId: baseRequirementRevisionID,
         ...(proposal() ? { proposalEntryId: proposal()?.id } : {}),
-        requirement: {
-          summary: draftSummary(),
-          acceptanceCriteria: draftAcceptance().map((block) => block.value()),
-          nonGoals: draftNonGoals().map((block) => block.value()),
-        },
+        requirement: parsedRequirement(),
       });
     else options.props.drafts.delete(draftKey);
     syncStoredTicketDraft(draftStorageKey, options.props.drafts.get(draftKey));
@@ -312,7 +344,7 @@ export function createTicketDraft(options: {
     retainedOnDispose = ownerDrafts.get(ownerTicketID);
   });
 
-  createEffect(
+  createChangeEffect(
     () => ({
       key: options.props.current.ticket.id,
       version: options.props.current.ticket.version,
@@ -366,14 +398,13 @@ export function createTicketDraft(options: {
               !sameRequirement(draft.requirement, source.requirement)),
         );
         setSaveState(isDirty ? { kind: "dirty" } : { kind: "pristine", saved: false });
-        if (draft) applyDraftFields(draft, false);
+        if (draft) applyDraftFields(draft);
       }
       if (draft && !mismatchedProposal && !proposalID) onSettled(scheduleAutosave);
-      options.onResetPopovers();
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => ({
       ticketID: options.props.current.ticket.id,
       proposalID: proposal()?.id,
@@ -398,7 +429,7 @@ export function createTicketDraft(options: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => ({
       ticketID: options.props.current.ticket.id,
       version: options.props.current.ticket.version,
@@ -469,11 +500,11 @@ export function createTicketDraft(options: {
       stale
         ? {
             kind: "conflict",
-            error: "This Ticket was changed after you started editing. Your draft is retained.",
+            error: t("tickets.saveConflictError"),
           }
         : {
             kind: "dirty",
-            error: "Could not save. Your draft is retained; check the connection and retry.",
+            error: t("tickets.saveFailedError"),
           },
     );
     retainDraft();
@@ -506,7 +537,7 @@ export function createTicketDraft(options: {
     const ticketID = options.props.current.ticket.id;
     const title = draftTitle().trim();
     if (!title) {
-      setSaveState({ kind: "dirty", error: "A ticket title is required." });
+      setSaveState({ kind: "dirty", error: t("tickets.saveTitleRequired") });
       return;
     }
     const requirement = currentRequirement();
@@ -566,7 +597,7 @@ export function createTicketDraft(options: {
       requirement: currentRequirement(),
     });
     if (!parsed.success) {
-      const message = "Give the Ticket a title and keep its content within the supported limits.";
+      const message = t("tickets.proposalValidationError");
       setSaveState((prev) =>
         prev.kind === "dirty"
           ? { kind: "dirty", error: message }
@@ -603,18 +634,6 @@ export function createTicketDraft(options: {
     }
   }
 
-  function appendAcceptance() {
-    const nextIndex = draftAcceptance().length;
-    setDraftAcceptance((items) => [...items, createDraftBlock("")]);
-    return nextIndex;
-  }
-
-  function appendNonGoal() {
-    const nextIndex = draftNonGoals().length;
-    setDraftNonGoals((items) => [...items, createDraftBlock("")]);
-    return nextIndex;
-  }
-
   return {
     ownsEditor,
     saveState,
@@ -632,10 +651,8 @@ export function createTicketDraft(options: {
     description: draftDescription,
     setDescription: setDraftDescription,
     summary: draftSummary,
-    setSummary: setDraftSummary,
-    bodyMarkdown: draftBodyMarkdown,
-    updateUnifiedMarkdown,
-    insertSectionMarkdown,
+    bodyMarkdown: draftBody,
+    updateBody,
     acceptance: draftAcceptance,
     nonGoals: draftNonGoals,
     updateDescription,
@@ -646,8 +663,6 @@ export function createTicketDraft(options: {
     beginEditing,
     saveChanges,
     confirmProposal,
-    appendAcceptance,
-    appendNonGoal,
   };
 }
 
@@ -657,39 +672,81 @@ const ACCEPTANCE_HEADING = /^#{1,3}\s+(?:acceptance\s+criteri(?:a|on)|akzeptanzk
 const NON_GOAL_HEADING =
   /^#{1,3}\s+(?:out\s+of\s+scope|non[-\s]?goals?|exclusions?|nicht\s+im\s+umfang|außerhalb\s+des\s+umfangs|abgrenzung)\s*$/i;
 const ANY_SECTION_HEADING = /^#{1,3}\s+/;
-const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/;
+const EMPTY_LIST_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
+const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
+const LIST_LINE_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
+const INDENTED_CONTINUATION = /^(?:[ ]{2,}|\t)\S/;
 const CHECKBOX_ITEM = /^[-*+]\s+\[[ xX]\]\s+(.+)$/;
 
-function normalizeLineItem(raw: string): string {
-  return raw.trim().replace(LIST_ITEM_PREFIX, "").trim();
+function formatMarkdownListItem(prefix: string, item: string): string {
+  const lines = item.replace(/\r\n?/g, "\n").split("\n");
+  return lines.map((line, index) => (index === 0 ? `${prefix}${line}` : `  ${line}`)).join("\n");
 }
 
 /**
- * Composes a structured Ticket requirement (`summary`, `acceptanceCriteria`, `nonGoals`)
- * into a single continuous Markdown document for the unified Linear-style Ticket editor.
+ * Serializes structured `RequirementContent` into a single unified Markdown document
+ * for the shared `DocumentEditor` (summary + Acceptance criteria + Out of scope blocks).
  */
-export function composeRequirementMarkdown(
-  requirement: RequirementContent,
-  fallbackDescription = "",
-  headings?: { acceptanceCriteria?: string; outOfScope?: string },
-): string {
+export function formatRequirementMarkdown(requirement: RequirementContent): string {
   const parts: string[] = [];
-  const summary = requirement.summary.trim() || fallbackDescription.trim();
+  const summary = requirement.summary.trim();
   if (summary) parts.push(summary);
 
-  const acceptance = requirement.acceptanceCriteria.map((item) => item.trim()).filter(Boolean);
-  if (acceptance.length > 0) {
-    const heading = headings?.acceptanceCriteria ?? "Acceptance criteria";
-    parts.push(`## ${heading}\n${acceptance.map((item) => `- [ ] ${item}`).join("\n")}`);
+  const criteria = requirement.acceptanceCriteria.map((item) => item.trim()).filter(Boolean);
+  if (criteria.length > 0) {
+    parts.push(
+      `## Acceptance criteria\n\n${criteria.map((item) => formatMarkdownListItem("- [ ] ", item)).join("\n")}`,
+    );
   }
 
   const nonGoals = requirement.nonGoals.map((item) => item.trim()).filter(Boolean);
   if (nonGoals.length > 0) {
-    const heading = headings?.outOfScope ?? "Out of scope";
-    parts.push(`## ${heading}\n${nonGoals.map((item) => `- ${item}`).join("\n")}`);
+    parts.push(
+      `## Out of scope\n\n${nonGoals.map((item) => formatMarkdownListItem("- ", item)).join("\n")}`,
+    );
   }
 
   return parts.join("\n\n");
+}
+
+function normalizeLineItem(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || EMPTY_LIST_MARKER.test(trimmed)) return "";
+  const stripped = trimmed.replace(LIST_ITEM_PREFIX, "").trim();
+  if (!stripped || EMPTY_LIST_MARKER.test(stripped)) return "";
+  return stripped;
+}
+
+function hasLegacyRequirementHeadings(markdown: string): boolean {
+  for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    if (ACCEPTANCE_HEADING.test(trimmed) || NON_GOAL_HEADING.test(trimmed)) return true;
+  }
+  return false;
+}
+
+/**
+ * Migrates legacy drafts that stored `## Acceptance criteria` or `## Out of scope` inside
+ * markdown summary text into structured arrays once, without ever turning empty `[ ]`
+ * checkboxes into valid criteria.
+ */
+export function migrateLegacyRequirement(
+  requirement: RequirementContent,
+  fallbackDescription = "",
+): RequirementContent {
+  const summary = requirement.summary || fallbackDescription;
+  if (
+    requirement.acceptanceCriteria.length > 0 ||
+    requirement.nonGoals.length > 0 ||
+    !hasLegacyRequirementHeadings(summary)
+  ) {
+    return {
+      summary,
+      acceptanceCriteria: requirement.acceptanceCriteria,
+      nonGoals: requirement.nonGoals,
+    };
+  }
+  return parseRequirementMarkdown(summary);
 }
 
 function classifyRequirementHeading(
@@ -706,94 +763,174 @@ function extractStandaloneCheckboxes(summaryLines: readonly string[]): string[] 
   const items: string[] = [];
   for (const line of summaryLines) {
     const match = CHECKBOX_ITEM.exec(line.trim());
-    if (match?.[1]?.trim()) items.push(match[1].trim());
+    const normalized = match?.[1] ? normalizeLineItem(match[1]) : "";
+    if (normalized) items.push(normalized);
   }
   return items;
 }
 
-/**
- * Parses a single continuous Markdown Ticket document back into structured
- * `summary`, `acceptanceCriteria`, and `nonGoals` fields for the Coding Agent and QA.
- */
-export function parseRequirementMarkdown(markdown: string): RequirementContent {
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const summaryLines: string[] = [];
-  const acceptanceCriteria: string[] = [];
-  const nonGoals: string[] = [];
+type RequirementParseState = {
+  section: "summary" | "acceptance" | "non-goals";
+  sawAcceptanceHeading: boolean;
+  sectionSawListItem: boolean;
+  sectionSawBlankAfterList: boolean;
+  summaryLines: string[];
+  acceptanceCriteria: string[];
+  nonGoals: string[];
+};
 
-  let section: "summary" | "acceptance" | "non-goals" = "summary";
-  let sawAcceptanceHeading = false;
+function appendSummaryParagraphLine(summaryLines: string[], rawLine: string) {
+  if (summaryLines.length > 0 && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
+  summaryLines.push(rawLine);
+}
 
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    const heading = classifyRequirementHeading(trimmed, section);
-    if (heading === "acceptance") {
-      section = "acceptance";
-      sawAcceptanceHeading = true;
-      continue;
-    }
-    if (heading === "non-goals") {
-      section = "non-goals";
-      continue;
-    }
-    if (heading === "reset-summary") {
-      section = "summary";
-      summaryLines.push(rawLine);
-      continue;
-    }
-    if (section === "summary") {
-      summaryLines.push(rawLine);
-      continue;
-    }
-    if (!trimmed) continue;
-    const item = normalizeLineItem(rawLine);
-    if (!item) continue;
-    if (section === "acceptance") acceptanceCriteria.push(item);
-    else nonGoals.push(item);
+function resetParseSection(
+  state: RequirementParseState,
+  next: RequirementParseState["section"],
+): void {
+  state.section = next;
+  state.sectionSawListItem = false;
+  state.sectionSawBlankAfterList = false;
+}
+
+function consumeRequirementSectionLine(
+  state: RequirementParseState,
+  rawLine: string,
+  trimmed: string,
+): void {
+  if (!trimmed) {
+    if (state.sectionSawListItem) state.sectionSawBlankAfterList = true;
+    return;
   }
-
-  if (!sawAcceptanceHeading) {
-    acceptanceCriteria.push(...extractStandaloneCheckboxes(summaryLines));
+  const isListLine = LIST_LINE_START.test(trimmed);
+  if (!isListLine && state.sectionSawBlankAfterList) {
+    resetParseSection(state, "summary");
+    appendSummaryParagraphLine(state.summaryLines, rawLine);
+    return;
   }
-
-  return {
-    summary: summaryLines.join("\n").trim(),
-    acceptanceCriteria,
-    nonGoals,
-  };
+  const target = state.section === "acceptance" ? state.acceptanceCriteria : state.nonGoals;
+  const isContinuation =
+    !isListLine &&
+    state.sectionSawListItem &&
+    !state.sectionSawBlankAfterList &&
+    INDENTED_CONTINUATION.test(rawLine) &&
+    target.length > 0;
+  if (isContinuation) {
+    target[target.length - 1] = `${target[target.length - 1]}\n${trimmed}`;
+    return;
+  }
+  if (isListLine) {
+    state.sectionSawListItem = true;
+    state.sectionSawBlankAfterList = false;
+  }
+  const item = normalizeLineItem(rawLine);
+  if (item) target.push(item);
 }
 
 /**
- * Appends a clean Markdown section template (`## Acceptance criteria` or `## Out of scope`)
- * into the unified Ticket editor when triggered via quick chips or `/acceptance` / `/out-of-scope`.
+ * Parses a unified or legacy Markdown Ticket document into structured `summary`,
+ * `acceptanceCriteria`, and `nonGoals` fields, safely ignoring empty checkbox
+ * placeholders like `- [ ]` and keeping prose after a spec block in `summary`.
  */
-export function appendRequirementSectionMarkdown(
-  currentMarkdown: string,
-  section: "acceptance" | "non-goal",
-): string {
-  const heading = section === "acceptance" ? "## Acceptance criteria" : "## Out of scope";
-  const starterItem = section === "acceptance" ? "- [ ] " : "- ";
-  const headingRegex = section === "acceptance" ? ACCEPTANCE_HEADING : NON_GOAL_HEADING;
-  const trimmedEnd = currentMarkdown.replace(/\s+$/, "");
-  const lines = trimmedEnd.split(/\r?\n/);
-  const sectionIdx = lines.findIndex((line) => headingRegex.test(line.trim()));
+export function parseRequirementMarkdown(
+  markdown: string,
+  options?: { includeStandaloneCheckboxes?: boolean | undefined },
+): RequirementContent {
+  const includeStandaloneCheckboxes = options?.includeStandaloneCheckboxes ?? true;
+  const state: RequirementParseState = {
+    section: "summary",
+    sawAcceptanceHeading: false,
+    sectionSawListItem: false,
+    sectionSawBlankAfterList: false,
+    summaryLines: [],
+    acceptanceCriteria: [],
+    nonGoals: [],
+  };
 
-  if (sectionIdx >= 0) {
-    let insertAt = lines.length;
-    for (let i = sectionIdx + 1; i < lines.length; i++) {
-      if (/^#{1,3}\s+/.test(lines[i]?.trim() ?? "")) {
-        insertAt = i;
-        break;
-      }
+  for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    const heading = classifyRequirementHeading(trimmed, state.section);
+    if (heading === "acceptance" || heading === "non-goals") {
+      resetParseSection(state, heading);
+      if (heading === "acceptance") state.sawAcceptanceHeading = true;
+      continue;
     }
-    while (insertAt > sectionIdx + 1 && (lines[insertAt - 1]?.trim() ?? "") === "") {
-      insertAt--;
+    if (heading === "reset-summary") {
+      resetParseSection(state, "summary");
+      appendSummaryParagraphLine(state.summaryLines, rawLine);
+      continue;
     }
-    const next = [...lines.slice(0, insertAt), starterItem, ...lines.slice(insertAt)];
-    return next.join("\n");
+    if (state.section === "summary") {
+      state.summaryLines.push(rawLine);
+      continue;
+    }
+    consumeRequirementSectionLine(state, rawLine, trimmed);
   }
-  if (!trimmedEnd) {
-    return `${heading}\n${starterItem}`;
+
+  if (includeStandaloneCheckboxes && !state.sawAcceptanceHeading) {
+    state.acceptanceCriteria.push(...extractStandaloneCheckboxes(state.summaryLines));
   }
-  return `${trimmedEnd}\n\n${heading}\n${starterItem}`;
+
+  return {
+    summary: state.summaryLines.join("\n").trim(),
+    acceptanceCriteria: state.acceptanceCriteria,
+    nonGoals: state.nonGoals,
+  };
+}
+
+type WorkflowStepState = "done" | "current" | "upcoming";
+type WorkflowStep = {
+  id: "ideas" | "requirements" | "implementation" | "review" | "delivered";
+  labelKey: TranslationKey;
+  state: WorkflowStepState;
+  complete?: boolean;
+};
+
+const WORKFLOW_STEPS = [
+  { id: "ideas", labelKey: "tickets.workflowIdeas" },
+  { id: "requirements", labelKey: "tickets.workflowRequirements" },
+  { id: "implementation", labelKey: "tickets.workflowImplementation" },
+  { id: "review", labelKey: "tickets.workflowReview" },
+  { id: "delivered", labelKey: "tickets.workflowDelivered" },
+] as const satisfies ReadonlyArray<{ id: WorkflowStep["id"]; labelKey: TranslationKey }>;
+
+export function resolveTicketWorkflowSteps(options: {
+  workspace: TicketWorkspaceProps;
+  implementationBusy: boolean;
+}): readonly WorkflowStep[] | undefined {
+  const { workspace, implementationBusy } = options;
+  const ticket = workspace.current.ticket;
+  if (ticket.trashedAt || ticket.convertedToEpicId || ticket.state === "cancelled") {
+    return undefined;
+  }
+  const change = workspace.change;
+  if (change?.state === "cancelled") {
+    return undefined;
+  }
+  const lastIndex = WORKFLOW_STEPS.length - 1;
+  if (change?.state === "delivered" || ticket.state === "done") {
+    return WORKFLOW_STEPS.map((step, index) => ({
+      ...step,
+      state: index === lastIndex ? "current" : "done",
+      complete: true,
+    }));
+  }
+  let currentIndex = 0;
+  if (change?.state === "delivering") {
+    currentIndex = 4;
+  } else if (change) {
+    const correcting = ["pending", "dispatching", "running"].includes(
+      workspace.delivery?.correctionState ?? "",
+    );
+    const inBuild = implementationBusy || correcting || change.implementationState !== "committed";
+    currentIndex = inBuild ? 2 : 3;
+  } else if (ticket.state === "in-progress") {
+    currentIndex = 2;
+  } else if (ticket.state === "ready" || workspace.latestRevision || workspace.current.proposal) {
+    currentIndex = 1;
+  }
+  return WORKFLOW_STEPS.map((step, index) => ({
+    ...step,
+    state: index < currentIndex ? "done" : index === currentIndex ? "current" : "upcoming",
+  }));
 }

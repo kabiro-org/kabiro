@@ -84,6 +84,8 @@ export function ChoiceSelect(props: {
   disabled?: boolean | undefined;
   required?: boolean | undefined;
   placeholder?: string | undefined;
+  size?: "default" | "compact" | undefined;
+  variant?: "default" | "ghost" | undefined;
   class?: string | undefined;
   "aria-label"?: string | undefined;
   "aria-labelledby"?: string | undefined;
@@ -115,7 +117,15 @@ export function ChoiceSelect(props: {
     >
       <PrimitiveSelectTrigger
         class={joinClass(
-          "kabiro-select-trigger group/select inline-flex min-h-[var(--control-height)] min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 rounded-control border border-line-default bg-input px-3 py-1.5 text-left font-sans text-sm font-normal leading-[var(--leading-label)] text-ink shadow-[inset_0_1px_2px_rgb(0_0_0/5%)] transition-[background-color,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[invalid=true]:border-danger data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:text-lg",
+          `kabiro-select-trigger group/select inline-flex min-w-0 max-w-full cursor-pointer items-center justify-between gap-2 font-sans font-normal leading-[var(--leading-label)] text-ink transition-[background-color,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[invalid=true]:border-danger data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45 ${
+            props.variant === "ghost"
+              ? "rounded-xs border border-transparent bg-transparent shadow-none hover:not-disabled:bg-chrome-hover"
+              : "rounded-control border border-line-default bg-input shadow-[inset_0_1px_2px_rgb(0_0_0/5%)] hover:not-disabled:border-line-strong"
+          } ${
+            props.size === "compact"
+              ? "h-6 min-h-6 px-1.5 py-0 text-xs pointer-coarse:min-h-9"
+              : "min-h-[var(--control-height)] px-3 py-1.5 text-sm pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:text-lg"
+          }`,
           props.class,
         )}
         {...(props.id !== undefined ? { id: props.id } : {})}

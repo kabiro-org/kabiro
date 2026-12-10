@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import type { PersonalTicketDraft } from "../../coding/change/contracts";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 
@@ -9,7 +10,6 @@ export type DesktopSpaceKind =
   | "wiki"
   | "live-app"
   | "my-ide"
-  | "chat"
   | "ticket"
   | "settings"
   | "ticket-draft"
@@ -17,9 +17,18 @@ export type DesktopSpaceKind =
   | "trash"
   | "inbox";
 
-export type TicketArtifactMode = "none" | "document" | "preview" | "ide" | "split-ide-preview";
+export type ChatDock = "closed" | "docked" | "expanded";
+type CodingChatSpace = "ide" | "system" | "agents";
+
+export type ChatTarget =
+  | { readonly kind: "orchestrator" }
+  | { readonly kind: "ticket"; readonly ticketID: string }
+  | { readonly kind: "coding"; readonly space: CodingChatSpace };
+
+export type TicketArtifactMode = "document" | "preview" | "ide" | "split-ide-preview";
 export type RuntimeSplitMode = "none" | "ide-preview";
 export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
+export type StageSecondaryPane = Exclude<SplitPaneSlot, "chat">;
 
 export interface SplitLayout {
   readonly split: boolean;
@@ -30,28 +39,41 @@ export interface SplitLayout {
   readonly defaultRatio: number;
 }
 
-function documentPaneLabel(space: DesktopSpaceKind, ticketLabel?: string): string {
+export function desktopSpaceLabel(
+  space: DesktopSpaceKind,
+  options?: {
+    ticketRef?: string | undefined;
+    draftTitle?: string | undefined;
+    projectName?: string | undefined;
+    includeProject?: boolean | undefined;
+  },
+): string {
+  const project = options?.includeProject ? options.projectName : undefined;
   switch (space) {
-    case "ticket":
-      return ticketLabel ?? t("desktop.ticket");
+    case "board":
+      return project ? t("desktop.homeProjectTitle", { project }) : t("desktop.home");
     case "agents":
-      return t("desktop.agents");
+      return project ? t("desktop.agentsProjectTitle", { project }) : t("desktop.agents");
     case "system":
-      return t("desktop.system");
+      return project ? t("desktop.systemProjectTitle", { project }) : t("desktop.system");
     case "wiki":
-      return t("common.wiki");
+      return project ? t("desktop.wikiProjectTitle", { project }) : t("common.wiki");
+    case "my-ide":
+      return t("desktop.ide");
+    case "live-app":
+      return t("desktop.preview");
+    case "ticket":
+      return options?.ticketRef || t("desktop.ticket");
+    case "ticket-draft":
+      return options?.draftTitle?.trim() || t("desktop.newTicket");
+    case "epic-proposal":
+      return t("desktop.epicProposal");
     case "settings":
       return t("common.settings");
     case "trash":
       return t("common.trash");
-    case "ticket-draft":
-      return t("desktop.newTicket");
-    case "epic-proposal":
-      return t("desktop.epicProposal");
     case "inbox":
       return t("common.inbox");
-    default:
-      return t("desktop.workspace");
   }
 }
 
@@ -66,7 +88,7 @@ function paneLabel(slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: s
     case "preview":
       return space === "ticket" ? t("desktop.branchPreview") : t("desktop.preview");
     case "document":
-      return documentPaneLabel(space, ticketLabel);
+      return desktopSpaceLabel(space, { ticketRef: ticketLabel });
   }
 }
 
@@ -85,17 +107,21 @@ function isDocumentSpace(space: DesktopSpaceKind): boolean {
 }
 
 function validSecondaryPane(
-  secondaryPane: SplitPaneSlot | null | undefined,
-  primary: SplitPaneSlot,
+  secondaryPane: StageSecondaryPane | null | undefined,
+  primary: StageSecondaryPane,
   space: DesktopSpaceKind,
-): SplitPaneSlot | null {
+): StageSecondaryPane | null {
   if (!secondaryPane || secondaryPane === primary) return null;
   if (secondaryPane === "document" && !isDocumentSpace(space)) return null;
   return secondaryPane;
 }
 
+export function isSplitSwappable(layout: SplitLayout): boolean {
+  return layout.split && layout.primary !== "chat" && layout.secondary !== "chat";
+}
+
 function maybeSwap(layout: SplitLayout, swapped?: boolean): SplitLayout {
-  if (!swapped || !layout.split || !layout.primary || !layout.secondary) return layout;
+  if (!swapped || !isSplitSwappable(layout) || !layout.primary || !layout.secondary) return layout;
   return {
     ...layout,
     primary: layout.secondary,
@@ -123,7 +149,7 @@ export function resolveDesktopSpace(
     case "preview":
       return "live-app";
     case "chat":
-      return "chat";
+      return "board";
     case "ticket":
       return "ticket";
     case "settings":
@@ -141,10 +167,10 @@ export function resolveDesktopSpace(
 
 type SplitLayoutInput = {
   space: DesktopSpaceKind;
+  chatDock: ChatDock;
   runtimeSplit: RuntimeSplitMode;
   ticketArtifactMode: TicketArtifactMode;
-  ticketChatOpen: boolean;
-  secondaryPane?: SplitPaneSlot | null | undefined;
+  secondaryPane?: StageSecondaryPane | null | undefined;
   panesSwapped?: boolean | undefined;
   ticketLabel?: string;
 };
@@ -165,76 +191,120 @@ function createLayout(
   };
 }
 
-function resolveWithChatPrimary(
-  input: SplitLayoutInput,
-  primary: SplitPaneSlot,
-  companion: SplitPaneSlot | null,
-  ratios: { chat: number; split: number; solo: number },
-): SplitLayout {
-  if (companion === "chat") return createLayout(input, "chat", primary, ratios.chat);
-  return createLayout(input, primary, companion, companion ? ratios.split : ratios.solo);
-}
-
-function resolveBoardOrChatLayout(input: SplitLayoutInput): SplitLayout {
+function stagePrimarySlot(input: SplitLayoutInput): {
+  readonly primary: StageSecondaryPane;
+  readonly chatRatio: number;
+  readonly splitRatio: number;
+  readonly soloRatio: number;
+} {
   if (input.space === "board") {
-    const companion = validSecondaryPane(input.secondaryPane, "board", input.space);
-    return resolveWithChatPrimary(input, "board", companion, { chat: 32, split: 56, solo: 50 });
+    return { primary: "board", chatRatio: 32, splitRatio: 56, soloRatio: 50 };
   }
-  const companion = validSecondaryPane(input.secondaryPane, "chat", input.space);
-  return createLayout(input, "chat", companion, companion ? 44 : 50);
-}
-
-function resolveRuntimeSpaceLayout(input: SplitLayoutInput): SplitLayout {
   if (input.space === "my-ide") {
-    const companion =
-      input.runtimeSplit === "ide-preview"
+    return { primary: "ide", chatRatio: 34, splitRatio: 54, soloRatio: 54 };
+  }
+  if (input.space === "live-app") {
+    return { primary: "preview", chatRatio: 34, splitRatio: 54, soloRatio: 54 };
+  }
+  if (input.space === "ticket") {
+    const primary: StageSecondaryPane =
+      input.ticketArtifactMode === "preview"
         ? "preview"
-        : validSecondaryPane(input.secondaryPane, "ide", input.space);
-    return resolveWithChatPrimary(input, "ide", companion, { chat: 34, split: 54, solo: 54 });
+        : input.ticketArtifactMode === "ide"
+          ? "ide"
+          : "document";
+    return { primary, chatRatio: 36, splitRatio: 58, soloRatio: 58 };
   }
-  const companion =
-    input.runtimeSplit === "ide-preview"
-      ? "ide"
-      : validSecondaryPane(input.secondaryPane, "preview", input.space);
-  if (companion === "chat") return createLayout(input, "chat", "preview", 34);
-  if (input.runtimeSplit === "ide-preview") return createLayout(input, "ide", "preview", 54);
-  return createLayout(input, "preview", companion, 54);
-}
-
-function resolveTicketLayout(input: SplitLayoutInput): SplitLayout {
-  if (input.ticketArtifactMode === "none") {
-    const companion = validSecondaryPane(input.secondaryPane, "chat", input.space);
-    return createLayout(input, "chat", companion, companion ? 44 : 50);
-  }
-  if (input.ticketArtifactMode === "split-ide-preview") {
-    return createLayout(input, "ide", "preview", 52);
-  }
-  const primary: SplitPaneSlot =
-    input.ticketArtifactMode === "preview"
-      ? "preview"
-      : input.ticketArtifactMode === "ide"
-        ? "ide"
-        : "document";
-  const companion: SplitPaneSlot | null =
-    input.ticketChatOpen || input.secondaryPane === "chat"
-      ? "chat"
-      : validSecondaryPane(input.secondaryPane, primary, input.space);
-  return resolveWithChatPrimary(input, primary, companion, { chat: 36, split: 58, solo: 58 });
+  return { primary: "document", chatRatio: 34, splitRatio: 56, soloRatio: 50 };
 }
 
 export function resolveSplitLayout(input: SplitLayoutInput): SplitLayout {
+  if (input.chatDock === "expanded") {
+    return createLayout(input, "chat", null, 50);
+  }
+  const stage = stagePrimarySlot(input);
   let base: SplitLayout;
-  if (input.space === "board" || input.space === "chat") {
-    base = resolveBoardOrChatLayout(input);
-  } else if (input.space === "my-ide" || input.space === "live-app") {
-    base = resolveRuntimeSpaceLayout(input);
-  } else if (input.space === "ticket") {
-    base = resolveTicketLayout(input);
+  if (input.chatDock === "docked") {
+    base = createLayout(input, "chat", stage.primary, stage.chatRatio);
+  } else if (
+    (input.space === "my-ide" || input.space === "live-app") &&
+    input.runtimeSplit === "ide-preview"
+  ) {
+    base = createLayout(input, "ide", "preview", 54);
+  } else if (input.space === "ticket" && input.ticketArtifactMode === "split-ide-preview") {
+    base = createLayout(input, "ide", "preview", 52);
   } else {
-    const companion = validSecondaryPane(input.secondaryPane, "document", input.space);
-    base = resolveWithChatPrimary(input, "document", companion, { chat: 34, split: 56, solo: 50 });
+    const companion = validSecondaryPane(input.secondaryPane, stage.primary, input.space);
+    base = createLayout(
+      input,
+      stage.primary,
+      companion,
+      companion ? stage.splitRatio : stage.soloRatio,
+    );
   }
   return maybeSwap(base, input.panesSwapped);
+}
+
+function sameChatTarget(a: ChatTarget, b: ChatTarget): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "ticket" && b.kind === "ticket") return a.ticketID === b.ticketID;
+  if (a.kind === "coding" && b.kind === "coding") return a.space === b.space;
+  return true;
+}
+
+export function pushChatHistory(
+  history: readonly ChatTarget[],
+  from: ChatTarget,
+  to: ChatTarget,
+): ChatTarget[] {
+  if (sameChatTarget(from, to)) return [...history];
+  const filtered = history.filter((entry) => !sameChatTarget(entry, to));
+  const last = filtered.at(-1);
+  if (last && sameChatTarget(last, from)) return filtered;
+  return [...filtered, from].slice(-12);
+}
+
+export function popChatHistory(history: readonly ChatTarget[]): {
+  readonly target: ChatTarget;
+  readonly rest: ChatTarget[];
+} {
+  if (history.length === 0) {
+    return { target: { kind: "orchestrator" }, rest: [] };
+  }
+  const target = history[history.length - 1] ?? { kind: "orchestrator" };
+  return { target, rest: history.slice(0, -1) };
+}
+
+export function resolvePersonalDraftOpen(input: {
+  readonly projectID: string;
+  readonly userID: string;
+  readonly primaryStorageKey: string;
+  readonly retained: PersonalTicketDraft;
+  readonly proposed?: PersonalTicketDraft | undefined;
+  readonly stage?: "inbox" | "ready" | undefined;
+}): {
+  readonly primaryTabID: string;
+  readonly tabID: string;
+  readonly storageKey: string;
+  readonly draft: PersonalTicketDraft;
+  readonly keepPrimaryIntact: boolean;
+} {
+  const primaryTabID = `ticket-draft:${input.projectID}`;
+  const hasDirtyRetained =
+    input.retained.title.trim().length > 0 || input.retained.description.trim().length > 0;
+  const keepPrimaryIntact = Boolean(
+    input.proposed && hasDirtyRetained && input.retained.id !== input.proposed.id,
+  );
+  const tabID =
+    keepPrimaryIntact && input.proposed
+      ? `ticket-draft:${input.projectID}:${input.proposed.id}`
+      : primaryTabID;
+  const storageKey = keepPrimaryIntact
+    ? tabID.replace(/^ticket-draft:/, `ticket-draft:${input.userID}:`)
+    : input.primaryStorageKey;
+  const base = input.proposed ?? input.retained;
+  const draft = input.stage ? { ...base, stage: input.stage } : base;
+  return { primaryTabID, tabID, storageKey, draft, keepPrimaryIntact };
 }
 
 export const MIN_SPLIT_PANE_PX = 320;
@@ -248,8 +318,41 @@ export interface SplitDropPlan {
   readonly desiredRight: SplitPaneSlot | null;
 }
 
+function firstNonChatSlot(layout: SplitLayout): SplitPaneSlot | null {
+  if (layout.primary && layout.primary !== "chat") return layout.primary;
+  if (layout.secondary && layout.secondary !== "chat") return layout.secondary;
+  return null;
+}
+
+function planSoloSplitDrop(
+  existing: SplitPaneSlot | null,
+  droppedSlot: SplitPaneSlot,
+  side: SplitDropSide,
+): SplitDropPlan {
+  if (!existing || existing === droppedSlot) {
+    return { companion: null, desiredLeft: droppedSlot, desiredRight: null };
+  }
+  if (existing === "chat") {
+    return { companion: "chat", desiredLeft: "chat", desiredRight: droppedSlot };
+  }
+  return side === "left"
+    ? { companion: existing, desiredLeft: droppedSlot, desiredRight: existing }
+    : { companion: existing, desiredLeft: existing, desiredRight: droppedSlot };
+}
+
+function selectKeepSlot(
+  preferred: SplitPaneSlot | null,
+  fallback: SplitPaneSlot | null,
+  droppedSlot: SplitPaneSlot,
+): SplitPaneSlot | null {
+  if (preferred && preferred !== droppedSlot) return preferred;
+  if (fallback && fallback !== droppedSlot) return fallback;
+  return null;
+}
+
 /**
  * Deterministically plans a Drop Left / Drop Right placement:
+ * - Orchestrator ("chat") always stays static on the left when docked.
  * - Solo window: keeps the current window on the opposite side and places the dropped item on `side`.
  * - 2-pane split: replaces the exact side where the user dropped, keeping the opposite side intact
  *   (or swaps the two panes cleanly when dropping an already-open slot onto the other side).
@@ -259,27 +362,23 @@ export function planSplitDrop(
   droppedSlot: SplitPaneSlot,
   side: SplitDropSide,
 ): SplitDropPlan {
+  if (droppedSlot === "chat") {
+    const keep = firstNonChatSlot(layout);
+    return { companion: keep, desiredLeft: "chat", desiredRight: keep };
+  }
   if (!layout.split) {
-    const existing = layout.primary;
-    if (!existing || existing === droppedSlot) {
-      return { companion: null, desiredLeft: droppedSlot, desiredRight: null };
-    }
-    return side === "left"
-      ? { companion: existing, desiredLeft: droppedSlot, desiredRight: existing }
-      : { companion: existing, desiredLeft: existing, desiredRight: droppedSlot };
+    return planSoloSplitDrop(layout.primary, droppedSlot, side);
   }
   const left = layout.primary;
   const right = layout.secondary;
-  if (side === "left") {
-    const keep =
-      right && right !== droppedSlot ? right : left && left !== droppedSlot ? left : null;
-    return {
-      companion: keep,
-      desiredLeft: droppedSlot,
-      desiredRight: keep,
-    };
+  if (left === "chat" && droppedSlot === right) {
+    return { companion: "chat", desiredLeft: "chat", desiredRight: right };
   }
-  const keep = left && left !== droppedSlot ? left : right && right !== droppedSlot ? right : null;
+  if (side === "left") {
+    const keep = selectKeepSlot(right, left, droppedSlot);
+    return { companion: keep, desiredLeft: droppedSlot, desiredRight: keep };
+  }
+  const keep = selectKeepSlot(left, right, droppedSlot);
   return {
     companion: keep,
     desiredLeft: keep ?? droppedSlot,
@@ -292,7 +391,7 @@ export function shouldSwapForLeftSlot(
   desiredLeft: SplitPaneSlot,
 ): boolean {
   return (
-    unswappedLayout.split &&
+    isSplitSwappable(unswappedLayout) &&
     unswappedLayout.primary !== desiredLeft &&
     unswappedLayout.secondary === desiredLeft
   );

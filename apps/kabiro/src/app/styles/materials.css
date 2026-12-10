@@ -116,7 +116,9 @@
   background-image: var(--glass-sheen);
   box-shadow: var(--shadow-float);
   backdrop-filter: var(--backdrop-popover);
-  animation: glass-materialize var(--duration-fast) var(--ease-enter);
+  &:not([data-slot]) {
+    animation: glass-materialize var(--duration-fast) var(--ease-enter);
+  }
 }
 
 @utility glass-menu {
@@ -128,7 +130,9 @@
   background-image: var(--glass-sheen);
   box-shadow: var(--shadow-float);
   backdrop-filter: var(--backdrop-popover);
-  animation: glass-materialize var(--duration-fast) var(--ease-enter);
+  &:not([data-slot]) {
+    animation: glass-materialize var(--duration-fast) var(--ease-enter);
+  }
 }
 
 @utility glass-document-popover {
@@ -174,7 +178,6 @@
   .ticket-action-menu,
   .specification-command-menu,
   .chat-skill-picker,
-  .sync-notice,
   .runtime-context-popover,
   .chat-object-picker,
   .chat-thread-switcher,
@@ -356,11 +359,9 @@
       var(--glass-sheen-hover);
   }
 
-  :is(
-    .primary-button,
-    .home-dump-send,
-    .dock-orchestrator-button[data-active="true"]
-  )[data-glass-hover="true"]:not(:disabled):not([aria-disabled="true"]) {
+  :is(.primary-button, .home-dump-send)[data-glass-hover="true"]:not(:disabled):not(
+    [aria-disabled="true"]
+  ) {
     background-image:
       radial-gradient(
         var(--glass-sheen-size) circle at var(--glass-px, 50%) var(--glass-py, 20%),
@@ -454,5 +455,273 @@
 @media (prefers-reduced-transparency: reduce) {
   dialog::backdrop {
     backdrop-filter: none;
+  }
+}
+
+/* ==========================================================================
+   Unified Liquid Glass Notification & Toast Stack (Zero Layout Shift)
+   ========================================================================== */
+@keyframes kabiro-toast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+[data-slot="toast-region"].kabiro-toast-region {
+  width: min(376px, calc(100vw - 24px));
+  height: var(--toast-front-height, 0px);
+  margin: 0 14px 14px 0;
+  pointer-events: none;
+}
+
+[data-slot="toast-region"].kabiro-toast-region[data-expanded] {
+  height: calc(var(--toast-stack-height, 0px) + max(0, var(--toast-count, 1) - 1) * 10px);
+}
+
+[data-slot="toast-region"].kabiro-toast-region [data-slot="toast-list"] {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+[data-slot="toast"].kabiro-toast {
+  --y: calc(var(--toast-index, 0) * -10px);
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: calc(100 - var(--toast-index, 0));
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background-color: var(--material-popover);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: var(--backdrop-popover);
+  overflow: hidden;
+  height: var(--toast-height);
+  pointer-events: auto;
+  user-select: none;
+  translate: var(--toast-swipe-x, 0px) calc(var(--y) + var(--toast-swipe-y, 0px));
+  scale: calc(1 - var(--toast-index, 0) * 0.045);
+  transform-origin: bottom center;
+  transition:
+    translate 280ms var(--ease-enter),
+    scale 280ms var(--ease-enter),
+    opacity 220ms var(--ease-standard),
+    height 280ms var(--ease-enter);
+}
+
+[data-slot="toast"].kabiro-toast[data-type="error"] {
+  border-color: var(--line-danger);
+}
+
+[data-slot="toast"].kabiro-toast[data-type="warning"] {
+  border-color: color-mix(in srgb, var(--color-warning) 36%, var(--glass-border));
+}
+
+[data-slot="toast"].kabiro-toast[data-type="success"] {
+  border-color: color-mix(in srgb, var(--color-success) 34%, var(--glass-border));
+}
+
+[data-slot="toast"].kabiro-toast:not([data-front], [data-expanded]) {
+  height: var(--toast-front-height);
+  opacity: calc(1 - var(--toast-index, 0) * 0.14);
+}
+
+[data-slot="toast"].kabiro-toast[data-expanded] {
+  --y: calc(-1 * (var(--toast-offset, 0px) + var(--toast-index, 0) * 10px));
+  scale: 1;
+  opacity: 1;
+}
+
+[data-slot="toast"].kabiro-toast[data-starting-style] {
+  transition: none;
+}
+
+[data-slot="toast"].kabiro-toast[data-starting-style][data-front] {
+  --y: 100%;
+  opacity: 0;
+}
+
+[data-slot="toast"].kabiro-toast:is([data-starting-style]:not([data-front]), [data-ending-style]) {
+  opacity: 0;
+}
+
+[data-slot="toast"].kabiro-toast[data-swiping] {
+  transition: none;
+}
+
+.kabiro-toast-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: var(--radius-pill);
+  background: var(--color-river-soft);
+  color: var(--color-river-deep);
+}
+
+.kabiro-toast-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.kabiro-toast-icon[data-type="error"] {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.kabiro-toast-icon[data-type="warning"] {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.kabiro-toast-icon[data-type="success"] {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.kabiro-toast-spinner {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border: 1.75px solid color-mix(in srgb, var(--color-river-deep) 28%, transparent);
+  border-top-color: var(--color-river-deep);
+  border-radius: var(--radius-pill);
+  animation: kabiro-toast-spin 800ms linear infinite;
+}
+
+.kabiro-toast-body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+
+.kabiro-toast-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kabiro-toast-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-river-soft);
+  color: var(--color-river-deep);
+  font-family: var(--font-technical);
+  font-size: 10.5px;
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+}
+
+.kabiro-toast-title {
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.kabiro-toast-description {
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--color-ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.kabiro-toast-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+}
+
+.kabiro-toast-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-pill);
+  background: var(--material-chrome);
+  color: var(--color-ink);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.kabiro-toast-action:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--material-chrome-hover);
+}
+
+.kabiro-toast-action:focus-visible,
+.kabiro-toast-close:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.kabiro-toast-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.kabiro-toast-close svg {
+  width: 13px;
+  height: 13px;
+}
+
+.kabiro-toast-close:hover {
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  color: var(--color-ink);
+}
+
+@media (max-width: 640px) {
+  [data-slot="toast-region"].kabiro-toast-region {
+    width: calc(100vw - 20px);
+    margin: 0 10px 10px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="toast"].kabiro-toast {
+    transition: opacity var(--duration-reduced) linear;
+  }
+  .kabiro-toast-spinner {
+    animation: none;
   }
 }

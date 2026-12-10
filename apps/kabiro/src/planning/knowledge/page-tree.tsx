@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { pageSiblings } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { KnowledgePageOutline, RepositoryDocument } from "./contracts";
@@ -142,7 +143,7 @@ export function KnowledgeTree(props: {
     clearTimeout(noticeTimer);
     clearTimeout(shakeTimer);
   });
-  createEffect(
+  createChangeEffect(
     () => props.projectID,
     (id) => {
       let storedKeys: string[] | undefined;
@@ -158,7 +159,7 @@ export function KnowledgeTree(props: {
       setExpanded(new Set(storedKeys ?? ["wiki"]));
     },
   );
-  createEffect(
+  createChangeEffect(
     () => ({ id: props.projectID, pages: props.pages }),
     ({ id, pages }) => {
       if (hasStoredExpansion || initializedProjectID === id || pages.length === 0) return;

@@ -65,12 +65,7 @@ export function kabiroForgeIssuer(
               const session = await getSessionFromCtx(context);
               if (!session) return;
               const fields = issuerSession.parse(session.session);
-              if (
-                isSessionPolicyDisallowed(fields, session.user.id, policy) ||
-                (policy.provider &&
-                  fields.loginMethod === "password" &&
-                  session.user.id !== emergencyAdministratorID)
-              )
+              if (isSessionPolicyDisallowed(fields, session.user.id, policy))
                 throw new APIError("UNAUTHORIZED", {
                   message: "Company sign-in must be revalidated",
                 });
@@ -123,6 +118,22 @@ export function kabiroForgeIssuer(
       if (scopes.some((scope) => kabiroMCPScopes.some((allowed) => allowed === scope))) {
         if (!user) throw new APIError("FORBIDDEN", { message: "User authentication is required" });
         await developer(user.id);
+        if (policy.emergencyOnly)
+          throw new APIError("UNAUTHORIZED", {
+            message: "Company sign-in must be revalidated",
+          });
+        const [activeSession] = await database.client`
+          SELECT id FROM auth.session
+          WHERE user_id=${user.id}
+            AND expires_at>now()
+            AND login_method<>'identity-test'
+            AND (${!policy.provider} OR login_method<>'password' OR user_id=${emergencyAdministratorID})
+            AND (login_method<>'sso' OR authenticated_at>now()-interval '24 hours')
+          LIMIT 1`;
+        if (!activeSession)
+          throw new APIError("UNAUTHORIZED", {
+            message: "Company sign-in must be revalidated",
+          });
       }
       return {};
     },

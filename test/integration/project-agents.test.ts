@@ -120,7 +120,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
         voice,
         channels: [{ kind: "slack", enabled: true }],
         guardrails: { pii: ["iban"], promptInjection: true, customProcessors: ["pii-guardrail"] },
-        scorers: ["adac-grounding"],
+        scorers: ["citation-grounding"],
         schedules: [],
         a2a: { enabled: false },
       },
@@ -200,7 +200,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
         method: "POST",
         headers: { "content-type": "application/json" },
         body: otlpTraces(
-          [attr("service.name", "adac-app"), attr("deployment.environment.name", "production")],
+          [attr("service.name", "demo-app"), attr("deployment.environment.name", "production")],
           [
             {
               traceId: "trace-prod-001",
@@ -521,8 +521,8 @@ test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabi
   ],
   [
     "Scorers trim and deduplicate",
-    { scorers: [" adac-grounding ", "adac-grounding", "faithfulness"] },
-    { scorers: ["adac-grounding", "faithfulness"] },
+    { scorers: [" citation-grounding ", "citation-grounding", "faithfulness"] },
+    { scorers: ["citation-grounding", "faithfulness"] },
   ],
   [
     "Schedules persist cron, prompt, and enabled flags",
@@ -530,6 +530,37 @@ test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabi
       schedules: [
         { id: "daily-audit", cron: "0 8 * * 1-5", prompt: "Summarize open alerts", enabled: true },
         { id: "weekly-sync", cron: "0 9 * * 1", prompt: "Audit stale docs", enabled: false },
+      ],
+    },
+  ],
+  [
+    "Agent runtime MCP servers persist deduplicated",
+    {
+      mcpServers: [
+        {
+          id: "crm",
+          name: "Customer CRM",
+          url: "https://mcp.example.com/crm/sse",
+          authEnvVar: "CRM_MCP_TOKEN",
+          enabled: true,
+        },
+        {
+          id: "crm",
+          name: "Duplicate CRM",
+          url: "https://mcp.example.com/dup",
+          enabled: false,
+        },
+      ],
+    },
+    {
+      mcpServers: [
+        {
+          id: "crm",
+          name: "Customer CRM",
+          url: "https://mcp.example.com/crm/sse",
+          authEnvVar: "CRM_MCP_TOKEN",
+          enabled: true,
+        },
       ],
     },
   ],
@@ -553,6 +584,24 @@ test.each<[string, Partial<ProjectAgentCapabilities>, Partial<ProjectAgentCapabi
 
 test.each<[string, Record<string, unknown>]>([
   ["unsupported voice mode", { voice: { mode: "telepathy" } }],
+  [
+    "invalid MCP URL scheme",
+    { mcpServers: [{ id: "bad", name: "Bad", url: "file:///etc/passwd", enabled: true }] },
+  ],
+  [
+    "lowercase MCP authEnvVar rejected",
+    {
+      mcpServers: [
+        {
+          id: "bad-env",
+          name: "Bad Env",
+          url: "https://mcp.example.com/sse",
+          authEnvVar: "not_upper",
+          enabled: true,
+        },
+      ],
+    },
+  ],
   ["unknown channel kind", { channels: [{ kind: "telegram", enabled: true }] }],
   ["invalid PII rule", { guardrails: { pii: ["passport"], promptInjection: false } }],
   ["non-boolean promptInjection flag", { guardrails: { pii: ["iban"], promptInjection: "yes" } }],

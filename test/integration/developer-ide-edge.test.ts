@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chromium, expect as visible } from "@playwright/test";
+import { emergencyAdministratorID } from "#auth/policy";
 import { createDeveloperIDEController } from "../../apps/kabiro/src/coding/workspace/developer-ide-controller";
 import {
   createDeveloperIDEEdge,
@@ -11,7 +12,10 @@ import {
   createAccessRevocation,
   createAccountRevocation,
 } from "../../apps/kabiro/src/platform/access/revocation";
-import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import {
+  createRuntimeAccess,
+  type RuntimeIdentityPolicy,
+} from "../../apps/kabiro/src/platform/access/runtime";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
@@ -367,3 +371,194 @@ test.each(["http:", "https:"])(
   verifyEditorIngress,
   30_000,
 );
+
+describe("developer IDE edge identity policy enforcement", () => {
+  type SessionKind = "password" | "sso-fresh" | "sso-stale";
+  let f: Awaited<ReturnType<typeof substrateFixture>>;
+  let backend: ReturnType<typeof Bun.serve>;
+  let editors: ReturnType<typeof createDeveloperIDEController>;
+  let sources: ReturnType<typeof createWorkspaceSourceController>;
+  let previousEditor: string | undefined;
+
+  beforeAll(async () => {
+    previousEditor = process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
+    process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = `registry.invalid/ide@sha256:${"5".repeat(64)}`;
+    f = await substrateFixture();
+    const sql = f.database.client;
+    await sql`INSERT INTO auth."user"(id, name, email, email_verified)
+      VALUES (${emergencyAdministratorID}, 'Emergency Admin', 'emergency-ide@kabiro.local', true)
+      ON CONFLICT (id) DO NOTHING`;
+    await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now())
+      WHERE user_id=${emergencyAdministratorID}`;
+    await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
+      VALUES (${f.projectID}, ${emergencyAdministratorID}, 'developer', ${f.userID})
+      ON CONFLICT (project_id, user_id) DO NOTHING`;
+    backend = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("editor ok"),
+    });
+    editors = createDeveloperIDEController(f.database, {
+      prepare: async () => ({ namespaceUID: "ns", podUID: "pod", ready: true, failed: false }),
+      observe: async () => null,
+      endpoint: async () => backend.url.origin,
+      stop: async () => {},
+      close() {},
+    });
+    sources = createWorkspaceSourceController(f.database, f.hub);
+    await editors.ensure(f.projectID, f.userID);
+    await editors.ensure(f.projectID, emergencyAdministratorID);
+    await Promise.all([
+      eventually(
+        () => editors.get(f.userID),
+        (v) => v.state === "ready",
+        "Regular editor did not prepare",
+      ),
+      eventually(
+        () => editors.get(emergencyAdministratorID),
+        (v) => v.state === "ready",
+        "Emergency editor did not prepare",
+      ),
+    ]);
+  }, 30_000);
+
+  afterAll(async () => {
+    await editors?.close();
+    await sources?.close();
+    await backend?.stop(true);
+    if (previousEditor === undefined) delete process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
+    else process.env["KABIRO_DEVELOPER_IDE_IMAGE"] = previousEditor;
+    await f?.dispose();
+  });
+
+  test.each<{
+    label: string;
+    actor: "regular" | "emergency";
+    session: SessionKind;
+    policy: RuntimeIdentityPolicy;
+    allowed: boolean;
+  }>([
+    {
+      label: "regular password allowed when companySignIn is off",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: false, emergencyOnly: false },
+      allowed: true,
+    },
+    {
+      label: "regular password rejected when companySignIn is on",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: false,
+    },
+    {
+      label: "regular fresh SSO allowed when companySignIn is on",
+      actor: "regular",
+      session: "sso-fresh",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: true,
+    },
+    {
+      label: "regular stale SSO (>24h) rejected when companySignIn is on",
+      actor: "regular",
+      session: "sso-stale",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: false,
+    },
+    {
+      label: "emergency administrator password allowed when companySignIn is on",
+      actor: "emergency",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: true,
+    },
+    {
+      label: "regular fresh SSO rejected when emergencyOnly is on",
+      actor: "regular",
+      session: "sso-fresh",
+      policy: { companySignIn: true, emergencyOnly: true },
+      allowed: false,
+    },
+    {
+      label: "regular password rejected when emergencyOnly is on",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: false, emergencyOnly: true },
+      allowed: false,
+    },
+    {
+      label: "emergency administrator password allowed when emergencyOnly is on",
+      actor: "emergency",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: true },
+      allowed: true,
+    },
+  ])("$label", async ({ actor, session, policy, allowed }) => {
+    const userID = actor === "emergency" ? emergencyAdministratorID : f.userID;
+    const sessionID = crypto.randomUUID();
+    const sql = f.database.client;
+    await sql`DELETE FROM auth.session WHERE user_id=${userID}`;
+    if (session === "password") {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${crypto.randomUUID()}, ${userID}, 'password', now(), now() + interval '1 hour')`;
+    } else if (session === "sso-fresh") {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${crypto.randomUUID()}, ${userID}, 'sso', now() - interval '1 hour', now() + interval '1 hour')`;
+    } else {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${crypto.randomUUID()}, ${userID}, 'sso', now() - interval '25 hours', now() + interval '1 hour')`;
+    }
+
+    let currentPolicy: RuntimeIdentityPolicy = policy;
+    const noCompute = async (): Promise<never> => {
+      throw new Error("Unexpected compute");
+    };
+    const edge = createDeveloperIDEEdge(
+      f.database,
+      editors,
+      sources,
+      "http://127.0.0.1:4173",
+      createDeveloperIDERuntime(
+        f.database,
+        {
+          start: noCompute,
+          startPersisted: noCompute,
+          pause: noCompute,
+          get: noCompute,
+          processOutput: noCompute,
+          processAction: noCompute,
+          closeTerminal: noCompute,
+        },
+        f.hub,
+        createRuntimeAccess(f.database, () => {}, { policy: () => currentPolicy }),
+      ),
+      undefined,
+      { policy: () => currentPolicy },
+    );
+
+    if (!allowed) {
+      await expect(edge.issue(userID, sessionID, false)).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      return;
+    }
+
+    const issued = new URL(await edge.issue(userID, sessionID, false));
+    const redeemed = await edge.route(new Request(issued));
+    expect(redeemed.status).toBe(302);
+    const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const editorURL = new URL(redeemed.headers.get("location") ?? "");
+    const ok = await edge.route(new Request(editorURL, { headers: { cookie } }));
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toBe("editor ok");
+
+    if (actor === "regular") {
+      // Flipping to emergencyOnly revokes the already-issued editor grant on sweep & route.
+      currentPolicy = { companySignIn: true, emergencyOnly: true };
+      await edge.sweep(userID);
+      const blocked = await edge.route(new Request(editorURL, { headers: { cookie } }));
+      expect(blocked.status).toBe(401);
+    }
+  });
+});

@@ -1,5 +1,6 @@
 import { type Accessor, createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { canStreamPcmAudio } from "./voice-audio-worklet";
 import {
@@ -40,6 +41,10 @@ export function insertDictatedText(textarea: HTMLTextAreaElement, transcript: st
   return next;
 }
 
+export interface VoiceInputHandle {
+  toggle: () => void;
+}
+
 export interface VoiceInputButtonProps {
   disabled?: boolean | undefined;
   /** Called with finalized transcript text to insert into the host field. */
@@ -52,6 +57,10 @@ export interface VoiceInputButtonProps {
   compact?: boolean | undefined;
   /** Optional short vocabulary hint (e.g. project name) for sharper technical transcription. */
   contextHint?: string | undefined;
+  /** Optional imperative handle so host surfaces can toggle dictation without DOM queries. */
+  onHandle?: ((handle: VoiceInputHandle | undefined) => void) | undefined;
+  /** When true, omits the idle microphone trigger while still rendering active recording/status controls. */
+  hideTrigger?: boolean | undefined;
 }
 
 function VoiceWaveform(props: { levels: VoiceAudioLevels }) {
@@ -72,6 +81,7 @@ function VoiceDictationControls(props: {
   phase: VoicePhase;
   compact?: boolean | undefined;
   disabled?: boolean | undefined;
+  hideTrigger?: boolean | undefined;
   triggerTitle: string;
   elapsed: number;
   levels: VoiceAudioLevels;
@@ -87,7 +97,7 @@ function VoiceDictationControls(props: {
       class={`voice-input-control relative inline-flex flex-none items-center${props.compact ? " is-compact" : ""}`}
       data-phase={props.phase}
     >
-      <Show when={props.phase === "idle"}>
+      <Show when={props.phase === "idle" && !props.hideTrigger}>
         <button
           type="button"
           class="voice-trigger-button inline-grid size-[var(--control-height)] min-h-[var(--control-height)] min-w-[var(--control-height)] cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:not-disabled:text-ink disabled:cursor-default disabled:opacity-45 [&_svg]:size-4"
@@ -290,7 +300,7 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
   });
 
   function start() {
-    if (props.disabled || phase() !== "idle") return;
+    if (props.disabled || phase() !== "idle" || !supported()) return;
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(VOICE_CLAIM_EVENT, { detail: instanceID }));
     }
@@ -299,12 +309,36 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
     else recorder.startBrowserSpeech();
   }
 
+  function toggle() {
+    if (phase() === "idle") {
+      start();
+      return;
+    }
+    if (phase() === "recording") {
+      recorder.finish();
+      return;
+    }
+    if (phase() === "connecting") {
+      recorder.cancel();
+    }
+  }
+
+  const handle: VoiceInputHandle = { toggle };
+  createChangeEffect(
+    () => props.onHandle,
+    (register) => {
+      register?.(handle);
+      return () => register?.(undefined);
+    },
+  );
+
   return (
-    <Show when={supported()}>
+    <Show when={supported() && (!props.hideTrigger || phase() !== "idle" || Boolean(notice()))}>
       <VoiceDictationControls
         phase={phase()}
         compact={props.compact}
         disabled={props.disabled}
+        hideTrigger={props.hideTrigger}
         triggerTitle={resolveVoiceTriggerTitle(useStreamingSTT(), useServerSTT())}
         elapsed={elapsed()}
         levels={levels()}

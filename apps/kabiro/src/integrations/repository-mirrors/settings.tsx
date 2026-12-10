@@ -1,10 +1,12 @@
-import { createEffect, createSignal, Show } from "solid-js";
-import { FreshAuthentication } from "../../platform/access/fresh-authentication";
+import { createMemo, createSignal, Show } from "solid-js";
+import type { RepositoryMirrorProject } from "#domain/project";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { ChoiceSelect } from "../../app/ui/select";
+import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
+import { FreshAuthentication } from "../../platform/access/fresh-authentication";
 import { getRepositoryMirrorProjects } from "../../platform/server-functions/repository-mirrors";
 import { serverCall } from "../../platform/server-functions/result";
-import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import type { ProjectsLoadState } from "./mirror-state";
 import { ProjectMirrors } from "./project-mirrors";
 
@@ -12,47 +14,36 @@ export function RepositoryMirrorSettings(props: {
   active: boolean;
   projectID?: string | undefined;
 }) {
-  const [projectsState, setProjectsState] = createSignal<ProjectsLoadState>({ kind: "loading" });
-  let disposed = false;
+  const [selectedOverride, setSelectedOverride] = createSignal("");
 
-  function loadProjects() {
-    if (projectsState().kind !== "loaded") setProjectsState({ kind: "loading" });
-    void serverCall(getRepositoryMirrorProjects({ data: [] })).then(
-      (value) => {
-        if (disposed) return;
-        const previous = projectsState();
-        const existingSelected = previous.kind === "loaded" ? previous.selectedID : "";
-        setProjectsState({
-          kind: "loaded",
-          projects: value,
-          selectedID:
-            value.find((item) => item.id === existingSelected)?.id ??
-            value.find((item) => item.id === props.projectID)?.id ??
-            value[0]?.id ??
-            "",
-        });
-      },
-      () => {
-        if (!disposed)
-          setProjectsState({
-            kind: "error",
-            message: t("settingsOps.mirrorProjectsLoadError"),
-          });
-      },
-    );
-  }
+  const projectsQuery = createLiveQuery<RepositoryMirrorProject[], string | null>({
+    scope: () => (props.active ? (props.projectID ?? null) : undefined),
+    readSource: () => null,
+    staleCacheKey: (projectID) => `mirrors:projects:${projectID ?? "all"}`,
+    fetch: (_projectID, signal) =>
+      serverCall(getRepositoryMirrorProjects({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsOps.mirrorProjectsLoadError"),
+    formatError: () => t("settingsOps.mirrorProjectsLoadError"),
+  });
 
-  createEffect(
-    () => [props.active, props.projectID] as const,
-    ([active]) => {
-      if (!active) return;
-      disposed = false;
-      loadProjects();
-      return () => {
-        disposed = true;
+  const projectsState = createMemo<ProjectsLoadState>(() => {
+    const value = projectsQuery.data();
+    if (value !== undefined) {
+      const override = selectedOverride();
+      return {
+        kind: "loaded",
+        projects: value,
+        selectedID:
+          value.find((item) => item.id === override)?.id ??
+          value.find((item) => item.id === props.projectID)?.id ??
+          value[0]?.id ??
+          "",
       };
-    },
-  );
+    }
+    const message = projectsQuery.error();
+    if (message) return { kind: "error", message };
+    return { kind: "loading" };
+  });
 
   const loaded = () => {
     const current = projectsState();
@@ -71,7 +62,11 @@ export function RepositoryMirrorSettings(props: {
       <FreshAuthentication active={props.active} />
       <Show when={loadError()}>
         <p role="alert">{loadError()}</p>
-        <button type="button" class="quiet-button justify-self-start" onClick={loadProjects}>
+        <button
+          type="button"
+          class="quiet-button justify-self-start"
+          onClick={() => void projectsQuery.reload()}
+        >
           {t("settingsOps.mirrorReloadProjectsBtn")}
         </button>
       </Show>
@@ -103,15 +98,11 @@ export function RepositoryMirrorSettings(props: {
                       value: item.id,
                       label: item.name,
                     }))}
-                    onChange={(selectedID) => {
-                      setProjectsState((current) =>
-                        current.kind === "loaded" ? { ...current, selectedID } : current,
-                      );
-                    }}
+                    onChange={(selectedID) => setSelectedOverride(selectedID)}
                   />
                 </div>
-                <Show when={state().selectedID} keyed>
-                  {(id) => <ProjectMirrors projectID={id} active={props.active} />}
+                <Show when={state().selectedID}>
+                  {(id) => <ProjectMirrors projectID={id()} active={props.active} />}
                 </Show>
               </Show>
             </div>

@@ -119,7 +119,7 @@ export function createInternalProtocol(services: InternalServices) {
     if (sourceTool?.[1] && sourceTool[2])
       return mcpSourceEndpoint(request, sourceTool[1], sourceTool[2]);
     const modelRelay = pathname.match(
-      /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages)$/,
+      /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages|models\/[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent))$/,
     );
     if (modelRelay?.[1] && modelRelay[2]) return relayModel(request, modelRelay[1], modelRelay[2]);
     const personalGitSource = pathname.match(

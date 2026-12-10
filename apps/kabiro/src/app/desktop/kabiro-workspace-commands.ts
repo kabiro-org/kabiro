@@ -1,6 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createSignal } from "solid-js";
-import type { ConversationMode } from "#domain/conversation";
+import type { ConversationMode, NonTicketConversationSpace } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
@@ -31,6 +31,7 @@ import { serverCall } from "../../platform/server-functions/result";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { PlanningClient, PlanningMutationHandle } from "../realtime/planning-state";
+import { createChangeEffect } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createBoardProjection } from "./board-projection";
 import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contracts";
@@ -43,13 +44,20 @@ import {
   publishProvisionalUserMessage as publishActiveProvisionalUserMessage,
 } from "./conversation-state";
 import { createDesktopSpaceActions } from "./desktop-space-actions";
-import type { SplitPaneSlot } from "./desktop-space-state";
+import {
+  type ChatTarget,
+  resolvePersonalDraftOpen,
+  type SplitPaneSlot,
+} from "./desktop-space-state";
 import type {
   createAgentCommandIds,
   createKabiroAgentState,
   ImplementationPreparation,
 } from "./kabiro-agent-state";
-import type { createKabiroStudioState } from "./kabiro-desktop-persistence";
+import {
+  type createKabiroStudioState,
+  startPersonalWorkspaceWithRetry,
+} from "./kabiro-desktop-persistence";
 import {
   type createDesktopLifecycleGuard,
   type createKabiroWindowState,
@@ -113,7 +121,11 @@ interface KabiroWorkspaceCommandSignals {
   selectedTicketID: SourceAccessor<string | undefined>;
   setSelectedTicketID: Setter<string | undefined>;
   assistantTicketID: () => string | undefined;
-  setChatThreadTicketID: Setter<string | undefined>;
+  assistantSpace: () => NonTicketConversationSpace;
+  chatTarget: Accessor<ChatTarget>;
+  setChatTarget: Setter<ChatTarget>;
+  chatHistory: Accessor<ChatTarget[]>;
+  setChatHistory: Setter<ChatTarget[]>;
   detail: Accessor<TicketDetail | undefined>;
   setDetail: Setter<TicketDetail | undefined>;
   delivery: Accessor<DeliveryView | undefined>;
@@ -190,6 +202,23 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
 
   const composerRequests = createComposerRequestController();
 
+  // Pre-warm or wake the Developer's Personal Workspace when switching to a personal coding chat target.
+  createChangeEffect(
+    () =>
+      [
+        signals.selectedProjectID(),
+        canDevelopProject(),
+        signals.chatTarget().kind,
+        windowState.chatDock() !== "closed",
+      ] as const,
+    ([projectID, canDev, targetKind, chatOpen]) => {
+      if (!projectID || !canDev || targetKind !== "coding" || !chatOpen) return;
+      const controller = new AbortController();
+      void startPersonalWorkspaceWithRetry(projectID, { signal: controller.signal });
+      return () => controller.abort();
+    },
+  );
+
   const runtimeNavigation = createRuntimeNavigation({
     canDevelopProject,
     selectedProjectID: signals.selectedProjectID,
@@ -216,7 +245,11 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
   const spaceActions = createDesktopSpaceActions({
     selectedProjectID: signals.selectedProjectID,
     assistantTicketID: signals.assistantTicketID,
-    setChatThreadTicketID: signals.setChatThreadTicketID,
+    chatTarget: signals.chatTarget,
+    setChatTarget: signals.setChatTarget,
+    chatHistory: signals.chatHistory,
+    setChatHistory: signals.setChatHistory,
+    setActiveStudioFocus: studio.setActiveStudioFocus,
     canDevelopProject,
     windowState,
     agentState,
@@ -232,20 +265,16 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
   async function openWikiSpace(beside = false, companion?: SplitPaneSlot | null) {
     if (beside && companion !== undefined) {
       await knowledge.open();
-      windowState.setRuntimeSplit("none");
-      windowState.setTicketChatOpen(false);
-      windowState.setSecondaryPane(companion === "document" ? null : companion);
+      windowState.applySplitCompanion(companion, "document");
       return;
     }
     if (beside && windowState.desktopSpace() !== "wiki") {
       const nextCompanion = resolveBesideCompanion(windowState);
       await knowledge.open();
-      windowState.setSecondaryPane(nextCompanion);
+      windowState.applySplitCompanion(nextCompanion, "document");
       return;
     }
-    windowState.setSecondaryPane(null);
-    windowState.setRuntimeSplit("none");
-    windowState.setPanesSwapped(false);
+    windowState.clearStageSplit();
     await knowledge.open();
   }
 
@@ -257,7 +286,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
       case "ticket":
         if (hint.id) {
           signals.setSelectedTicketID(hint.id);
-          if (hint.split) windowState.setSecondaryPane("chat");
+          if (hint.split) windowState.setChatDock("docked");
         }
         break;
       case "epic":
@@ -363,10 +392,9 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     promptAgent: codingCommands.promptAgent,
     selectedProjectID: signals.selectedProjectID,
     assistantTicketID: signals.assistantTicketID,
-    assistantSpace: studio.assistantSpace,
+    assistantSpace: signals.assistantSpace,
     activeStudioFocus: studio.activeStudioFocus,
-    setChatThreadTicketID: signals.setChatThreadTicketID,
-    setSecondaryPane: windowState.setSecondaryPane,
+    setChatTarget: signals.setChatTarget,
     detail: signals.detail,
     setAgentOpen: windowState.setAgentOpen,
     pendingInterview: presentation.pendingInterview,
@@ -717,18 +745,72 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     );
   }
 
+  function storageKeyForDraftTab(tabID: string): string {
+    return tabID.replace(/^ticket-draft:/, `ticket-draft:${dependencies.userID}:`);
+  }
+
+  function readDraftForTab(projectID: string, tabID: string): PersonalTicketDraft | undefined {
+    const primaryTabID = `ticket-draft:${projectID}`;
+    return (
+      dependencies.personalDrafts.get(tabID) ??
+      (tabID === primaryTabID ? dependencies.personalDrafts.get(projectID) : undefined)
+    );
+  }
+
+  function preservePostPublishEdits(draft: PersonalTicketDraft, retained: PersonalTicketDraft) {
+    if (
+      (retained.title.trim() === draft.title && retained.description === draft.description) ||
+      dependencies.ticketDrafts.has(draft.id)
+    )
+      return;
+    const editing: TicketDraft = {
+      title: retained.title,
+      description: retained.description,
+      requirement: {
+        summary: retained.description,
+        acceptanceCriteria: [],
+        nonGoals: [],
+      },
+      expectedVersion: 1,
+      expectedDocumentId: null,
+      requirementRevisionId: null,
+    };
+    dependencies.ticketDrafts.set(draft.id, editing);
+    try {
+      localStorage.setItem(
+        `ticket-edit:${dependencies.userID}:${draft.id}`,
+        JSON.stringify(editing),
+      );
+    } catch {
+      /* Memory retains later edits for the created Ticket. */
+    }
+  }
+
   function openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
+    const primaryTabID = `ticket-draft:${projectID}`;
     const retained =
-      dependencies.personalDrafts.get(projectID) ??
+      readDraftForTab(projectID, primaryTabID) ??
       readPersonalTicketDraft(dependencies.personalDraftKey());
-    const previous = proposed ?? retained;
-    const draft = stage ? { ...previous, stage } : previous;
-    dependencies.personalDrafts.set(projectID, draft);
+    const resolved = resolvePersonalDraftOpen({
+      projectID,
+      userID: dependencies.userID,
+      primaryStorageKey: dependencies.personalDraftKey(),
+      retained,
+      proposed,
+      stage,
+    });
+    if (resolved.keepPrimaryIntact) {
+      dependencies.personalDrafts.set(primaryTabID, retained);
+    }
+    dependencies.personalDrafts.set(resolved.tabID, resolved.draft);
+    if (resolved.tabID === primaryTabID) {
+      dependencies.personalDrafts.set(projectID, resolved.draft);
+    }
     if (proposed || stage) {
       try {
-        localStorage.setItem(dependencies.personalDraftKey(), JSON.stringify(draft));
+        localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft));
       } catch {
         /* Memory retains the proposed draft. */
       }
@@ -736,9 +818,9 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     dependencies.setSelectedTicketID(undefined);
     dependencies.setDetail(undefined);
     dependencies.openWorkspaceTab({
-      id: `ticket-draft:${projectID}`,
+      id: resolved.tabID,
       view: "ticket-draft",
-      label: draft.title || t("desktop.newTicket"),
+      label: resolved.draft.title || t("desktop.newTicket"),
     });
   }
 
@@ -746,11 +828,12 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     draft: PersonalTicketDraft,
     state: "inbox" | "ready",
     projectID: string,
+    draftTabID = `ticket-draft:${projectID}`,
   ) {
     if (!projectID) return false;
-    const ownedDraft = dependencies.personalDrafts.get(projectID);
+    const primaryTabID = `ticket-draft:${projectID}`;
+    const ownedDraft = readDraftForTab(projectID, draftTabID);
     if (!ownedDraft || ownedDraft.id !== draft.id) return false;
-    const draftTabID = `ticket-draft:${projectID}`;
     const result = await dependencies.mutate(async () => {
       await dependencies.planningStore.mutate.tickets.create({
         id: draft.id,
@@ -762,41 +845,19 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
       // Completion belongs to the submitting Project, even after navigation.
       // A replacement stays personal. Later edits to this same Ticket become
       // an ordinary saved-Ticket draft, never a second create with its ID.
-      const retained = dependencies.personalDrafts.get(projectID);
+      const retained = readDraftForTab(projectID, draftTabID);
       if (!retained || retained.id !== draft.id) return;
-      if (
-        (retained.title.trim() !== draft.title || retained.description !== draft.description) &&
-        !dependencies.ticketDrafts.has(draft.id)
-      ) {
-        const editing: TicketDraft = {
-          title: retained.title,
-          description: retained.description,
-          requirement: {
-            summary: retained.description,
-            acceptanceCriteria: [],
-            nonGoals: [],
-          },
-          expectedVersion: 1,
-          expectedDocumentId: null,
-          requirementRevisionId: null,
-        };
-        dependencies.ticketDrafts.set(draft.id, editing);
-        try {
-          localStorage.setItem(
-            `ticket-edit:${dependencies.userID}:${draft.id}`,
-            JSON.stringify(editing),
-          );
-        } catch {
-          /* Memory retains later edits for the created Ticket. */
-        }
-      }
+      preservePostPublishEdits(draft, retained);
       const activate =
         dependencies.selectedProjectID() === projectID &&
         dependencies.workspaceVisible() &&
         dependencies.workspaces.current()?.activeTabID === draftTabID;
-      dependencies.personalDrafts.delete(projectID);
+      dependencies.personalDrafts.delete(draftTabID);
+      if (draftTabID === primaryTabID) {
+        dependencies.personalDrafts.delete(projectID);
+      }
       try {
-        localStorage.removeItem(`ticket-draft:${dependencies.userID}:${projectID}`);
+        localStorage.removeItem(storageKeyForDraftTab(draftTabID));
       } catch {
         /* Created work is authoritative even without browser storage. */
       }

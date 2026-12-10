@@ -1,7 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
+import type {
+  PersonalCodingSessionSummary,
+  PersonalCodingSpace,
+} from "../../coding/workspace/contracts";
 import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
+import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
+import { Toggle, ToggleGroup } from "../ui/tabs";
 import {
   clampSplitRatio,
   MIN_SPLIT_PANE_PX,
@@ -20,7 +27,6 @@ export interface WindowHeaderProps {
   split?: boolean | undefined;
   draggable?: boolean | undefined;
   onSwap?: (() => void) | undefined;
-  onExpand?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
   closeLabel?: string | undefined;
   onContextMenu?: ((event: MouseEvent) => void) | undefined;
@@ -28,7 +34,7 @@ export interface WindowHeaderProps {
 
 /**
  * Universal draggable frosted-glass window titlebar shared across every OS window
- * (Orchestrator, Ticket, Ticket Chat, Wiki, IDE, Preview, Settings, Trash).
+ * (Board, Ticket, Wiki, IDE, Preview, Settings, Trash).
  */
 export function WindowHeader(props: WindowHeaderProps) {
   const canDrag = () => Boolean(props.split) && props.draggable !== false;
@@ -85,68 +91,38 @@ export function WindowHeader(props: WindowHeaderProps) {
 
       <div class="desktop-pane-header-actions flex flex-none items-center gap-1.5">
         {props.actions}
+        <Show when={props.split && props.onSwap}>
+          {(onSwap) => (
+            <Button
+              variant="icon"
+              size="sm"
+              class="window-swap-button rounded-pill"
+              aria-label={t("desktop.swapLeftRight")}
+              data-tip={t("desktop.swapLeftRight")}
+              data-tip-speed="quick"
+              onClick={() => onSwap()()}
+            >
+              <span aria-hidden="true" class="text-[13px] leading-none font-medium">
+                ⇄
+              </span>
+            </Button>
+          )}
+        </Show>
         <Show when={Boolean(props.onClose)}>
-          <button
-            type="button"
-            class="bare-icon window-close-button inline-grid size-7 flex-none place-items-center rounded-pill border border-transparent bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-150 ease-standard hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3.5"
+          <Button
+            variant="icon"
+            size="sm"
+            class="window-close-button rounded-pill"
             aria-label={props.closeLabel ?? t("desktop.closeTarget", { title: props.title })}
             data-tip={props.closeLabel ?? t("common.close")}
+            data-tip-speed="quick"
             onClick={() => props.onClose?.()}
           >
             <Icon name="close" />
-          </button>
+          </Button>
         </Show>
       </div>
     </header>
-  );
-}
-
-/**
- * Shared expand/dock + close utility buttons used by Assistant and Personal Coding headers.
- */
-export function WindowExpandCloseControls(props: {
-  split?: boolean | undefined;
-  onToggleExpand?: (() => void) | undefined;
-  onClose?: (() => void) | undefined;
-  closeKbd?: string | undefined;
-}) {
-  return (
-    <>
-      <Show when={props.onToggleExpand}>
-        {(onToggleExpand) => (
-          <button
-            type="button"
-            class="bare-icon window-utility-button"
-            aria-label={props.split ? t("desktop.expandChatAria") : t("desktop.dockChatAria")}
-            data-tip={props.split ? t("desktop.expandToFullWidth") : t("desktop.dockAsSidePanel")}
-            data-tip-speed="quick"
-            title={props.split ? t("desktop.expandToFullWidth") : t("desktop.dockAsSidePanel")}
-            onClick={() => onToggleExpand()()}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <Show when={!props.split} fallback={<path d="M15 4h5v5m0-5-6 6M9 20H4v-5m0 5 6-6" />}>
-                <path d="M14 10h5V5m-5 5 6-6M10 14H5v5m5-5-6 6" />
-              </Show>
-            </svg>
-          </button>
-        )}
-      </Show>
-      <Show when={props.onClose}>
-        {(onClose) => (
-          <button
-            type="button"
-            class="bare-icon window-utility-button"
-            aria-label={t("desktop.closeAssistant")}
-            data-tip={t("desktop.closeAssistant")}
-            data-tip-kbd={props.closeKbd}
-            title={t("desktop.closeAssistant")}
-            onClick={() => onClose()()}
-          >
-            <Icon name="close" />
-          </button>
-        )}
-      </Show>
-    </>
   );
 }
 
@@ -164,7 +140,7 @@ export interface TiledDesktopSplitProps {
 }
 
 const NARROW_TAB_CLASS =
-  "tiled-split-narrow-tab min-h-9 overflow-hidden text-ellipsis whitespace-nowrap rounded-sm px-3 py-1 text-center text-sm font-medium text-ink-muted aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
+  "tiled-split-narrow-tab min-h-9 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
 
 export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   let container: HTMLDivElement | undefined;
@@ -183,7 +159,7 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   const RESIZE_DRAG_THRESHOLD_PX = 4;
   let pendingResize: { pointerId: number; downX: number } | undefined;
 
-  createEffect(
+  createChangeEffect(
     () => [props.split, props.narrow] as const,
     ([split, narrow]) => {
       if (!split || narrow) {
@@ -265,27 +241,23 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
       }}
     >
       <Show when={props.split && props.narrow}>
-        <nav
+        <ToggleGroup
           class="tiled-split-narrow-tabs glass-chrome grid flex-none grid-cols-2 gap-1 rounded-md p-1"
           aria-label={t("desktop.splitPanesAria")}
+          deselectable={false}
+          value={[props.activeNarrowPane]}
+          onValueChange={(values) => {
+            const next = values[0] as "primary" | "secondary" | undefined;
+            if (next && next !== props.activeNarrowPane) props.onNarrowPaneChange(next);
+          }}
         >
-          <button
-            type="button"
-            class={NARROW_TAB_CLASS}
-            aria-pressed={props.activeNarrowPane === "primary" ? "true" : "false"}
-            onClick={() => props.onNarrowPaneChange("primary")}
-          >
+          <Toggle value="primary" class={NARROW_TAB_CLASS}>
             {props.primaryLabel}
-          </button>
-          <button
-            type="button"
-            class={NARROW_TAB_CLASS}
-            aria-pressed={props.activeNarrowPane === "secondary" ? "true" : "false"}
-            onClick={() => props.onNarrowPaneChange("secondary")}
-          >
+          </Toggle>
+          <Toggle value="secondary" class={NARROW_TAB_CLASS}>
             {props.secondaryLabel}
-          </button>
-        </nav>
+          </Toggle>
+        </ToggleGroup>
       </Show>
       <div class="tiled-split-panes relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-0 group-data-[split=true]/split:grid-cols-[minmax(320px,var(--split-primary,55%))_10px_minmax(320px,1fr)] [&>.tiled-split-pane]:relative [&>.tiled-split-pane]:inset-auto [&>.tiled-split-pane]:m-0 [&>.tiled-split-pane]:flex [&>.tiled-split-pane]:size-full [&>.tiled-split-pane]:min-h-0 [&>.tiled-split-pane]:min-w-0 [&>.tiled-split-pane]:flex-col [&>.tiled-split-pane]:text-ink [&>.tiled-split-pane]:animate-[window-in_var(--duration-normal)_var(--ease-enter)] [&>.tiled-split-pane[hidden]]:hidden [&>.tiled-split-pane:not(.is-solo-board)]:overflow-hidden [&>.tiled-split-pane:not(.is-solo-board)]:glass-window [&>.tiled-split-pane.is-solo-board]:overflow-visible [&>.tiled-split-pane.is-solo-board]:rounded-none [&>.tiled-split-pane.is-solo-board]:border-0 [&>.tiled-split-pane.is-solo-board]:bg-transparent [&>.tiled-split-pane.is-solo-board]:shadow-none [&>.tiled-split-pane[data-slot=primary]]:col-start-1 [&>.tiled-split-pane[data-slot=primary]]:row-start-1 [&>.tiled-split-pane[data-slot=secondary]]:col-start-3 [&>.tiled-split-pane[data-slot=secondary]]:row-start-1 group-data-[split=false]/split:[&>.tiled-split-pane[data-slot=secondary]]:col-start-1">
         {props.children}
@@ -297,7 +269,8 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
               primary: props.primaryLabel,
               secondary: props.secondaryLabel,
             })}
-            data-tip={t("desktop.resizeDividerTip")}
+            data-tip={dragging() ? undefined : t("desktop.resizeDividerTip")}
+            data-tip-anchor="pointer"
             data-tip-speed="quick"
             aria-valuenow={Math.round(currentRatio())}
             aria-valuemin={20}
@@ -312,6 +285,284 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
           />
         </Show>
       </div>
+    </div>
+  );
+}
+
+export function spaceLabelFor(space: PersonalCodingSpace): string {
+  if (space === "system") return t("desktop.system");
+  if (space === "agents") return t("desktop.agents");
+  return t("desktop.ide");
+}
+
+export function spaceIconFor(space: PersonalCodingSpace): "system" | "agents" | "ide" {
+  if (space === "system") return "system";
+  if (space === "agents") return "agents";
+  return "ide";
+}
+
+export type CodingComposerMode = "build" | "plan";
+
+export function toggleCodingMode(mode: CodingComposerMode): CodingComposerMode {
+  return mode === "build" ? "plan" : "build";
+}
+
+export function isCodingModeShortcut(
+  event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">,
+): boolean {
+  return event.key === "Tab" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+}
+
+export interface CodingSwitcherSessions {
+  readonly sessionsFor: (space: PersonalCodingSpace) => readonly PersonalCodingSessionSummary[];
+  readonly activeSpace: () => PersonalCodingSpace | undefined;
+  readonly activeSessionId: () => string | null | undefined;
+  readonly canCreateSession: () => boolean;
+  readonly onSelectSession: (space: PersonalCodingSpace, sessionId: string) => void;
+  readonly onNewSession: (space: PersonalCodingSpace) => void;
+}
+
+interface CodingSpaceTreeRowInput {
+  readonly label: string;
+  readonly subtitle: string;
+  readonly keywords: string;
+  readonly active: boolean;
+  readonly sessions: readonly PersonalCodingSessionSummary[];
+  readonly manualExpanded: boolean | undefined;
+  readonly query: string;
+}
+
+interface CodingSpaceTreeRowView {
+  readonly visible: boolean;
+  readonly isTree: boolean;
+  readonly expanded: boolean;
+  readonly visibleSessions: readonly PersonalCodingSessionSummary[];
+  readonly totalSessionCount: number;
+}
+
+export function matchesSwitcherText(
+  query: string,
+  ...fields: readonly (string | undefined)[]
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return fields.some((field) => field?.toLowerCase().includes(needle));
+}
+
+export function resolveCodingSpaceTreeRow(input: CodingSpaceTreeRowInput): CodingSpaceTreeRowView {
+  const needle = input.query.trim().toLowerCase();
+  const parentMatches = matchesSwitcherText(needle, input.label, input.subtitle, input.keywords);
+  const matchingSessions = needle
+    ? input.sessions.filter((session) => session.title.toLowerCase().includes(needle))
+    : input.sessions;
+  const isTree = input.sessions.length >= 2;
+  if (!needle) {
+    return {
+      visible: true,
+      isTree,
+      expanded: isTree ? (input.manualExpanded ?? input.active) : false,
+      visibleSessions: isTree ? input.sessions : [],
+      totalSessionCount: input.sessions.length,
+    };
+  }
+  const visible = parentMatches || matchingSessions.length > 0;
+  if (!isTree) {
+    return {
+      visible,
+      isTree: false,
+      expanded: false,
+      visibleSessions: [],
+      totalSessionCount: input.sessions.length,
+    };
+  }
+  const hasSessionMatches = matchingSessions.length > 0;
+  return {
+    visible,
+    isTree: true,
+    expanded: hasSessionMatches ? true : (input.manualExpanded ?? input.active),
+    visibleSessions: hasSessionMatches ? matchingSessions : input.sessions,
+    totalSessionCount: input.sessions.length,
+  };
+}
+
+export const THREAD_ROW_CLASS =
+  "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-popover-item text-ink text-left cursor-pointer data-[active=true]:bg-river-soft data-[active=true]:border-line-accent";
+
+export const THREAD_META_CLASS =
+  "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:last-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal [&>small]:normal-case [&>small]:tracking-normal";
+
+export function SpaceRowButton(props: {
+  icon: IconName;
+  iconClass: string;
+  rowClass?: string;
+  active: boolean;
+  showCheck?: boolean | undefined;
+  title: string;
+  subtitle: string;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      class={props.rowClass ? `${THREAD_ROW_CLASS} ${props.rowClass}` : THREAD_ROW_CLASS}
+      data-active={props.active ? "true" : "false"}
+      onClick={props.onClick}
+    >
+      <span
+        class={`chat-thread-icon inline-grid place-items-center flex-none ${props.iconClass} [&_svg]:size-[14px]`}
+        aria-hidden="true"
+      >
+        <Icon name={props.icon} />
+      </span>
+      <span class={THREAD_META_CLASS}>
+        <strong>{props.title}</strong>
+        <small>{props.subtitle}</small>
+      </span>
+      <Show when={props.showCheck ?? props.active}>
+        <span
+          class="chat-thread-check ms-auto text-river-deep [&_svg]:size-[14px]"
+          aria-hidden="true"
+        >
+          <Icon name="check" />
+        </span>
+      </Show>
+    </Button>
+  );
+}
+
+function sessionDotClass(state: PersonalCodingSessionSummary["state"], active: boolean): string {
+  if (state === "working") return "animate-pulse bg-river-deep";
+  if (state === "failed") return "bg-danger";
+  return active ? "bg-river-deep" : "bg-ink-faint";
+}
+
+export function CodingSpaceTreeItem(props: {
+  space: PersonalCodingSpace;
+  icon: IconName;
+  title: string;
+  subtitle: string;
+  active: boolean;
+  tree: CodingSpaceTreeRowView;
+  activeSessionId: string | null | undefined;
+  canCreateSession: boolean;
+  onSelectSpace: () => void;
+  onToggleExpand: () => void;
+  onNewSession: () => void;
+  onSelectSession: (sessionId: string) => void;
+}) {
+  return (
+    <div class="chat-thread-tree-node flex flex-col gap-0.5">
+      <div class="chat-thread-item-wrap group/tree-row flex items-center gap-0.5">
+        <SpaceRowButton
+          icon={props.icon}
+          iconClass={props.active ? "text-river-deep" : "text-ink-muted"}
+          active={props.active && !props.tree.isTree}
+          showCheck={props.active && !props.tree.isTree}
+          title={props.title}
+          subtitle={props.subtitle}
+          onClick={props.onSelectSpace}
+        />
+        <Show when={props.tree.isTree}>
+          <Button
+            variant="ghost"
+            size="xs"
+            class="chat-tree-toggle h-6 min-h-6 flex-none gap-0.5 px-1.5 font-mono text-[10.5px] text-ink-muted"
+            aria-expanded={props.tree.expanded ? "true" : "false"}
+            aria-label={t("desktop.toggleSpaceSessionsAria", {
+              space: props.title,
+              count: props.tree.totalSessionCount,
+            })}
+            data-tip={t("desktop.workspaceSessions")}
+            data-tip-speed="quick"
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onToggleExpand();
+            }}
+          >
+            <span
+              class={`inline-grid place-items-center transition-transform duration-[var(--duration-fast)] [&_svg]:size-3 ${
+                props.tree.expanded ? "rotate-0" : "-rotate-90"
+              }`}
+              aria-hidden="true"
+            >
+              <Icon name="chevron" />
+            </span>
+            <Show when={!props.tree.expanded}>
+              <span>{props.tree.totalSessionCount}</span>
+            </Show>
+          </Button>
+        </Show>
+        <Show when={props.canCreateSession}>
+          <Button
+            variant="icon"
+            size="xs"
+            class={`chat-tree-new-session flex-none text-ink-faint hover:text-ink ${
+              props.tree.isTree
+                ? "opacity-80 group-hover/tree-row:opacity-100 focus-visible:opacity-100"
+                : "opacity-0 group-hover/tree-row:opacity-100 group-focus-within/tree-row:opacity-100 focus-visible:opacity-100"
+            }`}
+            aria-label={`${props.title}: ${t("desktop.workspaceNewSession")}`}
+            data-tip={t("desktop.workspaceNewSession")}
+            data-tip-speed="quick"
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onNewSession();
+            }}
+          >
+            <Icon name="plus" />
+          </Button>
+        </Show>
+      </div>
+
+      <Show
+        when={props.tree.isTree && props.tree.expanded && props.tree.visibleSessions.length > 0}
+      >
+        <fieldset
+          aria-label={`${props.title} ${t("desktop.workspaceSessions")}`}
+          class="chat-thread-children m-0 ms-3 flex min-w-0 flex-col gap-0.5 border-0 border-s border-line-subtle p-0 ps-2"
+        >
+          <For each={props.tree.visibleSessions.slice(0, 10)} keyed={(session) => session.id}>
+            {(session) => {
+              const isActiveSession = () => props.active && props.activeSessionId === session().id;
+              return (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  class="chat-thread-row chat-thread-session-row w-full gap-2 rounded-popover-item px-2 py-1 text-left font-normal text-ink data-[active=true]:border-line-accent data-[active=true]:bg-river-soft data-[active=true]:font-medium"
+                  data-active={isActiveSession() ? "true" : "false"}
+                  onClick={() => props.onSelectSession(session().id)}
+                >
+                  <span
+                    class={`chat-thread-dot size-1.5 flex-none rounded-full ${sessionDotClass(session().state, isActiveSession())}`}
+                    aria-hidden="true"
+                  />
+                  <span class="min-w-0 flex-1 truncate text-xs text-ink">{session().title}</span>
+                  <Show when={session().state !== "idle"}>
+                    <span
+                      class={`flex-none font-mono text-[10px] ${
+                        session().state === "failed" ? "text-danger" : "text-river-deep"
+                      }`}
+                    >
+                      {session().state === "working"
+                        ? t("desktop.sessionStateWorking")
+                        : t("desktop.sessionStateFailed")}
+                    </span>
+                  </Show>
+                  <Show when={isActiveSession()}>
+                    <span
+                      class="chat-thread-check flex-none text-river-deep [&_svg]:size-3"
+                      aria-hidden="true"
+                    >
+                      <Icon name="check" />
+                    </span>
+                  </Show>
+                </Button>
+              );
+            }}
+          </For>
+        </fieldset>
+      </Show>
     </div>
   );
 }

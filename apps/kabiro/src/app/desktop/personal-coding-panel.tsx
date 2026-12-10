@@ -1,13 +1,12 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type {
   PersonalCodingDirtyFile,
-  PersonalCodingMessage,
   PersonalCodingSessionSummary,
   PersonalCodingSpace,
   PersonalCodingView,
 } from "../../coding/workspace/contracts";
-import { markdownHTML } from "../../planning/editor/client";
+import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import {
   diffPersonalCodingFile,
   discardPersonalCoding,
@@ -21,36 +20,64 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
-import { createLiveQuery } from "../realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../realtime/reads";
+import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
+import {
+  COMPOSER_PRIMARY_BUTTON_CLASS,
+  COMPOSER_TEXTAREA_CLASS,
+  PersonalCodingDirtyBar,
+} from "./assistant-composer-shared";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
+import { PersonalCodingThread } from "./assistant-thread";
+import { startPersonalWorkspaceWithRetry } from "./kabiro-desktop-persistence";
 import type { ComposerRequest } from "./kabiro-view-models";
 import { StudioFocusChip } from "./studio-focus-chip";
-import { WindowExpandCloseControls } from "./window-header";
+import {
+  type CodingComposerMode,
+  isCodingModeShortcut,
+  spaceLabelFor,
+  toggleCodingMode,
+} from "./window-header";
 
 export type StudioQueuedPrompt = {
   text: string;
-  mode: "build" | "plan";
+  mode: CodingComposerMode;
   focus?: StudioFocus | undefined;
 };
 
+export type PendingCodingSessionAction =
+  | { readonly space: PersonalCodingSpace; readonly kind: "select"; readonly sessionId: string }
+  | { readonly space: PersonalCodingSpace; readonly kind: "new" };
+
+export interface PersonalCodingHeaderControls {
+  readonly space: () => PersonalCodingSpace;
+  readonly sessions: () => readonly PersonalCodingSessionSummary[];
+  readonly activeSessionId: () => string | null | undefined;
+  readonly activeSessionTitle: () => string | undefined;
+  readonly isWorking: () => boolean;
+  readonly isAvailable: () => boolean;
+  readonly workspaceReady: () => boolean;
+  readonly onSelectSession: (sessionId: string) => void;
+  readonly onNewSession: () => void;
+}
+
 type PersonalCodingPanelProps = {
   projectID?: string | undefined;
-  workspaceID: string;
+  workspaceID: string | undefined;
   space?: PersonalCodingSpace | undefined;
   focus?: StudioFocus | undefined;
   onClearFocus?: (() => void) | undefined;
   queuedAutoPrompt?: StudioQueuedPrompt | undefined;
   onConsumeAutoPrompt?: (() => void) | undefined;
+  pendingSessionAction?: PendingCodingSessionAction | undefined;
+  onConsumeSessionAction?: (() => void) | undefined;
   composerRequest?: ComposerRequest | undefined;
   onConsumeComposerRequest?: ((nonce: number) => void) | undefined;
-  onBackToOrchestrator?: (() => void) | undefined;
+  onHeaderControls?: ((controls: PersonalCodingHeaderControls | undefined) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
-  onClose?: (() => void) | undefined;
-  onToggleExpand?: (() => void) | undefined;
-  split?: boolean | undefined;
 };
 
 function errorText(cause: unknown): string {
@@ -65,6 +92,8 @@ function buildReadScope(projectID: string | undefined, workspaceID: string) {
 
 export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const space = (): PersonalCodingSpace => props.space ?? "ide";
+  const [resolvedWorkspaceID, setResolvedWorkspaceID] = createSignal<string | undefined>(undefined);
+  const effectiveWorkspaceID = createMemo(() => props.workspaceID ?? resolvedWorkspaceID());
   const [selectedSessionId, setSelectedSessionId] = createSignal<string | undefined>(undefined);
   const [mode, setMode] = createSignal<"build" | "plan">("build");
   const [draft, setDraft] = createSignal("");
@@ -93,10 +122,22 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     };
   };
 
-  createEffect(
-    () => [props.workspaceID, space()] as const,
+  createChangeEffect(
+    () => props.projectID,
     () => {
-      setSelectedSessionId(undefined);
+      setResolvedWorkspaceID(undefined);
+    },
+  );
+
+  createChangeEffect(
+    () => [effectiveWorkspaceID(), space()] as const,
+    ([, nextSpace]) => {
+      const pending = untrack(() => props.pendingSessionAction);
+      setSelectedSessionId(
+        pending && pending.space === nextSpace && pending.kind === "select"
+          ? pending.sessionId
+          : undefined,
+      );
       setDiffOpen(false);
       setActiveDiff(null);
       setShippedResult(null);
@@ -109,7 +150,12 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     PersonalCodingView,
     { workspaceID: string; space: PersonalCodingSpace }
   >({
-    scope: () => ({ workspaceID: props.workspaceID, space: space() }),
+    scope: () => {
+      const workspaceID = effectiveWorkspaceID();
+      return workspaceID ? { workspaceID, space: space() } : undefined;
+    },
+    staleCacheKey: ({ workspaceID, space: currentSpace }) =>
+      `personal-coding:${workspaceID}:${currentSpace}`,
     readSource: ({ workspaceID }) => buildReadScope(props.projectID, workspaceID),
     fetch: ({ workspaceID, space: currentSpace }, signal) => {
       const sessionId = untrack(selectedSessionId);
@@ -149,14 +195,16 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     }
   }
 
-  const sendPromptNow = (item: StudioQueuedPrompt) =>
-    runGuarded(
+  const sendPromptNow = (item: StudioQueuedPrompt) => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runGuarded(
       async () => {
         setShippedResult(null);
         const next = await serverCall(
           sendPersonalCodingPrompt({
             data: [
-              props.workspaceID,
+              workspaceID,
               {
                 text: item.text,
                 mode: item.mode,
@@ -171,44 +219,56 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       },
       { busy: { get: sending, set: setSending }, clearError: true },
     );
+  };
 
-  const stop = () =>
-    runGuarded(async () => {
+  const stop = () => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runGuarded(async () => {
       viewQuery.mutate(
-        await serverCall(stopPersonalCoding({ data: [props.workspaceID, sessionOptions()] })),
+        await serverCall(stopPersonalCoding({ data: [workspaceID, sessionOptions()] })),
       );
     });
+  };
 
-  const newSession = () =>
-    runGuarded(
+  const newSession = () => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runGuarded(
       async () => {
         setShippedResult(null);
         const next = await serverCall(
-          resetPersonalCoding({ data: [props.workspaceID, { space: space() }] }),
+          resetPersonalCoding({ data: [workspaceID, { space: space() }] }),
         );
         viewQuery.mutate(next);
         setSelectedSessionId(next.sessionId ?? undefined);
       },
       { clearError: true },
     );
+  };
 
-  const undoLast = () =>
-    runGuarded(
+  const undoLast = () => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runGuarded(
       async () => {
         const next = await serverCall(
-          undoPersonalCoding({ data: [props.workspaceID, sessionOptions()] }),
+          undoPersonalCoding({ data: [workspaceID, sessionOptions()] }),
         );
         viewQuery.mutate(next);
         setActiveDiff(null);
       },
       { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
     );
+  };
 
-  const discard = (path?: string) =>
-    runGuarded(
+  const discard = (path?: string) => {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return Promise.resolve();
+    return runGuarded(
       async () => {
         const next = await serverCall(
-          discardPersonalCoding({ data: [props.workspaceID, path, sessionOptions()] }),
+          discardPersonalCoding({ data: [workspaceID, path, sessionOptions()] }),
         );
         viewQuery.mutate(next);
         if (!path || activeDiff()?.path === path) setActiveDiff(null);
@@ -216,30 +276,32 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       },
       { busy: { get: actionBusy, set: setActionBusy }, clearError: true },
     );
+  };
 
   async function openFileDiff(path: string) {
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID) return;
     if (activeDiff()?.path === path) {
       setActiveDiff(null);
       return;
     }
     await runGuarded(
       async () => {
-        setActiveDiff(
-          await serverCall(diffPersonalCodingFile({ data: [props.workspaceID, path] })),
-        );
+        setActiveDiff(await serverCall(diffPersonalCodingFile({ data: [workspaceID, path] })));
       },
       { busy: { get: () => false, set: setDiffLoading } },
     );
   }
 
   const shipToReview = () => {
-    if ((view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve();
+    const workspaceID = effectiveWorkspaceID();
+    if (!workspaceID || (view()?.dirtyFiles.length ?? 0) === 0) return Promise.resolve();
     return runGuarded(
       async () => {
         const title = view()?.sessionTitle;
         const res = await serverCall(
           shipPersonalCoding({
-            data: [props.workspaceID, { space: space(), ...(title ? { title } : {}) }],
+            data: [workspaceID, { space: space(), ...(title ? { title } : {}) }],
           }),
         );
         setShippedResult({ ticketId: res.ticketId, branch: res.branch });
@@ -256,11 +318,136 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   const messages = createMemo(() => view()?.messages ?? []);
   const dirtyFiles = createMemo(() => view()?.dirtyFiles ?? []);
   const sessions = createMemo(() => view()?.sessions ?? []);
+  const activeSessionTitle = createMemo(() => {
+    const current = view();
+    if (!current) return undefined;
+    const direct = current.sessionTitle?.trim();
+    if (direct) return direct;
+    const match = current.sessions.find((s) => s.id === current.sessionId)?.title?.trim();
+    return match || undefined;
+  });
 
   const dispatchOrQueue = (item: StudioQueuedPrompt) =>
     isAvailable() ? sendPromptNow(item) : Promise.resolve(void setPendingWhileWaking(item));
 
-  createEffect(
+  // Automatically start/wake the Personal Workspace whenever this panel is visible with no
+  // resolved workspace yet or with a paused/stopped workspace. Never auto-loop on failed attempts.
+  let autoWakeCount = 0;
+  createChangeEffect(
+    () => props.projectID,
+    () => {
+      autoWakeCount = 0;
+    },
+  );
+  createChangeEffect(
+    () => {
+      const projectID = props.projectID;
+      if (!projectID) return undefined;
+      const wsID = effectiveWorkspaceID();
+      const current = view();
+      if (!wsID) return `${projectID}:resolve`;
+      if (current && !current.available && current.workspaceState === "stopped") {
+        return `${projectID}:wake:${wsID}`;
+      }
+      return undefined;
+    },
+    (key) => {
+      if (!key) return;
+      if (key.includes(":wake:") && autoWakeCount >= 2) return;
+      if (key.includes(":wake:")) autoWakeCount++;
+      const projectID = untrack(() => props.projectID);
+      if (!projectID) return;
+      const controller = new AbortController();
+      void startPersonalWorkspaceWithRetry(projectID, {
+        signal: controller.signal,
+        onWorkspaceID: (workspaceID) => {
+          if (!controller.signal.aborted && untrack(() => props.projectID) === projectID) {
+            setResolvedWorkspaceID(workspaceID);
+          }
+        },
+      }).then((workspaceID) => {
+        if (!controller.signal.aborted && workspaceID) {
+          void viewQuery.reload();
+        }
+      });
+      return () => controller.abort();
+    },
+  );
+
+  // Bounded 3s chained safety-net check while waking/connecting so a missed SSE event self-heals.
+  createChangeEffect(
+    () => {
+      const wsID = effectiveWorkspaceID();
+      const current = view();
+      return wsID && !isAvailable() && current?.workspaceState !== "failed" ? wsID : undefined;
+    },
+    (wsID) => {
+      if (!wsID) return;
+      let canceled = false;
+      let attempts = 0;
+      const maxAttempts = 60;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const clearTimer = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+      const scheduleNext = () => {
+        if (canceled || attempts >= maxAttempts || untrack(isAvailable)) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        clearTimer();
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (canceled || attempts >= maxAttempts || untrack(isAvailable)) return;
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          attempts++;
+          void viewQuery.reload().finally(() => {
+            scheduleNext();
+          });
+        }, 3_000);
+      };
+      scheduleNext();
+      const onVisibilityChange = () => {
+        if (typeof document === "undefined") return;
+        if (document.visibilityState === "hidden") {
+          clearTimer();
+          return;
+        }
+        if (document.visibilityState === "visible" && !canceled && !untrack(isAvailable)) {
+          void viewQuery.reload().finally(() => {
+            scheduleNext();
+          });
+        }
+      };
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibilityChange);
+      }
+      return () => {
+        canceled = true;
+        clearTimer();
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVisibilityChange);
+        }
+      };
+    },
+  );
+
+  createChangeEffect(
+    () => [props.pendingSessionAction, effectiveWorkspaceID(), space()] as const,
+    ([action, workspaceID, currentSpace]) => {
+      if (!action || !workspaceID || action.space !== currentSpace) return;
+      props.onConsumeSessionAction?.();
+      if (action.kind === "new") {
+        void newSession();
+      } else {
+        setSelectedSessionId(action.sessionId);
+        void viewQuery.reload();
+      }
+    },
+  );
+
+  createChangeEffect(
     () => props.queuedAutoPrompt,
     (incoming) => {
       if (!incoming) return;
@@ -269,7 +456,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       void dispatchOrQueue(incoming);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => [view()?.available, pendingWhileWaking()] as const,
     ([available, queued]) => {
       if (!available || !queued || sending()) return;
@@ -277,7 +464,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       void sendPromptNow(queued);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => [props.composerRequest, textareaElement()] as const,
     ([request, textarea]) => {
       if (!request || !textarea) return;
@@ -318,27 +505,24 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     await dispatchOrQueue({ text, mode: mode(), ...(props.focus ? { focus: props.focus } : {}) });
   }
 
+  props.onHeaderControls?.({
+    space,
+    sessions,
+    activeSessionId: () => view()?.sessionId,
+    activeSessionTitle,
+    isWorking,
+    isAvailable,
+    workspaceReady: () => Boolean(effectiveWorkspaceID()),
+    onSelectSession: (id) => {
+      setSelectedSessionId(id);
+      void viewQuery.reload();
+    },
+    onNewSession: () => void newSession(),
+  });
+  onCleanup(() => props.onHeaderControls?.(undefined));
+
   return (
     <div class="chat-unified-shell flex flex-col flex-1 min-h-0 h-full overflow-hidden">
-      <PersonalCodingHeader
-        space={space()}
-        sessions={sessions()}
-        activeSessionId={view()?.sessionId}
-        mode={mode()}
-        isWorking={isWorking()}
-        isAvailable={isAvailable()}
-        split={props.split}
-        onSelectMode={setMode}
-        onSelectSession={(id) => {
-          setSelectedSessionId(id);
-          void viewQuery.reload();
-        }}
-        onNewSession={() => void newSession()}
-        onBackToOrchestrator={props.onBackToOrchestrator}
-        onToggleExpand={props.onToggleExpand}
-        onClose={props.onClose}
-      />
-
       <PersonalCodingThread
         ref={(el) => {
           threadRef = el;
@@ -354,6 +538,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
       <PersonalCodingComposer
         space={space()}
         mode={mode()}
+        onSelectMode={setMode}
         draft={draft()}
         error={error()}
         isAvailable={isAvailable()}
@@ -385,373 +570,27 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   );
 }
 
-function spaceLabelFor(space: PersonalCodingSpace): string {
-  if (space === "system") return t("desktop.system");
-  if (space === "agents") return t("desktop.agents");
-  return t("desktop.ide");
-}
+const CODING_INPUT_SHELL_CLASS = [
+  "agent-input-shell pointer-events-auto flex flex-col shrink-0",
+  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
+  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
+  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
+  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
+].join(" ");
 
-function spaceIconFor(space: PersonalCodingSpace): "system" | "agents" | "ide" {
-  if (space === "system") return "system";
-  if (space === "agents") return "agents";
-  return "ide";
-}
-
-function PersonalCodingHeader(props: {
-  space: PersonalCodingSpace;
-  sessions: readonly PersonalCodingSessionSummary[];
-  activeSessionId: string | null | undefined;
-  mode: "build" | "plan";
-  isWorking: boolean;
-  isAvailable: boolean;
-  split?: boolean | undefined;
-  onSelectMode: (mode: "build" | "plan") => void;
-  onSelectSession: (sessionId: string) => void;
-  onNewSession: () => void;
-  onBackToOrchestrator?: (() => void) | undefined;
-  onToggleExpand?: (() => void) | undefined;
-  onClose?: (() => void) | undefined;
-}) {
-  return (
-    <div class="desktop-pane-header chat-unified-header flex items-center justify-between gap-2 min-h-[44px] py-1.5 px-2.5 border-b border-line-subtle">
-      <div class="flex items-center gap-1.5 min-w-0">
-        <Show when={props.onBackToOrchestrator}>
-          <button
-            type="button"
-            class="inline-grid place-items-center size-[28px] min-h-[28px] border border-transparent rounded-sm bg-transparent text-ink-muted cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink"
-            aria-label={t("desktop.backToOrchestrator")}
-            title={t("desktop.backToOrchestrator")}
-            onClick={() => props.onBackToOrchestrator?.()}
-          >
-            <span aria-hidden="true">←</span>
-          </button>
-        </Show>
-
-        <Menu>
-          <MenuTrigger class="inline-flex items-center gap-1.5 h-[30px] px-2 border border-transparent rounded-sm bg-transparent text-ink font-sans text-sm font-semibold leading-none cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:border-line-subtle [&_svg]:size-3.5">
-            <span class="text-river-deep">
-              <Icon name={spaceIconFor(props.space)} />
-            </span>
-            <span class="truncate max-w-[130px]">{spaceLabelFor(props.space)}</span>
-            <Icon name="chevron" />
-          </MenuTrigger>
-          <MenuContent align="start" class="w-60">
-            <MenuItem value="new-session" onSelect={() => props.onNewSession()}>
-              + {t("desktop.workspaceNewSession")}
-            </MenuItem>
-            <Show when={props.sessions.length > 0}>
-              <div class="px-2 pt-2 pb-1 font-mono text-[10px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                {t("desktop.workspaceSessions")}
-              </div>
-              <For each={props.sessions.slice(0, 10)}>
-                {(s) => (
-                  <MenuItem value={s.id} onSelect={() => props.onSelectSession(s.id)}>
-                    <span class="truncate">
-                      {s.id === props.activeSessionId ? `✓ ${s.title}` : s.title}
-                    </span>
-                  </MenuItem>
-                )}
-              </For>
-            </Show>
-          </MenuContent>
-        </Menu>
-
-        <span
-          class={`size-1.5 flex-none rounded-full ${
-            props.isWorking
-              ? "animate-pulse bg-river-deep"
-              : props.isAvailable
-                ? "bg-[var(--color-success)]"
-                : "animate-pulse bg-[var(--color-warning)]"
-          }`}
-          title={props.isAvailable ? "Workspace ready" : t("desktop.workspaceWaking")}
-        />
-      </div>
-
-      <div class="flex items-center gap-1 flex-none">
-        <fieldset
-          class="m-0 inline-flex rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] p-0.5 text-[11px]"
-          aria-label="Coding mode"
-        >
-          <For each={["build", "plan"] as const}>
-            {(option) => (
-              <button
-                type="button"
-                class={`px-2 py-0.5 rounded-[4px] border-0 cursor-pointer font-medium transition-colors ${
-                  props.mode === option
-                    ? "bg-card text-ink shadow-xs"
-                    : "bg-transparent text-ink-muted hover:text-ink"
-                }`}
-                onClick={() => props.onSelectMode(option)}
-              >
-                {option === "build" ? "Build" : "Plan"}
-              </button>
-            )}
-          </For>
-        </fieldset>
-
-        <WindowExpandCloseControls
-          split={props.split}
-          onToggleExpand={props.onToggleExpand}
-          onClose={props.onClose}
-        />
-      </div>
-    </div>
-  );
-}
-
-const USER_BUBBLE_CLASS =
-  "self-end max-w-[min(86%,38rem)] ml-auto px-3.5 py-2.5 rounded-[18px] rounded-br-[6px] bg-river-deep text-white text-sm leading-relaxed shadow-[0_1px_2px_rgba(0,0,0,0.08)]";
-
-function emptyStateCopy(space: PersonalCodingSpace): { heading: string; description: string } {
-  if (space === "system") {
-    return {
-      heading: "Live System Coding",
-      description:
-        "Edit infra/index.ts, wire OTel, and run checks directly in your workspace. Ship to Review in one click.",
-    };
-  }
-  if (space === "agents") {
-    return {
-      heading: "Live Agents Coding",
-      description:
-        "Edit Mastra agents, tools, and workflows directly in your workspace and test them live.",
-    };
-  }
-  return {
-    heading: "Personal Coding",
-    description: "Edit files, run checks, and iterate directly inside your workspace.",
-  };
-}
-
-function AssistantMessageArticle(props: { message: PersonalCodingMessage }) {
-  return (
-    <article class="flex flex-col gap-1.5 text-sm leading-relaxed text-ink">
-      <Show when={props.message.tools.length > 0}>
-        <div class="flex flex-wrap gap-1">
-          <For each={props.message.tools}>
-            {(tool) => (
-              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-card-subtle border border-line-subtle font-mono text-[11px] text-ink-muted">
-                <span
-                  class={
-                    tool.status === "error"
-                      ? "text-danger"
-                      : tool.status === "running" || tool.status === "pending"
-                        ? "text-river-deep"
-                        : "text-ink-faint"
-                  }
-                >
-                  •
-                </span>
-                <span>{tool.title || tool.name}</span>
-              </span>
-            )}
-          </For>
-        </div>
-      </Show>
-      <Show when={props.message.text}>
-        <div
-          class="prose-compact text-sm leading-relaxed text-ink [&_p]:my-1.5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-code [&_pre]:p-2.5 [&_code]:font-mono [&_code]:text-[12px]"
-          innerHTML={markdownHTML(props.message.text)}
-        />
-      </Show>
-    </article>
-  );
-}
-
-function PersonalCodingThread(props: {
-  ref?: ((el: HTMLDivElement) => void) | undefined;
-  space: PersonalCodingSpace;
-  messages: readonly PersonalCodingMessage[];
-  pendingWhileWaking: { text: string; focus?: StudioFocus | undefined } | null;
-  shippedResult: { ticketId: string; branch: string } | null;
-  isWorking: boolean;
-  onOpenTicket?: ((ticketID: string) => void) | undefined;
-}) {
-  const emptyCopy = () => emptyStateCopy(props.space);
-
-  return (
-    <div ref={props.ref} class="flex-1 min-h-0 overflow-y-auto px-4 py-4 flex flex-col gap-3">
-      <Show when={props.shippedResult}>
-        {(shipped) => (
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-line-subtle bg-success-surface px-3 py-2 text-xs text-[var(--color-success)]">
-            <span class="font-medium">
-              {t("desktop.workspaceShippedReview")} ({shipped().branch})
-            </span>
-            <Show when={props.onOpenTicket}>
-              <button
-                type="button"
-                class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
-                onClick={() => props.onOpenTicket?.(shipped().ticketId)}
-              >
-                {t("desktop.systemOpenTicket")} →
-              </button>
-            </Show>
-          </div>
-        )}
-      </Show>
-
-      <Show
-        when={props.messages.length > 0 || props.pendingWhileWaking}
-        fallback={
-          <div class="my-auto flex flex-col items-center justify-center gap-2 text-center px-4 py-8">
-            <span class="inline-grid place-items-center size-10 rounded-full bg-accent text-river-deep [&_svg]:size-5">
-              <Icon name={spaceIconFor(props.space)} />
-            </span>
-            <h3 class="m-0 text-sm font-semibold text-ink">{emptyCopy().heading}</h3>
-            <p class="m-0 max-w-xs text-xs text-ink-muted leading-relaxed">
-              {emptyCopy().description}
-            </p>
-          </div>
-        }
-      >
-        <For each={props.messages}>
-          {(msg) => (
-            <Show when={msg.role === "user"} fallback={<AssistantMessageArticle message={msg} />}>
-              <article class={USER_BUBBLE_CLASS}>
-                <Show when={msg.studioFocus}>
-                  {(focus) => <StudioFocusChip focus={focus()} inline />}
-                </Show>
-                <div class="whitespace-pre-wrap">{msg.text}</div>
-              </article>
-            </Show>
-          )}
-        </For>
-
-        <Show when={props.pendingWhileWaking}>
-          {(queued) => (
-            <div class="flex flex-col items-end gap-1">
-              <article class={`${USER_BUBBLE_CLASS} opacity-80`}>
-                <Show when={queued().focus}>
-                  {(focus) => <StudioFocusChip focus={focus()} inline />}
-                </Show>
-                <div class="whitespace-pre-wrap">{queued().text}</div>
-              </article>
-              <span class="font-mono text-[11px] text-ink-faint">
-                {t("desktop.workspaceWaking")}
-              </span>
-            </div>
-          )}
-        </Show>
-
-        <Show when={props.isWorking}>
-          <div class="flex items-center gap-2 text-xs text-ink-muted">
-            <span class="size-2 rounded-full bg-river-deep animate-pulse" />
-            <span>Working in workspace…</span>
-          </div>
-        </Show>
-      </Show>
-    </div>
-  );
-}
-
-function dirtyFileMarker(status: PersonalCodingDirtyFile["status"]): string {
-  if (status === "untracked" || status === "added") return "+";
-  if (status === "deleted") return "-";
-  return "~";
-}
-
-function PersonalCodingDirtyBar(props: {
-  dirtyFiles: readonly PersonalCodingDirtyFile[];
-  canUndoLast: boolean;
-  diffOpen: boolean;
-  activeDiff: { path: string; diff: string } | null;
-  diffLoading: boolean;
-  actionBusy: boolean;
-  shipping: boolean;
-  isWorking: boolean;
-  onToggleDiff: () => void;
-  onUndoLast: () => void;
-  onDiscard: (path?: string) => void;
-  onOpenFileDiff: (path: string) => void;
-  onShipToReview: () => void;
-}) {
-  return (
-    <div class="overflow-hidden rounded-[8px] border border-line-subtle bg-card/90 text-xs">
-      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
-        <div class="flex items-center gap-2 font-mono text-[11px] text-ink-soft">
-          <span class="size-1.5 rounded-full bg-river-deep" />
-          <span>
-            {t("desktop.workspaceFilesChanged", { count: String(props.dirtyFiles.length) })}
-          </span>
-          <button
-            type="button"
-            class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[11px] font-medium text-river-deep hover:underline"
-            onClick={() => props.onToggleDiff()}
-          >
-            {t("desktop.workspaceDiff")}
-          </button>
-        </div>
-        <div class="flex items-center gap-2">
-          <Show when={props.canUndoLast}>
-            <button
-              type="button"
-              disabled={props.actionBusy || props.isWorking}
-              class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-              onClick={() => props.onUndoLast()}
-            >
-              {t("desktop.workspaceUndoLast")}
-            </button>
-          </Show>
-          <button
-            type="button"
-            disabled={props.actionBusy || props.isWorking}
-            class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-faint hover:text-danger disabled:opacity-45"
-            onClick={() => props.onDiscard()}
-          >
-            {t("desktop.workspaceDiscardAll")}
-          </button>
-          <button
-            type="button"
-            disabled={props.shipping || props.isWorking}
-            class="inline-flex h-6 cursor-pointer items-center rounded-[5px] border-0 bg-river-deep px-2 text-[11px] font-medium text-white shadow-none hover:opacity-90 disabled:opacity-45"
-            onClick={() => props.onShipToReview()}
-          >
-            {props.shipping ? t("desktop.workspaceShipping") : t("desktop.workspaceShipToReview")}
-          </button>
-        </div>
-      </div>
-
-      <Show when={props.diffOpen}>
-        <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-window/65 p-2">
-          <For each={props.dirtyFiles}>
-            {(file) => (
-              <div class="grid gap-1">
-                <div class="flex items-center justify-between gap-2 rounded-[5px] px-2 py-1 font-mono text-[11px] hover:bg-code/70">
-                  <button
-                    type="button"
-                    class="min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
-                    onClick={() => props.onOpenFileDiff(file.path)}
-                  >
-                    <span class="mr-1.5 text-ink-faint">{dirtyFileMarker(file.status)}</span>
-                    {file.path}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={props.actionBusy}
-                    class="flex-none cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger"
-                    onClick={() => props.onDiscard(file.path)}
-                  >
-                    Discard
-                  </button>
-                </div>
-                <Show when={props.activeDiff?.path === file.path}>
-                  <pre class="m-0 max-h-40 overflow-auto rounded-[6px] bg-code p-2 font-mono text-[10.5px] leading-snug text-ink-soft">
-                    {props.diffLoading ? "Loading diff…" : props.activeDiff?.diff || "No diff"}
-                  </pre>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
-  );
-}
+const CODING_MODE_TRIGGER_CLASS = [
+  "inline-flex h-7 min-h-7 flex-none cursor-pointer items-center gap-1 rounded-xs border border-transparent bg-transparent px-2 text-xs font-medium text-ink",
+  "transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard",
+  "hover:border-line-subtle hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]",
+  "data-[open]:border-line-subtle data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]",
+  "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus",
+  "[&_svg]:size-3 [&_svg]:text-ink-faint",
+].join(" ");
 
 function PersonalCodingComposer(props: {
   space: PersonalCodingSpace;
-  mode: "build" | "plan";
+  mode: CodingComposerMode;
+  onSelectMode: (mode: CodingComposerMode) => void;
   draft: string;
   error: string;
   isAvailable: boolean;
@@ -777,14 +616,25 @@ function PersonalCodingComposer(props: {
   onShipToReview: () => void;
 }) {
   let composerElement: HTMLTextAreaElement | undefined;
-  const statusLine = () => {
-    if (!props.isAvailable) return t("desktop.workspaceWaking");
-    if (props.branch) return `${props.mode === "plan" ? "Plan" : "Build"} · ${props.branch}`;
-    return props.mode === "plan" ? "Plan · Read-only" : "Build · Live workspace";
-  };
+  const modeLabel = () =>
+    props.mode === "plan" ? t("desktop.codingModePlan") : t("desktop.codingModeBuild");
+
+  function handleTranscript(transcript: string) {
+    const clean = transcript.trim();
+    if (!clean) return;
+    if (composerElement) {
+      const next = insertDictatedText(composerElement, clean);
+      props.onDraftInput(next);
+      resizeComposer(composerElement);
+      return;
+    }
+    const existing = props.draft;
+    const needsSpace = existing.length > 0 && !/[\s\n]$/.test(existing);
+    props.onDraftInput(`${existing}${needsSpace ? " " : ""}${clean}`);
+  }
 
   return (
-    <div class="flex flex-col gap-2 px-3 pb-3 pt-1">
+    <div class="flex flex-col gap-2 px-3.5 pb-3.5 pt-1">
       <Show when={props.error}>
         {(msg) => (
           <p class="m-0 px-3 py-2 rounded-[8px] border border-line-danger bg-danger-surface text-xs text-danger">
@@ -811,10 +661,7 @@ function PersonalCodingComposer(props: {
         />
       </Show>
 
-      <form
-        class="flex flex-col rounded-[14px] border border-line-subtle bg-card shadow-control focus-within:border-line-accent"
-        onSubmit={(e) => props.onSubmit(e)}
-      >
+      <form class={CODING_INPUT_SHELL_CLASS} onSubmit={(e) => props.onSubmit(e)}>
         <Show when={props.focus}>
           {(focus) => (
             <div class="flex items-center gap-1.5 px-3 pt-2.5 pb-0">
@@ -822,50 +669,139 @@ function PersonalCodingComposer(props: {
             </div>
           )}
         </Show>
-        <Textarea
-          ref={(el) => {
-            composerElement = el;
-            props.textareaRef(el);
-          }}
-          name="message"
-          rows={1}
-          class="w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-1 text-sm text-ink placeholder:text-ink-faint focus:outline-none max-h-40"
-          placeholder={
-            props.mode === "plan"
-              ? `Plan ${spaceLabelFor(props.space).toLowerCase()} changes…`
-              : `Edit ${spaceLabelFor(props.space).toLowerCase()} live…`
-          }
-          value={props.draft}
-          onValueChange={(value) => {
-            props.onDraftInput(value);
-            if (composerElement) resizeComposer(composerElement);
-          }}
-          onKeyDown={(e) => composerKeyDown(e)}
-        />
-        <div class="flex items-center justify-between px-2.5 pb-2 pt-1">
-          <span class="font-mono text-[10.5px] text-ink-faint">{statusLine()}</span>
-          <Show
-            when={props.isWorking}
-            fallback={
-              <button
-                type="submit"
-                class="inline-grid place-items-center size-7 rounded-full border-0 bg-river-deep text-white cursor-pointer disabled:opacity-35 [&_svg]:size-3.5"
-                disabled={!props.draft.trim()}
-                aria-label="Send"
-              >
-                <Icon name="send" />
-              </button>
+        <div class="px-3 pt-2.5 pb-1">
+          <Textarea
+            ref={(el) => {
+              composerElement = el;
+              props.textareaRef(el);
+            }}
+            name="message"
+            rows={1}
+            class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
+            placeholder={
+              props.mode === "plan"
+                ? t("desktop.codingPlanPlaceholder", {
+                    space: spaceLabelFor(props.space).toLowerCase(),
+                  })
+                : t("desktop.codingBuildPlaceholder", {
+                    space: spaceLabelFor(props.space).toLowerCase(),
+                  })
             }
-          >
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full border border-line-strong bg-card text-xs font-medium text-ink cursor-pointer hover:bg-chrome-hover"
-              onClick={() => props.onStop()}
+            value={props.draft}
+            onValueChange={(value) => {
+              props.onDraftInput(value);
+              if (composerElement) resizeComposer(composerElement);
+            }}
+            onKeyDown={(e) => {
+              if (isCodingModeShortcut(e)) {
+                e.preventDefault();
+                props.onSelectMode(toggleCodingMode(props.mode));
+                return;
+              }
+              composerKeyDown(e);
+            }}
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <Menu>
+              <MenuTrigger
+                type="button"
+                class={CODING_MODE_TRIGGER_CLASS}
+                aria-label={t("desktop.codingMode")}
+                data-tip={t("desktop.codingModeShiftTabTip")}
+                data-tip-speed="quick"
+              >
+                <span>{modeLabel()}</span>
+                <Icon name="chevron" />
+              </MenuTrigger>
+              <MenuContent
+                side="top"
+                align="start"
+                sideOffset={6}
+                class="w-56"
+                aria-label={t("desktop.codingMode")}
+              >
+                <For each={["build", "plan"] as const}>
+                  {(option) => (
+                    <MenuItem
+                      value={option}
+                      class="items-start justify-between gap-2 py-1.5"
+                      onSelect={() => {
+                        if (option !== props.mode) props.onSelectMode(option);
+                      }}
+                    >
+                      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span class="text-xs font-medium leading-tight text-ink">
+                          {option === "build"
+                            ? t("desktop.codingModeBuild")
+                            : t("desktop.codingModePlan")}
+                        </span>
+                        <span class="text-[11px] font-normal leading-tight text-ink-faint">
+                          {option === "build"
+                            ? t("desktop.codingModeBuildHint")
+                            : t("desktop.codingModePlanHint")}
+                        </span>
+                      </span>
+                      <Show when={props.mode === option}>
+                        <span
+                          class="mt-0.5 inline-grid flex-none place-items-center text-river-deep [&_svg]:size-3.5"
+                          aria-hidden="true"
+                        >
+                          <Icon name="check" />
+                        </span>
+                      </Show>
+                    </MenuItem>
+                  )}
+                </For>
+              </MenuContent>
+            </Menu>
+            <Show
+              when={props.isAvailable}
+              fallback={
+                <span class="min-w-0 truncate font-mono text-[11px] text-ink-faint">
+                  {t("desktop.workspaceWaking")}
+                </span>
+              }
             >
-              <Icon name="stop" />
-              <span>Stop</span>
-            </button>
-          </Show>
+              <Show when={props.branch}>
+                {(branch) => (
+                  <span class="inline-flex min-w-0 max-w-[160px] items-center truncate rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[11px] leading-tight text-ink-muted">
+                    {branch()}
+                  </span>
+                )}
+              </Show>
+            </Show>
+          </div>
+          <div class="composer-actions flex flex-none items-center gap-1.5">
+            <VoiceInputButton compact onTranscript={handleTranscript} />
+            <Show
+              when={props.isWorking}
+              fallback={
+                <button
+                  type="submit"
+                  class={COMPOSER_PRIMARY_BUTTON_CLASS}
+                  disabled={!props.draft.trim()}
+                  aria-label={t("common.send")}
+                  data-tip={t("desktop.sendMessage")}
+                  data-tip-kbd="Enter"
+                >
+                  <Icon name="send" />
+                  <span class="sr-only">{t("common.send")}</span>
+                </button>
+              }
+            >
+              <Button
+                variant="quiet"
+                size="xs"
+                class="h-8 min-h-8 flex-none px-2.5 [&_svg]:size-3"
+                onClick={() => props.onStop()}
+              >
+                <Icon name="stop" />
+                <span>{t("common.stop")}</span>
+              </Button>
+            </Show>
+          </div>
         </div>
       </form>
     </div>

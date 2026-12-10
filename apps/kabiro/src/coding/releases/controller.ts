@@ -28,7 +28,7 @@ import {
   versionSuggestions,
 } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { currentPromotionSubquery } from "../delivery/api";
@@ -48,7 +48,13 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const { credentials } = createReleaseCredentialsEndpoint(options, grants);
 
   async function configuration(repo: ForgeRepository, sha: string) {
-    const source = await forge.getOptionalFile(repo, ".kabiro/release.json", sha);
+    const [source, workflowResult] = await Promise.all([
+      forge.getOptionalFile(repo, ".kabiro/release.json", sha),
+      forge.getOptionalFile(repo, publicationWorkflow, sha).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    ]);
     if (source === null) return null;
     if (source.length > 65_536) throw new Error("Release contract is too large");
     const contract = releaseContract.parse(JSON.parse(source));
@@ -60,7 +66,8 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         "unavailable",
         "Configure an HTTPS Forgejo public origin before publishing images or charts",
       );
-    const workflow = await forge.getOptionalFile(repo, publicationWorkflow, sha);
+    if (!workflowResult.ok) throw workflowResult.error;
+    const workflow = workflowResult.value;
     if (workflow === null)
       throw new Error("Add .forgejo/workflows/kabiro-release.yml through a reviewed Change");
     validatePublicationWorkflow(workflow);
@@ -106,67 +113,95 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     return row?.sha ?? null;
   }
 
+  async function resolveCurrentDefaultHead(repository: ForgeRepository, expectedSha: string) {
+    const cachedHead =
+      typeof forge.getDefaultBranchCached === "function"
+        ? await forge.getDefaultBranchCached(repository)
+        : await forge.getDefaultBranch(repository);
+    if (cachedHead.headSha === expectedSha || typeof forge.getDefaultBranchCached !== "function")
+      return cachedHead;
+    return forge.getDefaultBranch(repository);
+  }
+
   return {
     async view(userID: string, projectID: string) {
-      await access.requireProject(userID, projectID);
-      const canPublish = await access.canDevelop(userID, projectID);
-      let canManageAccess = false;
-      if (canPublish) {
-        try {
-          await access.requireProject(userID, projectID, true);
-          canManageAccess = true;
-        } catch {
-          /* read-only */
-        }
-      }
-      const context = await project(projectID);
-      const sha = await candidate(projectID);
-      let contract: z.output<typeof releaseContract> | null = null;
-      let configurationError: string | null = null;
-      if (sha) {
-        try {
-          contract = await configuration(context.repository, sha);
-        } catch (cause) {
-          configurationError =
-            cause instanceof CommandError && cause.code === "unavailable"
-              ? cause.message
-              : "Release configuration is invalid. Check .kabiro/release.json and the single-job release workflow.";
-        }
-      }
-      const releases = await database.db
-        .select({
-          id: projectRelease.id,
-          version: projectRelease.version,
-          commitSHA: projectRelease.commitSha,
-          state: projectRelease.state,
-          notes: projectRelease.notes,
-          createdAt: query<string>`${projectRelease.createdAt}::text`,
-          publishedAt: query<string | null>`${projectRelease.publishedAt}::text`,
-          endedAt: query<string | null>`${projectRelease.endedAt}::text`,
-          runURL: projectRelease.runUrl,
-          releaseURL: projectRelease.releaseUrl,
-          failure: projectRelease.failure,
-          artifacts: projectRelease.artifacts,
-        })
-        .from(projectRelease)
-        .where(eq(projectRelease.projectId, projectID))
-        .orderBy(desc(projectRelease.createdAt))
-        .limit(100);
-      const accessGrantRows = await database.db
-        .select({
-          id: releaseAccessGrant.id,
-          state: releaseAccessGrant.state,
-          createdAt: query<string>`${releaseAccessGrant.createdAt}::text`,
-          payload: releaseAccessGrant.payload,
-        })
-        .from(releaseAccessGrant)
-        .where(
-          and(
-            eq(releaseAccessGrant.projectId, projectID),
-            query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
-          ),
-        )
-        .orderBy(desc(releaseAccessGrant.createdAt));
+      const projectAccess = await database.client.begin((tx) =>
+        projectAccessIn(tx, userID, projectID),
+      );
+      const canPublish = projectAccess.develop;
+      const canManageAccess = canPublish && projectAccess.manage;
+
+      const configResultPromise = Promise.all([project(projectID), candidate(projectID)]).then(
+        async ([context, sha]) => {
+          let contract: z.output<typeof releaseContract> | null = null;
+          let configurationError: string | null = null;
+          if (sha) {
+            try {
+              contract = await configuration(context.repository, sha);
+            } catch (cause) {
+              configurationError =
+                cause instanceof CommandError && cause.code === "unavailable"
+                  ? cause.message
+                  : "Release configuration is invalid. Check .kabiro/release.json and the single-job release workflow.";
+            }
+          }
+          return { context, sha, contract, configurationError };
+        },
+      );
+
+      const [
+        { context, sha, contract, configurationError },
+        releases,
+        accessGrantRows,
+        [lastPublished],
+      ] = await Promise.all([
+        configResultPromise,
+        database.db
+          .select({
+            id: projectRelease.id,
+            version: projectRelease.version,
+            commitSHA: projectRelease.commitSha,
+            state: projectRelease.state,
+            notes: projectRelease.notes,
+            createdAt: query<string>`${projectRelease.createdAt}::text`,
+            publishedAt: query<string | null>`${projectRelease.publishedAt}::text`,
+            endedAt: query<string | null>`${projectRelease.endedAt}::text`,
+            runURL: projectRelease.runUrl,
+            releaseURL: projectRelease.releaseUrl,
+            failure: projectRelease.failure,
+            artifacts: projectRelease.artifacts,
+          })
+          .from(projectRelease)
+          .where(eq(projectRelease.projectId, projectID))
+          .orderBy(desc(projectRelease.createdAt))
+          .limit(100),
+        canManageAccess
+          ? database.db
+              .select({
+                id: releaseAccessGrant.id,
+                state: releaseAccessGrant.state,
+                createdAt: query<string>`${releaseAccessGrant.createdAt}::text`,
+                payload: releaseAccessGrant.payload,
+              })
+              .from(releaseAccessGrant)
+              .where(
+                and(
+                  eq(releaseAccessGrant.projectId, projectID),
+                  query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
+                ),
+              )
+              .orderBy(desc(releaseAccessGrant.createdAt))
+          : Promise.resolve([]),
+        database.db
+          .select({ version: projectRelease.version })
+          .from(projectRelease)
+          .where(
+            and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
+          )
+          .orderBy(desc(projectRelease.publishedAt), desc(projectRelease.id))
+          .limit(1),
+      ]);
+
       const accessGrants = accessGrantRows.map((grant) => ({
         id: grant.id,
         name: String(grant.payload["name"] ?? ""),
@@ -175,12 +210,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         createdAt: grant.createdAt,
         username: String(grant.payload["username"] ?? ""),
       }));
-      const [lastPublished] = await database.db
-        .select({ version: projectRelease.version })
-        .from(projectRelease)
-        .where(and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")))
-        .orderBy(desc(projectRelease.publishedAt), desc(projectRelease.id))
-        .limit(1);
       const lastVersion = lastPublished?.version;
       return releaseSettingsView.parse({
         canPublish,
@@ -225,11 +254,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           return { id: previous.id };
         }
         const context = await project(projectID);
-        const head = await forge.getDefaultBranch(context.repository);
-        if (
-          (await candidate(projectID)) !== command.commitSHA ||
-          head.headSha !== command.commitSHA
-        )
+        const [head, currentCandidate] = await Promise.all([
+          resolveCurrentDefaultHead(context.repository, command.commitSHA),
+          candidate(projectID),
+        ]);
+        if (currentCandidate !== command.commitSHA || head.headSha !== command.commitSHA)
           throw new CommandError(
             "conflict",
             "The selected commit is no longer the current delivered, healthy Staging revision",

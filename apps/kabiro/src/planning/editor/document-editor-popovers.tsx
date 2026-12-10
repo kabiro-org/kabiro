@@ -1,28 +1,122 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
+import { createChangeEffect } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
+import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { bindSurfaceLayer } from "../../app/ui/popover";
 import { VoiceInputButton } from "../../integrations/voice/client";
-import { type DocumentFormat, editorCommandHeight, editorPopoverPosition } from "./document-model";
+import {
+  type DocumentActiveMarks,
+  type DocumentFormat,
+  editorCommandHeight,
+  editorPopoverPosition,
+} from "./document-model";
+
+export function isLinkShortcut(event: KeyboardEvent): boolean {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "k"
+  );
+}
+
+const SLASH_BLOCK_ICONS: Readonly<Record<string, IconName>> = {
+  acceptance: "check-square",
+  "non-goal": "minus-circle",
+  "bullet-list": "list-bullet",
+  "numbered-list": "list-numbered",
+  checklist: "list-check",
+  quote: "quote",
+  callout: "callout",
+  toggle: "toggle",
+  "code-block": "code",
+  table: "table",
+  divider: "divider",
+  image: "image",
+  file: "file",
+  voice: "mic",
+};
+
+const SLASH_BLOCK_LABELS: Readonly<Record<string, string>> = {
+  paragraph: "T",
+  "heading-1": "H1",
+  "heading-2": "H2",
+  heading: "H2",
+  "heading-3": "H3",
+};
+
+function SlashBlockGlyph(props: { id: string }) {
+  const iconName = () => SLASH_BLOCK_ICONS[props.id];
+  const textLabel = () => SLASH_BLOCK_LABELS[props.id];
+  return (
+    <Show
+      when={iconName()}
+      fallback={
+        <Show
+          when={textLabel()}
+          fallback={
+            <span class="font-mono text-[11px]" aria-hidden="true">
+              /
+            </span>
+          }
+        >
+          {(label) => (
+            <span
+              class="font-sans text-[11px] font-bold leading-none tracking-tight"
+              aria-hidden="true"
+            >
+              {label()}
+            </span>
+          )}
+        </Show>
+      }
+    >
+      {(name) => <Icon name={name()} />}
+    </Show>
+  );
+}
+
+function slashSectionTitle(section: string | undefined): string | undefined {
+  switch (section) {
+    case "ticket":
+      return t("tickets.editorSlashGroupTicket");
+    case "basic":
+      return t("tickets.editorSlashGroupBasic");
+    case "structure":
+    case "document":
+      return t("tickets.editorSlashGroupStructure");
+    default:
+      return undefined;
+  }
+}
 
 function DocumentLinkEditor(props: {
   inputLabel: string;
+  initialHref?: string | null | undefined;
   onInsert(href: string): void;
+  onOpenLink?: ((href: string) => void) | undefined;
+  onUnlink?: (() => void) | undefined;
   onCancel(): void;
 }) {
   const id = createUniqueId();
-  const [address, setAddress] = createSignal("");
+  const [address, setAddress] = createSignal(props.initialHref ?? "");
   const [error, setError] = createSignal(false);
   let input: HTMLInputElement | undefined;
   onSettled(() => {
     input?.focus({ preventScroll: true });
+    input?.select();
   });
 
   function insert() {
     const value = address().trim();
     if (!value) return;
+    if (/^#wiki\/[a-z0-9-]+$/i.test(value)) {
+      props.onInsert(value);
+      return;
+    }
     const href = /^https?:\/\//i.test(value) ? value : `https://${value}`;
     try {
       if (!["http:", "https:"].includes(new URL(href).protocol)) throw new Error("Unsupported URL");
@@ -36,23 +130,53 @@ function DocumentLinkEditor(props: {
   return (
     <form
       class="document-link-editor grid w-full min-w-0 gap-2"
-      aria-label={t("tickets.editorLinkInsert")}
+      aria-label={props.initialHref ? t("tickets.editorLinkUpdate") : t("tickets.editorLinkInsert")}
       onSubmit={(event) => {
         event.preventDefault();
         insert();
       }}
     >
       <div class="document-link-heading flex min-w-0 items-center justify-between gap-2">
-        <label for={id}>{t("tickets.editorLinkAddress")}</label>
-        <button
-          type="button"
-          class="document-link-cancel bare-icon"
-          aria-label={t("tickets.editorLinkCancel")}
-          title={t("tickets.editorLinkCancel")}
-          onClick={props.onCancel}
+        <label
+          for={id}
+          class="font-sans text-sm font-medium leading-[var(--leading-label)] text-ink"
         >
-          <Icon name="close" />
-        </button>
+          {t("tickets.editorLinkAddress")}
+        </label>
+        <div class="flex items-center gap-1">
+          <Show when={props.initialHref && props.onOpenLink}>
+            <Button
+              variant="icon"
+              size="xs"
+              aria-label={t("tickets.editorLinkOpen")}
+              title={t("tickets.editorLinkOpen")}
+              onClick={() => props.onOpenLink?.(props.initialHref ?? "")}
+            >
+              <Icon name="external" />
+            </Button>
+          </Show>
+          <Show when={props.initialHref && props.onUnlink}>
+            <Button
+              variant="icon"
+              size="xs"
+              class="text-danger! hover:text-danger!"
+              aria-label={t("tickets.editorLinkRemove")}
+              title={t("tickets.editorLinkRemove")}
+              onClick={() => props.onUnlink?.()}
+            >
+              <Icon name="trash" />
+            </Button>
+          </Show>
+          <Button
+            variant="icon"
+            size="xs"
+            aria-label={t("tickets.editorLinkCancel")}
+            title={t("tickets.editorLinkCancel")}
+            onClick={props.onCancel}
+          >
+            <Icon name="close" />
+          </Button>
+        </div>
       </div>
       <div class="document-link-fields flex min-w-0 items-center gap-2">
         <Input
@@ -73,18 +197,20 @@ function DocumentLinkEditor(props: {
             setError(false);
           }}
         />
-        <button
+        <Button
           type="submit"
-          class="document-link-insert primary-button flex-none whitespace-nowrap"
+          variant="primary"
+          size="sm"
+          class="document-link-insert flex-none whitespace-nowrap"
           disabled={!address().trim()}
         >
-          {t("tickets.editorLinkInsert")}
-        </button>
+          {props.initialHref ? t("tickets.editorLinkUpdate") : t("tickets.editorLinkInsert")}
+        </Button>
       </div>
       <Show when={error()}>
         <p
           id={`${id}-error`}
-          class="document-link-error m-0 text-sm leading-[1.6] text-danger"
+          class="document-link-error m-0 text-sm leading-[var(--leading-body)] text-danger"
           role="alert"
         >
           {t("tickets.editorLinkInvalidUrl")}
@@ -95,13 +221,16 @@ function DocumentLinkEditor(props: {
 }
 
 const SELECTION_TOOLBAR_CLASS =
-  "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible pointer-coarse:[--control-height:44px] pointer-coarse:[--editor-format-control-height:44px] [&_button]:h-[var(--editor-format-control-height)] [&_button]:min-w-[var(--editor-format-control-height)] [&_button]:rounded-xs [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:text-sm [&_button]:font-semibold [&_button]:text-inherit [&_button:hover]:bg-chrome-hover [&_button:focus-visible]:bg-chrome-hover [&_.document-link-editor]:grid [&_.document-link-editor]:w-full [&_.document-link-editor]:min-w-0 [&_.document-link-editor]:gap-2 [&_.document-link-heading]:flex [&_.document-link-heading]:min-w-0 [&_.document-link-heading]:items-center [&_.document-link-heading]:justify-between [&_.document-link-heading]:gap-2 [&_.document-link-heading_label]:font-sans [&_.document-link-heading_label]:text-sm [&_.document-link-heading_label]:font-medium [&_.document-link-heading_label]:normal-case [&_.document-link-heading_label]:leading-[var(--leading-label)] [&_.document-link-heading_label]:tracking-normal [&_.document-link-heading_label]:text-ink [&_.document-link-fields]:flex [&_.document-link-fields]:min-w-0 [&_.document-link-fields]:items-center [&_.document-link-fields]:gap-2 [&_.document-link-fields_input]:h-[var(--control-height)] [&_.document-link-fields_input]:min-w-0 [&_.document-link-fields_input]:flex-1 [&_.document-link-fields_input]:rounded-control [&_.document-link-fields_input]:border [&_.document-link-fields_input]:border-line-default [&_.document-link-fields_input]:bg-input [&_.document-link-fields_input]:px-2 [&_.document-link-fields_input]:text-sm [&_.document-link-fields_input]:text-ink [&_.document-link-fields_input::placeholder]:text-ink-faint [&_.document-link-fields_input::placeholder]:opacity-100 pointer-coarse:[&_.document-link-fields_input]:text-lg [&_.document-link-error]:m-0 [&_.document-link-error]:text-sm [&_.document-link-error]:leading-[var(--leading-body)] [&_.document-link-error]:text-danger [&_.document-link-cancel]:grid [&_.document-link-cancel]:w-[var(--editor-format-control-height)] [&_.document-link-cancel]:flex-none [&_.document-link-cancel]:place-items-center [&_.document-link-cancel]:p-0 [&_.document-link-cancel]:text-ink-muted [&_.document-link-cancel_svg]:size-4 [&_.document-link-insert]:h-[var(--control-height)] [&_.document-link-insert]:flex-none [&_.document-link-insert]:whitespace-nowrap [&_.document-link-insert]:bg-accent [&_.document-link-insert]:text-river-deep [&_.document-link-insert:hover:not(:disabled)]:bg-chrome-hover [&_.voice-trigger-button]:size-[var(--editor-format-control-height)] [&_.voice-trigger-button]:min-h-[var(--editor-format-control-height)] [&_.voice-trigger-button]:min-w-[var(--editor-format-control-height)] [&_.voice-trigger-button]:rounded-xs [&_.voice-trigger-button]:p-0 [&_.voice-trigger-button]:text-ink-muted [&_.voice-trigger-button:hover:not(:disabled)]:bg-chrome-hover [&_.voice-trigger-button:hover:not(:disabled)]:text-ink [&_.voice-recording-pill]:h-[var(--editor-format-control-height)] [&_.voice-transcribing-pill]:h-[var(--editor-format-control-height)] [&_.voice-pill-action]:size-6 [&_.voice-pill-action]:min-h-6 [&_.voice-pill-action]:min-w-6 [&_.voice-pill-action]:rounded-full [&_.voice-pill-action]:p-0 [&_.voice-pill-cancel]:bg-transparent [&_.voice-pill-cancel]:text-ink-muted [&_.voice-pill-cancel:hover:not(:disabled)]:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] [&_.voice-pill-cancel:hover:not(:disabled)]:text-ink [&_.voice-pill-done]:bg-river-deep [&_.voice-pill-done]:text-ink-inverse [&_.voice-pill-done:hover:not(:disabled)]:bg-[color-mix(in_srgb,var(--color-river-deep)_88%,var(--color-ink))] [&_.voice-pill-done:hover:not(:disabled)]:text-ink-inverse";
+  "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible";
+
+const TOOLBAR_BUTTON_CLASS =
+  "selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep";
 
 const COMMAND_MENU_CLASS =
-  "specification-command-menu caret-command-menu glass-menu absolute z-8 grid max-h-[min(24rem,50vh)] min-w-[var(--editor-command-min-width)] max-w-[calc(100%-var(--space-4))] gap-1 overflow-y-auto [&:not([data-positioned])]:invisible";
+  "specification-command-menu caret-command-menu glass-menu absolute z-8 grid max-h-[min(24rem,50vh)] min-w-[15.5rem] max-w-[calc(100%-var(--space-4))] gap-0.5 overflow-y-auto p-1.5 [&:not([data-positioned])]:invisible";
 
 const COMMAND_MENU_ITEM_CLASS =
-  "flex items-center gap-2 rounded-menu-item px-3 py-2 text-left text-sm hover:bg-accent";
+  "flex w-full items-center gap-2.5 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink shadow-none transition-colors duration-[var(--duration-fast)] hover:bg-accent";
 
 export interface EditorSlashMenuItem {
   readonly id: string;
@@ -227,20 +356,25 @@ export function DocumentSelectionToolbar(props: {
   ariaLabel: string;
   linkEditing: boolean;
   linkInputLabel: string;
+  activeMarks?: DocumentActiveMarks | undefined;
   voiceActive?: boolean | undefined;
   voiceDisabled?: boolean | undefined;
   onFormat: (command: DocumentFormat) => void;
   onStartLink: () => void;
   onApplyLink: (href: string) => void;
+  onOpenLink?: ((href: string) => void) | undefined;
+  onUnlink?: (() => void) | undefined;
   onClose: () => void;
   onVoiceStateChange?: ((active: boolean) => void) | undefined;
   onVoiceTranscript: (transcript: string) => void;
   extraActions?: JSX.Element | undefined;
 }) {
+  const blockType = () => props.activeMarks?.block ?? "paragraph";
+
   return (
     <div
       ref={props.ref}
-      class={`${props.class ?? SELECTION_TOOLBAR_CLASS}${props.linkEditing ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}${props.voiceActive ? " is-voice-active [&>:not(.selection-toolbar-voice)]:hidden [&_.selection-toolbar-voice]:before:hidden" : ""}`}
+      class={`${props.class ?? SELECTION_TOOLBAR_CLASS}${props.linkEditing ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}${props.voiceActive ? " is-voice-active" : ""}`}
       role="toolbar"
       aria-label={props.ariaLabel}
       onMouseDown={(event) => {
@@ -257,60 +391,110 @@ export function DocumentSelectionToolbar(props: {
         when={props.linkEditing}
         fallback={
           <>
-            <button
-              type="button"
-              aria-label={t("tickets.blockHeading")}
-              title={t("tickets.blockHeading")}
-              onClick={() => props.onFormat("heading")}
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
+              aria-label={t("tickets.blockParagraph")}
+              title={t("tickets.blockParagraph")}
+              aria-pressed={blockType() === "paragraph" ? "true" : "false"}
+              onClick={() => props.onFormat("paragraph")}
             >
-              H
-            </button>
-            <button
-              type="button"
-              aria-label={t("tickets.blockBulletList")}
-              title={t("tickets.blockBulletList")}
-              onClick={() => props.onFormat("bullet-list")}
+              T
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
+              aria-label={t("tickets.blockHeading1")}
+              title={t("tickets.blockHeading1")}
+              aria-pressed={blockType() === "heading-1" ? "true" : "false"}
+              onClick={() => props.onFormat("heading-1")}
             >
-              •
-            </button>
-            <button
-              type="button"
-              aria-label={t("tickets.blockChecklist")}
-              title={t("tickets.blockChecklist")}
-              onClick={() => props.onFormat("checklist")}
+              H1
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
+              aria-label={t("tickets.blockHeading2")}
+              title={t("tickets.blockHeading2")}
+              aria-pressed={blockType() === "heading-2" ? "true" : "false"}
+              onClick={() => props.onFormat("heading-2")}
             >
-              ☐
-            </button>
+              H2
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
+              aria-label={t("tickets.blockHeading3")}
+              title={t("tickets.blockHeading3")}
+              aria-pressed={blockType() === "heading-3" ? "true" : "false"}
+              onClick={() => props.onFormat("heading-3")}
+            >
+              H3
+            </Button>
             <span
               class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
               aria-hidden="true"
             />
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
               aria-label={t("tickets.editorFormatBold")}
+              title={t("tickets.editorFormatBold")}
+              aria-pressed={props.activeMarks?.bold ? "true" : "false"}
               onClick={() => props.onFormat("bold")}
             >
-              B
-            </button>
-            <button
-              type="button"
-              class="italic"
+              <Icon name="bold" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
               aria-label={t("tickets.editorFormatItalic")}
+              title={t("tickets.editorFormatItalic")}
+              aria-pressed={props.activeMarks?.italic ? "true" : "false"}
               onClick={() => props.onFormat("italic")}
             >
-              I
-            </button>
-            <button
-              type="button"
+              <Icon name="italic" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
+              aria-label={t("tickets.editorFormatStrike")}
+              title={t("tickets.editorFormatStrike")}
+              aria-pressed={props.activeMarks?.strike ? "true" : "false"}
+              onClick={() => props.onFormat("strike")}
+            >
+              <Icon name="strike" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
               aria-label={t("tickets.editorFormatCode")}
+              title={t("tickets.editorFormatCode")}
+              aria-pressed={props.activeMarks?.code ? "true" : "false"}
               onClick={() => props.onFormat("code")}
             >
-              {t("tickets.editorFormatCode")}
-            </button>
-            <button type="button" onClick={props.onStartLink}>
-              {t("tickets.editorFormatLink")}
-            </button>
-            <span class="selection-toolbar-voice inline-flex flex-none items-center has-[.voice-input-control]:before:mx-1 has-[.voice-input-control]:before:h-4 has-[.voice-input-control]:before:w-px has-[.voice-input-control]:before:flex-none has-[.voice-input-control]:before:bg-line-subtle has-[.voice-input-control]:before:content-['']">
+              <Icon name="code" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BUTTON_CLASS}
+              aria-label={t("tickets.editorFormatLink")}
+              title={`${t("tickets.editorFormatLink")} (⌘K)`}
+              aria-pressed={props.activeMarks?.linkHref ? "true" : "false"}
+              onClick={props.onStartLink}
+            >
+              <Icon name="link" />
+            </Button>
+            <span class="selection-toolbar-voice inline-flex flex-none items-center">
               <VoiceInputButton
                 compact
                 disabled={props.voiceDisabled}
@@ -324,7 +508,10 @@ export function DocumentSelectionToolbar(props: {
       >
         <DocumentLinkEditor
           inputLabel={props.linkInputLabel}
+          initialHref={props.activeMarks?.linkHref}
           onInsert={props.onApplyLink}
+          onOpenLink={props.onOpenLink}
+          onUnlink={props.onUnlink}
           onCancel={props.onClose}
         />
       </Show>
@@ -341,51 +528,78 @@ export function DocumentSlashMenu<T extends EditorSlashMenuItem>(props: {
   activeIndex: number;
   onSelect: (item: T) => void;
 }) {
+  let menuRoot: HTMLDivElement | undefined;
+
+  createChangeEffect(
+    () => ({ index: props.activeIndex, count: props.items.length }),
+    ({ index }) => {
+      const target = menuRoot?.querySelector<HTMLButtonElement>(`[data-slash-index="${index}"]`);
+      target?.scrollIntoView({ block: "nearest" });
+    },
+  );
+
   return (
     <div
-      ref={props.ref}
+      ref={(el) => {
+        menuRoot = el;
+        props.ref?.(el);
+      }}
       class={props.class ?? COMMAND_MENU_CLASS}
       role="menu"
       aria-label={props.ariaLabel}
       onMouseDown={(event) => event.preventDefault()}
     >
       <For each={props.items}>
-        {(item, index) => (
-          <>
-            <Show
-              when={
-                index() > 0 &&
-                item.section !== undefined &&
-                props.items[index() - 1]?.section !== undefined &&
-                props.items[index() - 1]?.section !== item.section
-              }
-            >
-              <hr class="slash-menu-separator mx-2 my-1 h-px border-0 bg-line-subtle" />
-            </Show>
-            <button
-              type="button"
-              role="menuitem"
-              class={`${props.itemClass ?? COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent" : ""}`}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => props.onSelect(item)}
-            >
-              <span class="slash-menu-label min-w-0 flex-1">{item.label}</span>
-              <Show when={item.command}>
-                {(command) => (
-                  <span
-                    class="slash-command-hint font-mono text-xs font-normal leading-none text-ink-faint"
-                    aria-hidden="true"
+        {(item, index) => {
+          const isNewSection = () =>
+            item.section !== undefined &&
+            (index() === 0 || props.items[index() - 1]?.section !== item.section);
+          const groupTitle = () => slashSectionTitle(item.section);
+          return (
+            <>
+              <Show when={isNewSection() && groupTitle()}>
+                {(title) => (
+                  <div
+                    class={`slash-menu-group-label px-2 pt-1.5 pb-1 font-mono text-[10px] font-medium tracking-[0.06em] uppercase text-ink-faint${index() > 0 ? " mt-1 border-t border-line-subtle pt-2" : ""}`}
+                    role="presentation"
                   >
-                    {command()}
-                  </span>
+                    {title()}
+                  </div>
                 )}
               </Show>
-            </button>
-          </>
-        )}
+              <Button
+                role="menuitem"
+                data-slash-index={index()}
+                class={`${props.itemClass || COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => props.onSelect(item)}
+              >
+                <span
+                  class={`slash-menu-icon inline-grid size-[26px] flex-none place-items-center rounded-xs border border-line-subtle bg-metadata text-ink-muted [&>svg]:size-3.5 ${props.activeIndex === index() ? "border-line-accent bg-document text-river-deep" : ""}`}
+                  aria-hidden="true"
+                >
+                  <SlashBlockGlyph id={item.id} />
+                </span>
+                <span class="slash-menu-label min-w-0 flex-1 truncate font-medium">
+                  {item.label}
+                </span>
+                <Show when={item.command}>
+                  {(command) => (
+                    <span
+                      class="slash-command-hint flex-none rounded-xs bg-metadata px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-ink-faint"
+                      aria-hidden="true"
+                    >
+                      {command()}
+                    </span>
+                  )}
+                </Show>
+              </Button>
+            </>
+          );
+        }}
       </For>
       <Show when={!props.items.length}>
-        <small class="px-2 py-1 text-xs text-ink-muted">
+        <small class="px-2 py-1.5 text-xs text-ink-muted">
           {t("tickets.editorNoMatchingBlocks")}
         </small>
       </Show>

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type InheritedModelSettingsView,
   type ModelRole,
@@ -8,7 +8,9 @@ import {
   type ProjectModelSettings as ProjectSettings,
 } from "#domain/models";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
+import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
   SettingsAuthorityBadge,
@@ -30,6 +32,62 @@ import { ModelConnectionSettings } from "./connection-settings";
 
 type ModelScope = "system" | "project" | "personal";
 
+function PermittedModelPicker(props: {
+  models: readonly string[];
+  selected: readonly string[];
+  busy: boolean;
+  onToggle: (id: string, checked: boolean) => void;
+}) {
+  const [expanded, setExpanded] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const filtered = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return q ? props.models.filter((id) => id.toLowerCase().includes(q)) : props.models;
+  });
+  const selectedCount = () => props.models.filter((id) => props.selected.includes(id)).length;
+
+  return (
+    <div class="grid gap-2">
+      <button
+        type="button"
+        aria-expanded={expanded() ? "true" : "false"}
+        class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-subtle bg-window px-3 py-1.5 text-left text-xs font-medium text-ink transition-colors hover:border-line-accent"
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span>
+          {t("settingsCore.modelsPermittedModels")} ({selectedCount()}/{props.models.length})
+        </span>
+        <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
+      </button>
+      <Show when={expanded()}>
+        <div class="grid gap-2 rounded-sm border border-line-subtle bg-window/70 p-2.5">
+          <Input
+            type="text"
+            class="h-7.5 w-full rounded-sm border border-line-subtle bg-card px-2.5 text-xs text-ink placeholder:text-ink-faint focus:border-line-accent focus:outline-none"
+            placeholder="Filter models…"
+            value={query()}
+            onValueChange={setQuery}
+          />
+          <div class="grid max-h-52 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+            <For each={filtered()}>
+              {(id) => (
+                <label class="model-checkbox flex items-center gap-2 rounded-xs px-1.5 py-1 font-mono text-xs text-ink hover:bg-code [overflow-wrap:anywhere]">
+                  <Checkbox
+                    checked={props.selected.includes(id)}
+                    disabled={props.busy}
+                    onCheckedChange={(checked) => props.onToggle(id, checked === true)}
+                  />
+                  <span class="truncate">{id}</span>
+                </label>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 function SystemRoleRules(props: {
   role: ModelRole;
   models: string[];
@@ -42,7 +100,7 @@ function SystemRoleRules(props: {
       ? t("settingsCore.modelsRolePlanningShort")
       : t("settingsCore.modelsRoleBuild");
   return (
-    <fieldset class="m-0 grid gap-2 rounded-sm border border-line-subtle bg-card px-4 py-3">
+    <fieldset class="m-0 grid gap-2.5 rounded-sm border border-line-subtle bg-card px-4 py-3">
       <legend class="px-1 text-xs font-semibold text-ink-muted">
         {t("settingsCore.modelsRolePermissionsTitle", { role: label() })}
       </legend>
@@ -56,26 +114,19 @@ function SystemRoleRules(props: {
         />
         {t("settingsCore.modelsAllowProjectPersonalOverrides")}
       </label>
-      <For each={props.models}>
-        {(id) => (
-          <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-            <Checkbox
-              checked={props.rule.models.includes(id)}
-              disabled={props.busy}
-              onCheckedChange={(checked) =>
-                props.onChange({
-                  ...props.rule,
-                  models:
-                    checked === true
-                      ? [...props.rule.models, id]
-                      : props.rule.models.filter((model) => model !== id),
-                })
-              }
-            />
-            {id}
-          </label>
-        )}
-      </For>
+      <PermittedModelPicker
+        models={props.models}
+        selected={props.rule.models}
+        busy={props.busy}
+        onToggle={(id, checked) =>
+          props.onChange({
+            ...props.rule,
+            models: checked
+              ? [...new Set([...props.rule.models, id])]
+              : props.rule.models.filter((model) => model !== id),
+          })
+        }
+      />
     </fieldset>
   );
 }
@@ -84,49 +135,58 @@ function SystemModelSettings(props: {
   active?: boolean;
   onModelsChanged?: (() => Promise<void>) | undefined;
 }) {
-  const [settings, setSettings] = createSignal<ModelSettingsView>();
-  const [planning, setPlanning] = createSignal("");
-  const [build, setBuild] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
+  const query = createLiveQuery<ModelSettingsView, "system">({
+    scope: () => "system",
+    readSource: () => null,
+    fetch: (_scope, signal) =>
+      serverCall(getModelSettings({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.modelsLoadFailed"),
+    staleCacheKey: () => "models:system",
+  });
+  const settings = query.data;
+  const initial = untrack(settings);
+  const [baseline, setBaseline] = createSignal<ModelSettingsView | undefined>(initial);
+  const [planning, setPlanning] = createSignal(initial?.planningModelId ?? "");
+  const [build, setBuild] = createSignal(initial?.buildModelId ?? "");
+  const [saving, setSaving] = createSignal(false);
   const [connectionBusy, setConnectionBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [saveError, setSaveError] = createSignal("");
   const [saved, setSaved] = createSignal(false);
-  const [rules, setRules] = createSignal<ModelSettingsView["rules"]>();
+  const [rules, setRules] = createSignal<ModelSettingsView["rules"] | undefined>(initial?.rules);
   let disposed = false;
-  const dirty = () =>
-    planning() !== settings()?.planningModelId ||
-    build() !== settings()?.buildModelId ||
-    JSON.stringify(rules()) !== JSON.stringify(settings()?.rules);
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  const error = () => saveError() || query.error();
+  const dirty = () => {
+    const currentBaseline = baseline();
+    if (!currentBaseline) return false;
+    return (
+      planning() !== currentBaseline.planningModelId ||
+      build() !== currentBaseline.buildModelId ||
+      JSON.stringify(rules()) !== JSON.stringify(currentBaseline.rules)
+    );
+  };
 
   function publish(value: ModelSettingsView) {
-    setSettings(value);
+    setBaseline(value);
     setPlanning(value.planningModelId);
     setBuild(value.buildModelId);
     setRules(value.rules);
   }
-  async function load() {
-    setBusy(true);
-    setError("");
-    try {
-      const value = await serverCall(getModelSettings({ data: [] }));
-      if (!disposed) publish(value);
-    } catch (cause) {
-      if (!disposed)
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.modelsLoadFailed"),
-        );
-    } finally {
-      if (!disposed) setBusy(false);
-    }
-  }
+
+  createEffect(settings, (value) => {
+    if (!value) return;
+    if (!untrack(baseline) || !untrack(dirty)) publish(value);
+  });
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     const current = settings();
-    if (!current || busy()) return;
-    setBusy(true);
-    setError("");
+    if (!current || saving()) return;
+    setSaving(true);
+    setSaveError("");
     setSaved(false);
     try {
       const value = await serverCall(
@@ -142,138 +202,133 @@ function SystemModelSettings(props: {
         }),
       );
       if (!disposed) {
+        query.mutate(value);
         publish(value);
         setSaved(true);
       }
     } catch (cause) {
       if (!disposed)
-        setError(
+        setSaveError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("settingsCore.modelsSaveFailed"),
         );
     } finally {
-      if (!disposed) setBusy(false);
+      if (!disposed) setSaving(false);
     }
   }
+
+  let wasActive = untrack(() => props.active !== false);
   createEffect(
-    () => props.active,
+    () => props.active !== false,
     (active) => {
+      const reopened = active && !wasActive;
+      wasActive = active;
       // Form edits and read results must not retrigger this reopen observation.
-      if (active && untrack(() => settings() && !busy() && !dirty())) void load();
-    },
-  );
-  createEffect(
-    () => true,
-    () => {
-      void load();
-      return () => {
-        disposed = true;
-      };
+      if (reopened && untrack(() => settings() && !saving() && !dirty())) void query.reload();
     },
   );
 
+  const configuredSettings = createMemo(() => {
+    const current = settings();
+    return current?.connection.configured ? current : undefined;
+  });
+
   return (
     <div class="model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5">
-      <Show
-        when={settings()}
-        fallback={
-          <Show
-            when={busy()}
-            fallback={
-              <p class="model-settings-error" role="status">
-                {t("settingsCore.modelsLoadUnavailable")}
-              </p>
-            }
-          >
-            <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.modelsLoading")} />
-          </Show>
-        }
-      >
+      <ModelConnectionSettings
+        active={props.active !== false}
+        settings={settings()}
+        settingsError={error()}
+        disabled={saving() || dirty()}
+        onBusy={setConnectionBusy}
+        onChange={async () => {
+          await query.reload();
+          if (!disposed) await props.onModelsChanged?.();
+        }}
+      />
+      <Show when={configuredSettings()}>
         {(current) => (
-          <>
-            <ModelConnectionSettings
-              active={props.active !== false}
-              settings={current()}
-              disabled={busy() || dirty()}
-              onBusy={setConnectionBusy}
-              onChange={async () => {
-                await load();
-                if (!disposed) await props.onModelsChanged?.();
-              }}
-            />
-            <Show when={current().connection.configured}>
-              <form class="mt-4" onSubmit={(event) => void save(event)}>
-                <SettingsCard
-                  title={t("settingsCore.modelsOverridePolicyTitle")}
-                  description={t("settingsCore.modelsOverridePolicyDescription")}
-                  class="model-policy-section"
-                  footerHint={
-                    <span role="status" class="text-xs text-ink-muted">
-                      {saved()
-                        ? t("settingsCore.modelsDefaultsSaved")
-                        : current().source === "environment"
-                          ? t("settingsCore.modelsUsingEnvDefaults")
-                          : t("settingsCore.modelsAdminDefaults")}
-                    </span>
-                  }
-                  footer={
-                    <div class="control-actions">
-                      <Show when={dirty()}>
-                        <button
-                          type="button"
-                          class="quiet-button"
-                          disabled={busy()}
-                          onClick={() => publish(current())}
-                        >
-                          {t("common.cancel")}
-                        </button>
-                      </Show>
-                      <button
-                        type="submit"
-                        class="primary-button"
-                        disabled={
-                          busy() ||
-                          connectionBusy() ||
-                          (!dirty() && current().source !== "environment") ||
-                          !current().models.includes(planning()) ||
-                          !current().models.includes(build())
-                        }
-                      >
-                        {busy() ? t("common.saving") : t("settingsCore.modelsSavePermissions")}
-                      </button>
-                    </div>
-                  }
-                >
-                  <div class="model-policy grid gap-4 text-sm text-ink-muted">
-                    <For each={modelRoles}>
-                      {(role) => (
-                        <SystemRoleRules
-                          role={role}
-                          models={current().models}
-                          rule={rules()?.[role] ?? current().rules[role]}
-                          busy={busy() || connectionBusy()}
-                          onChange={(value) => {
-                            setRules((previous) => ({
-                              ...(previous ?? current().rules),
-                              [role]: { ...(previous ?? current().rules)[role], ...value },
-                            }));
-                            setSaved(false);
-                          }}
-                        />
-                      )}
-                    </For>
-                  </div>
-                </SettingsCard>
-              </form>
-            </Show>
-          </>
+          <form class="mt-4" onSubmit={(event) => void save(event)}>
+            <SettingsCard
+              title={t("settingsCore.modelsOverridePolicyTitle")}
+              description={t("settingsCore.modelsOverridePolicyDescription")}
+              class="model-policy-section"
+              footerHint={
+                <span role="status" class="text-xs text-ink-muted">
+                  {saved()
+                    ? t("settingsCore.modelsDefaultsSaved")
+                    : current().source === "environment"
+                      ? t("settingsCore.modelsUsingEnvDefaults")
+                      : t("settingsCore.modelsAdminDefaults")}
+                </span>
+              }
+              footer={
+                <div class="control-actions">
+                  <Show when={dirty()}>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      disabled={saving()}
+                      onClick={() => publish(current())}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                  </Show>
+                  <button
+                    type="submit"
+                    class="primary-button"
+                    disabled={
+                      saving() ||
+                      connectionBusy() ||
+                      (!dirty() && current().source !== "environment") ||
+                      !current().models.includes(planning()) ||
+                      !current().models.includes(build())
+                    }
+                  >
+                    {saving() ? t("common.saving") : t("settingsCore.modelsSavePermissions")}
+                  </button>
+                </div>
+              }
+            >
+              <div class="model-policy grid gap-4 text-sm text-ink-muted">
+                <For each={modelRoles}>
+                  {(role) => (
+                    <SystemRoleRules
+                      role={role}
+                      models={current().models}
+                      rule={rules()?.[role] ?? current().rules[role]}
+                      busy={saving() || connectionBusy()}
+                      onChange={(value) => {
+                        setRules((previous) => ({
+                          ...(previous ?? current().rules),
+                          [role]: { ...(previous ?? current().rules)[role], ...value },
+                        }));
+                        setSaved(false);
+                      }}
+                    />
+                  )}
+                </For>
+              </div>
+            </SettingsCard>
+          </form>
         )}
       </Show>
       <Show when={error()}>
         <div class="model-settings-error mt-4 text-sm text-danger">
           <p role="alert">{error()}</p>
-          <button type="button" class="quiet-button" disabled={busy()} onClick={() => void load()}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={saving()}
+            onClick={() => {
+              setSaveError("");
+              void query.reload().then(() => {
+                const fresh = query.data();
+                if (!disposed && fresh && !query.error()) publish(fresh);
+              });
+            }}
+          >
             {t("settingsCore.reloadSettings")}
           </button>
         </div>
@@ -321,7 +376,7 @@ export function ModelSettings(props: {
 
   const [selectedScope, setSelectedScope] = createSignal<ModelScope>(untrack(defaultScope));
 
-  createEffect(
+  createChangeEffect(
     () => ({ available: scopes(), requested: props.scope }),
     ({ available, requested }) => {
       if (requested && available.some((item) => item.id === requested)) {
@@ -402,45 +457,55 @@ export function ModelSettings(props: {
 }
 
 function ProjectModelSettings(props: { projectID: string; management: boolean; active?: boolean }) {
-  const [view, setView] = createSignal<InheritedModelSettingsView>();
-  const [project, setProject] = createSignal<ProjectSettings>();
-  const [personal, setPersonal] = createSignal<PersonalModelSettings>();
+  const query = createLiveQuery<InheritedModelSettingsView, string>({
+    scope: () => props.projectID,
+    readSource: () => null,
+    fetch: (projectID, signal) =>
+      serverCall(getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.modelsLoadFailed"),
+    staleCacheKey: (projectID) => `models:project:${projectID}`,
+  });
+  const view = query.data;
+  const initialView = untrack(view);
+  const [baseline, setBaseline] = createSignal<InheritedModelSettingsView | undefined>(initialView);
+  const [baselineProjectID, setBaselineProjectID] = createSignal<string | undefined>(
+    initialView ? untrack(() => props.projectID) : undefined,
+  );
+  const [project, setProject] = createSignal<ProjectSettings | undefined>(initialView?.project);
+  const [personal, setPersonal] = createSignal<PersonalModelSettings | undefined>(
+    initialView?.personal,
+  );
   const [permissionsRole, setPermissionsRole] = createSignal<ModelRole | undefined>();
   const management = () => props.management && view()?.canManageProject === true;
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal("");
   const [saved, setSaved] = createSignal(false);
   let disposed = false;
-  const dirty = (manage = management()) =>
-    JSON.stringify(manage ? project() : personal()) !==
-    JSON.stringify(manage ? view()?.project : view()?.personal);
-  function publish(value: InheritedModelSettingsView) {
-    setView(value);
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  const error = () => saveError() || query.error();
+  const dirty = (manage = management()) => {
+    const currentBaseline = baseline();
+    if (!currentBaseline) return false;
+    return (
+      JSON.stringify(manage ? project() : personal()) !==
+      JSON.stringify(manage ? currentBaseline.project : currentBaseline.personal)
+    );
+  };
+  function publish(value: InheritedModelSettingsView, projectID = props.projectID) {
+    setBaseline(value);
+    setBaselineProjectID(projectID);
     setProject(value.project);
     setPersonal(value.personal);
   }
-  async function load(projectID = props.projectID) {
-    setBusy(true);
-    setError("");
-    try {
-      const value = await serverCall(getProjectModels({ data: [projectID] }));
-      if (!disposed && projectID === props.projectID) publish(value);
-    } catch (cause) {
-      if (!disposed)
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.modelsLoadFailed"),
-        );
-    } finally {
-      if (!disposed) setBusy(false);
-    }
-  }
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (busy() || !view()) return;
-    setBusy(true);
-    setError("");
+    if (saving() || !view()) return;
+    const targetProjectID = props.projectID;
+    setSaving(true);
+    setSaveError("");
     setSaved(false);
     try {
       const projectInput = project();
@@ -448,22 +513,23 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
       if (!projectInput || !personalInput) return;
       const value = await serverCall(
         management()
-          ? saveProjectModels({ data: [props.projectID, projectInput] })
-          : savePersonalModels({ data: [props.projectID, personalInput] }),
+          ? saveProjectModels({ data: [targetProjectID, projectInput] })
+          : savePersonalModels({ data: [targetProjectID, personalInput] }),
       );
-      if (!disposed) {
-        publish(value);
+      if (!disposed && targetProjectID === props.projectID) {
+        query.mutate(value);
+        publish(value, targetProjectID);
         setSaved(true);
       }
     } catch (cause) {
       if (!disposed)
-        setError(
+        setSaveError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("settingsCore.modelsSaveFailed"),
         );
     } finally {
-      if (!disposed) setBusy(false);
+      if (!disposed) setSaving(false);
     }
   }
   function updateProjectRole(
@@ -493,26 +559,37 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
         ? personal()?.planningModelId
         : personal()?.buildModelId;
   }
-  createEffect(
-    () => ({ active: props.active, management: props.management, projectID: props.projectID }),
-    ({ active, management, projectID }) => {
-      // Reopening may refresh a clean form, not subscribe the read to its own result.
-      const clean = untrack(
-        () => view() && !busy() && !dirty(management && view()?.canManageProject === true),
-      );
-      if (active && clean) void load(projectID);
+  createChangeEffect(
+    () => props.projectID,
+    () => {
+      setPermissionsRole(undefined);
+      setSaveError("");
+      setSaved(false);
     },
   );
-  createEffect(
-    () => props.projectID,
-    (projectID) => {
-      disposed = false;
-      setView(undefined);
-      setPermissionsRole(undefined);
-      void load(projectID);
-      return () => {
-        disposed = true;
-      };
+  createChangeEffect(
+    () => [props.projectID, view()] as const,
+    ([projectID, value]) => {
+      if (!value) return;
+      const sameProject = untrack(baselineProjectID) === projectID;
+      if (sameProject && untrack(() => dirty())) return;
+      publish(value, projectID);
+    },
+  );
+  let wasActive = untrack(() => props.active !== false);
+  let lastManagement = untrack(() => props.management);
+  createChangeEffect(
+    () => ({ active: props.active !== false, management: props.management }),
+    ({ active, management: nextManagement }) => {
+      const reopened = active && !wasActive;
+      const switchedRole = active && nextManagement !== lastManagement;
+      wasActive = active;
+      lastManagement = nextManagement;
+      // Reopening may refresh a clean form, not subscribe the read to its own result.
+      const clean = untrack(
+        () => view() && !saving() && !dirty(nextManagement && view()?.canManageProject === true),
+      );
+      if ((reopened || switchedRole) && clean) void query.reload();
     },
   );
   const roleLabel = (role: ModelRole) =>
@@ -534,7 +611,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
         when={view()}
         fallback={
           <Show
-            when={busy()}
+            when={query.loading() || !error()}
             fallback={
               <p class="model-settings-error" role="status">
                 {t("settingsCore.modelsLoadUnavailable")}
@@ -567,8 +644,8 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                   </span>
                 }
                 footer={
-                  <button type="submit" class="primary-button" disabled={busy() || !dirty()}>
-                    {busy() ? t("common.saving") : t("settingsCore.modelsSaveButton")}
+                  <button type="submit" class="primary-button" disabled={saving() || !dirty()}>
+                    {saving() ? t("common.saving") : t("settingsCore.modelsSaveButton")}
                   </button>
                 }
               >
@@ -620,7 +697,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                             <ChoiceSelect
                               id={`${role}-project-model`}
                               value={selection(role) ?? ""}
-                              disabled={busy() || locked()}
+                              disabled={saving() || locked()}
                               options={[
                                 { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
                                 ...(selection(role) && !allowed().includes(selection(role) ?? "")
@@ -640,7 +717,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                             <button
                               type="button"
                               class="quiet-button"
-                              disabled={busy() || selection(role) == null}
+                              disabled={saving() || selection(role) == null}
                               onClick={() => select(role, null)}
                               aria-label={t("settingsCore.modelsResetRoleAria", { role: label() })}
                             >
@@ -650,7 +727,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                               <button
                                 type="button"
                                 class="quiet-button"
-                                disabled={busy()}
+                                disabled={saving()}
                                 aria-expanded={permissionsRole() === role ? "true" : "false"}
                                 onClick={() =>
                                   setPermissionsRole((prev) => (prev === role ? undefined : role))
@@ -665,7 +742,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                               <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]">
                                 <Checkbox
                                   checked={project()?.[role].allowOverride !== false}
-                                  disabled={busy() || locked()}
+                                  disabled={saving() || locked()}
                                   onCheckedChange={(checked) =>
                                     updateProjectRole(role, (current) => ({
                                       ...current,
@@ -675,38 +752,26 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
                                 />
                                 {t("settingsCore.modelsAllowPersonalOverrides")}
                               </label>
-                              <fieldset class="m-0 grid gap-2 rounded-sm border border-line-subtle bg-card px-4 py-3">
-                                <legend class="px-1 text-xs font-semibold text-ink-muted">
-                                  {t("settingsCore.modelsPermittedModels")}
-                                </legend>
-                                <For each={allowed()}>
-                                  {(id) => (
-                                    <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]">
-                                      <Checkbox
-                                        disabled={busy()}
-                                        checked={project()?.[role].models?.includes(id) ?? true}
-                                        onCheckedChange={(next) => {
-                                          const checked = next === true;
-                                          updateProjectRole(role, (current) => {
-                                            const ids = current.models ?? allowed();
-                                            return {
-                                              ...current,
-                                              models: checked
-                                                ? [...new Set([...ids, id])]
-                                                : ids.filter((model) => model !== id),
-                                            };
-                                          });
-                                        }}
-                                      />
-                                      {id}
-                                    </label>
-                                  )}
-                                </For>
-                              </fieldset>
+                              <PermittedModelPicker
+                                models={allowed()}
+                                selected={project()?.[role].models ?? allowed()}
+                                busy={saving()}
+                                onToggle={(id, checked) =>
+                                  updateProjectRole(role, (current) => {
+                                    const ids = current.models ?? allowed();
+                                    return {
+                                      ...current,
+                                      models: checked
+                                        ? [...new Set([...ids, id])]
+                                        : ids.filter((model) => model !== id),
+                                    };
+                                  })
+                                }
+                              />
                               <button
                                 type="button"
                                 class="quiet-button justify-self-start"
-                                disabled={busy()}
+                                disabled={saving()}
                                 onClick={() =>
                                   updateProjectRole(role, () => ({
                                     modelId: null,
@@ -732,7 +797,21 @@ function ProjectModelSettings(props: { projectID: string; management: boolean; a
       <Show when={error()}>
         <div class="model-settings-error mt-4 text-sm text-danger">
           <p role="alert">{error()}</p>
-          <button type="button" class="quiet-button" disabled={busy()} onClick={() => void load()}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={saving()}
+            onClick={() => {
+              const projectID = props.projectID;
+              setSaveError("");
+              void query.reload().then(() => {
+                const fresh = query.data();
+                if (!disposed && fresh && !query.error() && props.projectID === projectID) {
+                  publish(fresh, projectID);
+                }
+              });
+            }}
+          >
             {t("settingsCore.reloadSettings")}
           </button>
         </div>

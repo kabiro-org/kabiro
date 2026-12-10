@@ -10,9 +10,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   ideWaitInStep: "{{ detail }}, {{ elapsed }} in diesem Schritt.",
   idePausedNotice:
     "Deine Dateien und ungespeicherten Änderungen sind sicher. Beim Öffnen einer Datei wird der Workspace aufgeweckt, ohne den Coding-Agent zu starten.",
-  ideFileAccessCheck: "Dateizugriffsprüfung",
-  ideStartingWorkspace: "Workspace wird gestartet…",
-  ideReconnectingFiles: "Workspace-Dateien werden neu verbunden…",
   idePreparingEditor: "Editor wird vorbereitet…",
   ideEditorStillOpening: "Der Editor öffnet noch. Du kannst kurz warten oder neu verbinden.",
   ideOpeningEditor: "Editor wird geöffnet…",
@@ -82,9 +79,7 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Der Ticket-Workspace muss laufen, bevor Code eingereicht werden kann.",
 
   // Local Coding Agent (MCP)
-  localAgentShortButton: "MCP",
   localAgentMenuAction: "Lokalen Agent verbinden",
-  localAgentTip: "Externen Coding-Agent per MCP verbinden",
   localAgentTitle: "Lokalen Agent verbinden",
   localAgentPromptLabel: "Prompt für deinen Coding-Agent",
   localAgentCopyPrompt: "Prompt kopieren",

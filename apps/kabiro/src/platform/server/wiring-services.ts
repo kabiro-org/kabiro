@@ -31,6 +31,7 @@ import {
   wireCodingSurfaces,
   type wireDeliveryAndTrash,
 } from "./wiring-coding";
+import type { WiringHooks } from "./wiring-hooks";
 import { wireIntegrationSurfaces, type wireMonitoring } from "./wiring-integrations";
 import type { wireKnowledge, wireProjectLifecycle } from "./wiring-planning";
 import type { PlatformSubsystem, RuntimeSubsystem } from "./wiring-runtime";
@@ -61,6 +62,7 @@ export async function wireServerServices({
   platform,
   runtime,
   product,
+  hooks,
 }: {
   config: ServerConfig;
   database: ReturnType<typeof createDatabase>;
@@ -69,6 +71,7 @@ export async function wireServerServices({
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   product: ProductServices;
+  hooks?: WiringHooks;
 }) {
   const { kabiroOrigin } = config;
   const { transportOrigin: forgeTransportOrigin, publicOrigin: forgePublicOrigin } = config.forge;
@@ -125,6 +128,13 @@ export async function wireServerServices({
       tickets: ticketService,
       setup: setupService,
     });
+
+  const sweepVoiceStreams = () =>
+    voiceStreamHandler.sweep((data) =>
+      runtime.isActiveSessionAuthorized(data.userID, data.sessionID),
+    );
+  hooks?.registerVoiceRevocation((userID) => voiceStreamHandler.revokeUser(userID));
+  hooks?.registerSessionInvalidation(sweepVoiceStreams);
 
   const buildDirectory = kabiroBuildDirectory();
   const bootstrapService = createBootstrapService({
@@ -246,5 +256,6 @@ export async function wireServerServices({
     startFetch: serverFunctions.default.fetch,
     voiceRoutes,
     voiceStreamHandler,
+    sweepVoiceStreams,
   };
 }

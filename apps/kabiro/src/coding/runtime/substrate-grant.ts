@@ -10,7 +10,12 @@ import {
   notExists,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withAdvisoryLock,
+} from "#db/client";
 import {
   agentTurn,
   change,
@@ -19,6 +24,8 @@ import {
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
+import { runtimeIdentity } from "#domain/runtime";
 import { createAgentTurnStore } from "../../agents/agent/api";
 import { retainedSourcePreparationIn } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -577,4 +584,123 @@ export async function nativeProjectEntryIn(
     return result(provision.projectTemplate);
   }
   throw denied();
+}
+
+export async function resolveWorkspaceTarget(
+  database: ReturnType<typeof createDatabase>,
+  projectID: string,
+  userID: string,
+  changeID: string | undefined,
+  selectedWorkspaceID: string | undefined,
+): Promise<string> {
+  if (!selectedWorkspaceID)
+    return changeID
+      ? ticketWorkspaceIdentity(changeID).workspaceID
+      : personalWorkspaceIdentity(projectID, userID).workspaceID;
+  if (changeID)
+    throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Change");
+  const selected = await database.client.begin((sql) =>
+    workspaceWriteAuthorityIn(sql, selectedWorkspaceID, userID),
+  );
+  if (
+    selected.kind !== "personal" ||
+    selected.projectID !== projectID ||
+    !selected.ownerID ||
+    selectedWorkspaceID !== personalWorkspaceIdentity(projectID, selected.ownerID).workspaceID
+  )
+    throw new CommandError("not-found", "Personal Workspace not found");
+  return selectedWorkspaceID;
+}
+
+async function loadCrashedBootstrapProvision<
+  Provision extends { atespace: unknown; policy: unknown; template: unknown },
+>(options: {
+  sql: ReturnType<typeof createDatabase>["client"];
+  deployment: string;
+  workspaceID: string;
+  loadSaved(
+    workspaceID: string,
+    generation: number,
+    sql: ReturnType<typeof createDatabase>["client"],
+  ): Promise<Provision>;
+}): Promise<Provision | undefined> {
+  if (options.deployment !== "fresh-workspaces") return undefined;
+  const db = drizzleTransaction(options.sql);
+  const [latest] = await db
+    .select({ generation: substrateProvision.generation })
+    .from(substrateProvision)
+    .where(
+      and(
+        eq(substrateProvision.ownerId, options.workspaceID),
+        eq(substrateProvision.kind, "workspace"),
+      ),
+    )
+    .orderBy(desc(substrateProvision.generation))
+    .limit(1);
+  if (!latest) return undefined;
+  const attemptID = runtimeIdentity(options.workspaceID, latest.generation).attemptID;
+  const [crashed] = await db
+    .select({ id: runtimeAttempt.id })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.workspaceId, options.workspaceID),
+        eq(runtimeAttempt.generation, latest.generation),
+        inArray(runtimeAttempt.state, ["starting", "failed"]),
+        isNull(runtimeAttempt.readyAt),
+        isNotNull(runtimeAttempt.actorUid),
+        isNull(runtimeAttempt.stopIntendedAt),
+        isNull(runtimeAttempt.deletedAt),
+        expression`NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL`,
+        expression`${runtimeAttempt.observation}#>>'{status,state}' = 'ACTOR_STATE_CRASHED'`,
+      ),
+    );
+  if (!crashed) return undefined;
+  const prior = await options.loadSaved(options.workspaceID, latest.generation, options.sql);
+  if (!prior.atespace || !prior.policy || !prior.template) return undefined;
+  return prior;
+}
+
+export async function retireCrashedBootstrapAttempt<
+  Provision extends { atespace: unknown; policy: unknown; template: unknown },
+>(options: {
+  database: ReturnType<typeof createDatabase>;
+  deployment: string;
+  workspaceID: string;
+  userID: string;
+  sourceOnly: boolean;
+  loadSaved(
+    workspaceID: string,
+    generation: number,
+    sql: ReturnType<typeof createDatabase>["client"],
+  ): Promise<Provision>;
+  stopProvision(
+    workspaceID: string,
+    provision: Provision,
+    sql: ReturnType<typeof createDatabase>["client"],
+  ): Promise<unknown>;
+}): Promise<boolean> {
+  if (options.sourceOnly || options.deployment !== "fresh-workspaces") return false;
+  return withAdvisoryLock(options.database, `runtime:${options.workspaceID}`, async (sql) => {
+    const crashed = await loadCrashedBootstrapProvision({
+      sql,
+      deployment: options.deployment,
+      workspaceID: options.workspaceID,
+      loadSaved: options.loadSaved,
+    });
+    if (!crashed) return false;
+    await sql.begin((tx) =>
+      substrateWorkspaceGrantIn(
+        options.database,
+        tx,
+        options.workspaceID,
+        options.userID,
+        true,
+        false,
+      ),
+    );
+    await options.stopProvision(options.workspaceID, crashed, sql);
+    return true;
+  });
 }

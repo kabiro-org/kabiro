@@ -57,16 +57,28 @@ async function buildMcpToolBindings(
   const view = await mcpConnections.library.view(userID, projectID).catch(() => null);
   if (!view) return [];
 
-  const bindings: RuntimeToolBinding[] = [];
-  for (const connId of mcpConnectionIds) {
+  const candidates = mcpConnectionIds.flatMap((connId) => {
     const entry = view.entries.find((e) => e.id === connId);
     const conn = entry?.connection;
     const rev = entry?.revisions.find((r) => r.id === conn?.revisionId) ?? entry?.revisions[0];
-    if (!entry || !conn || !rev || conn.state !== "ready") continue;
-    const storedConn = await database.client
-      .begin((sql) => mcpConnections.library.connectionIn(sql, entry.id))
-      .catch(() => null);
-    if (!storedConn) continue;
+    if (!entry || !conn || !rev || conn.state !== "ready") return [];
+    return [{ entry, conn, rev }];
+  });
+
+  const storedConns = await Promise.all(
+    candidates.map(({ entry }) =>
+      database.client
+        .begin((sql) => mcpConnections.library.connectionIn(sql, entry.id))
+        .catch(() => null),
+    ),
+  );
+
+  const bindings: RuntimeToolBinding[] = [];
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index];
+    const storedConn = storedConns[index];
+    if (!candidate || !storedConn) continue;
+    const { entry, conn, rev } = candidate;
     const allowedTools = (conn.tools ?? []).filter((t) => conn.allowedTools.includes(t.name));
     for (const tool of allowedTools.slice(0, 12)) {
       const assignment = {
@@ -135,7 +147,7 @@ async function buildSubAgentToolBindings(
           skills: sub.skills ?? [],
           knowledgeDocs,
           modelId: sub.modelId || defaultModelId,
-          temperature: sub.temperature,
+          reasoningEffort: sub.reasoningEffort,
           memoryEnabled: false,
           connection,
           message: prompt,
@@ -156,31 +168,28 @@ export function createToolBindingsLoader(deps: {
   const { database, mcpConnections, requireMember } = deps;
 
   return async function buildAgentToolBindings(input) {
-    const bindings: RuntimeToolBinding[] = [];
-    if (mcpConnections && input.agent.mcpConnectionIds.length > 0) {
-      bindings.push(
-        ...(await buildMcpToolBindings(
-          database,
-          mcpConnections,
-          requireMember,
-          input.projectID,
-          input.userID,
-          input.agent.mcpConnectionIds,
-        )),
-      );
-    }
-    if ((input.depth ?? 0) < 1 && input.agent.subAgentIds.length > 0) {
-      bindings.push(
-        ...(await buildSubAgentToolBindings(
-          database,
-          input.projectID,
-          input.agent,
-          input.connection,
-          input.defaultModelId,
-        )),
-      );
-    }
-    return bindings;
+    const [mcpBindings, subAgentBindings] = await Promise.all([
+      mcpConnections && input.agent.mcpConnectionIds.length > 0
+        ? buildMcpToolBindings(
+            database,
+            mcpConnections,
+            requireMember,
+            input.projectID,
+            input.userID,
+            input.agent.mcpConnectionIds,
+          )
+        : Promise.resolve([] as RuntimeToolBinding[]),
+      (input.depth ?? 0) < 1 && input.agent.subAgentIds.length > 0
+        ? buildSubAgentToolBindings(
+            database,
+            input.projectID,
+            input.agent,
+            input.connection,
+            input.defaultModelId,
+          )
+        : Promise.resolve([] as RuntimeToolBinding[]),
+    ]);
+    return [...mcpBindings, ...subAgentBindings];
   };
 }
 
@@ -296,7 +305,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
       const shared = {
         agentId: agentRow.id,
         modelId,
-        temperature: agentRow.temperature ?? null,
+        reasoningEffort: agentRow.reasoningEffort ?? null,
         memoryEnabled: false,
         connection,
         message: trimmed,
@@ -636,19 +645,26 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
         connection,
       });
 
+      if (generated.length === 0) return [];
       const now = new Date();
-      const insertedViews: ProjectAgentEvalView[] = [];
-      for (const item of generated) {
-        const created = await insertAgentEvalRow(ctx.database.db, {
-          projectId: projectID,
-          agentId: agentRow.id,
-          ...item,
-          createdBy: userID,
-          now,
-        });
-        if (created) insertedViews.push(toEvalView(created));
-      }
-      return insertedViews;
+      const createdRows = await ctx.database.db
+        .insert(projectAgentEval)
+        .values(
+          generated.map((item) => ({
+            id: crypto.randomUUID(),
+            projectId: projectID,
+            agentId: agentRow.id,
+            name: item.name,
+            prompt: item.prompt,
+            expected: item.expected,
+            lastStatus: "pending" as const,
+            createdBy: userID,
+            createdAt: now,
+            updatedAt: now,
+          })),
+        )
+        .returning();
+      return createdRows.map(toEvalView);
     },
 
     async evalSummary(userID: string, projectID: string): Promise<ProjectAgentEvalSummary> {

@@ -29,9 +29,10 @@ import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
 import { createInvalidatedRead } from "../realtime/invalidated-read";
-import { observeKabiroRead } from "../realtime/reads";
+import { createChangeEffect, observeKabiroRead } from "../realtime/reads";
 import type { TicketDetail } from "./contracts";
 import type { createConversationState } from "./conversation-state";
+import { getCachedTicketContext, updateCachedTicketContext } from "./kabiro-workspace-actions";
 
 function observeAgentActivity(options: Observation & { changeID: string }) {
   // Only the named read reconnects. No execution command enters this loop.
@@ -142,9 +143,71 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     return firstFailure;
   }
 
-  async function readLifecycleAgentAndDelivery(signal: AbortSignal): Promise<unknown> {
-    const deliveryChangeID = dependencies.selectedChange()?.id;
-    const observedAgentChangeID = observedLifecycleChangeID();
+  function ticketIDForChange(changeID: string): string | undefined {
+    const selected = dependencies.selectedChange();
+    if (selected?.id === changeID) return selected.ticketId;
+    const thread = dependencies.threadChange?.();
+    if (thread?.id === changeID) return thread.ticketId;
+    return undefined;
+  }
+
+  function applyLifecycleAgentResult(
+    projectID: string | undefined,
+    observedAgentChangeID: string | undefined,
+    read: { revision: number; read: number } | undefined,
+    agentResult: PromiseSettledResult<AgentView | undefined>,
+  ): unknown {
+    if (agentResult.status !== "fulfilled") return agentResult.reason;
+    const agentView = agentResult.value;
+    if (
+      !agentView ||
+      !observedAgentChangeID ||
+      observedLifecycleChangeID() !== observedAgentChangeID ||
+      !read ||
+      !dependencies.agentReadFence.current(read)
+    )
+      return undefined;
+    dependencies.publishAgentView(observedAgentChangeID, agentView, read, false);
+    const ticketID = ticketIDForChange(observedAgentChangeID);
+    if (projectID && ticketID) {
+      updateCachedTicketContext(projectID, ticketID, {
+        agent: { changeID: observedAgentChangeID, view: agentView },
+      });
+    }
+    return undefined;
+  }
+
+  function applyLifecycleDeliveryResult(
+    projectID: string | undefined,
+    deliveryChangeID: string | undefined,
+    deliveryResult: PromiseSettledResult<DeliveryView | undefined>,
+  ): unknown {
+    if (deliveryResult.status !== "fulfilled") return deliveryResult.reason;
+    if (!deliveryChangeID) {
+      dependencies.setDelivery(undefined);
+      return undefined;
+    }
+    if (dependencies.selectedChange()?.id !== deliveryChangeID) return undefined;
+    dependencies.setDelivery(deliveryResult.value);
+    const ticketID = ticketIDForChange(deliveryChangeID) ?? dependencies.selectedTicketID();
+    if (projectID && ticketID) {
+      updateCachedTicketContext(projectID, ticketID, { delivery: deliveryResult.value });
+    }
+    return undefined;
+  }
+
+  async function readLifecycleAgentAndDelivery(
+    signal: AbortSignal,
+    override?: {
+      deliveryChangeID?: string | undefined;
+      observedAgentChangeID?: string | undefined;
+    },
+  ): Promise<unknown> {
+    const projectID = dependencies.selectedProjectID();
+    const deliveryChangeID =
+      override !== undefined ? override.deliveryChangeID : dependencies.selectedChange()?.id;
+    const observedAgentChangeID =
+      override !== undefined ? override.observedAgentChangeID : observedLifecycleChangeID();
     if (!observedAgentChangeID && !deliveryChangeID) {
       dependencies.resetAgentView();
       dependencies.setDelivery(undefined);
@@ -160,31 +223,19 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         ? serverCall(getDelivery({ ...{ signal }, data: [deliveryChangeID] }))
         : Promise.resolve(undefined),
     ]);
-    let firstFailure: unknown;
-    if (agentResult.status === "fulfilled") {
-      const agentView = agentResult.value;
-      if (
-        agentView &&
-        observedAgentChangeID &&
-        observedLifecycleChangeID() === observedAgentChangeID &&
-        read &&
-        dependencies.agentReadFence.current(read)
-      ) {
-        dependencies.publishAgentView(observedAgentChangeID, agentView, read, false);
-      }
-    } else {
-      firstFailure ??= agentResult.reason;
-    }
-    if (deliveryResult.status === "fulfilled") {
-      if (deliveryChangeID && dependencies.selectedChange()?.id === deliveryChangeID) {
-        dependencies.setDelivery(deliveryResult.value);
-      } else if (!deliveryChangeID) {
-        dependencies.setDelivery(undefined);
-      }
-    } else {
-      firstFailure ??= deliveryResult.reason;
-    }
-    return firstFailure;
+    if (dependencies.selectedProjectID() !== projectID) return undefined;
+    const agentFailure = applyLifecycleAgentResult(
+      projectID,
+      observedAgentChangeID,
+      read,
+      agentResult,
+    );
+    const deliveryFailure = applyLifecycleDeliveryResult(
+      projectID,
+      deliveryChangeID,
+      deliveryResult,
+    );
+    return agentFailure ?? deliveryFailure;
   }
 
   let lifecycleCoreUpdating = false;
@@ -197,6 +248,19 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
   async function readLifecycleState(signal: AbortSignal) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
+    const speculativeDeliveryChangeID = dependencies.selectedChange()?.id;
+    const speculativeAgentChangeID = observedLifecycleChangeID();
+    const hasSpeculativeChange = Boolean(speculativeDeliveryChangeID || speculativeAgentChangeID);
+
+    // Overlap Stage 2 (agent + delivery) with Stage 1 when the active change ID is already known,
+    // falling back to a Stage 2 read only if Stage 1 discovers a different active change ID.
+    const speculativeAgentDelivery = hasSpeculativeChange
+      ? readLifecycleAgentAndDelivery(signal, {
+          deliveryChangeID: speculativeDeliveryChangeID,
+          observedAgentChangeID: speculativeAgentChangeID,
+        })
+      : undefined;
+
     const [changeResult, attemptResult, previewResult] = await Promise.allSettled([
       serverCall(getChanges({ ...{ signal }, data: [projectID] })),
       serverCall(getRuntimeAttempts({ ...{ signal }, data: [projectID] })),
@@ -224,7 +288,16 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         firstFailure ??= cause;
       });
     }
-    const agentDeliveryFailure = await readLifecycleAgentAndDelivery(signal);
+    const actualDeliveryChangeID = dependencies.selectedChange()?.id;
+    const actualAgentChangeID = observedLifecycleChangeID();
+    const speculativeMatched =
+      hasSpeculativeChange &&
+      actualDeliveryChangeID === speculativeDeliveryChangeID &&
+      actualAgentChangeID === speculativeAgentChangeID;
+    const agentDeliveryFailure =
+      speculativeMatched && speculativeAgentDelivery
+        ? await speculativeAgentDelivery
+        : await readLifecycleAgentAndDelivery(signal);
     firstFailure ??= agentDeliveryFailure;
     if (firstFailure !== undefined) throw firstFailure;
   }
@@ -361,8 +434,16 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
           changeID: observedChangeID,
           signal: controller.signal,
           snapshot: (view) => {
-            if (activeAgentChangeID() === changeID && dependencies.agentOpen())
+            if (activeAgentChangeID() === changeID && dependencies.agentOpen()) {
               dependencies.publishAgentView(observedChangeID, view, read);
+              const projectID = dependencies.selectedProjectID();
+              const ticketID = ticketIDForChange(observedChangeID);
+              if (projectID && ticketID) {
+                updateCachedTicketContext(projectID, ticketID, {
+                  agent: { changeID: observedChangeID, view },
+                });
+              }
+            }
           },
           disconnected: () => {
             if (activeAgentChangeID() === changeID && dependencies.agentReadFence.current(read))
@@ -555,6 +636,22 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     if (failed) throw failed.reason;
   }
 
+  // Keep the per-ticket context LRU cache synchronized with fresh edits/updates.
+  createEffect(
+    () => dependencies.detail(),
+    (current) => {
+      if (!current) return;
+      updateCachedTicketContext(current.ticket.projectId, current.ticket.id, { detail: current });
+    },
+  );
+  createEffect(
+    () => dependencies.conversation?.(),
+    (current) => {
+      if (!current?.ticketId) return;
+      updateCachedTicketContext(current.projectId, current.ticketId, { conversation: current });
+    },
+  );
+
   // Decoupled read triggers: avoid re-running all 5 lifecycle RPCs when Stage 1 updates
   // selectedChange, when closing chat, or when switching conversation threads.
   createEffect(
@@ -562,6 +659,20 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     (key) => {
       if (lifecycleCoreUpdating || key === lastAgentDeliveryKey) return;
       lastAgentDeliveryKey = key;
+      const projectID = untrack(dependencies.selectedProjectID);
+      const ticketID = untrack(dependencies.selectedTicketID);
+      const changeID = untrack(dependencies.selectedChange)?.id;
+      const cached =
+        projectID && ticketID ? getCachedTicketContext(projectID, ticketID) : undefined;
+      if (cached?.agent && changeID && cached.agent.changeID === changeID) {
+        const read = dependencies.agentReadFence.beginRead();
+        dependencies.publishAgentView(changeID, cached.agent.view, read, false);
+      } else {
+        dependencies.resetAgentView();
+      }
+      if (cached?.delivery !== undefined && changeID) {
+        dependencies.setDelivery(cached.delivery);
+      }
       void agentDeliveryRead.refresh();
     },
   );
@@ -609,7 +720,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
   }
 
   if (!hasTicketObserver) {
-    createEffect(
+    createChangeEffect(
       () => [dependencies.selectedProjectID(), dependencies.selectedTicketID()] as const,
       () => {
         void untrack(refreshTicketDetail).catch((cause) =>

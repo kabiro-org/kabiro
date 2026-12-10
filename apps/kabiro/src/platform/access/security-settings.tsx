@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { z } from "zod";
 import {
   checkPasswordChange,
@@ -7,7 +7,13 @@ import {
   passwordPolicy,
 } from "#domain/identity";
 import type { UserSSHKeyView } from "#domain/workspace";
-import { t } from "../../app/i18n/client";
+import {
+  isLocalePreference,
+  localePreference,
+  setLocalePreference,
+  t,
+} from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -33,6 +39,34 @@ import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 
 function readableError(cause: unknown, fallback: string) {
   return cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
+}
+
+function LanguageSettings() {
+  return (
+    <SettingsCard
+      title={t("settingsCore.preferencesLanguageTitle")}
+      description={t("settingsCore.preferencesLanguageDescription")}
+    >
+      <div class="control-field max-w-[18rem]">
+        <span id="settings-language-label" class="text-sm font-medium text-ink-soft">
+          {t("common.languageLabel")}
+        </span>
+        <ChoiceSelect
+          id="settings-language-select"
+          aria-labelledby="settings-language-label"
+          value={localePreference()}
+          options={[
+            { value: "system", label: t("common.languageSystem") },
+            { value: "en", label: t("common.languageEn") },
+            { value: "de", label: t("common.languageDe") },
+          ]}
+          onChange={(value) => {
+            if (isLocalePreference(value)) void setLocalePreference(value);
+          }}
+        />
+      </div>
+    </SettingsCard>
+  );
 }
 
 function PasswordChange(props: { fresh: boolean }) {
@@ -193,53 +227,41 @@ function PasswordChange(props: { fresh: boolean }) {
   );
 }
 
-function SSHKeysSettings() {
-  const [keys, setKeys] = createSignal<UserSSHKeyView[]>([]);
-  const [loading, setLoading] = createSignal(true);
+function SSHKeysSettings(props: { userKey: string }) {
+  const query = createLiveQuery<UserSSHKeyView[], string>({
+    scope: () => props.userKey,
+    readSource: () => null,
+    fetch: (_scope, signal) => serverCall(listSSHKeys({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.sshKeysLoadFailed"),
+    staleCacheKey: (key) => `security:ssh-keys:${key}`,
+  });
+  const keys = () => query.data() ?? [];
+  const loaded = () => query.data() !== undefined;
   const [adding, setAdding] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [title, setTitle] = createSignal("");
   const [publicKey, setPublicKey] = createSignal("");
-  const [error, setError] = createSignal("");
-
-  function load() {
-    setError("");
-    void serverCall(listSSHKeys({ data: [] }))
-      .then((rows) => {
-        setKeys(rows);
-        setLoading(false);
-      })
-      .catch((cause) => {
-        setLoading(false);
-        setError(readableError(cause, t("settingsCore.sshKeysLoadFailed")));
-      });
-  }
-
-  createEffect(
-    () => undefined,
-    () => {
-      load();
-    },
-  );
+  const [actionError, setActionError] = createSignal("");
+  const error = () => actionError() || query.error();
 
   async function saveKey(event: SubmitEvent) {
     event.preventDefault();
     const rawKey = publicKey().trim();
     if (!rawKey) return;
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
       const saved = await serverCall(
         addSSHKey({
           data: [{ title: title().trim() || undefined, publicKey: rawKey }],
         }),
       );
-      setKeys((prev) => [saved, ...prev]);
+      query.mutate([saved, ...keys()]);
       setTitle("");
       setPublicKey("");
       setAdding(false);
     } catch (cause) {
-      setError(readableError(cause, t("settingsCore.sshKeysSaveFailed")));
+      setActionError(readableError(cause, t("settingsCore.sshKeysSaveFailed")));
     } finally {
       setBusy(false);
     }
@@ -247,12 +269,12 @@ function SSHKeysSettings() {
 
   async function deleteKey(keyID: string) {
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
       await serverCall(removeSSHKey({ data: [keyID] }));
-      setKeys((prev) => prev.filter((item) => item.id !== keyID));
+      query.mutate(keys().filter((item) => item.id !== keyID));
     } catch (cause) {
-      setError(readableError(cause, t("settingsCore.sshKeysRemoveFailed")));
+      setActionError(readableError(cause, t("settingsCore.sshKeysRemoveFailed")));
     } finally {
       setBusy(false);
     }
@@ -269,7 +291,7 @@ function SSHKeysSettings() {
             class="quiet-button"
             disabled={busy()}
             onClick={() => {
-              setError("");
+              setActionError("");
               setAdding(true);
             }}
           >
@@ -320,7 +342,7 @@ function SSHKeysSettings() {
                 disabled={busy()}
                 onClick={() => {
                   setAdding(false);
-                  setError("");
+                  setActionError("");
                 }}
               >
                 {t("settingsCore.sshKeysCancel")}
@@ -333,9 +355,9 @@ function SSHKeysSettings() {
         </Show>
 
         <Show
-          when={!loading() && keys().length > 0}
+          when={keys().length > 0}
           fallback={
-            <Show when={!loading()}>
+            <Show when={loaded()}>
               <p class="model-settings-note m-0">{t("settingsCore.sshKeysEmpty")}</p>
             </Show>
           }
@@ -373,37 +395,42 @@ function SSHKeysSettings() {
   );
 }
 
+type SecurityOverview = {
+  readonly policy: ServerValue<ReturnType<typeof getSecurityPolicy>>;
+  readonly canChangePassword: boolean;
+};
+
+type IdentityConfigView = ServerValue<ReturnType<typeof getIdentityConfiguration>>;
+
 export function SecuritySettings(props: {
   company: boolean;
   beforeCompanySignIn?: () => void;
   profile?: UserProfileSnapshot | undefined;
   onProfileSaved?: ((profile: UserProfileSnapshot) => void) | undefined;
 }) {
-  const [policy, setPolicy] = createSignal<ServerValue<ReturnType<typeof getSecurityPolicy>>>();
+  const userKey = () => props.profile?.id ?? "current";
+  const overviewScope = createMemo(() => (props.company ? undefined : userKey()));
+  const overview = createLiveQuery<SecurityOverview, string>({
+    scope: overviewScope,
+    readSource: () => null,
+    fetch: async (_scope, signal) => {
+      const opts = signal ? { signal } : {};
+      const [policy, passwordState] = await Promise.all([
+        serverCall(getSecurityPolicy({ data: [], ...opts })),
+        serverCall(getPasswordChangeState({ data: [], ...opts })),
+      ]);
+      return { policy, canChangePassword: passwordState.available };
+    },
+    fallbackError: t("settingsCore.securityLoadFailed"),
+    staleCacheKey: (key) => `security:overview:${key}`,
+  });
+  const policy = () => overview.data()?.policy;
+  const canChangePassword = () => overview.data()?.canChangePassword ?? false;
+  const loadError = overview.error;
   const [error, setError] = createSignal("");
-  const [loadError, setLoadError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [confirm, setConfirm] = createSignal(false);
   const [fresh, setFresh] = createSignal(true);
-  const [canChangePassword, setCanChangePassword] = createSignal(false);
-  function load() {
-    setLoadError("");
-    void Promise.all([
-      serverCall(getSecurityPolicy({ data: [] })),
-      serverCall(getPasswordChangeState({ data: [] })),
-    ])
-      .then(([nextPolicy, passwordState]) => {
-        setPolicy(nextPolicy);
-        setCanChangePassword(passwordState.available);
-      })
-      .catch((cause) => setLoadError(readableError(cause, t("settingsCore.securityLoadFailed"))));
-  }
-  createEffect(
-    () => undefined,
-    () => {
-      load();
-    },
-  );
   async function endAll() {
     setBusy(true);
     setError("");
@@ -439,6 +466,9 @@ export function SecuritySettings(props: {
       <Show when={!props.company && props.profile}>
         {(profile) => <ProfileSettings profile={profile()} onProfileSaved={props.onProfileSaved} />}
       </Show>
+      <Show when={!props.company}>
+        <LanguageSettings />
+      </Show>
       <Show
         when={props.company}
         fallback={
@@ -467,7 +497,7 @@ export function SecuritySettings(props: {
         <PasswordChange fresh={fresh()} />
       </Show>
       <Show when={!props.company}>
-        <SSHKeysSettings />
+        <SSHKeysSettings userKey={userKey()} />
       </Show>
       <Show when={!props.company}>
         <SettingsCard
@@ -522,7 +552,7 @@ export function SecuritySettings(props: {
         <Show when={loadError()}>
           <div class="model-settings-error">
             <p role="alert">{loadError()}</p>
-            <button type="button" class="quiet-button" onClick={load}>
+            <button type="button" class="quiet-button" onClick={() => void overview.reload()}>
               {t("settingsCore.securityReloadButton")}
             </button>
           </div>
@@ -538,18 +568,29 @@ export function SecuritySettings(props: {
 }
 
 function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
-  const [current, setCurrent] =
-    createSignal<ServerValue<ReturnType<typeof getIdentityConfiguration>>>();
-  const [mode, setMode] = createSignal("local");
-  const [issuer, setIssuer] = createSignal("");
-  const [days, setDays] = createSignal(7);
+  const query = createLiveQuery<IdentityConfigView, "system">({
+    scope: () => "system",
+    readSource: () => null,
+    fetch: (_scope, signal) =>
+      serverCall(getIdentityConfiguration({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.identityUpdateFailed"),
+    staleCacheKey: () => "security:identity",
+  });
+  const current = query.data;
+  const initial = untrack(current);
+  const [mode, setMode] = createSignal(initial?.mode ?? "local");
+  const [issuer, setIssuer] = createSignal(initial?.issuer ?? "");
+  const [days, setDays] = createSignal(initial?.sessionDays ?? 7);
   const [showDirectory, setShowDirectory] = createSignal(false);
   const [formEdited, setFormEdited] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
+  const [actionError, setActionError] = createSignal("");
+  const [mutating, setMutating] = createSignal(false);
   const [notice, setNotice] = createSignal("");
+  const busy = () => mutating() || query.loading();
+  const error = () => actionError() || query.error();
   let pendingCommandID = crypto.randomUUID();
   let lastInput = "";
+  let hydrated = Boolean(initial);
   const isDirty = () => {
     const saved = current();
     if (!saved) return false;
@@ -561,36 +602,33 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
       showDirectory()
     );
   };
-  async function load() {
-    const view = await serverCall(getIdentityConfiguration({ data: [] }));
-    setCurrent(view);
+  function syncFromView(view: IdentityConfigView) {
+    hydrated = true;
     setMode(view.mode);
     setIssuer(view.issuer ?? "");
     setDays(view.sessionDays);
     setFormEdited(false);
   }
+  createEffect(current, (view) => {
+    if (!view) return;
+    if (!hydrated || !untrack(isDirty)) syncFromView(view);
+  });
   async function act(operation: () => Promise<void>) {
     if (busy()) return;
-    setBusy(true);
-    setError("");
+    setMutating(true);
+    setActionError("");
     try {
       await operation();
     } catch (cause) {
-      setError(
+      setActionError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
           : t("settingsCore.identityUpdateFailed"),
       );
     } finally {
-      setBusy(false);
+      setMutating(false);
     }
   }
-  createEffect(
-    () => undefined,
-    () => {
-      void act(load);
-    },
-  );
   async function save(form: HTMLFormElement) {
     const values = new FormData(form);
     const configuration = identityConfiguration.parse({
@@ -625,11 +663,11 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
         ],
       }),
     );
-    setCurrent(result);
+    query.mutate(result);
+    syncFromView(result);
     for (const field of form.querySelectorAll<HTMLInputElement>('input[type="password"]'))
       field.value = "";
     lastInput = "";
-    setFormEdited(false);
     setNotice(
       mode() === "local"
         ? t("settingsCore.identitySavedLocal")
@@ -651,7 +689,8 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
   }
   async function activate(commandID: string) {
     const result = await serverCall(activateIdentityConfiguration({ data: [commandID] }));
-    setCurrent(result);
+    query.mutate(result);
+    syncFromView(result);
     setNotice(t("settingsCore.identityActivated"));
   }
   return (
@@ -859,7 +898,13 @@ function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefine
           type="button"
           class="quiet-button mt-2"
           disabled={busy()}
-          onClick={() => void act(load)}
+          onClick={() => {
+            setActionError("");
+            void query.reload().then(() => {
+              const fresh = query.data();
+              if (fresh && !query.error()) syncFromView(fresh);
+            });
+          }}
         >
           {t("settingsCore.identityReloadButton")}
         </button>

@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { resolvedLocale, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import {
   buildWebVttCaptions,
@@ -282,7 +283,7 @@ export function RecordingStage(props: {
     return () => URL.revokeObjectURL(url);
   });
 
-  createEffect(
+  createChangeEffect(
     () => props.active,
     (active) => {
       if (active === false) video?.pause();

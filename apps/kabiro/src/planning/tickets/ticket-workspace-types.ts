@@ -7,13 +7,13 @@ import {
   ticketDocumentInput,
 } from "#domain/requirement";
 import type { PrerequisiteView } from "#domain/ticket";
+import type { AgentTodoItem } from "../../agents/agent/contracts";
 import type {
   RequirementProposal,
   TechnicalDesignRevision,
   TicketDocumentSave,
   TicketDraft,
 } from "../../coding/change/contracts";
-import type { DocumentBlock, DocumentEditor } from "../editor/client";
 import type { Epic } from "../projects/contracts";
 import type { TicketCheckDetails } from "./ticket-checks";
 
@@ -120,6 +120,8 @@ export type TicketWorkspaceProps = {
   latestRequirement?: RequirementContent | undefined;
   pending: boolean;
   buildInProgress?: boolean;
+  buildTodos?: readonly AgentTodoItem[] | undefined;
+  buildActivity?: string | undefined;
   epics: readonly Epic[];
   dependencies: TicketWorkspaceDependencies;
   onAssignEpic(epicId: string | null): void;
@@ -160,45 +162,10 @@ export type TicketWorkspaceProps = {
   userID?: string;
 };
 
-type EditorField = "title" | "description" | "summary" | "acceptance" | "non-goal";
-export type SlashBlock = "acceptance" | "non-goal" | "voice" | DocumentBlock;
-
-export type SelectionToolbar = { element: HTMLElement; range: Range };
-export type SlashMenu = SelectionToolbar & { query: string; length: number };
-
 export type DraftBlock = {
   id: string;
   value(): string;
   setValue(value: string): void;
-};
-
-export type TextSurfaceProps = {
-  attachmentScopeKey?: string | undefined;
-  value: string;
-  label: string;
-  field: EditorField;
-  editable: boolean;
-  plain?: boolean;
-  placeholder?: string;
-  class: string;
-  onElement?(element: HTMLElement): void;
-  onEditor?(element: HTMLElement, handle: DocumentEditor): void;
-  onFocus?(element: HTMLElement): void;
-  onInput(value: string, element: HTMLElement): void;
-  onKeyDown(event: KeyboardEvent, element: HTMLElement): void;
-  onSelection(element: HTMLElement): void;
-};
-
-export type RichTextHandlerOptions = {
-  slash?: boolean;
-  update(value: string): void;
-};
-
-export type RichTextHandlers = {
-  onInput: (value: string, element: HTMLElement) => void;
-  onKeyDown: (event: KeyboardEvent, element: HTMLElement) => void;
-  onSelection: (element: HTMLElement) => void;
-  onEditor: (element: HTMLElement, handle: DocumentEditor) => void;
 };
 
 export function createDraftBlock(value: string): DraftBlock {

@@ -5,6 +5,7 @@ import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
@@ -275,7 +276,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
         id: "open-spec",
         label: t("desktop.openTicket"),
         icon: "ticket",
-        onSelect: () => model.selectTicket(ticket.id, false, true, true, "document"),
+        onSelect: () => model.selectTicket(ticket.id, false, true, true),
       },
       {
         kind: "action",
@@ -291,7 +292,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
         icon: "agent",
         onSelect: () => {
           if (model.openTicketThread) model.openTicketThread(ticket.id);
-          else model.selectTicket(ticket.id, false, true, true, "none");
+          else model.selectTicket(ticket.id, false, true, true);
         },
       },
       { kind: "separator", id: "sep-copy" },
@@ -583,7 +584,7 @@ function HomeBrainDump(props: HomeBrainDumpProps) {
   const hasContent = () => Boolean(text().trim());
   const isBusy = () => submitting() || props.busy || !props.projectID;
 
-  createEffect(
+  createChangeEffect(
     () => [text(), hasContent(), listening()] as const,
     () => {
       if (typeof requestAnimationFrame === "undefined") {

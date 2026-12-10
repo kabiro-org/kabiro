@@ -1,6 +1,7 @@
 import RFB from "@novnc/novnc";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 
 export type VncConnectionState = "connecting" | "connected" | "disconnected" | "failed";
 
@@ -48,7 +49,7 @@ export function VncStage(props: {
     }
   };
 
-  createEffect(
+  createChangeEffect(
     () => ({
       url: props.url,
       active: props.active !== false,

@@ -1,8 +1,14 @@
 import { diffWords } from "diff";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
+  buildMastraWiringPrompt,
+  evaluateMastraIntegrationStatus,
+  MASTRA_CHANNEL_CATALOG,
   normalizeProjectAgentCapabilities,
+  type ProjectAgentCapabilities,
+  type ProjectAgentChannelKind,
   type ProjectAgentKnowledgeDoc,
+  type ProjectAgentMcpServer,
   type ProjectAgentRevision,
   type ProjectAgentView,
   slugifyAgentName,
@@ -12,48 +18,156 @@ import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
 import { formatBytes, toggleListItem } from "./agent-detail-helpers";
 import type { AgentDraftState, useAgentRepoActions } from "./agent-detail-workbench-state";
+import { ActiveExtensionRows, CapabilityRow, ReadinessBadge } from "./agent-extensions-strip";
 import { AgentOrb } from "./agent-orb";
 import type { AgentStudioDetailProps } from "./agent-studio-detail";
+import { AGENT_STARTER_PRESETS } from "./agents-workspace-catalog";
+import { ModelCombobox } from "./model-combobox";
 
-export function AgentIdentityPromptSection(props: {
+const MENU_GROUP_HEADING =
+  "px-2.5 pt-2 pb-1 text-[10px] font-semibold tracking-wider text-ink-faint uppercase first:pt-1";
+const MENU_ITEM_BTN =
+  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code disabled:opacity-50";
+
+export function AgentCoreSection(props: {
+  detail: AgentStudioDetailProps;
   draft: AgentDraftState;
-  isPublished: boolean;
+  isBrandNew?: boolean | undefined;
   revisions: readonly ProjectAgentRevision[];
 }) {
+  const dp = () => props.detail;
   const draft = () => props.draft;
   const updateField = (set: (v: string) => void) => (value: string) => {
     set(value);
     draft().scheduleAutosave();
   };
+  const defaultModelLabel = () =>
+    dp().defaultModelId
+      ? t("desktop.agentsFieldModelDefault", { model: dp().defaultModelId ?? "" })
+      : t("desktop.agentsFieldModelFallback");
+  const latestVersion = () => props.revisions.at(-1)?.version ?? 1;
+
   return (
-    <>
-      <div class="flex items-start gap-3.5">
-        <AgentOrb
-          seed={slugifyAgentName(draft().name())}
-          size={40}
-          status={props.isPublished ? "published" : "draft"}
-          class="mt-1"
+    <div id="agent-section-core" class="grid gap-5">
+      <div class="grid min-w-0 gap-1">
+        <Input
+          type="text"
+          autofocus={props.isBrandNew}
+          class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent"
+          aria-label={t("desktop.agentsFieldName")}
+          placeholder={t("desktop.agentsUntitled")}
+          value={draft().name()}
+          onValueChange={updateField(draft().setName)}
         />
-        <div class="grid min-w-0 flex-1 gap-0.5">
-          <Input
-            type="text"
-            class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! font-sans text-2xl font-semibold tracking-tight text-ink shadow-none! focus:bg-card! focus:px-2! focus:outline-none focus:ring-1 focus:ring-line-accent"
-            aria-label={t("desktop.agentsFieldName")}
-            value={draft().name()}
-            onValueChange={updateField(draft().setName)}
-          />
-          <Input
-            type="text"
-            class="w-full rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent"
-            aria-label={t("desktop.agentsFieldDescription")}
-            placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-            value={draft().description()}
-            onValueChange={updateField(draft().setDescription)}
-          />
+        <Textarea
+          rows={2}
+          class="w-full resize-none rounded-sm border-0! bg-transparent! px-0! py-0.5! text-sm leading-snug text-ink-muted shadow-none! focus:bg-card! focus:px-2! focus:text-ink focus:outline-none focus:ring-1 focus:ring-line-accent"
+          aria-label={t("desktop.agentsFieldDescription")}
+          placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
+          value={draft().description()}
+          onValueChange={updateField(draft().setDescription)}
+        />
+      </div>
+
+      <Show when={props.isBrandNew && !draft().instructions().trim()}>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <For each={AGENT_STARTER_PRESETS}>
+            {(preset) => (
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
+                onClick={() => {
+                  const name = t(preset.nameKey);
+                  const description = t(preset.descKey);
+                  const instructions = t(preset.instrKey);
+                  draft().setName(name);
+                  draft().setDescription(description);
+                  draft().setInstructions(instructions);
+                  void draft().persistNow(false, { instructions });
+                }}
+              >
+                <AgentOrb seed={preset.seed} size={14} />
+                <span>{t(preset.nameKey)}</span>
+              </button>
+            )}
+          </For>
         </div>
+      </Show>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 border-y border-line-subtle py-2.5">
+        <div class="flex min-w-[200px] flex-1 items-center gap-2">
+          <span class="flex-none text-[11px] font-medium text-ink-faint">
+            {t("desktop.agentsFieldModel")}
+          </span>
+          <div class="min-w-0 flex-1">
+            <ModelCombobox
+              ariaLabel={t("desktop.agentsFieldModel")}
+              value={draft().modelId()}
+              defaultModelId={dp().defaultModelId}
+              availableModels={dp().availableModels}
+              configuredEnvKeys={dp().configuredEnvKeys}
+              defaultLabel={defaultModelLabel()}
+              onOpenSettings={dp().onOpenSettings}
+              onChange={(next) => {
+                draft().setModelId(next);
+                void draft().persistNow(false, { modelId: next.trim() || null });
+              }}
+            />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-2">
+          <span class="flex-none text-[11px] font-medium text-ink-faint">
+            {t("desktop.agentsFieldReasoningEffort")}
+          </span>
+          <ChoiceSelect
+            aria-label={t("desktop.agentsFieldReasoningEffort")}
+            class="min-h-7 py-0.5 text-xs"
+            value={draft().reasoningEffort()}
+            options={[
+              { value: "", label: t("desktop.agentsReasoningAuto") },
+              { value: "low", label: t("desktop.agentsReasoningLow") },
+              { value: "medium", label: t("desktop.agentsReasoningMedium") },
+              { value: "high", label: t("desktop.agentsReasoningHigh") },
+            ]}
+            onChange={(next) => {
+              const effort = next === "low" || next === "medium" || next === "high" ? next : "";
+              draft().setReasoningEffort(effort);
+              void draft().persistNow(false, { reasoningEffort: effort || null });
+            }}
+          />
+        </label>
+
+        <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
+          <Checkbox
+            checked={draft().memoryEnabled()}
+            onCheckedChange={(checked) => {
+              const next = Boolean(checked);
+              draft().setMemoryEnabled(next);
+              void draft().persistNow(false, { memoryEnabled: next });
+            }}
+          />
+          <span>{t("desktop.agentsFieldMemory")}</span>
+        </label>
+
+        <Show when={dp().mastraRoots.length > 1}>
+          <label class="flex items-center gap-2">
+            <span class="flex-none text-[11px] font-medium text-ink-faint">
+              {t("desktop.agentsPublishTargetRoot")}
+            </span>
+            <ChoiceSelect
+              aria-label={t("desktop.agentsPublishTargetRoot")}
+              class="min-h-7 max-w-[170px] py-0.5 font-mono text-[11px]"
+              value={draft().selectedMastraRoot()}
+              options={dp().mastraRoots.map((root) => ({ value: root, label: root }))}
+              onChange={(next) => draft().setSelectedMastraRoot(next)}
+            />
+          </label>
+        </Show>
       </div>
 
       <section class="grid gap-2">
@@ -64,24 +178,17 @@ export function AgentIdentityPromptSection(props: {
           >
             {t("desktop.agentsFieldInstructions")}
           </label>
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              class="cursor-pointer rounded-sm border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-card hover:text-ink"
-              onClick={() => void draft().persistNow(true)}
+          <Show when={props.revisions.length > 0}>
+            <Button
+              variant="ghost"
+              size="xs"
+              class="text-[11px] text-ink-muted"
+              onClick={() => draft().setHistoryOpen((v) => !v)}
             >
-              {t("desktop.agentsSaveMilestone")}
-            </button>
-            <Show when={props.revisions.length > 0}>
-              <button
-                type="button"
-                class="cursor-pointer rounded-sm border border-line-subtle bg-card px-2 py-0.5 font-mono text-[11px] text-ink-soft hover:border-line-accent hover:text-ink"
-                onClick={() => draft().setHistoryOpen((v) => !v)}
-              >
-                v{props.revisions.at(-1)?.version ?? 1} · {t("desktop.agentsRevisionsHeading")}
-              </button>
-            </Show>
-          </div>
+              <span>{t("desktop.agentsRevisionsHeading")}</span>
+              <span class="font-mono text-[10.5px] text-ink-faint">v{latestVersion()}</span>
+            </Button>
+          </Show>
         </div>
 
         <Textarea
@@ -99,14 +206,14 @@ export function AgentIdentityPromptSection(props: {
               <span class="text-xs font-semibold text-ink">
                 {t("desktop.agentsRevisionsHeading")}
               </span>
-              <button
-                type="button"
-                class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+              <Button
+                variant="icon"
+                size="xs"
                 aria-label="Close prompt history"
                 onClick={() => draft().setHistoryOpen(false)}
               >
-                ×
-              </button>
+                <Icon name="close" />
+              </Button>
             </div>
             <div class="divide-y divide-line-subtle">
               <For each={props.revisions.slice().reverse().slice(0, 6)}>
@@ -145,9 +252,10 @@ export function AgentIdentityPromptSection(props: {
                         </span>
                         <div class="flex items-center gap-2">
                           <Show when={Boolean(diffMeta())}>
-                            <button
-                              type="button"
-                              class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink"
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              class="text-[11px]"
                               onClick={() =>
                                 draft().setDiffVersion(isShowingDiff() ? null : rev.version)
                               }
@@ -155,11 +263,12 @@ export function AgentIdentityPromptSection(props: {
                               {isShowingDiff()
                                 ? t("desktop.agentsRevisionsDiffHide")
                                 : t("desktop.agentsRevisionsDiffShow")}
-                            </button>
+                            </Button>
                           </Show>
-                          <button
-                            type="button"
-                            class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
+                          <Button
+                            variant="link"
+                            size="xs"
+                            class="text-[11px]"
                             onClick={() => {
                               draft().setInstructions(rev.instructions);
                               if (rev.modelId !== undefined) draft().setModelId(rev.modelId ?? "");
@@ -172,7 +281,7 @@ export function AgentIdentityPromptSection(props: {
                             }}
                           >
                             {t("desktop.agentsRevisionsRestore")}
-                          </button>
+                          </Button>
                         </div>
                       </div>
                       <Show when={isShowingDiff() && diffMeta()}>
@@ -209,370 +318,564 @@ export function AgentIdentityPromptSection(props: {
           </div>
         </Show>
       </section>
-    </>
+    </div>
   );
 }
 
-const SECTION_ACTION_BTN =
-  "inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink disabled:opacity-50 [&_svg]:size-3.5";
-const PILL_TOGGLE_BTN =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border px-2.5 py-1 text-xs font-medium transition-colors border-line-subtle bg-card text-ink-muted hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep";
-
-export function AgentKnowledgeSection(props: {
-  docs: readonly ProjectAgentKnowledgeDoc[];
-  canRemove: boolean;
-  repoActions: ReturnType<typeof useAgentRepoActions>;
+function InlineMcpFormRow(props: {
+  onAdd: (entry: ProjectAgentMcpServer) => void;
+  onCancel: () => void;
 }) {
-  let fileInputRef: HTMLInputElement | undefined;
+  const [name, setName] = createSignal("");
+  const [url, setUrl] = createSignal("");
+  const [authEnvVar, setAuthEnvVar] = createSignal("");
 
-  return (
-    <section class="grid gap-2.5 border-t border-line-subtle pt-5">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="m-0 text-xs font-semibold tracking-wide text-ink-soft uppercase">
-          {t("desktop.agentsConfigKnowledge")} ({props.docs.length})
-        </h2>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".md,.markdown,.txt,.pdf,.docx,.csv,.json"
-          class="sr-only"
-          onChange={(e) => {
-            void props.repoActions.handleFileUpload(e.currentTarget.files?.[0]);
-            if (fileInputRef) fileInputRef.value = "";
-          }}
-        />
-        <button
-          type="button"
-          class={SECTION_ACTION_BTN}
-          title={t("desktop.agentsKnowledgeHint")}
-          disabled={props.repoActions.uploading()}
-          onClick={() => fileInputRef?.click()}
-        >
-          <Icon name="attachment" />
-          <span>
-            {props.repoActions.uploading()
-              ? t("desktop.agentsKnowledgeUploading")
-              : t("desktop.agentsKnowledgeUpload")}
-          </span>
-        </button>
-      </div>
-      <p class="m-0 text-xs leading-relaxed text-ink-muted">{t("desktop.agentsKnowledgeHint")}</p>
+  const canSubmit = () =>
+    Boolean(name().trim()) &&
+    /^https?:\/\/\S+/i.test(url().trim()) &&
+    (!authEnvVar().trim() || /^[A-Z][A-Z0-9_]{0,79}$/.test(authEnvVar().trim()));
 
-      <Show
-        when={props.docs.length > 0}
-        fallback={<p class="m-0 text-xs text-ink-faint">{t("desktop.agentsKnowledgeEmpty")}</p>}
-      >
-        <div class="grid gap-1.5">
-          <For each={props.docs}>
-            {(doc) => (
-              <div class="flex items-center justify-between gap-3 rounded-md border border-line-subtle bg-card px-3 py-2">
-                <div class="flex min-w-0 items-center gap-2">
-                  <Icon name="file" />
-                  <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
-                  <span class="font-mono text-[11px] text-ink-faint">{formatBytes(doc.bytes)}</span>
-                </div>
-                <Show when={props.canRemove}>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
-                    aria-label={`Remove ${doc.name}`}
-                    onClick={() => void props.repoActions.removeKnowledge(doc.id)}
-                  >
-                    ×
-                  </button>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-    </section>
-  );
-}
-
-export function AgentToolsAndSkillsSection(props: {
-  detail: AgentStudioDetailProps;
-  draft: AgentDraftState;
-  otherAgents: readonly ProjectAgentView[];
-}) {
-  const dp = () => props.detail;
-  const draft = () => props.draft;
-  const [skillFormOpen, setSkillFormOpen] = createSignal(false);
-  const [newSkillName, setNewSkillName] = createSignal("");
-  const [newSkillContent, setNewSkillContent] = createSignal("");
-
-  function commitSkill() {
-    const title = newSkillName().trim();
-    const content = newSkillContent().trim();
-    if (!title || !content) return;
-    const next = [...draft().skills(), { id: crypto.randomUUID(), name: title, content }];
-    draft().setSkills(next);
-    void draft().persistNow(false, { skills: next });
-    setNewSkillName("");
-    setNewSkillContent("");
-    setSkillFormOpen(false);
+  function submit() {
+    if (!canSubmit()) return;
+    const cleanName = name().trim();
+    const cleanEnv = authEnvVar().trim();
+    props.onAdd({
+      id: slugifyAgentName(cleanName),
+      name: cleanName,
+      url: url().trim(),
+      ...(cleanEnv ? { authEnvVar: cleanEnv } : {}),
+      enabled: true,
+    });
+    setName("");
+    setUrl("");
+    setAuthEnvVar("");
   }
 
   return (
-    <section class="grid gap-4 border-t border-line-subtle pt-5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="m-0 text-xs font-semibold tracking-wide text-ink-soft uppercase">
-          {t("desktop.agentsConfigTools")} · {t("desktop.agentsConfigSkills")}
-        </h2>
-        <div class="flex items-center gap-1">
-          <button
-            type="button"
-            class={SECTION_ACTION_BTN}
-            onClick={() => setSkillFormOpen((v) => !v)}
-          >
-            <Icon name="plus" />
-            <span>{t("desktop.agentsSkillsNewToggle")}</span>
-          </button>
-          <button type="button" class={SECTION_ACTION_BTN} onClick={() => dp().onBuildCodeTool()}>
-            <Icon name="ide" />
-            <span>{t("desktop.agentsBuildCodeTool")}</span>
-          </button>
-        </div>
+    <div class="grid gap-2 px-3.5 py-3">
+      <div class="grid gap-2 sm:grid-cols-2">
+        <Input
+          class="h-8 text-xs"
+          placeholder={t("desktop.agentsMcpNamePlaceholder")}
+          value={name()}
+          onValueChange={setName}
+        />
+        <Input
+          class="h-8 font-mono text-xs"
+          placeholder={t("desktop.agentsMcpAuthEnvPlaceholder")}
+          value={authEnvVar()}
+          onValueChange={(v) => setAuthEnvVar(v.toUpperCase())}
+        />
       </div>
-
-      <Show when={dp().mcps.length > 0 || props.otherAgents.length > 0}>
-        <div class="flex flex-wrap gap-1.5">
-          <For each={dp().mcps}>
-            {(mcp) => (
-              <button
-                type="button"
-                data-active={draft().mcpIds().includes(mcp.id) ? "true" : "false"}
-                class={PILL_TOGGLE_BTN}
-                onClick={() => {
-                  const next = toggleListItem(draft().mcpIds(), mcp.id);
-                  draft().setMcpIds(next);
-                  void draft().persistNow(false, { mcpConnectionIds: next });
-                }}
-              >
-                <Icon name="link" />
-                <span>{mcp.name}</span>
-              </button>
-            )}
-          </For>
-          <For each={props.otherAgents}>
-            {(sub) => (
-              <button
-                type="button"
-                data-active={draft().subAgentIds().includes(sub.id) ? "true" : "false"}
-                class={`${PILL_TOGGLE_BTN} pl-1.5`}
-                onClick={() => {
-                  const next = toggleListItem(draft().subAgentIds(), sub.id);
-                  draft().setSubAgentIds(next);
-                  void draft().persistNow(false, { subAgentIds: next });
-                }}
-              >
-                <AgentOrb seed={sub.slug} size={16} />
-                <span>{sub.name}</span>
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-
-      <Show when={dp().repoTools.length > 0 || dp().repoWorkflows.length > 0}>
-        <div class="flex flex-wrap items-center gap-2">
-          <For each={dp().repoTools}>
-            {(tool) => {
-              const active = () => draft().capabilities().tools.includes(tool.id);
-              return (
-                <div
-                  data-active={active() ? "true" : "false"}
-                  class="inline-flex items-center overflow-hidden rounded-xl border border-line-subtle bg-card shadow-control transition-all hover:border-line-accent data-[active=true]:border-line-accent data-[active=true]:bg-accent"
-                >
-                  <button
-                    type="button"
-                    title={tool.description || tool.path}
-                    class="inline-flex cursor-pointer items-center gap-2 border-0 bg-transparent py-1.5 pr-2 pl-1.5 font-mono text-xs text-ink"
-                    onClick={() => {
-                      const cur = draft().capabilities();
-                      const nextCaps = normalizeProjectAgentCapabilities({
-                        ...cur,
-                        tools: toggleListItem(cur.tools, tool.id),
-                      });
-                      draft().setCapabilities(nextCaps);
-                      void draft().persistNow(false, { capabilities: nextCaps });
-                    }}
-                  >
-                    <span
-                      class={`inline-grid size-6 place-items-center rounded-lg [&_svg]:size-3.5 ${
-                        active() ? "bg-window text-river-deep" : "bg-code text-ink-soft"
-                      }`}
-                    >
-                      <Icon name={active() ? "check" : "ide"} />
-                    </span>
-                    <span class={active() ? "font-semibold text-river-deep" : "text-ink"}>
-                      {tool.name}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 border-l border-line-subtle bg-transparent px-2 py-1.5 text-[11px] text-ink-faint hover:text-ink"
-                    title={tool.path}
-                    aria-label={`Inspect ${tool.name}`}
-                    onClick={() => dp().onOpenSection("tools")}
-                  >
-                    ↗
-                  </button>
-                </div>
-              );
-            }}
-          </For>
-          <For each={dp().repoWorkflows}>
-            {(wf) => (
-              <button
-                type="button"
-                class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line-subtle bg-card py-1.5 pr-3 pl-1.5 text-xs font-medium text-ink shadow-control transition-all hover:border-line-accent hover:text-river-deep"
-                onClick={() => dp().onOpenSection("workflows")}
-              >
-                <span class="inline-grid size-6 place-items-center rounded-lg bg-accent text-river-deep [&_svg]:size-3.5">
-                  <Icon name="epic" />
-                </span>
-                <span>{wf.name}</span>
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
-
-      <div class="grid gap-2">
-        <For each={draft().skills()}>
-          {(skill) => (
-            <div class="grid gap-1 rounded-md border border-line-subtle bg-card px-3 py-2.5">
-              <div class="flex items-center justify-between gap-2">
-                <strong class="text-xs font-semibold text-ink">{skill.name}</strong>
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
-                  aria-label={`Remove ${skill.name}`}
-                  onClick={() => {
-                    const next = draft()
-                      .skills()
-                      .filter((s) => s.id !== skill.id);
-                    draft().setSkills(next);
-                    void draft().persistNow(false, { skills: next });
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-              <p class="m-0 whitespace-pre-wrap text-xs text-ink-muted">{skill.content}</p>
-            </div>
-          )}
-        </For>
-
-        <Show when={skillFormOpen()}>
-          <div class="grid gap-2 rounded-md border border-line-subtle bg-card p-3 shadow-card">
-            <div class="flex gap-2">
-              <Input
-                class="h-8 flex-1 text-xs"
-                placeholder={t("desktop.agentsSkillsNamePlaceholder")}
-                value={newSkillName()}
-                onValueChange={setNewSkillName}
-              />
-              <Button
-                type="button"
-                class="primary-button h-8 flex-none px-3 text-xs"
-                disabled={!newSkillName().trim() || !newSkillContent().trim()}
-                onClick={commitSkill}
-              >
-                {t("desktop.agentsSkillsAdd")}
-              </Button>
-            </div>
-            <Textarea
-              rows={3}
-              class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2 text-xs text-ink focus:border-line-accent focus:outline-none"
-              placeholder={t("desktop.agentsSkillsContentPlaceholder")}
-              value={newSkillContent()}
-              onValueChange={setNewSkillContent}
-            />
-          </div>
-        </Show>
+      <div class="flex items-center gap-2">
+        <Input
+          class="h-8 flex-1 font-mono text-xs"
+          placeholder="https://mcp.example.com/sse"
+          value={url()}
+          onValueChange={setUrl}
+        />
+        <Button variant="primary" size="sm" disabled={!canSubmit()} onClick={submit}>
+          {t("desktop.agentsAddIntegration")}
+        </Button>
+        <Button variant="icon" size="xs" aria-label="Cancel MCP" onClick={props.onCancel}>
+          <Icon name="close" />
+        </Button>
       </div>
-    </section>
+      <span class="text-[11px] text-ink-faint">{t("desktop.agentsMcpEnvHint")}</span>
+    </div>
   );
 }
 
-export function AgentModelSettingsSection(props: {
+export function AgentCapabilitiesSection(props: {
   detail: AgentStudioDetailProps;
   draft: AgentDraftState;
+  otherAgents: readonly ProjectAgentView[];
+  knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
   repoActions: ReturnType<typeof useAgentRepoActions>;
 }) {
   const dp = () => props.detail;
   const draft = () => props.draft;
+  const caps = () => draft().capabilities();
+
+  const [addMenuOpen, setAddMenuOpen] = createSignal(false);
+  const [mcpFormOpen, setMcpFormOpen] = createSignal(false);
+  const [addingSchedule, setAddingSchedule] = createSignal(false);
+  const [voiceExpanded, setVoiceExpanded] = createSignal(false);
+  const [guardrailsOpened, setGuardrailsOpened] = createSignal(false);
+  const [guardrailsExpanded, setGuardrailsExpanded] = createSignal(false);
+  let docInputRef: HTMLInputElement | undefined;
+
+  const activeOptionKey = createMemo(() => dp().activeOptionKey);
+  createEffect(activeOptionKey, () => {
+    setAddMenuOpen(false);
+    setMcpFormOpen(false);
+    setAddingSchedule(false);
+    setVoiceExpanded(false);
+    setGuardrailsOpened(false);
+    setGuardrailsExpanded(false);
+  });
+
+  function saveCapabilities(next: ProjectAgentCapabilities) {
+    const normalized = normalizeProjectAgentCapabilities(next);
+    draft().setCapabilities(normalized);
+    void draft().persistNow(false, { capabilities: normalized });
+  }
+
+  function patchCaps(patch: Partial<ProjectAgentCapabilities>) {
+    saveCapabilities({ ...caps(), ...patch });
+  }
+
+  const activeTools = createMemo(() =>
+    caps().tools.map((id) => {
+      const meta = dp().repoTools.find((item) => item.id === id);
+      return { id, name: meta?.name ?? id, description: meta?.description || meta?.path };
+    }),
+  );
+  const inactiveRepoTools = createMemo(() =>
+    dp().repoTools.filter((tool) => !caps().tools.includes(tool.id)),
+  );
+  const activeSubAgents = createMemo(() =>
+    props.otherAgents.filter((a) => draft().subAgentIds().includes(a.id)),
+  );
+  const inactiveSubAgents = createMemo(() =>
+    props.otherAgents.filter((a) => !draft().subAgentIds().includes(a.id)),
+  );
+  const voiceEnabled = () => Boolean(caps().voice && caps().voice?.mode !== "off");
+  const activeChannels = createMemo(() => caps().channels.filter((ch) => ch.enabled));
+  const availableChannels = createMemo(() =>
+    MASTRA_CHANNEL_CATALOG.filter((opt) => !activeChannels().some((c) => c.kind === opt.kind)),
+  );
+  const hasActiveGuardrails = () =>
+    caps().guardrails.promptInjection ||
+    caps().guardrails.pii.length > 0 ||
+    caps().guardrails.customProcessors.length > 0 ||
+    caps().scorers.length > 0;
+  const showGuardrailsRow = () => hasActiveGuardrails() || guardrailsOpened();
+
+  const activeCount = createMemo(
+    () =>
+      activeTools().length +
+      caps().mcpServers.length +
+      props.knowledgeDocs.length +
+      activeSubAgents().length +
+      (voiceEnabled() ? 1 : 0) +
+      activeChannels().length +
+      caps().schedules.length +
+      (caps().a2a.enabled ? 1 : 0) +
+      (hasActiveGuardrails() ? 1 : 0),
+  );
+
+  const hasVisibleRows = () =>
+    activeCount() > 0 || mcpFormOpen() || addingSchedule() || guardrailsOpened();
+
+  function enableVoice(mode: "realtime" | "composite") {
+    patchCaps({
+      voice:
+        mode === "realtime"
+          ? { mode: "realtime", provider: "google-gemini-live", speaker: "Puck", language: "de-DE" }
+          : {
+              mode: "composite",
+              inputProvider: "deepgram",
+              outputProvider: "elevenlabs",
+              speaker: "Rachel",
+              language: "de-DE",
+            },
+    });
+    setVoiceExpanded(true);
+  }
+
+  function addChannel(kind: ProjectAgentChannelKind) {
+    const existing = caps().channels.some((c) => c.kind === kind);
+    const channels = existing
+      ? caps().channels.map((c) => (c.kind === kind ? { ...c, enabled: true } : c))
+      : [...caps().channels, { kind, enabled: true }];
+    patchCaps({ channels });
+  }
+
+  const mastraRoot = () =>
+    dp().repoAgent?.mastraRoot ||
+    draft().selectedMastraRoot() ||
+    dp().mastraRoots[0] ||
+    "src/mastra";
+  const agentSlug = () => dp().agent?.slug ?? slugifyAgentName(draft().name());
+
   return (
-    <section class="grid gap-3 border-t border-line-subtle pt-5 pb-4">
-      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_110px]">
-        <label class="grid gap-1">
-          <span class="text-xs font-medium text-ink-muted">{t("desktop.agentsFieldModel")}</span>
-          <ChoiceSelect
-            aria-label={t("desktop.agentsFieldModel")}
-            class="w-full text-xs"
-            value={draft().modelId()}
-            options={[
-              {
-                value: "",
-                label: dp().defaultModelId
-                  ? t("desktop.agentsFieldModelDefault", { model: dp().defaultModelId ?? "" })
-                  : t("desktop.agentsFieldModelFallback"),
-              },
-              ...dp().availableModels.map((m) => ({ value: m, label: m })),
-            ]}
-            onChange={(next) => {
-              draft().setModelId(next);
-              void draft().persistNow(false, { modelId: next.trim() || null });
-            }}
-          />
-        </label>
+    <section id="agent-section-capabilities" class="grid gap-3 border-t border-line-subtle pt-5">
+      <input
+        ref={docInputRef}
+        type="file"
+        accept=".md,.markdown,.txt,.pdf,.docx,.csv,.json"
+        class="sr-only"
+        onChange={(e) => {
+          void props.repoActions.handleFileUpload(e.currentTarget.files?.[0]);
+          if (docInputRef) docInputRef.value = "";
+        }}
+      />
 
-        <label class="grid gap-1">
-          <span class="text-xs font-medium text-ink-muted">
-            {t("desktop.agentsFieldTemperature")}
-          </span>
-          <Input
-            type="number"
-            step="0.1"
-            min="0"
-            max="2"
-            class="h-8.5 text-xs"
-            placeholder="0.3"
-            value={draft().temperature()}
-            onValueChange={(value) => {
-              draft().setTemperature(value);
-              draft().scheduleAutosave();
-            }}
-          />
-        </label>
-      </div>
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h2 class="m-0 text-xs font-semibold tracking-wide text-ink-soft uppercase">
+            {t("desktop.agentsCapabilitiesTitle")}
+          </h2>
+          <Show when={activeCount() > 0}>
+            <span class="font-mono text-[11px] tabular-nums text-ink-faint">{activeCount()}</span>
+          </Show>
+        </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
-          <Checkbox
-            checked={draft().memoryEnabled()}
-            onCheckedChange={(checked) => {
-              const next = Boolean(checked);
-              draft().setMemoryEnabled(next);
-              void draft().persistNow(false, { memoryEnabled: next });
-            }}
-          />
-          <span>{t("desktop.agentsFieldMemory")}</span>
-        </label>
-
-        <Show when={Boolean(dp().agent)}>
-          <button
+        <Popover open={addMenuOpen()} onOpenChange={setAddMenuOpen}>
+          <PopoverTrigger
             type="button"
-            class="cursor-pointer border-0 bg-transparent px-2 py-1 text-xs text-ink-faint hover:text-[var(--color-danger)]"
-            disabled={props.repoActions.deleting()}
-            onClick={() => void props.repoActions.handleDelete()}
+            class="quiet-button inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium [&_svg]:size-3.5"
           >
-            {t("desktop.agentsDeleteAgent")}
-          </button>
-        </Show>
+            <Icon name="plus" />
+            <span>{t("desktop.agentsAddIntegration")}</span>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            class="z-50 grid w-64 max-h-96 gap-0.5 overflow-y-auto rounded-xl border border-line-subtle bg-card p-1.5 shadow-float"
+          >
+            <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupTools")}</div>
+            <For each={inactiveRepoTools()}>
+              {(tool) => (
+                <button
+                  type="button"
+                  class={MENU_ITEM_BTN}
+                  title={tool.description || tool.path}
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    patchCaps({ tools: toggleListItem(caps().tools, tool.id) });
+                  }}
+                >
+                  <span class="truncate font-mono text-[11.5px]">{tool.name}</span>
+                </button>
+              )}
+            </For>
+            <button
+              type="button"
+              class={MENU_ITEM_BTN}
+              onClick={() => {
+                setAddMenuOpen(false);
+                setMcpFormOpen(true);
+              }}
+            >
+              <span>{t("desktop.agentsMcpAddToggle")}</span>
+            </button>
+            <button
+              type="button"
+              class={MENU_ITEM_BTN}
+              onClick={() => {
+                setAddMenuOpen(false);
+                if (dp().onBuildStepInBackground) {
+                  dp().onBuildStepInBackground?.({
+                    title: `Add custom tool for ${draft().name()}`,
+                    prompt: `Create a new typed Mastra tool for agent "${draft().name()}" in ${mastraRoot()}/tools/ with strict Zod input/output schemas and unit tests. Ask me for the API contract if anything is unclear.`,
+                  });
+                  return;
+                }
+                dp().onBuildCodeTool();
+              }}
+            >
+              <span>{t("desktop.agentsCapCustomToolAdd")}</span>
+            </button>
+
+            <div class={MENU_GROUP_HEADING}>{t("desktop.agentsConfigKnowledge")}</div>
+            <button
+              type="button"
+              class={MENU_ITEM_BTN}
+              title={t("desktop.agentsKnowledgeHint")}
+              disabled={props.repoActions.uploading()}
+              onClick={() => {
+                setAddMenuOpen(false);
+                docInputRef?.click();
+              }}
+            >
+              <span>
+                {props.repoActions.uploading()
+                  ? t("desktop.agentsKnowledgeUploading")
+                  : t("desktop.agentsKnowledgeUpload")}
+              </span>
+            </button>
+
+            <Show when={inactiveSubAgents().length > 0}>
+              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupSubAgents")}</div>
+              <For each={inactiveSubAgents()}>
+                {(sub) => (
+                  <button
+                    type="button"
+                    class={MENU_ITEM_BTN}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      const next = toggleListItem(draft().subAgentIds(), sub.id);
+                      draft().setSubAgentIds(next);
+                      void draft().persistNow(false, { subAgentIds: next });
+                    }}
+                  >
+                    <span class="flex min-w-0 items-center gap-2">
+                      <AgentOrb seed={sub.slug} size={14} />
+                      <span class="truncate">{sub.name}</span>
+                    </span>
+                  </button>
+                )}
+              </For>
+            </Show>
+
+            <Show when={!voiceEnabled()}>
+              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupVoice")}</div>
+              <button
+                type="button"
+                class={MENU_ITEM_BTN}
+                onClick={() => {
+                  setAddMenuOpen(false);
+                  enableVoice("realtime");
+                }}
+              >
+                <span>{t("desktop.agentsVoiceModeRealtime")}</span>
+              </button>
+              <button
+                type="button"
+                class={MENU_ITEM_BTN}
+                onClick={() => {
+                  setAddMenuOpen(false);
+                  enableVoice("composite");
+                }}
+              >
+                <span>{t("desktop.agentsVoiceModeComposite")}</span>
+              </button>
+            </Show>
+
+            <Show when={availableChannels().length > 0 || !caps().a2a.enabled}>
+              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupChannels")}</div>
+              <For each={availableChannels()}>
+                {(ch) => (
+                  <button
+                    type="button"
+                    class={MENU_ITEM_BTN}
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      addChannel(ch.kind);
+                    }}
+                  >
+                    <span>{ch.label}</span>
+                  </button>
+                )}
+              </For>
+              <Show when={!caps().a2a.enabled}>
+                <button
+                  type="button"
+                  class={MENU_ITEM_BTN}
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    patchCaps({ a2a: { enabled: true } });
+                  }}
+                >
+                  <span>{t("desktop.agentsA2aTitle")}</span>
+                </button>
+              </Show>
+            </Show>
+
+            <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupSchedules")}</div>
+            <button
+              type="button"
+              class={MENU_ITEM_BTN}
+              onClick={() => {
+                setAddMenuOpen(false);
+                setAddingSchedule(true);
+              }}
+            >
+              <span>{t("desktop.agentsSchedulesAdd")}</span>
+            </button>
+
+            <Show when={!showGuardrailsRow()}>
+              <div class={MENU_GROUP_HEADING}>{t("desktop.agentsCapGroupGuardrails")}</div>
+              <button
+                type="button"
+                class={MENU_ITEM_BTN}
+                onClick={() => {
+                  setAddMenuOpen(false);
+                  setGuardrailsOpened(true);
+                  setGuardrailsExpanded(true);
+                }}
+              >
+                <span>{t("desktop.agentsCapGuardrailsConfigure")}</span>
+              </button>
+            </Show>
+          </PopoverContent>
+        </Popover>
       </div>
+
+      <Show
+        when={hasVisibleRows()}
+        fallback={
+          <p class="m-0 py-1 text-xs leading-relaxed text-ink-muted">
+            {t("desktop.agentsCapabilitiesEmpty")}
+          </p>
+        }
+      >
+        <div class="min-w-0 divide-y divide-line-subtle overflow-hidden rounded-lg border border-line-subtle bg-card/45">
+          <For each={activeTools()}>
+            {(tool) => (
+              <CapabilityRow
+                kind={t("desktop.agentsCapKindTool")}
+                removeLabel={`Remove ${tool.name}`}
+                onRemove={() => patchCaps({ tools: caps().tools.filter((id) => id !== tool.id) })}
+                content={
+                  <>
+                    <span class="truncate font-mono text-xs font-medium text-ink">{tool.name}</span>
+                    <Show when={tool.description}>
+                      {(desc) => <span class="truncate text-xs text-ink-faint">· {desc()}</span>}
+                    </Show>
+                  </>
+                }
+              />
+            )}
+          </For>
+
+          <For each={caps().mcpServers}>
+            {(srv) => {
+              const readiness = createMemo(() =>
+                evaluateMastraIntegrationStatus({
+                  installedPackages: dp().installedMastraPackages,
+                  configuredEnvKeys: dp().configuredEnvKeys,
+                  requiredPackages: ["@mastra/mcp"],
+                  requiredEnvVars: srv.authEnvVar ? [srv.authEnvVar] : [],
+                }),
+              );
+              return (
+                <CapabilityRow
+                  kind={t("desktop.agentsCapKindMcp")}
+                  removeLabel={`Remove ${srv.name}`}
+                  onRemove={() =>
+                    patchCaps({ mcpServers: caps().mcpServers.filter((s) => s.id !== srv.id) })
+                  }
+                  content={
+                    <>
+                      <Checkbox
+                        checked={srv.enabled}
+                        onCheckedChange={(checked) =>
+                          patchCaps({
+                            mcpServers: caps().mcpServers.map((s) =>
+                              s.id === srv.id ? { ...s, enabled: Boolean(checked) } : s,
+                            ),
+                          })
+                        }
+                      />
+                      <span class="truncate text-xs font-medium text-ink">{srv.name}</span>
+                      <span class="truncate font-mono text-[11px] text-ink-faint">
+                        {srv.url}
+                        {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
+                      </span>
+                    </>
+                  }
+                  action={
+                    <ReadinessBadge
+                      readiness={readiness()}
+                      onInstallWithAi={() =>
+                        dp().onIntegrateWithAI({
+                          title: `MCP server: ${srv.name}`,
+                          prompt: buildMastraWiringPrompt({
+                            kind: "mcp",
+                            agentName: draft().name(),
+                            agentSlug: agentSlug(),
+                            mastraRoot: mastraRoot(),
+                            capabilities: caps(),
+                          }),
+                        })
+                      }
+                      onOpenSettings={
+                        dp().onOpenSettings ? () => dp().onOpenSettings?.("environment") : undefined
+                      }
+                    />
+                  }
+                />
+              );
+            }}
+          </For>
+
+          <Show when={mcpFormOpen()}>
+            <InlineMcpFormRow
+              onAdd={(entry) => {
+                patchCaps({
+                  mcpServers: [...caps().mcpServers.filter((s) => s.id !== entry.id), entry],
+                });
+                setMcpFormOpen(false);
+              }}
+              onCancel={() => setMcpFormOpen(false)}
+            />
+          </Show>
+
+          <For each={props.knowledgeDocs}>
+            {(doc) => (
+              <CapabilityRow
+                kind={t("desktop.agentsCapKindDoc")}
+                removeLabel={`Remove ${doc.name}`}
+                onRemove={
+                  dp().agent ? () => void props.repoActions.removeKnowledge(doc.id) : undefined
+                }
+                content={
+                  <>
+                    <span class="truncate text-xs font-medium text-ink">{doc.name}</span>
+                    <span class="flex-none font-mono text-[11px] text-ink-faint">
+                      {formatBytes(doc.bytes)}
+                    </span>
+                  </>
+                }
+              />
+            )}
+          </For>
+
+          <For each={activeSubAgents()}>
+            {(sub) => (
+              <CapabilityRow
+                kind={t("desktop.agentsCapKindSubAgent")}
+                removeLabel={`Remove ${sub.name}`}
+                onRemove={() => {
+                  const next = draft()
+                    .subAgentIds()
+                    .filter((id) => id !== sub.id);
+                  draft().setSubAgentIds(next);
+                  void draft().persistNow(false, { subAgentIds: next });
+                }}
+                content={
+                  <>
+                    <AgentOrb seed={sub.slug} size={16} />
+                    <span class="truncate text-xs font-medium text-ink">{sub.name}</span>
+                    <Show when={sub.description}>
+                      <span class="truncate text-xs text-ink-faint">· {sub.description}</span>
+                    </Show>
+                  </>
+                }
+              />
+            )}
+          </For>
+
+          <ActiveExtensionRows
+            agentName={draft().name()}
+            agentSlug={agentSlug()}
+            mastraRoot={mastraRoot()}
+            capabilities={caps()}
+            installedPackages={dp().installedMastraPackages}
+            configuredEnvKeys={dp().configuredEnvKeys}
+            repoProcessors={dp().repoProcessors}
+            repoScorers={dp().repoScorers}
+            voiceExpanded={voiceExpanded()}
+            onToggleVoiceExpand={() => setVoiceExpanded((v) => !v)}
+            addingSchedule={addingSchedule()}
+            onCloseSchedule={() => setAddingSchedule(false)}
+            guardrailsOpen={showGuardrailsRow()}
+            guardrailsExpanded={guardrailsExpanded()}
+            onToggleGuardrailsExpand={() => setGuardrailsExpanded((v) => !v)}
+            onCloseGuardrails={() => {
+              setGuardrailsOpened(false);
+              setGuardrailsExpanded(false);
+            }}
+            onChangeCapabilities={saveCapabilities}
+            onWireExtension={dp().onIntegrateWithAI}
+            onOpenSettings={
+              dp().onOpenSettings ? () => dp().onOpenSettings?.("environment") : undefined
+            }
+          />
+        </div>
+      </Show>
     </section>
   );
 }

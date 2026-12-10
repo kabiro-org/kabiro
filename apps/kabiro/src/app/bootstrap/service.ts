@@ -26,15 +26,19 @@ export function createBootstrapService(options: {
       // Auth's internal session contains tokens and expiry metadata. The UI
       // receives only this public projection, not the auth SDK's native object.
       const session = sessionSchema.nullable().parse(rawSession);
+      const [uiPreference, modelRelayConfigured] = await Promise.all([
+        session
+          ? options.preference(session.user.id)
+          : Promise.resolve({ desktopBackgroundKey: "seaport-at-sunrise" as const }),
+        options.modelAvailability(),
+      ]);
       return bootstrapSchema.parse({
         session,
         identity: options.policy(),
-        uiPreference: session
-          ? await options.preference(session.user.id)
-          : { desktopBackgroundKey: "seaport-at-sunrise" },
+        uiPreference,
         planningCacheScope,
         forgeOrigins: options.forgeOrigins,
-        modelRelayConfigured: await options.modelAvailability(),
+        modelRelayConfigured,
       });
     },
   };

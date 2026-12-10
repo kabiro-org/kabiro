@@ -19,6 +19,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab, WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { type followConversation, resizeComposer } from "./assistant-interaction";
 import type { DesktopProject, TicketDetail } from "./contracts";
 
@@ -316,7 +317,7 @@ function createComposerState(input: {
       setRestoredMessageScope(restoredCommand?.draft ? key : undefined);
     }
 
-    createEffect(
+    createChangeEffect(
       () => [scope(), input.acknowledgements()] as const,
       ([key]) => {
         try {
@@ -702,7 +703,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
   // While the IDE of a Ticket's Change is on screen, the editor follows the agent's file edits.
   // The editor decides when to hold back, for example while the person is typing or scrolling.
   const agentFollower = createAgentFollower();
-  createEffect(
+  createChangeEffect(
     () => ({ changeID: observedAgentChangeID(), messages: agent().messages }),
     ({ changeID, messages }) => {
       const target = agentFollower.next(changeID, messages);
@@ -729,7 +730,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
 
   let observedProposalContext = "";
   let observedProposalID: string | undefined;
-  createEffect(
+  createChangeEffect(
     () => ({
       key: dependencies.assistantKey(),
       proposal: dependencies.runtime.detail()?.proposal?.id,

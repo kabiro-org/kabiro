@@ -7,6 +7,9 @@
 {{- $ssh := default (dict) .Values.ssh -}}
 {{- $sshEnabled := include "kabiro.sshEnabled" . -}}
 {{- $sshPort := default 2222 $ssh.port -}}
+{{- $internalActorEdge := include "kabiro.internalActorEdge" . -}}
+{{- $actorEdgeHost := include "kabiro.actorEdgeHost" . -}}
+{{- $actorGitHost := include "kabiro.actorGitHost" . -}}
 {{- $_ := include "kabiro.ingressHosts" . -}}
 {{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
 {{- $forgejoHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
@@ -52,9 +55,18 @@ providers:
 {{- $bt := "\x60" -}}
 {{- $kabiroTLS := ternary (printf "        certResolver: letsencrypt\n        domains:\n          - main: %s\n            sans:\n              - %s\n              - %s" ($kabiroHost | quote) ($forgejoHost | quote) (printf "*.runtime.%s" $kabiroHost | quote)) "        {}" (eq $tlsMode "acme") -}}
 {{- $tcpSection := ternary (printf "\ntcp:\n  routers:\n    ssh:\n      entryPoints: [ssh]\n      rule: 'HostSNI(%s*%s)'\n      service: ssh\n  services:\n    ssh:\n      loadBalancer:\n        servers:\n          - address: \"%s-ssh.%s.svc:%v\"" $bt $bt $name .Release.Namespace $sshPort) "" (ne $sshEnabled "") -}}
-{{- $tlsSection := ternary "" "\ntls:\n  certificates:\n    - certFile: /run/traefik/tls/tls.crt\n      keyFile: /run/traefik/tls/tls.key\n  stores:\n    default:\n      defaultCertificate:\n        certFile: /run/traefik/tls/tls.crt\n        keyFile: /run/traefik/tls/tls.key" (eq $tlsMode "acme") -}}
+{{- $actorTLSEntry := ternary "\n    - certFile: /run/traefik/actor-tls/tls.crt\n      keyFile: /run/traefik/actor-tls/tls.key" "" (ne $internalActorEdge "") -}}
+{{- $tlsSection := "" -}}
+{{- if eq $tlsMode "acme" -}}
+  {{- if $internalActorEdge -}}
+    {{- $tlsSection = printf "\ntls:\n  certificates:%s" $actorTLSEntry -}}
+  {{- end -}}
+{{- else -}}
+  {{- $tlsSection = printf "\ntls:\n  certificates:\n    - certFile: /run/traefik/tls/tls.crt\n      keyFile: /run/traefik/tls/tls.key%s\n  stores:\n    default:\n      defaultCertificate:\n        certFile: /run/traefik/tls/tls.crt\n        keyFile: /run/traefik/tls/tls.key" $actorTLSEntry -}}
+{{- end -}}
 {{- $kabiroRule := printf "Host(%s%s%s) || HostRegexp(%s^[a-z0-9-]+\\.runtime\\.%s$%s)" $bt $kabiroHost $bt $bt $escapedKabiroHost $bt -}}
 {{- $forgejoRule := printf "Host(%s%s%s)" $bt $forgejoHost $bt -}}
+{{- $actorRouters := ternary (printf "\n    kabiro-actor:\n      entryPoints: [websecure]\n      rule: 'Host(%s%s%s)'\n      service: kabiro\n      tls: {}\n    forgejo-actor:\n      entryPoints: [websecure]\n      rule: 'Host(%s%s%s)'\n      service: forgejo\n      tls: {}" $bt $actorEdgeHost $bt $bt $actorGitHost $bt) "" (ne $internalActorEdge "") -}}
 {{- $dynamicConfig := printf `http:
   routers:
     kabiro:
@@ -67,7 +79,7 @@ providers:
       entryPoints: [websecure]
       rule: '%s'
       service: forgejo
-      tls: {}
+      tls: {}%s
   services:
     kabiro:
       loadBalancer:
@@ -77,7 +89,7 @@ providers:
       loadBalancer:
         servers:
           - url: "http://%s-forgejo.%s.svc:3000"%s%s
-` $kabiroRule $kabiroTLS $forgejoRule $name .Release.Namespace $name .Release.Namespace $tcpSection $tlsSection -}}
+` $kabiroRule $kabiroTLS $forgejoRule $actorRouters $name .Release.Namespace $name .Release.Namespace $tcpSection $tlsSection -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -234,6 +246,9 @@ spec:
             {{- else }}
             - {name: tls, mountPath: /run/traefik/tls, readOnly: true}
             {{- end }}
+            {{- if $internalActorEdge }}
+            - {name: actor-tls, mountPath: /run/traefik/actor-tls, readOnly: true}
+            {{- end }}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: static-config
@@ -252,6 +267,12 @@ spec:
         - name: tls
           secret:
             secretName: {{ ternary (printf "%s-ingress-tls" $name) $tls.secretName (eq $tlsMode "local") | quote }}
+            items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        {{- end }}
+        {{- if $internalActorEdge }}
+        - name: actor-tls
+          secret:
+            secretName: {{ $name }}-actor-edge-tls
             items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
         {{- end }}
         - name: tmp
@@ -288,4 +309,60 @@ spec:
       targetPort: ssh
       protocol: TCP
     {{- end }}
+{{- if $internalActorEdge }}
+{{- $actorTLSName := printf "%s-actor-edge-tls" $name }}
+{{- $actorTLSHosts := toJson (list $actorEdgeHost $actorGitHost) }}
+{{- $prevActorTLS := lookup "v1" "Secret" .Release.Namespace $actorTLSName }}
+{{- if and .Release.IsUpgrade (not $prevActorTLS) }}
+{{- fail "The retained actor edge TLS identity is missing. Restore its original Secret; refusing to replace Kabiro actor trust." }}
+{{- end }}
+{{- if $prevActorTLS }}
+{{- if or (ne (dig "metadata" "labels" "app.kubernetes.io/instance" "" $prevActorTLS) .Release.Name) (ne (dig "metadata" "labels" "app.kubernetes.io/component" "" $prevActorTLS) "edge") (ne (dig "metadata" "annotations" "kabiro.dev/tls-hosts" "" $prevActorTLS) $actorTLSHosts) }}
+{{- fail "The retained actor edge TLS owner or hostnames changed; existing trust was not adopted." }}
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $actorTLSName }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+  annotations:
+    helm.sh/resource-policy: keep
+    kabiro.dev/tls-hosts: {{ $actorTLSHosts | quote }}
+type: Opaque
+immutable: true
+data:
+  {{- if $prevActorTLS }}
+  ca.crt: {{ required "Retained actor edge CA is missing" (index $prevActorTLS.data "ca.crt") | quote }}
+  tls.crt: {{ required "Retained actor edge certificate is missing" (index $prevActorTLS.data "tls.crt") | quote }}
+  tls.key: {{ required "Retained actor edge key is missing" (index $prevActorTLS.data "tls.key") | quote }}
+  {{- else }}
+  {{- $actorCA := genCA (printf "%s.%s Kabiro Actor Edge CA" $name .Release.Namespace) 3650 }}
+  {{- $actorCert := genSignedCert $actorEdgeHost nil (list $actorEdgeHost $actorGitHost) 3650 $actorCA }}
+  ca.crt: {{ $actorCA.Cert | b64enc | quote }}
+  tls.crt: {{ $actorCert.Cert | b64enc | quote }}
+  tls.key: {{ $actorCert.Key | b64enc | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-git-edge
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: edge
+  ports:
+    - name: websecure
+      port: 443
+      targetPort: websecure
+      protocol: TCP
+{{- end }}
 {{- end }}

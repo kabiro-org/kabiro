@@ -10,11 +10,27 @@ import type {
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
+type ProjectAgentsStudioSnapshotOptions = {
+  includeRepo?: boolean | undefined;
+  includeRuns?: boolean | undefined;
+};
+
+const snapshotOptionsInput = z
+  .object({
+    includeRepo: z.boolean().optional(),
+    includeRuns: z.boolean().optional(),
+  })
+  .optional();
+
 export const getProjectAgentsStudio = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
-  .handler(async ({ data: [projectID] }) =>
+  .validator((args: [projectID: string, options?: ProjectAgentsStudioSnapshotOptions]) => args)
+  .handler(async ({ data: [projectID, options] }) =>
     kabiroRead((context) =>
-      context.projectAgents.snapshot(context.actorID, z.uuid().parse(projectID)),
+      context.projectAgents.snapshot(
+        context.actorID,
+        z.uuid().parse(projectID),
+        snapshotOptionsInput.parse(options),
+      ),
     ),
   );
 

@@ -14,6 +14,7 @@ const UNSUPPORTED_SESSION_FIELD_PATTERN = /specifying `session\.[^`]+` is not su
 export type VoiceStreamSocketData = {
   readonly kind: "voice-stream";
   readonly userID: string;
+  readonly sessionID?: string;
   readonly language?: string;
   readonly prompt?: string;
 };
@@ -51,6 +52,8 @@ export interface VoiceStreamHandler {
     data: string | Uint8Array | ArrayBuffer | Buffer,
   ): void;
   close(socket: ServerWebSocket<VoiceStreamSocketData>): void;
+  revokeUser(userID: string): void;
+  sweep(isAuthorized: (data: VoiceStreamSocketData) => Promise<boolean>): Promise<void>;
 }
 
 type BunWebSocketConstructor = typeof WebSocket & {
@@ -144,6 +147,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
   const createWebSocket = options.createWebSocket ?? defaultCreateWebSocket;
 
   let activeStreams = 0;
+  const activeSockets = new Set<ServerWebSocket<VoiceStreamSocketData>>();
   const sessions = new WeakMap<ServerWebSocket<VoiceStreamSocketData>, StreamSession>();
 
   function safeSend(
@@ -397,6 +401,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
         activeStreams = Math.max(0, activeStreams - 1);
       }
       session.closed = true;
+      activeSockets.delete(socket);
       sessions.delete(socket);
       const upstream = session.upstream;
       session.upstream = undefined;
@@ -424,6 +429,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
 
     session.cleanup = cleanup;
     session.resetIdleTimer = resetIdleTimer;
+    activeSockets.add(socket);
     sessions.set(socket, session);
 
     session.maxDurationTimer = setTimeout(() => {
@@ -548,6 +554,35 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
   function close(socket: ServerWebSocket<VoiceStreamSocketData>) {
     const session = sessions.get(socket);
     if (session) session.cleanup(true);
+    else activeSockets.delete(socket);
+  }
+
+  function revokeSocket(socket: ServerWebSocket<VoiceStreamSocketData>) {
+    const session = sessions.get(socket);
+    if (session) {
+      session.cleanup(true, { code: 1008, reason: "Session access revoked" });
+    } else {
+      activeSockets.delete(socket);
+      safeClose(socket, 1008, "Session access revoked");
+    }
+  }
+
+  function revokeUser(userID: string) {
+    for (const socket of [...activeSockets]) {
+      if (socket.data.userID === userID) revokeSocket(socket);
+    }
+  }
+
+  async function sweep(
+    isAuthorized: (data: VoiceStreamSocketData) => Promise<boolean>,
+  ): Promise<void> {
+    for (const socket of [...activeSockets]) {
+      if (!activeSockets.has(socket)) continue;
+      if (!(await isAuthorized(socket.data))) {
+        if (!activeSockets.has(socket)) continue;
+        revokeSocket(socket);
+      }
+    }
   }
 
   return {
@@ -555,5 +590,7 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
     open,
     message,
     close,
+    revokeUser,
+    sweep,
   };
 }

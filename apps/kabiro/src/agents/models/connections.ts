@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -14,6 +14,7 @@ import {
   type ModelConnectionView,
   type ModelConnectionWrite,
   type ModelProbeResult,
+  type ModelProvider,
   modelConnectionWrite,
   modelProbeResult,
   modelProvider,
@@ -34,8 +35,7 @@ import {
   requireSystemManagerIn,
 } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
-import { providerCatalogue } from "./native";
-import { validateModelEndpoint } from "./native";
+import { providerCatalogue, validateModelEndpoint } from "./native";
 import { probeModel } from "./probe";
 import type { ModelSecrets, StoredModelConnection } from "./secrets";
 
@@ -94,32 +94,38 @@ export function createModelConnections(
     ]),
   ];
 
-  async function get(connectionID: string, userID: string): Promise<ModelConnectionView> {
-    return database.client.begin(async (sql) => {
-      await requireSystemManagerIn(sql, userID);
-      const row = await readCurrentConnectionVersion(sql, connectionID);
-      const [pendingRow] = await drizzleTransaction(sql)
-        .select({
-          commandID: operationTable.id,
-          payload: operationTable.payload,
-        })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, MODEL_CONNECTION_WRITE_KIND),
-            eq(operationTable.scopeType, CONNECTION_SCOPE_TYPE),
-            eq(operationTable.scopeId, connectionID),
-            eq(operationTable.state, "write-intended"),
-          ),
-        );
-      const pending = pendingRow
-        ? {
-            commandID: pendingRow.commandID,
-            provider: (pendingRow.payload as ConnectionWritePayload).provider,
-            endpoint: (pendingRow.payload as ConnectionWritePayload).endpoint,
-          }
-        : undefined;
-      const metadata = row ?? pending;
+  async function readConnectionViewsIn(
+    sql: DatabaseTransaction,
+    ids: readonly string[],
+  ): Promise<ModelConnectionView[]> {
+    if (ids.length === 0) return [];
+    const db = drizzleTransaction(sql);
+    const versionRows = await db
+      .selectDistinctOn([modelConnectionVersion.connectionId])
+      .from(modelConnectionVersion)
+      .where(inArray(modelConnectionVersion.connectionId, ids))
+      .orderBy(asc(modelConnectionVersion.connectionId), desc(modelConnectionVersion.version));
+    const pendingRows = await db
+      .select({
+        id: operationTable.scopeId,
+        commandID: operationTable.id,
+        payload: operationTable.payload,
+      })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.kind, MODEL_CONNECTION_WRITE_KIND),
+          eq(operationTable.scopeType, CONNECTION_SCOPE_TYPE),
+          inArray(operationTable.scopeId, ids),
+          eq(operationTable.state, "write-intended"),
+        ),
+      );
+    const versionByID = new Map(versionRows.map((row) => [row.connectionId, row]));
+    const pendingByID = new Map(pendingRows.map((row) => [row.id, row]));
+    return ids.map((connectionID) => {
+      const row = versionByID.get(connectionID);
+      const pending = pendingByID.get(connectionID);
+      const metadata = row ?? (pending?.payload as ConnectionWritePayload | undefined);
       if (!metadata) throw new CommandError("not-found", "Model connection not found");
       return {
         connectionID,
@@ -129,6 +135,15 @@ export function createModelConnections(
         configured: Boolean(row),
         pendingCommandID: pending?.commandID ?? null,
       };
+    });
+  }
+
+  async function get(connectionID: string, userID: string): Promise<ModelConnectionView> {
+    return database.client.begin(async (sql) => {
+      await requireSystemManagerIn(sql, userID);
+      const [view] = await readConnectionViewsIn(sql, [connectionID]);
+      if (!view) throw new CommandError("not-found", "Model connection not found");
+      return view;
     });
   }
 
@@ -244,10 +259,10 @@ export function createModelConnections(
       if (!row?.connectionID || row.version === null) return undefined;
       return { connectionID: row.connectionID, version: row.version };
     },
-    async list(userID: string) {
-      const ids = await database.client.begin(async (sql) => {
+    async list(userID: string): Promise<ModelConnectionView[]> {
+      return database.client.begin(async (sql) => {
         await requireSystemManagerIn(sql, userID);
-        return drizzleTransaction(sql)
+        const rows = await drizzleTransaction(sql)
           .selectDistinct({ id: operationTable.scopeId })
           .from(operationTable)
           .where(
@@ -257,8 +272,11 @@ export function createModelConnections(
             ),
           )
           .orderBy(asc(operationTable.scopeId));
+        return readConnectionViewsIn(
+          sql,
+          rows.map((row) => row.id),
+        );
       });
-      return Promise.all(ids.map(({ id }) => get(id, userID)));
     },
     save: (userID: string, value: ModelConnectionWrite) =>
       saveModelConnection({
@@ -294,7 +312,7 @@ type ConnectionWritePhase = "write-intended" | "committed";
 type ConnectionWritePayload = {
   connectionID: string;
   baseVersion: number;
-  provider: "openai" | "anthropic" | "deepseek";
+  provider: ModelProvider;
   endpoint: string;
   fingerprint: string;
   secretKey: string;
@@ -593,16 +611,13 @@ async function findRoleProbeReplayIn(
   return modelProbeResult.parse(previous.result);
 }
 
-async function assertMaintenanceAllowedIn(db: TransactionDB): Promise<void> {
-  await assertInstallationAdmittingIn(db);
-}
-
 async function resolveProbeReasoningEffortIn(
   sql: DatabaseTransaction,
   input: RoleSelectionInput,
 ): Promise<PlanningReasoning> {
-  if (input.role === "build") return input.reasoningEffort ?? (await codingReasoningIn(sql));
-  return input.reasoningEffort ?? "medium";
+  return input.role === "build"
+    ? (input.reasoningEffort ?? (await codingReasoningIn(sql)))
+    : (input.reasoningEffort ?? "medium");
 }
 
 async function admitRoleProbe(
@@ -630,7 +645,7 @@ async function admitRoleProbe(
         "conflict",
         "Reasoning selection is available for OpenAI models only.",
       );
-    await assertMaintenanceAllowedIn(db);
+    await assertInstallationAdmittingIn(db);
     await db.insert(operationTable).values({
       id: input.commandID,
       kind: MODEL_ROLE_PROBE_KIND,
@@ -730,11 +745,8 @@ async function settleRoleProbe(params: {
       });
     const { rules } = await createModelSettingsController(database).get(sql);
     rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
-    if (input.role === "build") {
-      rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
-    } else if (input.reasoningEffort) {
-      rules.planning.reasoningEffort = input.reasoningEffort;
-    }
+    if (input.role === "build") rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
+    else if (input.reasoningEffort) rules.planning.reasoningEffort = input.reasoningEffort;
     if (defaults) {
       const field = input.role === "planning" ? "planningModelId" : "buildModelId";
       await db
@@ -895,14 +907,15 @@ export function createModelService(dependencies: {
     },
     async catalogue(userID: string) {
       await access.requireSystemManager(userID);
-      return {
-        providers: await providerCatalogue(),
-        connections: await connections.list(userID),
-        roles: await connections.roles(userID),
-        deployment: deploymentModelConnections(signingKey).map(
-          ({ apiKey: _secret, ...metadata }) => metadata,
-        ),
-      };
+      const [providers, connectionList, roles] = await Promise.all([
+        providerCatalogue(),
+        connections.list(userID),
+        connections.roles(userID),
+      ]);
+      const deployment = deploymentModelConnections(signingKey).map(
+        ({ apiKey: _s, ...meta }) => meta,
+      );
+      return { providers, connections: connectionList, roles, deployment };
     },
     async connection(userID: string, connectionID: string) {
       await access.requireSystemManager(userID);
@@ -917,18 +930,18 @@ export function createModelService(dependencies: {
       input: { role: "planning" | "build"; commandID: string; version: number },
     ) {
       await access.requireSystemManager(userID);
-      const configured = deploymentModelConnections(signingKey).find(
-        (value) => value.role === input.role,
-      );
+      const configured = deploymentModelConnections(signingKey).find((v) => v.role === input.role);
       if (!configured?.configured || !configured.apiKey)
         throw new CommandError("conflict", "No deployment connection is configured for this role");
+      const { connectionID, provider, endpoint, apiKey } = configured;
+      const { commandID, version } = input;
       return connections.save(userID, {
-        commandID: input.commandID,
-        connectionID: configured.connectionID,
-        version: input.version,
-        provider: configured.provider,
-        endpoint: configured.endpoint,
-        apiKey: configured.apiKey,
+        commandID,
+        version,
+        connectionID,
+        provider,
+        endpoint,
+        apiKey,
       });
     },
     async selectRole(

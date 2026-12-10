@@ -12,6 +12,7 @@ import {
   or,
 } from "drizzle-orm";
 import { z } from "zod";
+import { emergencyAdministratorID } from "#auth/policy";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
@@ -127,9 +128,19 @@ function buildRedeemHeaders(
   return headers;
 }
 
+export type RuntimeIdentityPolicy = {
+  readonly companySignIn: boolean;
+  readonly emergencyOnly: boolean;
+};
+
+export type RuntimeIdentityPolicyReader = () =>
+  | Promise<RuntimeIdentityPolicy>
+  | RuntimeIdentityPolicy;
+
 export interface RuntimeAccessOptions {
   now?: () => number;
   validationCacheTTLMS?: number;
+  policy?: RuntimeIdentityPolicyReader;
 }
 
 export function createRuntimeAccess(
@@ -162,34 +173,59 @@ export function createRuntimeAccess(
     validatedUntil.delete(token);
     onRevoke(token);
   }
-  async function valid(grant: Grant) {
-    if (grant.expires <= now()) return false;
+  async function validCredential(
+    grant: Grant,
+    currentPolicy: RuntimeIdentityPolicy | undefined,
+  ): Promise<boolean> {
+    const restricted =
+      Boolean(currentPolicy?.companySignIn) && grant.userID !== emergencyAdministratorID;
+    const db = drizzleTransaction(database.client);
     if (grant.sshKeyID) {
-      const keys = await drizzleTransaction(database.client)
+      const keys = await db
         .select({ id: userSSHKey.id })
         .from(userSSHKey)
         .where(and(eq(userSSHKey.id, grant.sshKeyID), eq(userSSHKey.userId, grant.userID)))
         .limit(1);
       if (!keys.length) return false;
-    } else {
-      if (!grant.sessionID) return false;
-      const sessions = await drizzleTransaction(database.client)
+      if (!restricted) return true;
+      const ssoSessions = await db
         .select({ id: authSession.id })
         .from(authSession)
         .where(
           and(
-            eq(authSession.id, grant.sessionID),
             eq(authSession.userId, grant.userID),
             gt(authSession.expiresAt, expression`now()`),
-            ne(authSession.loginMethod, "identity-test"),
-            or(
-              ne(authSession.loginMethod, "sso"),
-              gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
-            ),
+            eq(authSession.loginMethod, "sso"),
+            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
           ),
-        );
-      if (!sessions.length) return false;
+        )
+        .limit(1);
+      return ssoSessions.length > 0;
     }
+    if (!grant.sessionID) return false;
+    const sessions = await db
+      .select({ id: authSession.id })
+      .from(authSession)
+      .where(
+        and(
+          eq(authSession.id, grant.sessionID),
+          eq(authSession.userId, grant.userID),
+          gt(authSession.expiresAt, expression`now()`),
+          ne(authSession.loginMethod, "identity-test"),
+          ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
+          or(
+            ne(authSession.loginMethod, "sso"),
+            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+          ),
+        ),
+      );
+    return sessions.length > 0;
+  }
+  async function valid(grant: Grant) {
+    if (grant.expires <= now()) return false;
+    const currentPolicy = await options?.policy?.();
+    if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
+    if (!(await validCredential(grant, currentPolicy))) return false;
     try {
       await access.requireRuntime(grant.userID, grant.attemptID, grant.channel);
       return true;

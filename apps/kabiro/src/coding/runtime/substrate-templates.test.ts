@@ -708,4 +708,159 @@ describe("native Browser template and desktop VNC handler", () => {
     await Bun.sleep(60);
     expect(coldCleaned).toEqual(["attempt-cold"]);
   });
+
+  test.each([
+    {
+      label: "revokeUser detaches attached sockets and keeps other users intact",
+      stage: "attached" as const,
+      action: "revokeUser" as const,
+      expectedReason: "User disabled",
+    },
+    {
+      label: "revokeUser aborts mid-resolveSessionId without opening VNC stream",
+      stage: "mid-resolve" as const,
+      action: "revokeUser" as const,
+      expectedReason: "Session access revoked",
+    },
+    {
+      label: "revokeUser closes stream when revoked mid-openVnc",
+      stage: "mid-open" as const,
+      action: "revokeUser" as const,
+      expectedReason: "Session access revoked",
+    },
+    {
+      label: "sweep revokes unauthorized sockets using sessionID and changeId",
+      stage: "attached" as const,
+      action: "sweep" as const,
+      expectedReason: "Session access revoked",
+    },
+  ])("desktop VNC handler: $label", async ({ stage, action, expectedReason }) => {
+    const streamCloses: string[] = [];
+    const openVncCalls: string[] = [];
+    const resolveGate = Promise.withResolvers<string | undefined>();
+    const openVncGate = Promise.withResolvers<void>();
+    const handler = createDesktopVncHandler(
+      {
+        async openVnc(sessionId) {
+          openVncCalls.push(sessionId);
+          if (stage === "mid-open" && sessionId === "session-target") await openVncGate.promise;
+          return { send() {}, close: () => streamCloses.push(sessionId) };
+        },
+        findLiveSessionForAttempt: (id) => {
+          if (stage === "mid-resolve" && id === "attempt-target") return undefined;
+          return id === "attempt-target" ? "session-target" : "session-other";
+        },
+        sessionBelongsToChange: () => true,
+      },
+      {
+        idleTimeoutMs: 50,
+        ensurePreviewSession: async (attemptID) =>
+          attemptID === "attempt-target" ? resolveGate.promise : "session-other",
+      },
+    );
+
+    const makeSock = (data: DesktopVncSocketData) => {
+      let state = 1;
+      const closeCalls: Array<{ code?: number; reason?: string }> = [];
+      const socket = {
+        data,
+        get readyState() {
+          return state;
+        },
+        sendBinary: () => 0,
+        close: (code?: number, reason?: string) => {
+          closeCalls.push({
+            ...(code !== undefined ? { code } : {}),
+            ...(reason !== undefined ? { reason } : {}),
+          });
+          state = 3;
+          // Simulate Bun invoking close() callback synchronously/asynchronously after socket.close().
+          handler.close(socket);
+        },
+      } as unknown as ServerWebSocket<DesktopVncSocketData>;
+      return { socket, closeCalls };
+    };
+
+    const target = makeSock({
+      kind: "desktop-vnc",
+      mode: "preview",
+      readOnly: false,
+      userID: "u-revoked",
+      sessionID: "sess-revoked",
+      attemptID: "attempt-target",
+    });
+    const bystander = makeSock({
+      kind: "desktop-vnc",
+      mode: "preview",
+      readOnly: false,
+      userID: "u-keep",
+      sessionID: "sess-keep",
+      attemptID: "attempt-target",
+    });
+    const qaLive = makeSock({
+      kind: "desktop-vnc",
+      mode: "qa-live",
+      readOnly: true,
+      userID: "u-revoked",
+      sessionID: "sess-revoked",
+      sessionId: "session-qa",
+      changeId: "change-1",
+    });
+
+    if (stage === "attached") {
+      handler.open(bystander.socket);
+      handler.open(target.socket);
+      handler.open(qaLive.socket);
+      await Bun.sleep(10);
+      expect(handler.activePreviewViewers("attempt-target")).toBe(2);
+    } else {
+      handler.open(target.socket);
+      await Bun.sleep(10);
+    }
+
+    const swept: DesktopVncSocketData[] = [];
+    if (action === "revokeUser") {
+      handler.revokeUser(
+        "u-revoked",
+        expectedReason === "Session access revoked" ? undefined : expectedReason,
+      );
+    } else {
+      await handler.sweep(async (data) => {
+        swept.push(data);
+        return data.sessionID === "sess-keep";
+      });
+    }
+
+    if (stage === "mid-resolve") {
+      resolveGate.resolve("session-target");
+      await Bun.sleep(10);
+      expect(openVncCalls).toEqual([]);
+      expect(handler.activePreviewViewers("attempt-target")).toBe(0);
+    } else if (stage === "mid-open") {
+      openVncGate.resolve();
+      await Bun.sleep(10);
+      expect(streamCloses).toEqual(["session-target"]);
+      expect(handler.activePreviewViewers("attempt-target")).toBe(0);
+    } else {
+      // Idempotent if close() fires again.
+      handler.close(target.socket);
+      expect(handler.activePreviewViewers("attempt-target")).toBe(1);
+      expect(streamCloses.filter((s) => s === "session-target")).toHaveLength(1);
+      expect(streamCloses.filter((s) => s === "session-qa")).toHaveLength(1);
+      expect(qaLive.closeCalls).toEqual([{ code: 1008, reason: expectedReason }]);
+      expect(bystander.closeCalls).toEqual([]);
+      if (action === "sweep") {
+        expect(swept).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sessionID: "sess-revoked", changeId: "change-1" }),
+            expect.objectContaining({ sessionID: "sess-keep" }),
+          ]),
+        );
+      }
+      handler.close(bystander.socket);
+      expect(handler.activePreviewViewers("attempt-target")).toBe(0);
+    }
+
+    expect(target.closeCalls).toEqual([{ code: 1008, reason: expectedReason }]);
+  });
 });

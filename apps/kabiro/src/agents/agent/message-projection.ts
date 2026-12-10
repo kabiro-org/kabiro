@@ -1,3 +1,4 @@
+import type { AgentTodoItem } from "./contracts";
 import { bounded, readableError } from "./native-errors";
 
 export type ActivityNavigation = { path: string; diff?: string; truncated?: boolean };
@@ -137,7 +138,137 @@ function objectString(value: unknown, key: string) {
   return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
 }
 
+const TODO_TOOL_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
+const MAX_AGENT_TODOS = 30;
+const MAX_AGENT_TODO_CONTENT = 400;
+const MAX_AGENT_TODO_ID = 120;
+
+function isTodoToolName(name: string): boolean {
+  const normalized = name.trim().toLowerCase();
+  return (
+    TODO_TOOL_NAMES.has(normalized) ||
+    normalized.endsWith("_todowrite") ||
+    normalized.endsWith("_todo_write") ||
+    normalized.endsWith("_update_plan")
+  );
+}
+
+function normalizeTodoStatus(value: unknown): AgentTodoItem["status"] {
+  if (typeof value !== "string") return "pending";
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "done" || normalized === "complete" || normalized === "completed") {
+    return "completed";
+  }
+  if (
+    normalized === "in_progress" ||
+    normalized === "in-progress" ||
+    normalized === "active" ||
+    normalized === "running"
+  ) {
+    return "in_progress";
+  }
+  if (normalized === "cancelled" || normalized === "canceled" || normalized === "skipped") {
+    return "cancelled";
+  }
+  return "pending";
+}
+
+function parseTodoList(rawList: readonly unknown[]): AgentTodoItem[] {
+  const items: AgentTodoItem[] = [];
+  const seenIDs = new Set<string>();
+  for (let index = 0; index < rawList.length && items.length < MAX_AGENT_TODOS; index += 1) {
+    const entry = rawList[index];
+    if (!entry || typeof entry !== "object") continue;
+    const rawContent =
+      objectString(entry, "content") ??
+      objectString(entry, "text") ??
+      objectString(entry, "step") ??
+      objectString(entry, "title");
+    if (!rawContent) continue;
+    const rawId =
+      objectString(entry, "id") ??
+      (typeof (entry as { id?: unknown }).id === "number"
+        ? String((entry as { id: number }).id)
+        : null);
+    const baseId = rawId ? bounded(rawId, MAX_AGENT_TODO_ID) : `todo-${index + 1}`;
+    const id = seenIDs.has(baseId) ? bounded(`${baseId}-${index + 1}`, MAX_AGENT_TODO_ID) : baseId;
+    seenIDs.add(id);
+    items.push({
+      id,
+      content: bounded(rawContent, MAX_AGENT_TODO_CONTENT),
+      status: normalizeTodoStatus((entry as { status?: unknown }).status),
+    });
+  }
+  return items;
+}
+
+export function readOpenCodePageMessages(page: unknown): unknown[] {
+  if (Array.isArray(page)) return page;
+  if (page && typeof page === "object" && "data" in page && Array.isArray(page.data)) {
+    return page.data;
+  }
+  return [];
+}
+
+type AssistantTodoMessage = {
+  type: "assistant";
+  content: readonly unknown[];
+  time?: { created?: unknown };
+};
+
+function isAssistantTodoMessage(entry: unknown): entry is AssistantTodoMessage {
+  if (!entry || typeof entry !== "object") return false;
+  const record = entry as { type?: unknown; content?: unknown };
+  return record.type === "assistant" && Array.isArray(record.content);
+}
+
+function messageCreatedAt(entry: AssistantTodoMessage): number {
+  return typeof entry.time?.created === "number" ? entry.time.created : 0;
+}
+
+function extractTodosFromToolPart(part: unknown): AgentTodoItem[] | null {
+  if (!part || typeof part !== "object") return null;
+  const tool = part as ProjectMessageContent;
+  if (tool.type !== "tool" || typeof tool.name !== "string" || !isTodoToolName(tool.name)) {
+    return null;
+  }
+  if (tool.state?.status === "streaming" || tool.state?.status === "error") return null;
+  const input = tool.state?.input;
+  if (!input || typeof input !== "object") return null;
+  const rawList =
+    "todos" in input && Array.isArray(input.todos)
+      ? input.todos
+      : "plan" in input && Array.isArray(input.plan)
+        ? input.plan
+        : null;
+  if (!rawList) return null;
+  if (rawList.length === 0) return [];
+  const parsed = parseTodoList(rawList);
+  return parsed.length > 0 ? parsed : null;
+}
+
+export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
+  const candidates: Array<{ entry: AssistantTodoMessage; index: number }> = [];
+  for (const [index, entry] of readOpenCodePageMessages(page).entries()) {
+    if (isAssistantTodoMessage(entry)) candidates.push({ entry, index });
+  }
+  candidates.sort(
+    (left, right) =>
+      messageCreatedAt(left.entry) - messageCreatedAt(right.entry) || left.index - right.index,
+  );
+
+  let latest: AgentTodoItem[] = [];
+  for (const { entry } of candidates) {
+    for (const part of entry.content) {
+      const parsed = extractTodosFromToolPart(part);
+      if (parsed !== null) latest = parsed;
+    }
+  }
+  return latest;
+}
+
 function toolSummary(name: string, input: unknown) {
+  if (isTodoToolName(name)) return "Updated plan";
   const path = objectString(input, "path") ?? objectString(input, "file");
   const command = objectString(input, "command");
   const query = objectString(input, "query") ?? objectString(input, "pattern");

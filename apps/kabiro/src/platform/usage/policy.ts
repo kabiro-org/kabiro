@@ -101,47 +101,91 @@ export async function policyIn(sql: SQL, projectID: string | null) {
     version: Number(projectID ? (project?.version ?? 0) : (kabiro?.version ?? 0)),
   };
 }
-export async function codingBudgetIn(sql: SQL, projectID: string | null, continuation: boolean) {
-  await lockUsageIn(sql);
-  const policy = await policyIn(sql, projectID);
-  const scopes = [
-    { scope: null, policy: policy.kabiro },
-    ...(projectID ? [{ scope: projectID, policy: policy.effective }] : []),
+async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: string) {
+  const [usage] = await sql<
+    Array<{
+      kabiroCost: string;
+      kabiroUnknown: boolean;
+      projectCost: string;
+      projectUnknown: boolean;
+      reset: Date;
+    }>
+  >`
+    WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone} AS starts,
+      (date_trunc('month',now() AT TIME ZONE ${timezone})+interval '1 month') AT TIME ZONE ${timezone} AS ends)
+    SELECT coalesce(sum(entry.known_nano_usd),0)::text AS "kabiroCost",
+      coalesce(bool_or(operation.id IS NOT NULL AND ((operation.rate IS NULL AND operation.created_at>=period.starts) OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL) OR
+        (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts))),false) AS "kabiroUnknown",
+      coalesce(sum(entry.known_nano_usd) FILTER (WHERE operation.project_id=${projectID}::uuid),0)::text AS "projectCost",
+      coalesce(bool_or((operation.rate IS NULL AND operation.created_at>=period.starts) OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL) OR
+        (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts))
+        FILTER (WHERE operation.id IS NOT NULL AND operation.project_id=${projectID}::uuid),false) AS "projectUnknown",
+      (SELECT ends FROM period) AS reset FROM period
+    LEFT JOIN kabiro.usage_operation operation ON operation.purpose='coding'
+    LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
+      AND entry.occurred_at>=period.starts AND entry.occurred_at<period.ends
+    WHERE operation.id IS NULL OR entry.event_id IS NOT NULL OR operation.created_at>=period.starts`;
+  return usage;
+}
+
+function buildCodingBudget(
+  policy: Awaited<ReturnType<typeof policyIn>>,
+  usage: Awaited<ReturnType<typeof queryCodingUsageIn>>,
+  projectID: string | null,
+  continuation: boolean,
+) {
+  const reset = usage?.reset ? new Date(usage.reset).toISOString() : null;
+  const scopeEntries = [
+    {
+      scope: null as string | null,
+      policy: policy.kabiro,
+      cost: usage?.kabiroCost ?? "0",
+      unknown: usage?.kabiroUnknown ?? false,
+    },
+    ...(projectID
+      ? [
+          {
+            scope: projectID as string | null,
+            policy: policy.effective,
+            cost: usage?.projectCost ?? "0",
+            unknown: usage?.projectUnknown ?? false,
+          },
+        ]
+      : []),
   ];
-  const results = [];
-  for (const scope of scopes) {
-    const [usage] = await sql<Array<{ cost: string; unknown: boolean; reset: Date }>>`
-      WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
-        (date_trunc('month',now() AT TIME ZONE ${policy.timezone})+interval '1 month') AT TIME ZONE ${policy.timezone} AS ends)
-      SELECT coalesce(sum(entry.known_nano_usd),0)::text AS cost,
-        coalesce(bool_or(operation.id IS NOT NULL AND ((operation.rate IS NULL AND operation.created_at>=period.starts) OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL) OR
-          (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts))),false) AS unknown,
-        (SELECT ends FROM period) AS reset FROM period
-      LEFT JOIN kabiro.usage_operation operation ON operation.purpose='coding'
-        AND (${scope.scope}::uuid IS NULL OR operation.project_id=${scope.scope})
-      LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-        AND entry.occurred_at>=period.starts AND entry.occurred_at<period.ends
-      WHERE operation.id IS NULL OR entry.event_id IS NOT NULL OR operation.created_at>=period.starts`;
+  const results = scopeEntries.map((entry) => {
     const decision = codingDecision({
-      policy: scope.policy,
-      knownNanoUSD: BigInt(usage?.cost ?? "0"),
-      unknown: usage?.unknown ?? false,
+      policy: entry.policy,
+      knownNanoUSD: BigInt(entry.cost),
+      unknown: entry.unknown,
       continuation,
     });
-    results.push({
+    return {
       ...decision,
-      scope: scope.scope,
-      incomplete: usage?.unknown ?? false,
-      knownNanoUSD: usage?.cost ?? "0",
-      reset: usage?.reset ? new Date(usage.reset).toISOString() : null,
-    });
-  }
+      scope: entry.scope,
+      incomplete: entry.unknown,
+      knownNanoUSD: entry.cost,
+      reset,
+    };
+  });
   return {
     ...policy,
     scopes: results,
     allowed: results.every((value) => value.allowed),
     reason: results.find((value) => !value.allowed)?.reason ?? null,
   };
+}
+
+export async function codingBudgetIn(
+  sql: SQL,
+  projectID: string | null,
+  continuation: boolean,
+  options: { lock?: boolean } = {},
+) {
+  if (options.lock ?? true) await lockUsageIn(sql);
+  const policy = await policyIn(sql, projectID);
+  const usage = await queryCodingUsageIn(sql, projectID, policy.timezone);
+  return buildCodingBudget(policy, usage, projectID, continuation);
 }
 type PolicyCommandInput = typeof executionPolicyCommand._output;
 type TransactionDB = ReturnType<typeof drizzleTransaction>;
@@ -222,10 +266,13 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   }
   return {
     async get(actorID: string, projectID: string | null) {
-      return database.client.begin(async (sql) => {
-        const rights = await authorize(sql, actorID, projectID, false);
-        const budget = await codingBudgetIn(sql, projectID, false);
-        const summary = await sql<
+      const [rights, policy] = await Promise.all([
+        database.client.begin((sql) => authorize(sql, actorID, projectID, false)),
+        policyIn(database.client, projectID),
+      ]);
+      const [usage, summary, [projectAgentTotal], allocation] = await Promise.all([
+        queryCodingUsageIn(database.client, projectID, policy.timezone),
+        database.client<
           Array<{
             provider: string;
             model: string;
@@ -239,7 +286,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             cacheWrite: string;
           }>
         >`
-          WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${budget.timezone}) AT TIME ZONE ${budget.timezone} AS starts)
+          WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts)
           SELECT operation.provider,operation.model,operation.purpose,
             coalesce(sum(entry.known_nano_usd),0)::text AS "knownNanoUSD",
             coalesce(bool_or(entry.nano_usd IS NULL),false) AS incomplete,
@@ -253,27 +300,29 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           WHERE (entry.event_id IS NOT NULL OR operation.created_at>=period.starts)
             AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
             AND (${rights.manager} OR operation.user_id=${actorID})
-          GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`;
-        const [projectAgentTotal] = await sql<Array<{ knownNanoUSD: string; incomplete: boolean }>>`
+          GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
+        database.client<Array<{ knownNanoUSD: string; incomplete: boolean }>>`
           SELECT coalesce(sum(entry.known_nano_usd),0)::text AS "knownNanoUSD",coalesce(bool_or(entry.nano_usd IS NULL),false) AS incomplete
           FROM kabiro.usage_operation operation LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-            AND entry.occurred_at>=date_trunc('month',now() AT TIME ZONE ${budget.timezone}) AT TIME ZONE ${budget.timezone}
+            AND entry.occurred_at>=date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone}
             AND entry.occurred_at<now()
           WHERE operation.purpose<>'coding' AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
-            AND (entry.event_id IS NOT NULL OR operation.created_at>=date_trunc('month',now() AT TIME ZONE ${budget.timezone}) AT TIME ZONE ${budget.timezone})`;
-        // Members may see inherited restrictions, never another Project's consumption.
-        return {
-          ...budget,
-          scopes: rights.systemManager
-            ? budget.scopes
-            : budget.scopes.filter((scope) => scope.scope === projectID),
-          canEdit: rights.manager,
-          summary,
-          detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
-          allocation: await computeAllocationIn(sql, projectID),
-          projectAgentTotal: projectAgentTotal ?? { knownNanoUSD: "0", incomplete: false },
-        };
-      });
+            AND (entry.event_id IS NOT NULL OR operation.created_at>=date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone})`,
+        computeAllocationIn(database.client, projectID),
+      ]);
+      const budget = buildCodingBudget(policy, usage, projectID, false);
+      // Members may see inherited restrictions, never another Project's consumption.
+      return {
+        ...budget,
+        scopes: rights.systemManager
+          ? budget.scopes
+          : budget.scopes.filter((scope) => scope.scope === projectID),
+        canEdit: rights.manager,
+        summary,
+        detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
+        allocation,
+        projectAgentTotal: projectAgentTotal ?? { knownNanoUSD: "0", incomplete: false },
+      };
     },
     async set(actorID: string, projectID: string | null, raw: unknown) {
       const input = executionPolicyCommand.parse(raw);

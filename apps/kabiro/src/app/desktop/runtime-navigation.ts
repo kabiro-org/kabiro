@@ -104,6 +104,28 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     );
   }
 
+  async function openIDEFile(filePath: string, line?: number) {
+    if (!dependencies.canDevelopProject()) return;
+    const projectID = dependencies.selectedProjectID();
+    if (!projectID) return;
+    const target =
+      dependencies.ideTargets().find((entry) => !entry.changeId) ?? dependencies.ideTargets()[0];
+    if (!target) return;
+    await openIDETarget(target);
+    const tabID = `ide:${target.id}`;
+    const tab = dependencies.workspaceTabs().find((candidate) => candidate.id === tabID);
+    if (dependencies.selectedProjectID() !== projectID || !tab?.workspaceID) return;
+    const normalizedPath = filePath.replace(/^\/+/, "").trim();
+    if (!normalizedPath) return;
+    dependencies.setIDENavigation({
+      id: crypto.randomUUID(),
+      workspaceID: tab.workspaceID,
+      path: normalizedPath,
+      kind: "file",
+      ...(line && line > 0 ? { line } : {}),
+    });
+  }
+
   async function openChatActivity(message: AgentMessage, kind: "file" | "diff") {
     const navigation = message.activity?.navigation;
     const projectID = dependencies.selectedProjectID();
@@ -277,6 +299,7 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
 
   return {
     openIDETarget,
+    openIDEFile,
     openChatActivity,
     openPreviewTarget,
     retryMainPreview,

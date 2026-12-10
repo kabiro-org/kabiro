@@ -524,6 +524,35 @@ test("IDE identity, manifest bounds, incompatible fencing, and observation valid
   expect(() => validate(input, { ...ns, labels: {} }, pod)).toThrow("ownership");
 });
 
+test.each([
+  ["ImagePullBackOff", true],
+  ["ErrImagePull", false],
+  ["CrashLoopBackOff", true],
+  ["CreateContainerConfigError", true],
+  ["InvalidImageName", true],
+  ["ContainerCreating", false],
+  ["PodInitializing", false],
+] as const)(
+  "IDE observation classifies container waiting reason %s as failed=%s",
+  (reason, expectedFailed) => {
+    const ns = { uid: "namespace", labels: intendedNs.metadata.labels };
+    const pendingPod = {
+      ...readyPod(input),
+      status: {
+        phase: "Pending",
+        conditions: [{ type: "Ready", status: "False" }],
+        containerStatuses: [{ state: { waiting: { reason } } }],
+      },
+    };
+    expect(validateDeveloperIDEObservation(input, ns, pendingPod)).toEqual({
+      namespaceUID: "namespace",
+      podUID: "pod",
+      ready: false,
+      failed: expectedFailed,
+    });
+  },
+);
+
 test("IDE K8s client creates hardened Namespace+Pod, blocks conflicts/lost replies/bad namespaces, classifies errors", async () => {
   const calls: { args: string[]; input?: string }[] = [];
   const client = k8s(async (args, raw) => {

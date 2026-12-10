@@ -5,6 +5,7 @@ import {
   createVoiceStreamHandler,
   deriveVoiceRealtimeURL,
   VOICE_STREAM_MAX_FRAME_BYTES,
+  type VoiceStreamHandler,
   type VoiceStreamSocketData,
 } from "./stream";
 
@@ -59,11 +60,14 @@ async function withVoiceProxy(
     model?: string;
     apiKey?: string;
     maxConcurrent?: number;
-    socketData?: Partial<VoiceStreamSocketData>;
+    socketData?:
+      | Partial<VoiceStreamSocketData>
+      | ((req: Request) => Partial<VoiceStreamSocketData>);
     onUpgrade?: (req: Request) => void;
     onUpstreamMessage?: (ws: ServerWebSocket<unknown>, msg: Record<string, unknown>) => void;
+    onUpstreamClose?: () => void;
   },
-  fn: (wsUrl: string) => Promise<void>,
+  fn: (wsUrl: string, handler: VoiceStreamHandler) => Promise<void>,
 ) {
   const upstream = Bun.serve({
     port: 0,
@@ -75,6 +79,9 @@ async function withVoiceProxy(
     websocket: {
       message(ws, raw) {
         opts.onUpstreamMessage?.(ws, JSON.parse(String(raw)) as Record<string, unknown>);
+      },
+      close() {
+        opts.onUpstreamClose?.();
       },
     },
   });
@@ -91,8 +98,9 @@ async function withVoiceProxy(
     port: 0,
     hostname: "127.0.0.1",
     fetch(req, server) {
+      const extra = typeof opts.socketData === "function" ? opts.socketData(req) : opts.socketData;
       return server.upgrade(req, {
-        data: { kind: "voice-stream", userID: "user-1", ...opts.socketData },
+        data: { kind: "voice-stream", userID: "user-1", ...extra },
       })
         ? undefined
         : new Response("Upgrade failed", { status: 400 });
@@ -104,7 +112,7 @@ async function withVoiceProxy(
     },
   });
   try {
-    await fn(`ws://127.0.0.1:${proxy.port}/api/voice/stream`);
+    await fn(`ws://127.0.0.1:${proxy.port}/api/voice/stream`, handler);
   } finally {
     await proxy.stop(true);
     await upstream.stop(true);
@@ -387,6 +395,71 @@ describe("voice realtime URL derivation and streaming proxy", () => {
       },
     );
   });
+
+  test.each([
+    { label: "revokeUser", mode: "revokeUser" as const },
+    { label: "sweep", mode: "sweep" as const },
+  ])(
+    "voice stream handler $label closes upstream WS and releases activeStreams",
+    async ({ mode }) => {
+      const upstreamClosed = Promise.withResolvers<void>();
+      await withVoiceProxy(
+        {
+          maxConcurrent: 2,
+          socketData: (req) => {
+            const url = new URL(req.url);
+            const sessionID = url.searchParams.get("session");
+            return {
+              userID: url.searchParams.get("user") ?? "user-1",
+              ...(sessionID ? { sessionID } : {}),
+            };
+          },
+          onUpstreamClose: () => upstreamClosed.resolve(),
+        },
+        async (url, handler) => {
+          const revoked = connectClient(`${url}?user=user-revoked&session=sess-revoked`);
+          const kept = connectClient(`${url}?user=user-keep&session=sess-keep`);
+          await revoked.waitFor((m) => m["type"] === "ready");
+          await kept.waitFor((m) => m["type"] === "ready");
+
+          // Both concurrency slots are occupied.
+          const busy = connectClient(`${url}?user=user-third&session=sess-third`);
+          expect(await busy.waitFor((m) => m["type"] === "error")).toMatchObject({
+            code: "voice.stream_busy",
+          });
+          expect((await busy.closed).code).toBe(1013);
+
+          const swept: VoiceStreamSocketData[] = [];
+          if (mode === "revokeUser") {
+            handler.revokeUser("user-revoked");
+          } else {
+            await handler.sweep(async (data) => {
+              swept.push(data);
+              return data.sessionID === "sess-keep";
+            });
+            expect(swept).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ userID: "user-revoked", sessionID: "sess-revoked" }),
+                expect.objectContaining({ userID: "user-keep", sessionID: "sess-keep" }),
+              ]),
+            );
+          }
+
+          expect(await revoked.closed).toEqual({ code: 1008, reason: "Session access revoked" });
+          await upstreamClosed.promise;
+
+          // Released slot allows a new stream while the kept user remains connected.
+          const replacement = connectClient(`${url}?user=user-new&session=sess-new`);
+          await replacement.waitFor((m) => m["type"] === "ready");
+          expect(kept.ws.readyState).toBe(WebSocket.OPEN);
+
+          kept.ws.send(JSON.stringify({ type: "cancel" }));
+          replacement.ws.send(JSON.stringify({ type: "cancel" }));
+          await Promise.all([kept.closed, replacement.closed]);
+        },
+      );
+    },
+  );
 });
 
 describe("voice HTTP routes", () => {

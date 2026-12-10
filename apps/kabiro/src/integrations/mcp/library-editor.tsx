@@ -1,6 +1,7 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type { MCPDefinition } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
@@ -245,7 +246,7 @@ export function MCPLibraryEditor(props: {
 }) {
   const [showConnectionSettings, setShowConnectionSettings] = createSignal(false);
   let wasOpen = false;
-  createEffect(
+  createChangeEffect(
     () => props.open,
     (open) => {
       if (open && !wasOpen) {

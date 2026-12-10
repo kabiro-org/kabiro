@@ -6,6 +6,7 @@ import { project, runtimeAttempt, substrateProvision } from "#db/schema";
 import {
   runtimeIdentity,
   runtimePublicationToken,
+  substrateKabiroURL,
   substrateRepositoryCloneURL,
 } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
@@ -368,8 +369,9 @@ async function buildIsolatedProvisionPlan(options: {
     secretKey: currentEnvironment?.secretKey ?? null,
   };
   const connectorURL = new URL(selected.connectorURL);
-  const kabiroOrigin = `https://${connectorURL.host}`;
-  const runtimeAllowedHost = `.runtime.${connectorURL.hostname}`;
+  const publicOriginURL = new URL(process.env["KABIRO_BASE_URL"] || `https://${connectorURL.host}`);
+  const kabiroOrigin = publicOriginURL.origin;
+  const runtimeAllowedHost = `.runtime.${publicOriginURL.hostname}`;
   const contract =
     purpose.isolatedKind === "staging"
       ? await readContract(scope.repository, scope.revision)
@@ -406,10 +408,10 @@ async function buildIsolatedProvisionPlan(options: {
           publication: {
             id: purpose.isolatedID,
             version: scope.version,
-            credentialURL: new URL(
+            credentialURL: substrateKabiroURL(
               `/internal/releases/${purpose.isolatedID}/credentials`,
-              kabiroOrigin,
-            ).href,
+              selected,
+            ),
             credentialToken: runtimePublicationToken(secret, purpose.isolatedID),
             registryURL: forgeURL,
           },

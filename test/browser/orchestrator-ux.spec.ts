@@ -165,12 +165,22 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await selectDraftEditorRange(page, 0, 6);
   const toolbar = page.locator(".ticket-draft-workspace .selection-toolbar");
   await expect(toolbar).toBeVisible();
-  for (const label of ["Heading", "Bullet list", "Checklist", "Bold", "Italic", "Code", "Link"]) {
+  for (const label of [
+    "Text",
+    "Heading 1",
+    "Heading 2",
+    "Heading 3",
+    "Bold",
+    "Italic",
+    "Strikethrough",
+    "Code",
+    "Link",
+  ]) {
     await expect(toolbar.getByRole("button", { name: label, exact: true })).toBeVisible();
   }
   await expect(toolbar.locator(".voice-trigger-button")).toBeVisible();
 
-  await page.getByRole("button", { name: "Save as idea", exact: true }).click();
+  await page.getByRole("button", { name: "Park in Ideas", exact: true }).click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   expect(
     await database.client`SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectID}`,
@@ -372,14 +382,42 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
     "data-slot",
     "secondary",
   );
+  // Two non-orchestrator windows open -> window headers are draggable & swappable
+  await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toHaveAttribute(
+    "data-draggable-header",
+    "true",
+  );
 
-  // Drop Wiki onto the LEFT half while Chat is open -> Wiki lands on LEFT ("primary"), Chat on RIGHT ("secondary")
-  await page.getByRole("button", { name: "Home", exact: true }).click();
+  // Hovering the vertical resize divider positions its tooltip at the divider near the pointer, not above the windows
+  const divider = page.locator(".tiled-split-divider");
+  const dividerBox = await divider.boundingBox();
+  expect(dividerBox).toBeTruthy();
+  const hoverY = Math.round((dividerBox?.y ?? 0) + (dividerBox?.height ?? 0) * 0.5);
+  await page.mouse.move(Math.round((dividerBox?.x ?? 0) + (dividerBox?.width ?? 0) * 0.5), hoverY);
+  const dividerTip = page.locator(".kabiro-smart-tooltip");
+  await expect(dividerTip).toContainText("Drag to resize");
+  const tipBox = await dividerTip.boundingBox();
+  expect(tipBox).toBeTruthy();
+  expect(tipBox?.y ?? 0).toBeGreaterThan((dividerBox?.y ?? 0) + 100);
+  expect(Math.abs((tipBox?.y ?? 0) - hoverY)).toBeLessThan(80);
+
+  // With Orchestrator open beside a single window, Orchestrator stays static (no drag/swap on the single window)
+  await page.locator(".top-dock-pill").getByRole("button", { name: "Wiki", exact: true }).click();
   await page.locator(".dock-orchestrator-button").click();
+  await expect(page.locator(".chat-surface")).toBeVisible();
+  await expect(page.locator(".workspace-window-knowledge .desktop-pane-header")).toHaveAttribute(
+    "data-draggable-header",
+    "false",
+  );
+  await expect(page.locator(".workspace-window-knowledge .window-swap-button")).toHaveCount(0);
+
+  // Drop Wiki onto the LEFT half while Chat is open -> replaces Chat with Wiki on LEFT ("primary"), keeping Home on RIGHT ("secondary")
+  await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page.locator(".chat-surface")).toBeVisible();
   await dispatchStageDockDrag(page, "wiki", 0.2, ["dragenter", "drop"]);
   await expect(page.locator(".desktop-stage")).toHaveAttribute("data-split", "true");
   await expect(page.locator(".workspace-window-knowledge")).toHaveAttribute("data-slot", "primary");
+  await expect(page.locator(".stage-pane-chat")).toBeHidden();
 
   expect(errors).toEqual([]);
 });

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { architectureDiagramInput, type TechnicalDesignContent } from "#domain/requirement";
 
 export const diagramRendererVersion = "plantuml-mcp-js@0.2.4/viz@3.31.0";
+const MAX_CONCURRENT_RENDERS = 2;
 let active = 0;
 const renderedDiagram = z.object({
   valid: z.boolean(),
@@ -23,7 +24,7 @@ export async function renderArchitectureDiagram(
   diagram: TechnicalDesignContent["diagrams"][number],
 ): Promise<string> {
   architectureDiagramInput.parse(diagram);
-  if (active >= 2)
+  if (active >= MAX_CONCURRENT_RENDERS)
     throw new DiagramRenderFailure(
       "busy",
       "Diagram rendering is busy. Try again after it finishes.",
@@ -94,10 +95,16 @@ export async function renderArchitectureDiagrams(
   content: TechnicalDesignContent,
   options?: { allowUnrendered: true },
 ) {
-  const renders: (string | null)[] = [];
-  for (const diagram of content.diagrams) {
+  const diagrams = content.diagrams;
+  if (diagrams.length === 0) return [];
+  const renders = new Array<string | null>(diagrams.length);
+  let nextIndex = 0;
+  let failure: unknown;
+  let failed = false;
+
+  const renderOne = async (diagram: TechnicalDesignContent["diagrams"][number]) => {
     try {
-      renders.push(await renderArchitectureDiagram(diagram));
+      return await renderArchitectureDiagram(diagram);
     } catch (cause) {
       // Only a failed optional rendering can be retained as unavailable.
       // Source validation, unsafe SVG and unexpected publication errors remain hard failures.
@@ -107,8 +114,30 @@ export async function renderArchitectureDiagrams(
         cause.reason === "unsafe"
       )
         throw cause;
-      renders.push(null);
+      return null;
     }
-  }
+  };
+
+  const workerCount = Math.min(Math.max(1, MAX_CONCURRENT_RENDERS - active), diagrams.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (!failed) {
+        const index = nextIndex++;
+        if (index >= diagrams.length) return;
+        const diagram = diagrams[index];
+        if (!diagram) return;
+        try {
+          renders[index] = await renderOne(diagram);
+        } catch (cause) {
+          if (!failed) {
+            failed = true;
+            failure = cause;
+          }
+          return;
+        }
+      }
+    }),
+  );
+  if (failed) throw failure;
   return renders;
 }

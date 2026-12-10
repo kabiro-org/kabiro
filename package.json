@@ -29,6 +29,7 @@
     "upgrade": "bun scripts/kabiro/local-deploy.ts --upgrade",
     "reset": "bun scripts/kabiro/local-reset.ts",
     "status": "bun scripts/kabiro/local-status.ts",
+    "smoke:live": "bun scripts/kabiro/local-smoke.ts",
     "connect": "bun scripts/kubernetes/connect.ts",
     "check": "bun run check:docs && bun run db:check && bun run format:check && bun run lint && bun run typecheck && bun run test:unit && bun run connector:check && bun run substrate:check",
     "check:integration": "bun run check && bun run test:controllers",
@@ -57,6 +58,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.107",
     "@ai-sdk/deepseek": "3.0.89",
+    "@ai-sdk/google": "4.0.136",
     "@ai-sdk/openai": "4.0.122",
     "@better-auth/oauth-provider": "1.7.27",
     "@better-auth/scim": "1.7.27",

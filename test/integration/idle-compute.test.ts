@@ -334,3 +334,41 @@ test.each([
   },
   15_000,
 );
+
+test.each([
+  { ageSeconds: 60, expectRetry: true },
+  { ageSeconds: 5, expectRetry: false },
+])(
+  "idle sweep reconciles stalled pausing attempts only after 30s (age=$ageSeconds s)",
+  async ({ ageSeconds, expectRetry }) => {
+    const processFixture = await kabiroProcess();
+    const database = processFixture.connect();
+    let idle: ReturnType<typeof createIdleCompute> | undefined;
+    try {
+      const owned = await fixture(undefined, undefined, database);
+      await database.client`UPDATE kabiro.runtime_attempt
+        SET state='pausing', updated_at=now() - make_interval(secs => ${ageSeconds})
+        WHERE id=${owned.attemptID}`;
+      const retried: string[] = [];
+      idle = createIdleCompute(
+        database,
+        { claimIdle: () => false, releaseIdle: () => {} },
+        {
+          pause: async (id) => {
+            retried.push(id);
+            await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
+          },
+        },
+        60_000,
+        60_000,
+      );
+      await idle.sweep();
+      expect(retried).toEqual(expectRetry ? [owned.attemptID] : []);
+    } finally {
+      await idle?.close();
+      await database.client.end({ timeout: 2 });
+      await processFixture.dispose();
+    }
+  },
+  25_000,
+);

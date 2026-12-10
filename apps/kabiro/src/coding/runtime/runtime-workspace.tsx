@@ -1,11 +1,12 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { workspacePresence } from "#domain/interface";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
-import { VncStage } from "../review/vnc-stage";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
+import { VncStage } from "../review/vnc-stage";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
@@ -248,7 +249,7 @@ export function RuntimeWorkspace(props: {
     }
   }
 
-  createEffect(
+  createChangeEffect(
     () => [props.url, props.attemptID, Boolean(props.onRetry), retrying(), props.active] as const,
     ([url, attemptID, hasRetry, isRetrying, active]) => {
       if (url) {

@@ -3,8 +3,8 @@ import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { workspaceCodingSession } from "#db/schema";
 import { createOpenCodeClient, readOpenCodeWorkspace } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
 import { createModelSettingsController } from "../../agents/models/api";
+import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
 import type {
   PersonalCodingSessionSummary,
@@ -49,13 +49,51 @@ type PersonalCodingContext = {
   stream: ReturnType<typeof createPersonalCodingStream>;
 };
 
-function selectWorkspaceState(
+export function selectWorkspaceState(
   connected: boolean,
   attemptState: string | null,
-): "ready" | "waking" | "stopped" {
+): "ready" | "waking" | "stopped" | "failed" {
   if (connected) return "ready";
-  if (attemptState === "create-intended" || attemptState === "resuming") return "waking";
+  if (
+    attemptState === "create-intended" ||
+    attemptState === "starting" ||
+    attemptState === "resuming" ||
+    attemptState === "ready"
+  )
+    return "waking";
+  if (attemptState === "failed") return "failed";
   return "stopped";
+}
+
+async function resolveConnectedSession(
+  ctx: PersonalCodingContext,
+  attemptID: string,
+  activeRow: Awaited<ReturnType<typeof loadPersonalSessions>>[number] | undefined,
+  forceSync: boolean,
+) {
+  const state: "idle" | "working" | "failed" = activeRow?.state ?? "idle";
+  const messages = activeRow ? await readCachedMessages(activeRow.cachedMessages) : [];
+  const checkpoint = activeRow?.lastCheckpointTree ?? null;
+  if (!activeRow || (!forceSync && state !== "working" && messages.length > 0)) {
+    return { state, messages, checkpoint };
+  }
+  const nextState =
+    state === "working"
+      ? await ctx.stream.syncRunningState(activeRow.id, attemptID, activeRow.opencodeSessionId)
+      : state;
+  const result = await syncSessionMessages(
+    ctx.database,
+    ctx.clientFor(attemptID),
+    activeRow.id,
+    activeRow.opencodeSessionId,
+    messages,
+    {
+      initialCheckpoint: checkpoint,
+      skipIfUnchanged: true,
+      persist: nextState !== "working",
+    },
+  );
+  return { state: nextState, ...result };
 }
 
 async function readPersonalCodingView(
@@ -63,6 +101,7 @@ async function readPersonalCodingView(
   userID: string,
   workspaceID: string,
   rawOptions?: z.input<typeof personalCodingViewInput>,
+  forceSync = false,
 ): Promise<PersonalCodingView> {
   const options = personalCodingViewInput.parse(rawOptions ?? {});
   const space: PersonalCodingSpace = options.space ?? "ide";
@@ -102,30 +141,11 @@ async function readPersonalCodingView(
     };
   }
 
-  let state: "idle" | "working" | "failed" = activeRow?.state ?? "idle";
-  let messages = activeRow ? await readCachedMessages(activeRow.cachedMessages) : [];
-  let checkpoint = activeRow?.lastCheckpointTree ?? null;
-  if (activeRow) {
-    if (state === "working") {
-      state = await ctx.stream.syncRunningState(
-        activeRow.id,
-        target.attemptID,
-        activeRow.opencodeSessionId,
-      );
-    }
-    const synced = await syncSessionMessages(
-      ctx.database,
-      ctx.clientFor(target.attemptID),
-      activeRow.id,
-      activeRow.opencodeSessionId,
-      messages,
-      { initialCheckpoint: checkpoint, skipIfUnchanged: true, persist: state !== "working" },
-    );
-    messages = synced.messages;
-    checkpoint = synced.checkpoint;
-  }
+  const [{ state, messages, checkpoint }, gitStatus] = await Promise.all([
+    resolveConnectedSession(ctx, target.attemptID, activeRow, forceSync),
+    readPersonalGitStatus(ctx.git, workspaceID, userID),
+  ]);
 
-  const gitStatus = await readPersonalGitStatus(ctx.git, workspaceID, userID);
   return {
     workspaceID,
     space,
@@ -354,7 +374,7 @@ async function undoLastPersonalTurn(
     .update(workspaceCodingSession)
     .set({ lastCheckpointTree: null, updatedAt: query`now()` })
     .where(eq(workspaceCodingSession.id, session.id));
-  return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: session.id });
+  return readPersonalCodingView(ctx, userID, workspaceID, { space, sessionId: session.id }, true);
 }
 
 async function discardPersonalChanges(

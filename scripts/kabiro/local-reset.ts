@@ -101,7 +101,7 @@ try {
         "-d",
         "kabiro",
         "-tAc",
-        "SELECT DISTINCT payload->>'namespace' FROM kabiro.operation WHERE kind = 'workspace.developer_ide' AND payload->>'namespace' IS NOT NULL;",
+        "SELECT DISTINCT 'kabiro-editor-' || replace(payload->>'resourceId', '-', '') FROM kabiro.operation WHERE kind = 'workspace.developer_ide' AND payload->>'resourceId' IS NOT NULL;",
       ],
       true,
     ),

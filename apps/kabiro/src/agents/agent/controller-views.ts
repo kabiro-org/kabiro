@@ -13,6 +13,7 @@ import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
+import type { AgentTodoItem } from "./contracts";
 import {
   type AgentActivity,
   type AgentSessionArchives,
@@ -21,7 +22,12 @@ import {
   readAgentRow,
 } from "./controller-types";
 import { createCodingContexts } from "./conversation-contexts";
-import { navigationMessages, projectMessages } from "./message-projection";
+import {
+  extractOpenCodeTodos,
+  navigationMessages,
+  projectMessages,
+  readOpenCodePageMessages,
+} from "./message-projection";
 import { bounded } from "./native-errors";
 import { readOpenCodeWorkspace } from "./opencode-adapter";
 import { observeOpenCodeUsage } from "./opencode-helpers";
@@ -137,6 +143,7 @@ function buildSessionView(
     | undefined,
   messages: ReturnType<typeof projectMessages>,
   admittedMessages: ReturnType<typeof projectAdmittedMessages>,
+  todos: AgentTodoItem[],
   messagesAvailable: boolean,
   includeNavigation: boolean,
 ) {
@@ -165,6 +172,7 @@ function buildSessionView(
     ...(pendingCommit ? { commitOperation: pendingCommit } : {}),
     messages: navigationMessages(messages, includeNavigation),
     ...(admittedMessages.length ? { admittedMessages } : {}),
+    ...(todos.length ? { todos } : {}),
     messagesAvailable,
     sessionAvailable: Boolean(
       session.implementationSessionID && session.implementationSessionConfirmed,
@@ -412,7 +420,11 @@ export function createAgentViews(deps: AgentViewsDeps) {
     intents: TurnIntentRow[],
     turn: TurnObservation,
     includeNavigation: boolean,
-  ): Promise<{ messages: ReturnType<typeof projectMessages>; messagesAvailable: boolean }> {
+  ): Promise<{
+    messages: ReturnType<typeof projectMessages>;
+    todos: AgentTodoItem[];
+    messagesAvailable: boolean;
+  }> {
     const projectSessionPage = (
       page: unknown,
       sessionID: string,
@@ -439,6 +451,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
             .catch(() => undefined)
         : undefined;
       let messages = projectSessionPage(page, session.sessionID, checkoutDirectory);
+      let todos = extractOpenCodeTodos(page);
       if (
         session.implementationSessionConfirmed &&
         session.implementationSessionID &&
@@ -450,7 +463,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
             { signal: AbortSignal.timeout(2_000) },
           )
           .catch(() => null);
-        if (implementationPage)
+        if (implementationPage) {
           messages = [
             ...projectSessionPage(
               implementationPage,
@@ -459,6 +472,11 @@ export function createAgentViews(deps: AgentViewsDeps) {
             ),
             ...messages,
           ].sort((a, b) => a.at - b.at);
+          todos = extractOpenCodeTodos([
+            ...readOpenCodePageMessages(implementationPage),
+            ...readOpenCodePageMessages(page),
+          ]);
+        }
       }
       if (turn) {
         const intent = intents.find(
@@ -466,10 +484,10 @@ export function createAgentViews(deps: AgentViewsDeps) {
         );
         if (intent) turn.usage = observeOpenCodeUsage(page.data, intent.promptID);
       }
-      return { messages, messagesAvailable: true };
+      return { messages, todos, messagesAvailable: true };
     } catch {
       // Unavailable live activity must not block persisted completion or Stop state.
-      return { messages: [], messagesAvailable: false };
+      return { messages: [], todos: [], messagesAvailable: false };
     }
   }
 
@@ -484,7 +502,11 @@ export function createAgentViews(deps: AgentViewsDeps) {
     turn: TurnObservation,
   ) {
     if (!history || !session.sessionConfirmed || !session.sessionID) {
-      return { messages: [] as ReturnType<typeof projectMessages>, messagesAvailable: false };
+      return {
+        messages: [] as ReturnType<typeof projectMessages>,
+        todos: [] as AgentTodoItem[],
+        messagesAvailable: false,
+      };
     }
     if (activityRuntimeState === "ready") {
       const live = await loadLiveSessionMessages(
@@ -505,9 +527,13 @@ export function createAgentViews(deps: AgentViewsDeps) {
           sessionID: session.sessionID,
         })
         .catch(() => undefined);
-      if (retained) return retained;
+      if (retained) return { ...retained, todos: [] as AgentTodoItem[] };
     }
-    return { messages: [] as ReturnType<typeof projectMessages>, messagesAvailable: false };
+    return {
+      messages: [] as ReturnType<typeof projectMessages>,
+      todos: [] as AgentTodoItem[],
+      messagesAvailable: false,
+    };
   }
 
   async function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
@@ -553,7 +579,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
         ? activityAttemptID
         : undefined,
     );
-    const { messages, messagesAvailable } = await resolveSessionMessages(
+    const { messages, todos, messagesAvailable } = await resolveSessionMessages(
       changeID,
       history,
       includeNavigation,
@@ -574,6 +600,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
       pendingCommits[0],
       messages,
       admittedMessages,
+      todos,
       messagesAvailable,
       includeNavigation,
     );

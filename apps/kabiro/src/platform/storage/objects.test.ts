@@ -3,12 +3,14 @@ import { CommandError } from "../../shared/command-error";
 import { type BlobGcDatabase, sweepOrphanedBlobs } from "./blob-gc";
 import {
   type BlobRef,
+  createBlobLruCache,
   isBlobRef,
   objectDigest,
   type PrivateObjects,
   readBinaryBlob,
   readJsonBlob,
   readTextBlob,
+  resolveS3Client,
   storeBinaryBlob,
   storeJsonBlob,
   storeTextBlob,
@@ -17,6 +19,7 @@ import {
 function createMockObjects() {
   const blobs = new Map<string, { data: Uint8Array; mediaType: string; lastModified: Date }>();
   const puts: string[] = [];
+  const reads: string[] = [];
   const removes: string[] = [];
   const objects: PrivateObjects = {
     async put(key, data, mediaType) {
@@ -31,6 +34,7 @@ function createMockObjects() {
       });
     },
     async read(key) {
+      reads.push(key);
       const entry = blobs.get(key);
       if (!entry) throw new CommandError("unavailable", "The stored file is unavailable.");
       return entry.data.slice();
@@ -53,7 +57,7 @@ function createMockObjects() {
         .map(([key, entry]) => ({ key, lastModified: entry.lastModified }));
     },
   };
-  return { objects, blobs, puts, removes };
+  return { objects, blobs, puts, reads, removes };
 }
 
 async function withS3Env<T>(
@@ -572,5 +576,114 @@ describe("sweepOrphanedBlobs", () => {
     expect(sweep2).toEqual({ scanned: 1, deleted: 1 });
     expect(store.blobs.has(laterKey)).toBe(false);
     expect(store.blobs.size).toBe(2);
+  });
+});
+
+describe("S3 client cache and immutable blob LRU cache", () => {
+  const baseConfig = {
+    endpoint: "https://s3.cache-test.invalid",
+    bucket: "kabiro-cache-test",
+    region: "garage",
+    accessKeyId: "ak-1",
+    secretAccessKey: "sk-1",
+  };
+
+  test.each([
+    ["identical config reuses client", {}, true],
+    ["different endpoint creates distinct client", { endpoint: "https://s3.other.invalid" }, false],
+    ["different bucket creates distinct client", { bucket: "kabiro-other-bucket" }, false],
+    ["different region creates distinct client", { region: "us-east-1" }, false],
+    ["different accessKeyId creates distinct client", { accessKeyId: "ak-2" }, false],
+    ["different secretAccessKey creates distinct client", { secretAccessKey: "sk-2" }, false],
+  ] as const)("S3 client cache: %s", (_label, overrides, expectSame) => {
+    const first = resolveS3Client(baseConfig);
+    const second = resolveS3Client({ ...baseConfig, ...overrides });
+    expect(second === first).toBe(expectSame);
+  });
+
+  test("bounds S3 client cache size via LRU eviction", () => {
+    const first = resolveS3Client({ ...baseConfig, bucket: "evict-bucket-0" });
+    for (let i = 1; i <= 16; i++) {
+      resolveS3Client({ ...baseConfig, bucket: `evict-bucket-${i}` });
+    }
+    const recreated = resolveS3Client({ ...baseConfig, bucket: "evict-bucket-0" });
+    expect(recreated).not.toBe(first);
+  });
+
+  test.each(["text", "json", "binary"] as const)(
+    "serves repeated %s blob reads from LRU cache without re-fetching or leaking mutations",
+    async (kind) => {
+      const store = createMockObjects();
+      const cache = createBlobLruCache({ maxEntries: 16, maxBytes: 1024 * 1024 });
+
+      if (kind === "text") {
+        const raw = "Cached text blob payload line.\n".repeat(40);
+        const stored = await storeTextBlob("cache-text", raw, { objects: store.objects });
+        expect(await readTextBlob(stored, { objects: store.objects, cache })).toBe(raw);
+        expect(await readTextBlob(stored, { objects: store.objects, cache })).toBe(raw);
+        expect(store.reads).toHaveLength(1);
+        return;
+      }
+
+      if (kind === "json") {
+        const raw = {
+          nested: { items: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item-${i}` })) },
+        };
+        const stored = await storeJsonBlob("cache-json", raw, { objects: store.objects });
+        const first = await readJsonBlob<typeof raw>(stored, { objects: store.objects, cache });
+        first.nested.items.push({ id: 999, name: "mutated" });
+        const second = await readJsonBlob<typeof raw>(stored, { objects: store.objects, cache });
+        expect(second).toEqual(raw);
+        expect(second.nested.items).toHaveLength(40);
+        expect(store.reads).toHaveLength(1);
+        return;
+      }
+
+      const raw = new Uint8Array(8192).fill(11);
+      const stored = await storeBinaryBlob("cache-binary", raw, { objects: store.objects });
+      const first = await readBinaryBlob(stored, { objects: store.objects, cache });
+      first[0] = 255;
+      const second = await readBinaryBlob(stored, { objects: store.objects, cache });
+      expect(second[0]).toBe(11);
+      expect(second).toEqual(raw);
+      expect(store.reads).toHaveLength(1);
+    },
+  );
+
+  test.each([
+    {
+      label: "byte-budget eviction evicts LRU entry when total bytes exceed maxBytes",
+      maxEntries: 16,
+      maxBytes: 1500,
+    },
+    {
+      label: "entry-count eviction evicts LRU entry when entries exceed maxEntries",
+      maxEntries: 2,
+      maxBytes: 1024 * 1024,
+    },
+  ])("$label", async ({ maxEntries, maxBytes }) => {
+    const store = createMockObjects();
+    const cache = createBlobLruCache({ maxEntries, maxBytes });
+    const a = await storeTextBlob("lru", "a".repeat(600), { objects: store.objects });
+    const b = await storeTextBlob("lru", "b".repeat(600), { objects: store.objects });
+    const c = await storeTextBlob("lru", "c".repeat(600), { objects: store.objects });
+
+    // Populate a and b, then touch a so b becomes least-recently-used.
+    await readTextBlob(a, { objects: store.objects, cache });
+    await readTextBlob(b, { objects: store.objects, cache });
+    await readTextBlob(a, { objects: store.objects, cache });
+    expect(store.reads).toHaveLength(2);
+
+    // Reading c forces eviction of b (LRU), while a stays cached.
+    await readTextBlob(c, { objects: store.objects, cache });
+    expect(store.reads).toHaveLength(3);
+    expect(cache.size).toBe(2);
+    expect(cache.bytes).toBeLessThanOrEqual(maxBytes);
+
+    // a is still a cache hit; b was evicted and must re-fetch.
+    await readTextBlob(a, { objects: store.objects, cache });
+    expect(store.reads).toHaveLength(3);
+    await readTextBlob(b, { objects: store.objects, cache });
+    expect(store.reads).toHaveLength(4);
   });
 });

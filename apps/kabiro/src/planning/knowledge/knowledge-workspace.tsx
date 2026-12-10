@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import {
   createWorkspaceNavigation,
   WorkspaceNavigationToggle,
@@ -73,7 +74,6 @@ export function KnowledgeWorkspace(props: {
   const hasPublishedPages = () => props.pages.some((page) => page.state === "active");
   const documentKey = () =>
     `${props.userID}:${props.projectID}:${props.openDocument ? `document:${props.openDocument.path}` : `page:${props.selectedPage?.id ?? "none"}`}`;
-  const [editing, setEditing] = createSignal(false);
   const [searchOpen, setSearchOpen] = createSignal(false);
   let workspace: HTMLDivElement | undefined;
   let navigationRoot: HTMLDivElement | undefined;
@@ -229,7 +229,7 @@ export function KnowledgeWorkspace(props: {
     return pageSnapshot(page);
   }
 
-  createEffect(
+  createChangeEffect(
     () => ({
       key: documentKey(),
       incoming: !props.openDocument ? readyPageSnapshot(props.selectedPage) : undefined,
@@ -248,7 +248,6 @@ export function KnowledgeWorkspace(props: {
       }
       const next = incoming;
       setDraft(next ? (retained ? reconcileDraft(retained, next) : draftFrom(next)) : retained);
-      setEditing(!!retained);
       setSaveState(submissions.get(key)?.kind === "save" ? "saving" : "idle");
       setSaveError("");
       setRestoring(submissions.get(key)?.kind === "restore");
@@ -318,27 +317,6 @@ export function KnowledgeWorkspace(props: {
     )
       return;
     autosaveTimer = setTimeout(() => void save(), 750);
-  }
-
-  function beginEdit() {
-    if (!props.selectedPage || props.openDocument) return;
-    setEditing(true);
-  }
-
-  function stopEdit() {
-    clearTimeout(autosaveTimer);
-    const current = draft();
-    if (
-      current &&
-      !current.conflict &&
-      draftDirty(current) &&
-      current.title.trim() &&
-      current.body.trim() &&
-      saveState() !== "failed"
-    ) {
-      void save();
-    }
-    setEditing(false);
   }
 
   function keepDraft() {
@@ -552,7 +530,6 @@ export function KnowledgeWorkspace(props: {
               pending={props.pending}
               canDevelop={props.canDevelop}
               repositoryURL={props.repositoryURL}
-              editing={editing()}
               draft={draft()}
               dirty={dirty()}
               saveState={saveState()}
@@ -561,8 +538,6 @@ export function KnowledgeWorkspace(props: {
               onPageMenuRef={(element) => {
                 pageMenu = element;
               }}
-              onBeginEdit={beginEdit}
-              onStopEdit={stopEdit}
               onChangeDraft={changeDraft}
               onSave={() => void save()}
               onKeepDraft={keepDraft}

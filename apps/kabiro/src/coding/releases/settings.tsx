@@ -1,11 +1,12 @@
 import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t, tRich } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Feedback } from "../../app/ui/feedback";
 import { Input, Textarea } from "../../app/ui/input";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   DangerConfirmation,
   PublishConfirmation,
@@ -513,7 +514,7 @@ export function ReleaseSettings(props: {
 }) {
   const state = createReleaseSettingsState(props);
 
-  createEffect(
+  createChangeEffect(
     () => props.refreshTick,
     (tick) => {
       if (tick && tick > 0) state.refresh();

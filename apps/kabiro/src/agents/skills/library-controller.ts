@@ -246,14 +246,24 @@ async function writeSkillRevisionIn(
   });
 }
 
+const starterSkillIds = starterSkills.map((starter) => starter.id);
+
+async function hasAllStarterSkillsIn(sql: DatabaseTransaction): Promise<boolean> {
+  if (starterSkillIds.length === 0) return true;
+  const existing = await drizzleTransaction(sql)
+    .select({ id: libraryItem.id })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterSkillIds)));
+  return existing.length >= starterSkillIds.length;
+}
+
 async function prepareStarterSkills(
   database: ReturnType<typeof createDatabase>,
 ): Promise<Map<string, Record<string, unknown>>> {
-  const starterIds = starterSkills.map((starter) => starter.id);
   const existing = await database.db
     .select({ id: libraryItem.id })
     .from(libraryItem)
-    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterIds)));
+    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterSkillIds)));
   const existingIds = new Set(existing.map((row) => row.id));
   const missing = starterSkills.filter((starter) => !existingIds.has(starter.id));
   if (missing.length === 0) return new Map();
@@ -275,18 +285,20 @@ async function seedStarterSkillsIn(
   preEncodedStarters?: ReadonlyMap<string, Record<string, unknown>>,
 ) {
   const db = drizzleTransaction(sql);
+  const existing = await db
+    .select({ id: libraryItem.id })
+    .from(libraryItem)
+    .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, starterSkillIds)));
+  const existingIds = new Set(existing.map((row) => row.id));
+  const missing = starterSkills.filter((starter) => !existingIds.has(starter.id));
+  if (missing.length === 0) return;
   const [admin] = await db
     .select({ id: accountAccess.userId })
     .from(accountAccess)
     .where(isNotNull(accountAccess.administratorSince))
     .orderBy(accountAccess.userId)
     .limit(1);
-  for (const starter of starterSkills) {
-    const [existing] = await db
-      .select({ id: libraryItem.id })
-      .from(libraryItem)
-      .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, starter.id)));
-    if (existing) continue;
+  for (const starter of missing) {
     const library: SkillLibraryRecord = {
       id: starter.id,
       storageKey: `library-${starter.id}`,
@@ -332,8 +344,9 @@ async function viewSkillLibraryIn(
   sql: DatabaseTransaction,
   userId: string,
   projectId?: string,
+  existingAccess?: SkillCapabilities,
 ): Promise<SkillLibraryView> {
-  const access = await skillCapabilitiesIn(sql, userId, projectId);
+  const access = existingAccess ?? (await skillCapabilitiesIn(sql, userId, projectId));
   const all = await listSkillLibrariesIn(sql);
   const visible = all.filter(
     (item) =>
@@ -626,10 +639,12 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       projectId?: string,
       preEncodedStarters?: ReadonlyMap<string, Record<string, unknown>>,
     ) {
-      await lockSkillsIn(sql);
-      await skillCapabilitiesIn(sql, userId, projectId);
-      await seedStarterSkillsIn(sql, userId, preEncodedStarters);
-      return viewSkillLibraryIn(sql, userId, projectId);
+      const access = await skillCapabilitiesIn(sql, userId, projectId);
+      if (!(await hasAllStarterSkillsIn(sql))) {
+        await lockSkillsIn(sql);
+        await seedStarterSkillsIn(sql, userId, preEncodedStarters);
+      }
+      return viewSkillLibraryIn(sql, userId, projectId, access);
     },
     async saveIn(
       sql: DatabaseTransaction,

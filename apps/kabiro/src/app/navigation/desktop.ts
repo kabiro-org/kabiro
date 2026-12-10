@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { type KabiroLocation, kabiroPath } from "./location";
 import type { KabiroNavigation } from "./router";
 
@@ -21,7 +21,7 @@ export function createDesktopNavigation(options: {
     opening = false;
   let last: string | undefined, lastPath: string | undefined, published: string | undefined;
   onCleanup(() => version++);
-  createEffect(
+  const routeState = createMemo(
     () => ({
       path: options.navigation?.path(),
       location: options.navigation?.location(),
@@ -29,66 +29,74 @@ export function createDesktopNavigation(options: {
       access: options.accessKey(),
       retry: retries(),
     }),
-    (value) => {
-      if (!value.path || !value.location) return;
-      const location = value.location;
-      if (!value.ready) {
-        // A reconnect may temporarily make cached query completeness unknown.
-        // It must not replay an already-open route and hide a local draft.
-        if (opening || value.path !== lastPath) {
-          version++;
-          last = undefined;
+    {
+      equals: (prev, next) =>
+        prev.path === next.path &&
+        prev.location === next.location &&
+        prev.ready === next.ready &&
+        prev.access === next.access &&
+        prev.retry === next.retry,
+    },
+  );
+  createEffect(routeState, (value) => {
+    if (!value.path || !value.location) return;
+    const location = value.location;
+    if (!value.ready) {
+      // A reconnect may temporarily make cached query completeness unknown.
+      // It must not replay an already-open route and hide a local draft.
+      if (opening || value.path !== lastPath) {
+        version++;
+        last = undefined;
+        opening = false;
+        setPending(false);
+      }
+      return;
+    }
+    const key = JSON.stringify([value.path, value.access, value.retry]);
+    if (key === last) return;
+    last = key;
+    const request = ++version;
+    setFailure("");
+    setPending(false);
+    const pathChanged = lastPath !== value.path;
+    lastPath = value.path;
+    if (published === value.path && pathChanged) {
+      published = undefined;
+      return;
+    }
+    published = undefined;
+    opening = true;
+    setPending(true);
+    let operation: Promise<void> | void;
+    applying = true;
+    try {
+      // Route intent is fully tracked above. Applying it is an imperative
+      // transition, not a subscription to every editor/window it inspects.
+      operation = untrack(() => options.apply(location, () => request === version));
+    } catch {
+      opening = false;
+      setFailure(unavailableLink);
+      setPending(false);
+      return;
+    } finally {
+      applying = false;
+    }
+    void Promise.resolve(operation).then(
+      () => {
+        if (request === version) {
           opening = false;
           setPending(false);
         }
-        return;
-      }
-      const key = JSON.stringify([value.path, value.access, value.retry]);
-      if (key === last) return;
-      last = key;
-      const request = ++version;
-      setFailure("");
-      setPending(false);
-      const pathChanged = lastPath !== value.path;
-      lastPath = value.path;
-      if (published === value.path && pathChanged) {
-        published = undefined;
-        return;
-      }
-      published = undefined;
-      opening = true;
-      setPending(true);
-      let operation: Promise<void> | void;
-      applying = true;
-      try {
-        // Route intent is fully tracked above. Applying it is an imperative
-        // transition, not a subscription to every editor/window it inspects.
-        operation = untrack(() => options.apply(location, () => request === version));
-      } catch {
-        opening = false;
-        setFailure(unavailableLink);
-        setPending(false);
-        return;
-      } finally {
-        applying = false;
-      }
-      void Promise.resolve(operation).then(
-        () => {
-          if (request === version) {
-            opening = false;
-            setPending(false);
-          }
-        },
-        () => {
-          if (request === version) {
-            opening = false;
-            setFailure(unavailableLink);
-            setPending(false);
-          }
-        },
-      );
-    },
-  );
+      },
+      () => {
+        if (request === version) {
+          opening = false;
+          setFailure(unavailableLink);
+          setPending(false);
+        }
+      },
+    );
+  });
   return {
     failure,
     pending,

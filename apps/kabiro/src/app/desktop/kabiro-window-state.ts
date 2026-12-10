@@ -9,6 +9,7 @@ import {
 } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { PlanningClient } from "../realtime/planning-state";
+import { createChangeEffect } from "../realtime/reads";
 import {
   orderedDesktopBackgrounds,
   projectIDFromPathname,
@@ -17,10 +18,13 @@ import {
 } from "./artworks";
 import type { DesktopMutation, DesktopProject } from "./contracts";
 import {
+  type ChatDock,
+  isSplitSwappable,
   type RuntimeSplitMode,
   resolveDesktopSpace,
   resolveSplitLayout,
   type SplitPaneSlot,
+  type StageSecondaryPane,
   type TicketArtifactMode,
 } from "./desktop-space-state";
 
@@ -69,14 +73,12 @@ export function transitionDesktopChrome(
 interface DesktopDomRefs {
   workspaceElement: HTMLElement | undefined;
   desktopElement: HTMLElement | undefined;
-  noticesElement: HTMLDivElement | undefined;
 }
 
 function createDesktopDomRefs(): DesktopDomRefs {
   return {
     workspaceElement: undefined,
     desktopElement: undefined,
-    noticesElement: undefined,
   };
 }
 
@@ -136,15 +138,6 @@ export function resolveDesktopTitle(
   projectName: string | undefined,
 ): string {
   return [tabLabel, projectName, "Kabiro"].filter(Boolean).join(" · ");
-}
-
-function resolveNoticesInset(children: Iterable<Element>): string {
-  const lasting = Array.from(children).filter(
-    (child): child is HTMLElement =>
-      child instanceof HTMLElement && !child.hasAttribute("data-transient"),
-  );
-  const last = lasting.at(-1);
-  return last ? `${last.offsetTop + last.offsetHeight + 8}px` : "0px";
 }
 
 function isFocusableElement(element: HTMLElement | undefined): boolean {
@@ -219,7 +212,7 @@ export function resolveBesideCompanion(
   windowState: ReturnType<typeof createKabiroWindowState>,
 ): SplitPaneSlot {
   const currentSpace = windowState.desktopSpace();
-  if (currentSpace === "chat" || windowState.secondaryPane() === "chat") return "chat";
+  if (windowState.chatDock() !== "closed") return "chat";
   if (currentSpace === "my-ide" || windowState.secondaryPane() === "ide") return "ide";
   if (currentSpace === "live-app" || windowState.secondaryPane() === "preview") return "preview";
   return "board";
@@ -325,30 +318,56 @@ export interface KabiroWindowStateDependencies {
 export function createKabiroWindowState(dependencies: KabiroWindowStateDependencies) {
   const [workspaceVisible, setWorkspaceVisibleSignal] = createSignal(false);
   const [workspaceFocusTarget, setWorkspaceFocusTarget] = createSignal<string>();
-  const [agentOpen, setAgentVisible] = createSignal(false);
+  const [chatDock, setChatDock] = createSignal<ChatDock>("closed");
   const [runtimeSplit, setRuntimeSplit] = createSignal<RuntimeSplitMode>("none");
-  const [ticketArtifactMode, setTicketArtifactMode] = createSignal<TicketArtifactMode>("none");
-  const [ticketChatOpen, setTicketChatOpen] = createSignal(false);
-  const [secondaryPane, setSecondaryPane] = createSignal<SplitPaneSlot | null>(null);
+  const [ticketArtifactMode, setTicketArtifactMode] = createSignal<TicketArtifactMode>("document");
+  const [secondaryPane, setSecondaryPane] = createSignal<StageSecondaryPane | null>(null);
   const [panesSwapped, setPanesSwapped] = createSignal(false);
   const [narrowSplitPane, setNarrowSplitPane] = createSignal<"primary" | "secondary">("primary");
   const [chrome, setChrome] = createSignal(createInitialDesktopChromeState());
   const refs = createDesktopDomRefs();
   const openers = createFocusOpenerState();
 
+  const agentOpen = createMemo(() => chatDock() !== "closed");
+
   function setAgentOpen(value: boolean | ((previous: boolean) => boolean)) {
     const next = typeof value === "function" ? value(untrack(agentOpen)) : value;
-    setAgentVisible(next);
     if (next) {
-      setTicketChatOpen(true);
+      if (untrack(chatDock) === "closed") setChatDock("docked");
+      setRuntimeSplit("none");
+      setSecondaryPane(null);
       if (untrack(ticketArtifactMode) === "split-ide-preview") {
         setTicketArtifactMode("document");
       }
-      if (untrack(narrowViewport) && untrack(ticketArtifactMode) !== "none") {
-        setNarrowSplitPane("secondary");
+      if (untrack(narrowViewport)) {
+        setNarrowSplitPane("primary");
       }
+    } else {
+      setChatDock("closed");
     }
     return next;
+  }
+
+  function dockChatIfExpanded() {
+    if (untrack(chatDock) === "expanded") setChatDock("docked");
+  }
+
+  function clearStageSplit() {
+    dockChatIfExpanded();
+    setSecondaryPane(null);
+    setRuntimeSplit("none");
+    setPanesSwapped(false);
+  }
+
+  function applySplitCompanion(companion: SplitPaneSlot | null, ownSlot?: StageSecondaryPane) {
+    setRuntimeSplit("none");
+    if (companion === "chat") {
+      setSecondaryPane(null);
+      setChatDock("docked");
+      return;
+    }
+    setChatDock("closed");
+    setSecondaryPane(companion === ownSlot ? null : companion);
   }
 
   function dispatchChrome(event: DesktopChromeEvent) {
@@ -390,50 +409,20 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   const desktopSpace = createMemo(() =>
     resolveDesktopSpace(workspaceVisible(), activeWorkspaceTab()),
   );
-  const stageSplit = createMemo(
-    () =>
-      resolveSplitLayout({
-        space: desktopSpace(),
-        runtimeSplit: runtimeSplit(),
-        ticketArtifactMode: ticketArtifactMode(),
-        ticketChatOpen: ticketChatOpen(),
-        secondaryPane: secondaryPane(),
-        panesSwapped: panesSwapped(),
-      }).split,
+  const stageLayout = createMemo(() =>
+    resolveSplitLayout({
+      space: desktopSpace(),
+      chatDock: chatDock(),
+      runtimeSplit: runtimeSplit(),
+      ticketArtifactMode: ticketArtifactMode(),
+      secondaryPane: secondaryPane(),
+      panesSwapped: panesSwapped(),
+    }),
   );
+  const stageSwappable = createMemo(() => isSplitSwappable(stageLayout()));
 
-  createEffect(stageSplit, (split) => {
-    if (!split) setPanesSwapped(false);
-  });
-
-  // Sync agentOpen with the current space so conversation subscriptions stay accurate.
-  createEffect(
-    () => [desktopSpace(), ticketChatOpen(), ticketArtifactMode(), secondaryPane()] as const,
-    ([space, chatOpen, artifactMode, secondary]) => {
-      const shouldBeOpen =
-        space === "chat" ||
-        secondary === "chat" ||
-        (space === "ticket" &&
-          (artifactMode === "none" || (chatOpen && artifactMode !== "split-ide-preview")));
-      if (untrack(agentOpen) !== shouldBeOpen) setAgentVisible(shouldBeOpen);
-    },
-  );
-
-  // Lasting notices take layout space so they never hide the window tab bar or Board controls.
-  onSettled(() => {
-    const root = refs.desktopElement;
-    const notices = refs.noticesElement;
-    if (!root || !notices) return;
-    const measure = () => {
-      root.style.setProperty("--notices-inset", resolveNoticesInset(notices.children));
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(notices);
-    measure();
-    return () => {
-      observer.disconnect();
-      root.style.removeProperty("--notices-inset");
-    };
+  createEffect(stageSwappable, (swappable) => {
+    if (!swappable) setPanesSwapped(false);
   });
 
   onSettled(() => {
@@ -446,7 +435,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     return () => query.removeEventListener("change", update);
   });
 
-  createEffect(
+  createChangeEffect(
     () => [workspaceVisible(), activeWorkspaceTab()?.id, workspaceFocusTarget()] as const,
     ([visible, id, requested]) => {
       if (!visible || !id || requested !== id) return;
@@ -484,7 +473,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () =>
       [
         workspaceVisible() ? activeWorkspaceTab()?.label : undefined,
@@ -505,7 +494,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     ) ??
     dependencies.defaultBackgroundKey();
 
-  createEffect(
+  createChangeEffect(
     () =>
       [
         dependencies.selectedProject()?.id,
@@ -526,7 +515,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     orderedDesktopBackgrounds(backgroundPicker().firstKey),
   );
 
-  createEffect(
+  createChangeEffect(
     () => [activeMenu(), dependencies.selectedProjectID()] as const,
     ([menu]) => {
       if (menu !== "wallpaper-menu") return;
@@ -570,19 +559,24 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
     activeWorkspaceTab,
     workspaceView,
     desktopSpace,
+    chatDock,
+    setChatDock,
+    dockChatIfExpanded,
+    clearStageSplit,
+    applySplitCompanion,
     agentOpen,
     setAgentOpen,
     runtimeSplit,
     setRuntimeSplit,
     ticketArtifactMode,
     setTicketArtifactMode,
-    ticketChatOpen,
-    setTicketChatOpen,
     secondaryPane,
     setSecondaryPane,
     panesSwapped,
     setPanesSwapped,
-    swapPanes: () => setPanesSwapped((current) => !current),
+    swapPanes: () => {
+      if (untrack(stageSwappable)) setPanesSwapped((current) => !current);
+    },
     narrowSplitPane,
     setNarrowSplitPane,
     narrowViewport,

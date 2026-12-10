@@ -35,7 +35,12 @@ type Harness = Awaited<ReturnType<typeof factoryHarness>>;
 const uid = () => crypto.randomUUID();
 const mib = (n: number) => String(n * 1024 ** 2);
 
-async function factoryHarness(options: { preStartPolicy?: () => Record<string, unknown> } = {}) {
+async function factoryHarness(
+  options: {
+    preStartPolicy?: () => Record<string, unknown>;
+    initialWorkspaceResumeState?: string;
+  } = {},
+) {
   const f = await substrateFixture("a".repeat(40), "ticket");
   const sql = f.database.client;
   const templates = new Map<string, MockResource>();
@@ -202,14 +207,22 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
       return { turn, ownerToken: claimed.ownerToken, agentSessionID };
     };
     const initialTurn = await admitTurn(false);
+    if (options.initialWorkspaceResumeState) {
+      tweaks.actorStateAfterResume = (name) =>
+        name === `runtime-${f.attemptID.replaceAll("-", "")}`
+          ? options.initialWorkspaceResumeState
+          : undefined;
+    }
     await f.execution(rpc).start(f.userID);
-    await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
-    await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${initialTurn.turn.id}`;
-    await sql`UPDATE kabiro.change SET
-      session_runtime_attempt_id=${f.attemptID},opencode_session_id=${initialTurn.agentSessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${initialTurn.turn.id},
-      meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
-      WHERE id=${f.changeID}`;
-    await store.beginDispatch(initialTurn.turn.id, initialTurn.ownerToken);
+    if (!options.initialWorkspaceResumeState) {
+      await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
+      await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${initialTurn.turn.id}`;
+      await sql`UPDATE kabiro.change SET
+        session_runtime_attempt_id=${f.attemptID},opencode_session_id=${initialTurn.agentSessionID},session_state='starting',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${initialTurn.turn.id},
+        meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text)
+        WHERE id=${f.changeID}`;
+      await store.beginDispatch(initialTurn.turn.id, initialTurn.ownerToken);
+    }
     f.hub.hasAppChannel = (_attempt, name) => name === "app";
     f.hub.parentOperation = async (_attempt, op, beforeSend) => {
       await beforeSend?.(() => {});
@@ -566,4 +579,43 @@ run(
     expect(h.actors.size).toBe(1);
     expect(await h.allocation()).toEqual(baseline);
   },
+);
+
+run(
+  "Crash recovery E2E: crashed ResumeActor (ACTOR_STATE_CRASHED) transitions attempt out of starting into failed via start(), get(), and recover()",
+  async (h) => {
+    const expectedFailure =
+      "Native execution crashed. A pending snapshot is not a confirmed recovery point; retained resources were not reverted or replaced.";
+    const readAttempt = async () => {
+      const [row] = await h.sql<
+        { state: string; failure: string | null; observed: string | null }[]
+      >`SELECT state, failure, observation#>>'{status,state}' AS observed
+        FROM kabiro.runtime_attempt WHERE id=${h.attemptID}`;
+      return row;
+    };
+
+    expect(await readAttempt()).toEqual({
+      state: "failed",
+      failure: expectedFailure,
+      observed: "ACTOR_STATE_CRASHED",
+    });
+
+    await h.sql`UPDATE kabiro.runtime_attempt SET state='starting', failure=NULL WHERE id=${h.attemptID}`;
+    const observed = await h.execution(h.rpc).get();
+    expect(observed.state).toBe("ACTOR_STATE_CRASHED");
+    expect(await readAttempt()).toEqual({
+      state: "failed",
+      failure: expectedFailure,
+      observed: "ACTOR_STATE_CRASHED",
+    });
+
+    await h.sql`UPDATE kabiro.runtime_attempt SET state='starting', failure=NULL WHERE id=${h.attemptID}`;
+    await h.execution(h.rpc).recover();
+    expect(await readAttempt()).toEqual({
+      state: "failed",
+      failure: expectedFailure,
+      observed: "ACTOR_STATE_CRASHED",
+    });
+  },
+  { initialWorkspaceResumeState: "ACTOR_STATE_CRASHED" },
 );

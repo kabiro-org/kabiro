@@ -1,19 +1,9 @@
 import type { Accessor, ParentProps, Setter, SourceAccessor } from "solid-js";
 import { createContext, createMemo, createSignal, onSettled, useContext } from "solid-js";
-import type {
-  EpicProposal,
-  InterviewQuestion,
-  NonTicketConversationSpace,
-  StudioFocus,
-} from "#domain/conversation";
+import type { EpicProposal, InterviewQuestion, StudioFocus } from "#domain/conversation";
 import type { WriterView } from "../../agents/agent/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
-import type {
-  Change,
-  PersonalTicketDraft,
-  Ticket,
-  TicketDraft,
-} from "../../coding/change/contracts";
+import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { AppPreview, RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
@@ -24,6 +14,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import type { createProjectSetupInteraction } from "../../platform/setup/panel";
+import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import type { KabiroNavigation } from "../navigation/router";
 import type { PersistedReceipt } from "../preferences/contracts";
@@ -34,8 +25,14 @@ import type { DesktopMutation, KabiroDesktopProps, TicketDetail } from "./contra
 import type { createConversationCommands } from "./conversation-commands";
 import type { createConversationState } from "./conversation-state";
 import type { createDesktopSpaceActions } from "./desktop-space-actions";
-import { resolveSplitLayout, type SplitPaneSlot } from "./desktop-space-state";
+import {
+  type ChatTarget,
+  type DesktopSpaceKind,
+  resolveSplitLayout,
+  type SplitPaneSlot,
+} from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
+import { buildProjectBoardModel, buildTopDockModel } from "./kabiro-dock-models";
 import type { createKabiroUrlSync } from "./kabiro-url-sync";
 import { type createKabiroWindowState, resolveBesideCompanion } from "./kabiro-window-state";
 import type { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
@@ -60,8 +57,6 @@ export interface InterviewReplyTarget {
 }
 
 interface StudioViewModelDependencies {
-  assistantSpace?: Accessor<NonTicketConversationSpace>;
-  setAssistantSpace?: Setter<NonTicketConversationSpace>;
   activeStudioFocus?: Accessor<StudioFocus | undefined>;
   setActiveStudioFocus?: Setter<StudioFocus | undefined>;
   studioWorkspaceID?: Accessor<string | undefined>;
@@ -121,8 +116,8 @@ export interface KabiroViewModelsDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;
   selectedTicketID: SourceAccessor<string | undefined>;
   assistantTicketID: () => string | undefined;
+  chatTarget: Accessor<ChatTarget>;
   studio?: StudioViewModelDependencies;
-  setChatThreadTicketID: Setter<string | undefined>;
   assistantContextLoading: () => boolean;
   assistantPending: () => boolean;
   runtimeState: DesktopRuntimeSignals;
@@ -168,6 +163,7 @@ export interface SharedDesktopViewContext {
     initialTab?: "topology" | "releases" | "signals" | "targets",
   ) => void;
   readonly openTicketBeside: (ticketID: string, companion?: SplitPaneSlot | null) => void;
+  readonly openDraftBeside: (tabID: string, companion?: SplitPaneSlot | null) => void;
   readonly planAgentInTicketThread: (input: {
     title?: string | undefined;
     prompt: string;
@@ -177,6 +173,7 @@ export interface SharedDesktopViewContext {
     message?: string | undefined;
     mode?: "build" | "plan" | undefined;
     autoSend?: boolean | undefined;
+    background?: boolean | undefined;
   }) => Promise<void>;
   readonly askFromHome: (message: string) => Promise<void>;
   readonly openInboxFromHome: (item: InboxItem, beside?: boolean) => Promise<void>;
@@ -191,6 +188,53 @@ export function isRunningProjectChange(change: Change, projectID: string | undef
     change.state === "verifying" ||
     change.state === "delivering"
   );
+}
+
+export function selectOpenTicketPills(params: {
+  tabs: readonly WorkspaceTab[];
+  desktopSpace: DesktopSpaceKind;
+  activeTab: WorkspaceTab | undefined;
+  selectedTicketID: string | undefined;
+}): OpenTicketPill[] {
+  const activeTicketID =
+    params.desktopSpace === "ticket"
+      ? (params.activeTab?.ticketID ?? params.selectedTicketID)
+      : undefined;
+  const activeDraftTabID =
+    params.desktopSpace === "ticket-draft" ? params.activeTab?.id : undefined;
+  const draftTabs = params.tabs.filter((tab) => tab.view === "ticket-draft");
+  const recentTicketTabs = params.tabs
+    .filter((tab): tab is WorkspaceTab & { ticketID: string } =>
+      Boolean(tab.view === "ticket" && tab.ticketID),
+    )
+    .slice(-3);
+  const allowedIDs = new Set([
+    ...draftTabs.map((tab) => tab.id),
+    ...recentTicketTabs.map((tab) => tab.id),
+  ]);
+  return params.tabs
+    .filter((tab) => allowedIDs.has(tab.id))
+    .map((tab): OpenTicketPill => {
+      if (tab.view === "ticket-draft") {
+        return {
+          id: tab.id,
+          kind: "draft",
+          ticketID: tab.id,
+          ref: t("desktop.draftPillBadge"),
+          title: tab.label || t("desktop.newTicket"),
+          active: tab.id === activeDraftTabID,
+        };
+      }
+      const ticketID = tab.ticketID ?? "";
+      return {
+        id: tab.id,
+        kind: "ticket",
+        ticketID,
+        ref: ticketReference(ticketID),
+        title: tab.label,
+        active: ticketID === activeTicketID,
+      };
+    });
 }
 
 export function createKabiroViewModels(dependencies: KabiroViewModelsDependencies) {
@@ -224,12 +268,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       .filter((change) => isRunningProjectChange(change, projectID)).length;
   });
 
-  const chatOpen = createMemo(
-    () =>
-      windowState.desktopSpace() === "chat" ||
-      windowState.secondaryPane() === "chat" ||
-      (windowState.desktopSpace() === "ticket" && windowState.ticketChatOpen()),
-  );
+  const chatOpen = windowState.agentOpen;
 
   const settingsAlertCount = createMemo(() => {
     const items = inboxState.inbox.view()?.items ?? [];
@@ -241,9 +280,9 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
   const activeSlots = createMemo<SplitPaneSlot[]>(() => {
     const layout = resolveSplitLayout({
       space: windowState.desktopSpace(),
+      chatDock: windowState.chatDock(),
       runtimeSplit: windowState.runtimeSplit(),
       ticketArtifactMode: windowState.ticketArtifactMode(),
-      ticketChatOpen: windowState.ticketChatOpen(),
       secondaryPane: windowState.secondaryPane(),
       panesSwapped: windowState.panesSwapped(),
     });
@@ -252,25 +291,14 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     );
   });
 
-  const openTicketPills = createMemo<OpenTicketPill[]>(() => {
-    const activeTicketID =
-      windowState.desktopSpace() === "ticket"
-        ? (windowState.activeWorkspaceTab()?.ticketID ?? dependencies.selectedTicketID())
-        : undefined;
-    return workspaces
-      .tabs()
-      .filter((tab): tab is typeof tab & { ticketID: string } =>
-        Boolean(tab.view === "ticket" && tab.ticketID),
-      )
-      .slice(-3)
-      .map((tab) => ({
-        id: tab.id,
-        ticketID: tab.ticketID,
-        ref: ticketReference(tab.ticketID),
-        title: tab.label,
-        active: tab.ticketID === activeTicketID,
-      }));
-  });
+  const openTicketPills = createMemo<OpenTicketPill[]>(() =>
+    selectOpenTicketPills({
+      tabs: workspaces.tabs(),
+      desktopSpace: windowState.desktopSpace(),
+      activeTab: windowState.activeWorkspaceTab(),
+      selectedTicketID: dependencies.selectedTicketID(),
+    }),
+  );
 
   function openDocumentSpace(
     space: "agents" | "system",
@@ -280,21 +308,16 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
   ) {
     if (beside && companion !== undefined) {
       openTab();
-      windowState.setRuntimeSplit("none");
-      windowState.setTicketChatOpen(false);
-      windowState.setSecondaryPane(companion === "document" ? null : companion);
+      windowState.applySplitCompanion(companion, "document");
       return;
     }
     if (beside && windowState.desktopSpace() !== space) {
       const nextCompanion = resolveBesideCompanion(windowState);
       openTab();
-      windowState.setSecondaryPane(nextCompanion);
+      windowState.applySplitCompanion(nextCompanion, "document");
       return;
     }
-    windowState.setSecondaryPane(null);
-    windowState.setRuntimeSplit("none");
-    windowState.setPanesSwapped(false);
-    windowState.setTicketChatOpen(false);
+    windowState.clearStageSplit();
     openTab();
   }
 
@@ -341,35 +364,28 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
   }
 
   function openTicketBeside(ticketID: string, companion?: SplitPaneSlot | null) {
-    const currentSpace = windowState.desktopSpace();
-    if (companion !== undefined) {
-      workspaceActions.selectTicket(ticketID, false, true, true, "document");
-      windowState.setRuntimeSplit("none");
-      if (companion === "chat") {
-        windowState.setTicketChatOpen(true);
-        windowState.setSecondaryPane("chat");
-      } else {
-        windowState.setTicketChatOpen(false);
-        windowState.setSecondaryPane(companion === "document" ? null : companion);
-      }
-      return;
-    }
-    const keepChat = currentSpace === "chat" || windowState.secondaryPane() === "chat";
-    const keepIDE = currentSpace === "my-ide" || windowState.secondaryPane() === "ide";
-    const keepPreview = currentSpace === "live-app" || windowState.secondaryPane() === "preview";
-    workspaceActions.selectTicket(ticketID, false, true, true, "document");
-    if (keepChat) windowState.setTicketChatOpen(true);
-    else if (keepIDE) windowState.setSecondaryPane("ide");
-    else if (keepPreview) windowState.setSecondaryPane("preview");
-    else windowState.setSecondaryPane("board");
+    const nextCompanion = companion !== undefined ? companion : resolveBesideCompanion(windowState);
+    workspaceActions.selectTicket(ticketID, false, true, true);
+    windowState.applySplitCompanion(nextCompanion, "document");
+  }
+
+  function openDraftBeside(tabID: string, companion?: SplitPaneSlot | null) {
+    const draftTab = workspaces
+      .tabs()
+      .find((tab) => tab.view === "ticket-draft" && tab.id === tabID);
+    if (!draftTab) return;
+    const nextCompanion = companion !== undefined ? companion : resolveBesideCompanion(windowState);
+    workspaceActions.activateWorkspaceTab(draftTab);
+    windowState.applySplitCompanion(nextCompanion, "document");
   }
 
   async function planAgentInTicketThread(input: { title?: string | undefined; prompt: string }) {
     const ticketID = await projectCommands.createAgentPlanningTicket(input);
     if (!ticketID) return;
-    workspaceActions.selectTicket(ticketID, false, true, true, "document");
-    windowState.setSecondaryPane("chat");
-    windowState.setTicketChatOpen(true);
+    workspaceActions.selectTicket(ticketID, false, true, true);
+    windowState.setSecondaryPane(null);
+    windowState.setRuntimeSplit("none");
+    windowState.setChatDock("docked");
     await new Promise<void>((resolve) => onSettled(resolve));
     await conversationCommands.beginRequirementsInterview("requirements-interview");
   }
@@ -379,14 +395,16 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     message?: string | undefined;
     mode?: "build" | "plan" | undefined;
     autoSend?: boolean | undefined;
+    background?: boolean | undefined;
   }) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
     const trimmed = input.message?.trim();
-    dependencies.setChatThreadTicketID(undefined);
-    dependencies.studio?.setAssistantSpace?.(input.focus.studio === "agents" ? "agents" : "system");
     dependencies.studio?.setActiveStudioFocus?.(input.focus);
-    await spaceActions.openOrchestrator(true);
+    await spaceActions.selectChatTarget(
+      { kind: "coding", space: input.focus.studio === "agents" ? "agents" : "system" },
+      { openDock: !input.background },
+    );
 
     // When Developer is in System/Agents Studio, dispatch directly to Personal OpenCode (queues seamlessly if still pre-warming).
     if (dependencies.canDevelopProject()) {
@@ -413,8 +431,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
   async function askFromHome(message: string) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID || !message.trim()) return;
-    dependencies.setChatThreadTicketID(undefined);
-    await spaceActions.openOrchestrator(true);
+    await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
     await new Promise<void>((resolve) => onSettled(resolve));
     await conversationCommands.sendProjectMessage(message.trim());
   }
@@ -426,7 +443,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     );
     if (beside && item.ticketId) {
       windowState.setTicketArtifactMode("document");
-      windowState.setTicketChatOpen(true);
+      windowState.setChatDock("docked");
     }
   }
 
@@ -442,6 +459,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     openAgentsSpace,
     openSystemSpace,
     openTicketBeside,
+    openDraftBeside,
     planAgentInTicketThread,
     openStudioOrchestrator,
     askFromHome,
@@ -520,12 +538,12 @@ function buildDocumentWindowModel(
     desktopSpace: windowState.desktopSpace,
     narrowViewport: windowState.narrowViewport,
     selectedProject: board.selectedProject,
+    chatDock: windowState.chatDock,
+    setChatDock: windowState.setChatDock,
     runtimeSplit: windowState.runtimeSplit,
     setRuntimeSplit: windowState.setRuntimeSplit,
     ticketArtifactMode: windowState.ticketArtifactMode,
     setTicketArtifactMode: windowState.setTicketArtifactMode,
-    ticketChatOpen: windowState.ticketChatOpen,
-    setTicketChatOpen: windowState.setTicketChatOpen,
     secondaryPane: windowState.secondaryPane,
     setSecondaryPane: windowState.setSecondaryPane,
     panesSwapped: windowState.panesSwapped,
@@ -563,7 +581,7 @@ function buildDocumentWindowModel(
       spaceActions.openLiveApp(beside, companion),
     openSettings: workspaceActions.openSettings,
     openTicketBeside: shared.openTicketBeside,
-    closeTicketArtifact: spaceActions.closeTicketArtifact,
+    openDraftBeside: shared.openDraftBeside,
     openTicketPreview: spaceActions.openTicketPreview,
     openTicketIDE: spaceActions.openTicketIDE,
     previewTargets: agentState.previewTargets,
@@ -618,6 +636,7 @@ function buildDocumentWindowModel(
     stopAgent: codingCommands.stopAgent,
     ideTargets: agentState.ideTargets,
     openIDETarget: runtimeNavigation.openIDETarget,
+    openIDEFile: runtimeNavigation.openIDEFile,
     ticketPreviewTarget: runtimeNavigation.ticketPreviewTarget,
     openPreviewTarget: runtimeNavigation.openPreviewTarget,
     retryMainPreview: runtimeNavigation.retryMainPreview,
@@ -666,6 +685,18 @@ function buildDocumentWindowModel(
     setIDENavigation: dependencies.setIDENavigation,
     setError: dependencies.setError,
     openDevelopmentPreview: runtimeNavigation.openDevelopmentPreview,
+    hasBackgroundStudioWork: () =>
+      Boolean(
+        dependencies.studio?.studioQueuedPrompt?.() || dependencies.studio?.activeStudioFocus?.(),
+      ),
+    personalWorkspaceID: () => {
+      const projectID = dependencies.selectedProjectID();
+      if (!projectID || !dependencies.canDevelopProject()) return undefined;
+      const ideTab = dependencies.workspaces
+        .tabs()
+        .find((tab) => tab.view === "ide" && !tab.changeID && Boolean(tab.workspaceID));
+      return ideTab?.workspaceID ?? dependencies.studio?.studioWorkspaceID?.();
+    },
   };
 }
 
@@ -682,7 +713,6 @@ function buildAssistantPanelModel(
     presentation,
     workspaceActions,
     knowledge,
-    reads,
     inboxState,
     urlSync,
     projectCommands,
@@ -695,23 +725,50 @@ function buildAssistantPanelModel(
     composerRequests,
   } = dependencies;
 
+  const personalWorkspaceID = createMemo(() => {
+    const projectID = dependencies.selectedProjectID();
+    if (!projectID || !dependencies.canDevelopProject()) return undefined;
+    const ideTab = dependencies.workspaces
+      .tabs()
+      .find((tab) => tab.view === "ide" && !tab.changeID && Boolean(tab.workspaceID));
+    return ideTab?.workspaceID ?? dependencies.studio?.studioWorkspaceID?.();
+  });
+
+  const hasActiveIDE = createMemo(() => {
+    const projectID = dependencies.selectedProjectID();
+    if (!projectID || !dependencies.canDevelopProject()) return false;
+    return (
+      windowState.desktopSpace() === "my-ide" ||
+      windowState.secondaryPane() === "ide" ||
+      dependencies.workspaces
+        .tabs()
+        .some((tab) => tab.view === "ide" && !tab.changeID && Boolean(tab.workspaceID))
+    );
+  });
+
   return {
     agentOpen: windowState.agentOpen,
+    chatDock: windowState.chatDock,
+    chatTarget: dependencies.chatTarget,
+    selectChatTarget: (next: ChatTarget) => void spaceActions.selectChatTarget(next),
     composerRequest: composerRequests.composerRequest,
     requestComposer: composerRequests.requestComposer,
     consumeComposerRequest: composerRequests.consumeComposerRequest,
     nextInboxItem: inboxState.nextInboxItem,
     preparingImplementation: presentation.preparingImplementation,
     detail: dependencies.runtimeState.detail,
-    collapseTicketChat: () => {
+    collapseChat: () => {
       if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-      else {
-        windowState.setTicketChatOpen(false);
-        if (windowState.secondaryPane() === "chat") windowState.setSecondaryPane(null);
-      }
+      else windowState.setChatDock("closed");
     },
     openTicketThread: (ticketID: string) => void spaceActions.openTicketThread(ticketID),
-    returnToOrchestrator: () => void spaceActions.returnToOrchestrator(),
+    goBackChat: () => void spaceActions.goBackChat(),
+    chatBackTarget: spaceActions.chatBackTarget,
+    personalWorkspaceID,
+    hasActiveIDE,
+    desktopSpace: windowState.desktopSpace,
+    activeWorkspaceTab: windowState.activeWorkspaceTab,
+    personalDrafts: dependencies.personalDrafts,
     needsYouItems: shared.needsYouItems,
     changes: dependencies.runtimeState.changes,
     threadChange: presentation.threadChange,
@@ -790,165 +847,11 @@ function buildAssistantPanelModel(
     sendConversationMessage: conversationCommands.sendConversationMessage,
     sendProjectMessage: (text: string, studioFocus?: StudioFocus) =>
       conversationCommands.sendProjectMessage(text, undefined, undefined, studioFocus),
-    assistantSpace: () => dependencies.studio?.assistantSpace?.() ?? "project",
-    switchAssistantSpace: (nextSpace: NonTicketConversationSpace) => {
-      dependencies.setChatThreadTicketID(undefined);
-      dependencies.studio?.setAssistantSpace?.(nextSpace);
-      if (nextSpace === "project") dependencies.studio?.setActiveStudioFocus?.(undefined);
-      const projectID = dependencies.selectedProjectID();
-      if (projectID) void reads.refreshConversation(projectID, undefined).catch(() => undefined);
-    },
     activeStudioFocus: () => dependencies.studio?.activeStudioFocus?.(),
     clearStudioFocus: () => dependencies.studio?.setActiveStudioFocus?.(undefined),
-    studioWorkspaceID: () => dependencies.studio?.studioWorkspaceID?.(),
     studioQueuedPrompt: () => dependencies.studio?.studioQueuedPrompt?.(),
     consumeStudioQueuedPrompt: () => dependencies.studio?.setStudioQueuedPrompt?.(undefined),
     openBoard: workspaceActions.openBoard,
     conversationPlaceholder: presentation.conversationPlaceholder,
-  };
-}
-
-function buildProjectBoardModel(
-  dependencies: KabiroViewModelsDependencies,
-  shared: SharedDesktopViewContext,
-) {
-  const {
-    navigation,
-    planning,
-    board,
-    windowState,
-    workspaceActions,
-    urlSync,
-    projectCommands,
-    ticketCommands,
-    spaceActions,
-  } = dependencies;
-
-  return {
-    workspaceVisible: windowState.workspaceVisible,
-    selectedProject: board.selectedProject,
-    selectedProjectID: dependencies.selectedProjectID,
-    projectsLoading: () => {
-      const destination = navigation?.location();
-      return (
-        planning.projects.completeness() !== "complete" ||
-        urlSync.desktopNavigation.pending() ||
-        Boolean(destination && "projectID" in destination && destination.projectID)
-      );
-    },
-    setProjectMenuOpen: windowState.setProjectMenuOpen,
-    historyTickets: board.historyTickets,
-    boardHasMore: board.boardHasMore,
-    ticketLimit: planning.ticketLimit,
-    boardHistoryOpen: dependencies.boardHistoryOpen,
-    setBoardHistoryOpen: dependencies.setBoardHistoryOpen,
-    history: planning.history,
-    historyLimit: planning.historyLimit,
-    boardPageLoading: board.boardPageLoading,
-    setHistoryLimit: planning.setHistoryLimit,
-    setTicketLimit: planning.setTicketLimit,
-    boardPageLabel: board.boardPageLabel,
-    boardStatus: board.boardStatus,
-    selectTicket: workspaceActions.selectTicket,
-    openTicketBeside: shared.openTicketBeside,
-    openTicketThread: (ticketID: string) => void spaceActions.openTicketThread(ticketID),
-    changes: dependencies.runtimeState.changes,
-    trashTicket: async (ticket: Ticket) => {
-      await ticketCommands.ticketTrashCommand(ticket.id, "trash");
-    },
-    needsYouItems: shared.needsYouItems,
-    openInboxItem: shared.openInboxFromHome,
-    askFromHome: shared.askFromHome,
-    chatOpen: shared.chatOpen,
-    openOrchestrator: () => void spaceActions.openOrchestrator(true),
-    pending: dependencies.pending,
-    openTicketDraft: projectCommands.openTicketDraft,
-    openWorkspaceTab: workspaceActions.openWorkspaceTab,
-    activeMenu: windowState.activeMenu,
-    setActiveMenu: windowState.setActiveMenu,
-    canManageProject: dependencies.canManageProject,
-    backgroundSaves: windowState.backgroundSaves,
-    backgroundChoices: windowState.backgroundChoices,
-    backgroundPickerExpanded: windowState.backgroundPickerExpanded,
-    desktopBackgroundKey: windowState.desktopBackgroundKey,
-    chooseDesktopBackground: windowState.chooseDesktopBackground,
-    setBackgroundPickerExpanded: windowState.setBackgroundPickerExpanded,
-    scopedTickets: board.scopedTickets,
-    epicList: board.epicList,
-    lane: board.lane,
-    selectedTicketID: dependencies.selectedTicketID,
-    blockersFor: board.blockersFor,
-    selectedEpicID: planning.selectedEpicID,
-    setSelectedEpicID: planning.setSelectedEpicID,
-    saveEpic: projectCommands.saveEpic,
-    tickets: planning.tickets,
-  };
-}
-
-function buildTopDockModel(
-  dependencies: KabiroViewModelsDependencies,
-  shared: SharedDesktopViewContext,
-) {
-  const {
-    bootstrap,
-    planning,
-    workspaces,
-    board,
-    windowState,
-    workspaceActions,
-    projectSetup,
-    spaceActions,
-  } = dependencies;
-
-  return {
-    bootstrap,
-    userProfile: dependencies.userProfile,
-    space: windowState.desktopSpace,
-    activeSlots: shared.activeSlots,
-    orchestratorActive: shared.chatOpen,
-    needsYouCount: () => shared.needsYouItems().length,
-    runningBuildCount: shared.runningBuildCount,
-    settingsAlertCount: shared.settingsAlertCount,
-    selectedProject: board.selectedProject,
-    selectedProjectID: dependencies.selectedProjectID,
-    projects: () => planning.projects.data() ?? [],
-    filteredProjects: board.filteredProjects,
-    projectSearchQuery: dependencies.projectSearchQuery,
-    setProjectSearchQuery: dependencies.setProjectSearchQuery,
-    setPreloadProjectID: planning.setPreloadProjectID,
-    selectProject: workspaceActions.selectProject,
-    openCreateProject: () => {
-      dependencies.setError("");
-      void projectSetup?.open();
-    },
-    canCreateProject: () => Boolean(bootstrap.session.systemManager && projectSetup),
-    canDevelopProject: dependencies.canDevelopProject,
-    hasLiveApp: () => Boolean(spaceActions.mainPreviewTarget()),
-    activeMenu: windowState.activeMenu,
-    toggleMenu: windowState.toggleMenu,
-    closeMenus: windowState.closeMenus,
-    openTicketPills: shared.openTicketPills,
-    openHome: spaceActions.openHome,
-    openOrchestrator: (beside = true) =>
-      void spaceActions.openOrchestrator(beside, { toggle: true }),
-    openAgents: (beside = false) => shared.openAgentsSpace(beside),
-    openSystem: (beside = false) => shared.openSystemSpace(beside),
-    openWiki: (beside = false) => void dependencies.openWikiSpace(beside),
-    openIDE: (beside = false) => void spaceActions.openPersonalIDE(beside),
-    openPreview: (beside = false) => void spaceActions.openLiveApp(beside),
-    openTicketPill: (ticketID: string, beside = false) => {
-      if (beside) shared.openTicketBeside(ticketID);
-      else workspaceActions.selectTicket(ticketID, false, true, true, "document");
-    },
-    closeTicketPill: (ticketID: string) => {
-      const tab = workspaces.tabs().find((t) => t.view === "ticket" && t.ticketID === ticketID);
-      if (tab) workspaceActions.closeWorkspaceTab(tab.id);
-    },
-    openSettings: workspaceActions.openSettings,
-    canManageProject: dependencies.canManageProject,
-    backgroundSaves: windowState.backgroundSaves,
-    desktopBackgroundKey: windowState.desktopBackgroundKey,
-    chooseDesktopBackground: windowState.chooseDesktopBackground,
-    setError: dependencies.setError,
   };
 }

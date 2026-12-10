@@ -21,7 +21,6 @@ import {
   appendAgentRevision,
   findRepoAgentMatch,
   hydrateAgentRow,
-  insertAgentEvalRow,
   requireProjectAgent,
   storeAgentKnowledgeDocs,
   storeAgentRevisions,
@@ -76,13 +75,33 @@ export function createProjectAgentRepoSync(dependencies: {
   const { database, forge, forgeOwner, runtimeHub, toAgentView, listAvailableModels } =
     dependencies;
 
-  async function loadForgeFiles(projectID: string, fileByPath: Map<string, string>) {
-    if (!forge || !forgeOwner) return [] as string[];
+  const forgeFileCache = new Map<
+    string,
+    { headSha: string; paths: string[]; files: Map<string, string> }
+  >();
+  const FORGE_CACHE_MAX = 32;
+
+  function invalidateRepoCache(projectID: string) {
+    forgeFileCache.delete(projectID);
+  }
+
+  async function loadForgeFiles(
+    projectID: string,
+    fresh = false,
+  ): Promise<{ paths: string[]; files: Map<string, string> }> {
+    const empty = { paths: [] as string[], files: new Map<string, string>() };
+    if (!forge || !forgeOwner) return empty;
     const repoName = await resolveProjectRepoName(database, projectID);
-    if (!repoName) return [] as string[];
+    if (!repoName) return empty;
     try {
       const repository = { owner: forgeOwner, name: repoName };
-      const defaultBranch = await forge.getDefaultBranch(repository);
+      const defaultBranch = fresh
+        ? await forge.getDefaultBranch(repository)
+        : await forge.getDefaultBranchCached(repository);
+      const cached = forgeFileCache.get(projectID);
+      if (cached && cached.headSha === defaultBranch.headSha) {
+        return { paths: cached.paths, files: new Map(cached.files) };
+      }
       const entries = await forge.listFiles(repository, defaultBranch.headSha);
       const loaded = await Promise.all(
         entries
@@ -94,33 +113,55 @@ export function createProjectAgentRepoSync(dependencies: {
               (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
           })),
       );
-      for (const f of loaded) if (f.content.length > 0) fileByPath.set(f.path, f.content);
-      return entries.map((entry) => entry.path);
+      const files = new Map<string, string>();
+      for (const f of loaded) {
+        if (f.content.length > 0) {
+          files.set(f.path, f.content);
+        }
+      }
+      const paths = entries.map((entry) => entry.path);
+      if (forgeFileCache.size >= FORGE_CACHE_MAX) {
+        const oldest = forgeFileCache.keys().next().value;
+        if (oldest !== undefined) forgeFileCache.delete(oldest);
+      }
+      forgeFileCache.set(projectID, { headSha: defaultBranch.headSha, paths, files });
+      return { paths, files: new Map(files) };
     } catch {
       /* Repository may be initializing or unreachable; never block Studio. */
-      return [] as string[];
+      return empty;
+    }
+  }
+
+  async function readBoundedOverlay(projectID: string, userID: string | undefined) {
+    if (!userID || !runtimeHub) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        readPersonalWorkspaceOverlay(database, runtimeHub, userID, projectID, isMastraPath),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 1_200);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
   async function inspectProjectRepository(
     projectID: string,
     userID?: string,
+    options?: { fresh?: boolean },
   ): Promise<RepoInspectionResult> {
-    const fileByPath = new Map<string, string>();
-    let repoPaths = await loadForgeFiles(projectID, fileByPath);
+    const [forgeResult, overlay] = await Promise.all([
+      loadForgeFiles(projectID, options?.fresh ?? false),
+      readBoundedOverlay(projectID, userID),
+    ]);
+    const fileByPath = forgeResult.files;
+    let repoPaths = forgeResult.paths;
 
-    if (userID && runtimeHub) {
-      const overlay = await readPersonalWorkspaceOverlay(
-        database,
-        runtimeHub,
-        userID,
-        projectID,
-        isMastraPath,
-      );
-      if (overlay) {
-        repoPaths = [...new Set([...repoPaths, ...overlay.dirtyPaths])];
-        for (const f of overlay.files) fileByPath.set(f.path, f.content);
-      }
+    if (overlay) {
+      repoPaths = [...new Set([...repoPaths, ...overlay.dirtyPaths])];
+      for (const f of overlay.files) fileByPath.set(f.path, f.content);
     }
 
     const repoTargetFolders = discoverRepoTargetFolders(repoPaths);
@@ -186,7 +227,7 @@ export function createProjectAgentRepoSync(dependencies: {
           description: target.description || `Imported from ${target.path}`,
           instructions,
           modelId,
-          temperature: target.temperature ?? null,
+          reasoningEffort: target.reasoningEffort ?? null,
           memoryEnabled: true,
           mcpConnectionIds: [],
           subAgentIds: [],
@@ -200,14 +241,21 @@ export function createProjectAgentRepoSync(dependencies: {
         .returning();
       if (!inserted) throw new CommandError("conflict", "Failed to import repository agent.");
 
-      for (const evalDef of target.evals) {
-        await insertAgentEvalRow(db, {
-          projectId: projectID,
-          agentId: inserted.id,
-          ...evalDef,
-          createdBy: userID,
-          now,
-        });
+      if (target.evals.length > 0) {
+        await db.insert(projectAgentEval).values(
+          target.evals.map((evalDef) => ({
+            id: crypto.randomUUID(),
+            projectId: projectID,
+            agentId: inserted.id,
+            name: evalDef.name,
+            prompt: evalDef.prompt,
+            expected: evalDef.expected,
+            lastStatus: "pending" as const,
+            createdBy: userID,
+            createdAt: now,
+            updatedAt: now,
+          })),
+        );
       }
       return inserted;
     });
@@ -220,8 +268,11 @@ export function createProjectAgentRepoSync(dependencies: {
   }
 
   async function syncFromRepo(projectID: string, agentID: string): Promise<ProjectAgentView> {
-    const existing = await requireProjectAgent(database.db, projectID, agentID);
-    const repoInfo = await inspectProjectRepository(projectID);
+    invalidateRepoCache(projectID);
+    const [existing, repoInfo] = await Promise.all([
+      requireProjectAgent(database.db, projectID, agentID),
+      inspectProjectRepository(projectID, undefined, { fresh: true }),
+    ]);
     const match = findRepoAgentMatch(repoInfo.repoAgents, existing.slug, existing.name);
     if (!match) {
       throw new CommandError("not-found", "Matching repository agent not found on default branch.");
@@ -248,7 +299,7 @@ export function createProjectAgentRepoSync(dependencies: {
         description: match.description || existing.description,
         instructions: nextInstructions,
         modelId: nextModelId,
-        temperature: match.temperature ?? existing.temperature,
+        reasoningEffort: match.reasoningEffort ?? existing.reasoningEffort,
         ...assets,
         knowledgeDocs: storedKnowledgeDocs,
         revisions: storedRevisions,
@@ -275,15 +326,18 @@ export function createProjectAgentRepoSync(dependencies: {
     }
     const repoName = await resolveProjectRepoName(database, projectID);
     if (!repoName) throw new CommandError("conflict", "Project repository is not initialized yet.");
+    invalidateRepoCache(projectID);
 
-    const agentRow = await requireProjectAgent(database.db, projectID, agentID);
+    const [agentRow, repoInfo] = await Promise.all([
+      requireProjectAgent(database.db, projectID, agentID),
+      inspectProjectRepository(projectID, undefined, { fresh: true }),
+    ]);
     const evalRows = await database.db
       .select()
       .from(projectAgentEval)
       .where(eq(projectAgentEval.agentId, agentRow.id))
       .orderBy(asc(projectAgentEval.createdAt));
 
-    const repoInfo = await inspectProjectRepository(projectID);
     const matchingRepoAgent = findRepoAgentMatch(repoInfo.repoAgents, agentRow.slug, agentRow.name);
     const resolvedMastraRoot =
       targetMastraRoot?.trim() ||
@@ -314,7 +368,7 @@ export function createProjectAgentRepoSync(dependencies: {
       instructions: agentRow.instructions,
       modelId: agentRow.modelId,
       defaultModelId,
-      temperature: agentRow.temperature,
+      reasoningEffort: agentRow.reasoningEffort,
       memoryEnabled: agentRow.memoryEnabled,
       skills: agentRow.skills ?? [],
       knowledgeDocs: agentRow.knowledgeDocs ?? [],
@@ -337,6 +391,7 @@ export function createProjectAgentRepoSync(dependencies: {
       message: `Add/update project agent: ${agentRow.name}`,
       files,
     });
+    invalidateRepoCache(projectID);
     const pr = await forge.ensurePullRequest({
       repository,
       baseBranch: defaultBranch.name,

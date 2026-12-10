@@ -10,6 +10,7 @@ import {
 import type { z } from "zod";
 import type { ReviewFeedback, reviewRegion } from "#domain/review";
 import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { Textarea } from "../../app/ui/input";
@@ -135,7 +136,7 @@ export function ReviewComposer(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => props.body,
     () => {
       queueMicrotask(autoResize);
@@ -300,7 +301,7 @@ export function FeedbackItem(props: {
   let replyInput: HTMLTextAreaElement | undefined;
   let replyToggle: HTMLButtonElement | undefined;
   let source: HTMLDivElement | undefined;
-  createEffect(
+  createChangeEffect(
     () => props.reply,
     (value) => {
       if (value) setReplying(true);

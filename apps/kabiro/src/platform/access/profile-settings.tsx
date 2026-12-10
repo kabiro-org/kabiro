@@ -1,5 +1,6 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -63,12 +64,13 @@ export function ProfileSettings(props: {
   const [error, setError] = createSignal("");
   let fileInput: HTMLInputElement | undefined;
 
-  createEffect(
+  createChangeEffect(
     () => [props.profile.name, props.profile.image ?? null] as const,
     ([nextName, nextImage]) => {
       setName(nextName);
       setImage(nextImage);
     },
+    { defer: true },
   );
 
   const dirty = () =>

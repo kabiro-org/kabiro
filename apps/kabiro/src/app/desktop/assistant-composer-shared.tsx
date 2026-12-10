@@ -1,10 +1,17 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
+import type { PersonalCodingDirtyFile } from "../../coding/workspace/contracts";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import { readAttachmentContent } from "../../planning/attachments/composer";
 import { type TranslationKey, t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { Icon } from "../ui/icon";
-import { resizeComposer } from "./assistant-interaction";
+import {
+  COMPOSER_FORM_CLASS,
+  COMPOSER_PRIMARY_BUTTON_CLASS,
+  COMPOSER_TEXTAREA_CLASS,
+  resizeComposer,
+} from "../ui/client";
 import { buildAgentHint } from "./kabiro-agent-state";
 import type {
   AssistantPanelModel,
@@ -14,57 +21,7 @@ import type {
 import { insertTicketIntoComposer } from "./orchestrator-objects";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 
-const COMPOSER_LAYOUT_CLASSES = [
-  "grid min-w-0 min-h-0 grid-cols-[minmax(0,1fr)_auto]",
-  "[grid-template-areas:'files_files'_'message_message'_'options_options'_'attachments_send']",
-  "[&:not(:has(textarea))]:[grid-template-areas:'options_send']",
-  "gap-y-0 gap-x-2 mt-0 py-2 px-3 border-0 rounded-xs text-ink-muted bg-transparent text-sm",
-].join(" ");
-
-const COMPOSER_AREA_CLASSES = [
-  "[&>.attachment-composer]:contents [&_.attachment-insert]:contents [&>.agent-compose-toolbar]:contents",
-  "[&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1.5",
-  "[&_.attachment-text-entry]:[grid-area:message] [&_.attachment-text-entry]:mb-1",
-  "[&>textarea]:[grid-area:message] [&>textarea]:mb-1",
-  "[&_.attachment-toolbar]:[grid-area:attachments] [&_.attachment-toolbar]:flex-nowrap",
-  "[&_.attachment-count]:flex-1 [&_.attachment-count]:min-w-0 [&_.attachment-help]:ms-auto",
-].join(" ");
-
-const COMPOSER_ATTACHMENT_CLASSES = [
-  "[&_.attachment-file]:rounded-xs [&_.attachment-add_svg]:size-[14px]",
-  "[&_.attachment-add:hover:not(:disabled)]:bg-accent",
-  "[&_.attachment-help>summary]:rounded-xs max-[760px]:[&_.attachment-help>summary]:size-11 pointer-coarse:[&_.attachment-help>summary]:size-11",
-  "[&_.attachment-insert>button]:col-span-full [&_.attachment-insert>button]:mt-2",
-  "[&_.attachment-insert>.inline-error]:col-span-full [&_.attachment-insert>.inline-error]:mt-2",
-  "[&_.attachment-insert>.attachment-transfer-list]:col-span-full [&_.attachment-insert>.attachment-transfer-list]:mt-2",
-  "[&_.attachment-strip_.attachment-pending-list]:p-0.5",
-  "[&_.attachment-insert-strip_.attachment-add]:size-8 [&_.attachment-insert-strip_.attachment-add]:min-w-8 [&_.attachment-insert-strip_.attachment-add]:min-h-8 [&_.attachment-insert-strip_.attachment-add]:p-0 [&_.attachment-insert-strip_.attachment-add]:rounded-xs [&_.attachment-insert-strip_.attachment-add]:border-transparent [&_.attachment-insert-strip_.attachment-add]:bg-transparent",
-  "max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-w-11 max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-h-11",
-  "pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-w-11 pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-h-11",
-].join(" ");
-
-export const COMPOSER_FORM_CLASS = [
-  COMPOSER_LAYOUT_CLASSES,
-  COMPOSER_AREA_CLASSES,
-  COMPOSER_ATTACHMENT_CLASSES,
-].join(" ");
-
-export const COMPOSER_TEXTAREA_CLASS = [
-  "w-full min-h-[1.5rem] max-h-[var(--agent-composer-max-height)] py-0.5 px-0 overflow-y-auto resize-none",
-  "border-0 rounded-none outline-0 text-ink bg-transparent shadow-none font-[inherit] leading-[var(--leading-body)]",
-  "caret-focus placeholder:text-ink-muted placeholder:opacity-100",
-  "max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg",
-].join(" ");
-
-export const COMPOSER_PRIMARY_BUTTON_CLASS = [
-  "agent-control primary inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2",
-  "border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] rounded-pill text-ink-inverse bg-river-deep",
-  "[background-image:var(--material-primary-sheen)] shadow-primary text-xs",
-  "transition-[background,transform,opacity] duration-[var(--duration-fast)] ease-standard",
-  "hover:not-disabled:bg-river-deep hover:not-disabled:[background-image:var(--material-primary-sheen-hover)]",
-  "active:not-disabled:scale-[0.96] motion-reduce:active:not-disabled:transform-none disabled:opacity-45",
-  "[&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11",
-].join(" ");
+export { COMPOSER_FORM_CLASS, COMPOSER_PRIMARY_BUTTON_CLASS, COMPOSER_TEXTAREA_CLASS };
 
 export function resizeIfMounted(element: HTMLTextAreaElement | undefined): void {
   if (element) resizeComposer(element);
@@ -157,7 +114,7 @@ export function bindComposerRequestSync(
   textareaElement: () => HTMLTextAreaElement | undefined,
   isDisabled: () => boolean,
 ) {
-  createEffect(
+  createChangeEffect(
     () => [getModel().composerRequest(), textareaElement(), isDisabled()] as const,
     ([request, textarea, disabled]) => {
       if (!request || !textarea) return;
@@ -514,7 +471,7 @@ export function createConversationOutbox(getModel: () => AssistantPanelModel) {
   }
 
   // Offline-first outbox & Linear immediacy: flush the next queued message as soon as online and idle.
-  createEffect(
+  createChangeEffect(
     () =>
       [
         browserOnline(),
@@ -612,4 +569,110 @@ export async function submitInterviewReply(
     selectedOptionIds,
     customText,
   });
+}
+
+function dirtyFileMarker(status: PersonalCodingDirtyFile["status"]): string {
+  if (status === "untracked" || status === "added") return "+";
+  if (status === "deleted") return "-";
+  return "~";
+}
+
+export function PersonalCodingDirtyBar(props: {
+  dirtyFiles: readonly PersonalCodingDirtyFile[];
+  canUndoLast: boolean;
+  diffOpen: boolean;
+  activeDiff: { path: string; diff: string } | null;
+  diffLoading: boolean;
+  actionBusy: boolean;
+  shipping: boolean;
+  isWorking: boolean;
+  onToggleDiff: () => void;
+  onUndoLast: () => void;
+  onDiscard: (path?: string) => void;
+  onOpenFileDiff: (path: string) => void;
+  onShipToReview: () => void;
+}) {
+  return (
+    <div class="overflow-hidden rounded-[8px] border border-line-subtle bg-card/90 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        <div class="flex items-center gap-2 font-mono text-[11px] text-ink-soft">
+          <span class="size-1.5 rounded-full bg-river-deep" />
+          <span>
+            {t("desktop.workspaceFilesChanged", { count: String(props.dirtyFiles.length) })}
+          </span>
+          <button
+            type="button"
+            class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[11px] font-medium text-river-deep hover:underline"
+            onClick={() => props.onToggleDiff()}
+          >
+            {t("desktop.workspaceDiff")}
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <Show when={props.canUndoLast}>
+            <button
+              type="button"
+              disabled={props.actionBusy || props.isWorking}
+              class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45"
+              onClick={() => props.onUndoLast()}
+            >
+              {t("desktop.workspaceUndoLast")}
+            </button>
+          </Show>
+          <button
+            type="button"
+            disabled={props.actionBusy || props.isWorking}
+            class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-faint hover:text-danger disabled:opacity-45"
+            onClick={() => props.onDiscard()}
+          >
+            {t("desktop.workspaceDiscardAll")}
+          </button>
+          <button
+            type="button"
+            disabled={props.shipping || props.isWorking}
+            class="inline-flex h-6 cursor-pointer items-center rounded-[5px] border-0 bg-river-deep px-2 text-[11px] font-medium text-white shadow-none hover:opacity-90 disabled:opacity-45"
+            onClick={() => props.onShipToReview()}
+          >
+            {props.shipping ? t("desktop.workspaceShipping") : t("desktop.workspaceShipToReview")}
+          </button>
+        </div>
+      </div>
+
+      <Show when={props.diffOpen}>
+        <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-window/65 p-2">
+          <For each={props.dirtyFiles}>
+            {(file) => (
+              <div class="grid gap-1">
+                <div class="flex items-center justify-between gap-2 rounded-[5px] px-2 py-1 font-mono text-[11px] hover:bg-code/70">
+                  <button
+                    type="button"
+                    class="min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
+                    onClick={() => props.onOpenFileDiff(file.path)}
+                  >
+                    <span class="mr-1.5 text-ink-faint">{dirtyFileMarker(file.status)}</span>
+                    {file.path}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={props.actionBusy}
+                    class="flex-none cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger"
+                    onClick={() => props.onDiscard(file.path)}
+                  >
+                    {t("desktop.workspaceDiscardFile")}
+                  </button>
+                </div>
+                <Show when={props.activeDiff?.path === file.path}>
+                  <pre class="m-0 max-h-40 overflow-auto rounded-[6px] bg-code p-2 font-mono text-[10.5px] leading-snug text-ink-soft">
+                    {props.diffLoading
+                      ? t("desktop.workspaceLoadingDiff")
+                      : props.activeDiff?.diff || t("desktop.workspaceNoDiff")}
+                  </pre>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
 }

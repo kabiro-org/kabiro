@@ -1,8 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { DeployTargetConnectionTestResult, DeployTargetView } from "#domain/deploy-targets";
 import { formatTime, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
@@ -45,6 +45,7 @@ export function DeployTargetSettings(props: {
     scope: () =>
       !isControlled() && props.active !== false && props.projectID ? props.projectID : undefined,
     readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+    staleCacheKey: (id) => `deploy-targets:${id}`,
     fetch: (projectID, signal) =>
       serverCall(listProjectDeployTargets({ data: [projectID], ...(signal ? { signal } : {}) })),
     fallbackError: "Deploy targets could not load.",
@@ -76,7 +77,7 @@ export function DeployTargetSettings(props: {
     await query.reload();
   }
 
-  createEffect(
+  createChangeEffect(
     () => [props.active, props.autoOpenNew, canManage(), loading()] as const,
     ([active, autoOpen, manage, isLoading]) => {
       if (active === false || !autoOpen || isLoading) return;

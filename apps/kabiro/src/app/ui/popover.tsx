@@ -135,3 +135,49 @@ export function bindSurfaceLayer(
     element.removeEventListener("focusout", onFocusOut);
   };
 }
+
+export function focusableMenuElements(container: HTMLElement, selector: string): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (element) =>
+      !element.hasAttribute("disabled") &&
+      element.getAttribute("aria-disabled") !== "true" &&
+      element.getClientRects().length > 0,
+  );
+}
+
+function nextMenuOptionIndex(index: number, length: number, key: string): number | undefined {
+  if (length <= 0) return undefined;
+  if (key === "Home") return 0;
+  if (key === "End") return length - 1;
+  if (key === "ArrowDown") return index < 0 ? 0 : (index + 1) % length;
+  if (key === "ArrowUp") return index < 0 ? length - 1 : (index - 1 + length) % length;
+  return undefined;
+}
+
+export function navigatePopoverList(
+  container: HTMLElement | undefined,
+  selector: string,
+  event: KeyboardEvent,
+  options?: { allowFromInput?: boolean },
+): boolean {
+  if (!container || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
+  const items = focusableMenuElements(container, selector);
+  if (!items.length) return false;
+  if (event.target instanceof HTMLInputElement) {
+    if (!options?.allowFromInput || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) {
+      return false;
+    }
+    const next = nextMenuOptionIndex(-1, items.length, event.key);
+    if (next === undefined) return false;
+    event.preventDefault();
+    items[next]?.focus({ preventScroll: true });
+    return true;
+  }
+  const index = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
+  if (options?.allowFromInput && index < 0) return false;
+  const next = nextMenuOptionIndex(index, items.length, event.key);
+  if (next === undefined) return false;
+  event.preventDefault();
+  items[next]?.focus({ preventScroll: true });
+  return true;
+}

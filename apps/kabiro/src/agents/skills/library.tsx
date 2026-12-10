@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type {
   LibraryCoverKey,
   SkillContent,
@@ -8,6 +8,7 @@ import type {
   SkillScope,
 } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsScopeBarSkeleton } from "../../app/ui/settings-controls";
@@ -34,24 +35,48 @@ export function SkillLibrary(props: {
   active?: boolean | undefined;
   navigation?: JSX.Element;
 }) {
-  const [view, setView] = createSignal<SkillLibraryView>();
   const [filters, setFilters] = createSignal<SkillFilters>(state.initialSkillFilters());
   const [filtersOpen, setFiltersOpen] = createSignal(false);
   const [mode, setMode] = createSignal(state.initialSkillViewMode());
   const [surface, setSurface] = createSignal(state.initialSkillSurface());
   const [activity, setActivity] = createSignal(state.initialSkillActivity());
 
+  const activeScope = createMemo<string | null | undefined>(() =>
+    props.active === false ? undefined : (props.projectId ?? null),
+  );
+  const query = createLiveQuery<SkillLibraryView, string | null>({
+    scope: activeScope,
+    readSource: () => null,
+    fetch: (projectId, signal) =>
+      serverCall(
+        projectId
+          ? getSkillLibrary({ data: [projectId], ...(signal ? { signal } : {}) })
+          : getSkillLibrary({ data: [], ...(signal ? { signal } : {}) }),
+      ),
+    fallbackError: t("settingsOps.skillsLoadError"),
+    staleCacheKey: (projectId) => `skills:library:${projectId ?? "system"}`,
+    onSuccess: (next) => {
+      if (!next.canManageProject && !next.canManageSystem) setMode(state.exitSkillManageMode);
+    },
+  });
+  const view = query.data;
+
   const managing = () => mode().kind === "manage";
   const canManage = () => state.canManageSkills(view());
   const managementScope = () => state.resolveManagementScope(view(), props.projectId, mode());
   const scope = () => state.resolveSkillScope(view(), props.projectId, mode());
   const draft = () => state.activeSkillDraft(surface());
+  const draftKey = () => {
+    const current = draft();
+    if (!current) return undefined;
+    return `${current.entry?.id ?? "new"}:${current.content.key}:${current.warnings?.length ?? 0}`;
+  };
   const busy = () => state.skillActivityBusy(activity());
-  const loading = () => state.skillActivityLoading(activity());
+  const loading = () => query.loading() || state.skillActivityLoading(activity());
+  const error = () => activity().error || query.error();
   const selectedEntry = () => view()?.entries.find((entry) => entry.id === surface().selectedId);
   const entries = () => state.visibleSkillEntries(view(), mode(), scope(), filters());
 
-  let sequence = 0;
   let detailHeading: HTMLHeadingElement | undefined;
   let newButton: HTMLButtonElement | undefined;
   let importButton: HTMLButtonElement | undefined;
@@ -75,22 +100,6 @@ export function SkillLibrary(props: {
     setActivity((current) => ({ ...current, error: message }));
   };
 
-  async function load(projectId: string | undefined) {
-    const request = ++sequence;
-    setActivity(state.beginSkillLoad);
-    try {
-      const next = await serverCall(
-        projectId ? getSkillLibrary({ data: [projectId] }) : getSkillLibrary({ data: [] }),
-      );
-      if (request !== sequence) return;
-      setView(next);
-      if (!next.canManageProject && !next.canManageSystem) setMode(state.exitSkillManageMode);
-      return next;
-    } finally {
-      if (request === sequence) setActivity(state.finishSkillLoad);
-    }
-  }
-
   async function mutate(action: () => Promise<unknown>, message: string) {
     if (busy()) return false;
     setActivity({ kind: "saving", refreshing: false, status: "", error: "" });
@@ -98,9 +107,8 @@ export function SkillLibrary(props: {
       const result = await action();
       const nextStatus = typeof result === "string" ? result : message;
       setActivity((current) => ({ ...current, status: nextStatus }));
-      try {
-        await load(props.projectId);
-      } catch {
+      await query.reload();
+      if (query.error()) {
         setActivity((current) => ({
           ...current,
           error: t("settingsOps.skillsRefreshError"),
@@ -175,16 +183,6 @@ export function SkillLibrary(props: {
       "Cover saved.",
     );
   }
-
-  createEffect(
-    () => ({ projectId: props.projectId, active: props.active }),
-    ({ projectId, active }) => {
-      if (active !== false) void load(projectId).catch(report);
-      return () => {
-        sequence++;
-      };
-    },
-  );
 
   function openSkill(id: string) {
     savedScroll = galleryScroll?.scrollTop ?? 0;
@@ -273,26 +271,30 @@ export function SkillLibrary(props: {
         class="skill-editor-screen min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!"
         hidden={surface().kind !== "editor"}
       >
-        <Show keyed when={draft()}>
-          {(editor) => (
-            <SkillRevisionEditor
-              content={editor.content}
-              entry={editor.entry}
-              warnings={editor.warnings}
-              scope={editor.entry?.scope ?? scope()}
-              projectId={props.projectId}
-              canManageProject={view()?.canManageProject ?? false}
-              canManageSystem={view()?.canManageSystem ?? false}
-              onCancel={() => {
-                setSurface(state.closeSkillEditor);
-                returnFromEditor();
-              }}
-              onDiscard={() => {
-                setSurface(state.discardSkillDraft);
-                returnFromEditor();
-              }}
-              onSaved={handleSaved}
-            />
+        <Show keyed when={draftKey()}>
+          {(_key) => (
+            <Show when={draft()}>
+              {(editor) => (
+                <SkillRevisionEditor
+                  content={editor().content}
+                  entry={editor().entry}
+                  warnings={editor().warnings}
+                  scope={editor().entry?.scope ?? scope()}
+                  projectId={props.projectId}
+                  canManageProject={view()?.canManageProject ?? false}
+                  canManageSystem={view()?.canManageSystem ?? false}
+                  onCancel={() => {
+                    setSurface(state.closeSkillEditor);
+                    returnFromEditor();
+                  }}
+                  onDiscard={() => {
+                    setSurface(state.discardSkillDraft);
+                    returnFromEditor();
+                  }}
+                  onSaved={handleSaved}
+                />
+              )}
+            </Show>
           )}
         </Show>
       </div>
@@ -341,7 +343,7 @@ export function SkillLibrary(props: {
               );
               setFilters((current) => ({ ...current, owner: "all" }));
               setSurface((current) => state.selectSkillEntry(current, undefined));
-              void load(props.projectId).catch(report);
+              void query.reload();
             }}
             onChangeTarget={(target) => {
               setMode((current) => state.setSkillManageTarget(current, target));
@@ -396,20 +398,20 @@ export function SkillLibrary(props: {
       <p role="status" class="skill-library-status text-ink-muted not-empty:mt-3">
         {activity().kind === "saving"
           ? t("common.saving")
-          : activity().kind === "loading"
+          : loading()
             ? t("settingsOps.skillsLoading")
             : activity().status}
       </p>
-      <Show when={activity().error}>
+      <Show when={error()}>
         <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
-          <p role="alert">{activity().error}</p>
+          <p role="alert">{error()}</p>
           <button
             type="button"
             class="quiet-button"
             disabled={busy() || loading()}
             onClick={() => {
               setActivity((current) => ({ ...current, error: "" }));
-              void load(props.projectId).catch(report);
+              void query.reload();
             }}
           >
             {t("settingsOps.skillsReloadLibrary")}

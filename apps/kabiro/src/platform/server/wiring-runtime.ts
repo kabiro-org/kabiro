@@ -1,6 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
+import { z } from "zod";
+import { emergencyAdministratorID } from "#auth/policy";
 import type { createDatabase } from "#db/client";
-import { runtimeAttempt } from "#db/schema";
+import { accountAccess, authSession, runtimeAttempt } from "#db/schema";
 import { createForgejoAccess } from "#forge/access";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
@@ -74,6 +76,7 @@ export type PlatformWiringInput = {
   config: ServerConfig;
   database: ReturnType<typeof createDatabase>;
   runtimeSecret: string;
+  hooks?: WiringHooks;
 };
 
 /**
@@ -81,7 +84,12 @@ export type PlatformWiringInput = {
  * reconciliation, UI preferences, models, environments, skills, MCP, usage
  * and learning, running their startup bootstrap and recovery hooks in order.
  */
-export async function wirePlatform({ config, database, runtimeSecret }: PlatformWiringInput) {
+export async function wirePlatform({
+  config,
+  database,
+  runtimeSecret,
+  hooks,
+}: PlatformWiringInput) {
   const { kabiroOrigin } = config;
   const {
     apiURL: forgeAPIURL,
@@ -94,9 +102,15 @@ export async function wirePlatform({ config, database, runtimeSecret }: Platform
 
   const forgeClient = createForgejoClient({ apiURL: forgeAPIURL, token: forgeToken });
 
-  const kabiroAuth = createIdentityConfiguration(database, runtimeSecret, undefined, [
-    ...config.identityAllowedOrigins,
-  ]);
+  const kabiroAuth = createIdentityConfiguration(
+    database,
+    runtimeSecret,
+    undefined,
+    [...config.identityAllowedOrigins],
+    {
+      onSessionsInvalidated: () => hooks?.onSessionsInvalidated(),
+    },
+  );
   await kabiroAuth.bootstrap();
 
   const accessController = createAccessController(database);
@@ -242,6 +256,26 @@ export async function wireRuntime({
     }
   });
 
+  // Bridge WebSocket connectivity transitions to SSE read invalidation so personal-coding
+  // panels wake immediately even when the DB attempt row was already 'ready' before the WS connected.
+  runtimeHub.onConnectivityChange((attemptID, event) => {
+    if (event !== "connected" && event !== "disconnected") return;
+    if (!z.uuid().safeParse(attemptID).success) return;
+    void database.client`
+      SELECT kabiro.notify_read_invalidation(w.project_id, 'personal-coding', w.id, w.owner_user_id::text)
+      FROM kabiro.runtime_attempt a
+      JOIN kabiro.development_workspace w ON w.id = a.workspace_id
+      WHERE a.id = ${attemptID}::uuid
+        AND w.kind = 'personal'
+        AND w.owner_user_id IS NOT NULL
+    `.catch((cause) => {
+      logFailure("Runtime connectivity SSE invalidation failed", cause, {
+        component: "runtime-hub",
+        attemptId: attemptID,
+      });
+    });
+  });
+
   const runtimeEnvironmentEndpoint = createRuntimeEnvironmentEndpoint(
     database,
     environmentSecrets,
@@ -309,7 +343,10 @@ export async function wireRuntime({
     createVerificationTools(database, forgeClient),
   );
 
-  const runtimeAccess = createRuntimeAccess(database, (token) => runtimeHub.revokeAccess(token));
+  const identityPolicy = () => kabiroAuth.currentPolicy();
+  const runtimeAccess = createRuntimeAccess(database, (token) => runtimeHub.revokeAccess(token), {
+    policy: identityPolicy,
+  });
   const workspaceSources = createWorkspaceSourceController(database, runtimeHub, {
     supportsInitialRole: (attemptID, sql) => hooks.supportsInitialSourceRole(attemptID, sql),
     wakeForAccess: (workspaceID, userID, signal, write = true) =>
@@ -389,6 +426,7 @@ export async function wireRuntime({
     runtimeController,
     runtimeAccess,
     kabiroOrigin,
+    policy: identityPolicy,
     hostKeySecret: runtimeSecret,
   });
 
@@ -447,13 +485,70 @@ export async function wireRuntime({
       hooks.writerAccess,
     ),
     workspaceCollaboration,
+    { policy: identityPolicy },
   );
+
+  async function isActiveSessionAuthorized(
+    userID: string,
+    sessionID: string | undefined,
+  ): Promise<boolean> {
+    const currentPolicy = await identityPolicy();
+    if (currentPolicy.emergencyOnly && userID !== emergencyAdministratorID) return false;
+    if (!sessionID) return false;
+    const restricted = currentPolicy.companySignIn && userID !== emergencyAdministratorID;
+    const rows = await database.db
+      .select({ id: authSession.id })
+      .from(authSession)
+      .innerJoin(accountAccess, eq(accountAccess.userId, authSession.userId))
+      .where(
+        and(
+          eq(authSession.id, sessionID),
+          eq(authSession.userId, userID),
+          gt(authSession.expiresAt, expression`now()`),
+          ne(authSession.loginMethod, "identity-test"),
+          ...(restricted ? [ne(authSession.loginMethod, "password")] : []),
+          or(
+            ne(authSession.loginMethod, "sso"),
+            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+          ),
+          isNull(accountAccess.disabledAt),
+          isNull(accountAccess.directoryDisabledAt),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  async function sweepDesktopVnc() {
+    await desktopVncHandler.sweep(async (data) => {
+      if (!(await isActiveSessionAuthorized(data.userID, data.sessionID))) return false;
+      try {
+        if (data.mode === "preview" && data.attemptID) {
+          await accessController.requireRuntime(data.userID, data.attemptID, "app");
+        } else if (data.mode === "qa-live" && data.changeId) {
+          await accessController.requireChange(data.userID, data.changeId);
+        }
+        return true;
+      } catch (cause) {
+        if (cause instanceof CommandError) return false;
+        throw cause;
+      }
+    });
+  }
+
+  hooks.registerSessionInvalidation(async () => {
+    await Promise.allSettled([runtimeAccess.sweep(), developerIDEEdge.sweep(), sweepDesktopVnc()]);
+  });
 
   const revokeAccountAccess = createAccountRevocation({
     database,
     sweepRuntime: () => runtimeAccess.sweep(),
     reconcileEditor: (userID) => developerIDEEdge.sweep(userID),
     reconcileSources: (userID) => workspaceSources.reconcileUserAccess(userID),
+    revokeRealtime: (userID) => {
+      desktopVncHandler.revokeUser(userID);
+      hooks.revokeVoiceUser(userID);
+    },
     stopRuntime: async (attemptID) => {
       await cleanupAttemptDesktop(attemptID);
       return runtimeController.stop(attemptID);
@@ -477,6 +572,7 @@ export async function wireRuntime({
       await workspaceSources.revokeMember(projectID, userID);
       await developerEditors.revokeMember(projectID, userID);
       await developerIDEEdge.revokeUser(userID);
+      await sweepDesktopVnc();
     },
     revokeAccount: revokeAccountAccess,
     forgeOrigin: forgeAccess ? forgePublicOrigin : undefined,
@@ -522,6 +618,8 @@ export async function wireRuntime({
     attachmentRoutes,
     visualReview,
     desktopVncHandler,
+    isActiveSessionAuthorized,
+    sweepDesktopVnc,
     buildBrowserController,
     mcpSourceEndpoint,
     buildBrowserEndpoint,

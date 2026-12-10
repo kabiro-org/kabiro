@@ -463,6 +463,10 @@ export type LiveQueryOptions<T, Scope = string> = {
   formatError?: (cause: unknown) => string;
   onSuccess?: (value: T, scope: Scope) => void;
   onError?: (cause: unknown, scope: Scope) => void;
+  /** Optional bounded in-memory stale-while-revalidate key for instant tab revisits. */
+  staleCacheKey?: (scope: Scope) => string | undefined;
+  /** Optional guard to skip SSE-driven background refreshes (e.g. while a mutation is in flight). */
+  shouldRefresh?: () => boolean;
 };
 
 export type LiveQuery<T, Scope = string> = {
@@ -490,10 +494,96 @@ function formatLiveQueryError<T, Scope>(
   return cause instanceof Error ? plainErrorMessage(cause.message) : options.fallbackError;
 }
 
+const LIVE_QUERY_STALE_CACHE = new Map<string, unknown>();
+const LIVE_QUERY_STALE_CACHE_MAX = 48;
+
+function setStaleCache(key: string, value: unknown): void {
+  if (LIVE_QUERY_STALE_CACHE.has(key)) LIVE_QUERY_STALE_CACHE.delete(key);
+  LIVE_QUERY_STALE_CACHE.set(key, value);
+  if (LIVE_QUERY_STALE_CACHE.size > LIVE_QUERY_STALE_CACHE_MAX) {
+    const oldest = LIVE_QUERY_STALE_CACHE.keys().next().value;
+    if (oldest !== undefined) LIVE_QUERY_STALE_CACHE.delete(oldest);
+  }
+}
+
+function shallowEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if (!Object.is(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  if (
+    typeof left === "object" &&
+    typeof right === "object" &&
+    left !== null &&
+    right !== null &&
+    Object.getPrototypeOf(left) === Object.prototype &&
+    Object.getPrototypeOf(right) === Object.prototype
+  ) {
+    const leftKeys = Object.keys(left as Record<string, unknown>);
+    const rightKeys = Object.keys(right as Record<string, unknown>);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (const key of leftKeys) {
+      if (
+        !Object.hasOwn(right as Record<string, unknown>, key) ||
+        !Object.is((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key])
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Solid 2.0-safe effect that memoizes `source` with shallow tuple/object/primitive equality so
+ * `effect` only runs when the derived value actually changes (never on identical re-reads or
+ * fresh inline `[a, b]` tuples with equal elements).
+ */
+type ChangeEffectCallback<T> =
+  | ((value: T, previous: T | undefined) => () => void)
+  | ((value: T, previous: T | undefined) => void);
+
+export function createChangeEffect<T>(
+  source: Accessor<T>,
+  effect: ChangeEffectCallback<T>,
+  options?: { defer?: boolean },
+): void {
+  const memoized = createMemo(source, { equals: shallowEqual });
+  let initialized = false;
+  let previous: T | undefined;
+  createEffect(memoized, (value) => {
+    if (!initialized) {
+      initialized = true;
+      previous = value;
+      if (options?.defer) return;
+      return effect(value, undefined);
+    }
+    const prev = previous;
+    previous = value;
+    return effect(value, prev);
+  });
+}
+
 export function createLiveQuery<T, Scope = string>(
   options: LiveQueryOptions<T, Scope>,
 ): LiveQuery<T, Scope> {
-  const [entry, setEntry] = createSignal<{ scope: Scope; value: T }>();
+  const initialScope = untrack(options.scope);
+  const initialCacheKey =
+    initialScope !== undefined ? options.staleCacheKey?.(initialScope) : undefined;
+  const initialCached =
+    initialCacheKey && LIVE_QUERY_STALE_CACHE.has(initialCacheKey)
+      ? (LIVE_QUERY_STALE_CACHE.get(initialCacheKey) as T)
+      : undefined;
+  const [entry, setEntry] = createSignal<{ scope: Scope; value: T } | undefined>(
+    initialScope !== undefined && initialCached !== undefined
+      ? { scope: initialScope, value: initialCached }
+      : undefined,
+  );
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
   let generation = 0;
@@ -513,6 +603,14 @@ export function createLiveQuery<T, Scope = string>(
     setLoading(false);
   }
 
+  function warmFromCache(targetScope: Scope, cacheKey: string | undefined): boolean {
+    const currentEntry = untrack(entry);
+    if (currentEntry !== undefined && sameScope(currentEntry.scope, targetScope)) return true;
+    if (cacheKey === undefined || !LIVE_QUERY_STALE_CACHE.has(cacheKey)) return false;
+    setEntry({ scope: targetScope, value: LIVE_QUERY_STALE_CACHE.get(cacheKey) as T });
+    return true;
+  }
+
   async function run(targetScope: Scope, externalSignal?: AbortSignal): Promise<void> {
     if (disposed || externalSignal?.aborted) return;
     abortInFlight();
@@ -528,10 +626,12 @@ export function createLiveQuery<T, Scope = string>(
       !localController.signal.aborted &&
       sameScope(untrack(options.scope), targetScope);
 
-    setLoading(true);
+    const cacheKey = options.staleCacheKey?.(targetScope);
+    if (!warmFromCache(targetScope, cacheKey)) setLoading(true);
     try {
       const value = await options.fetch(targetScope, localController.signal);
       if (!isCurrent()) return;
+      if (cacheKey) setStaleCache(cacheKey, value);
       setEntry({ scope: targetScope, value });
       setError("");
       options.onSuccess?.(value, targetScope);
@@ -558,12 +658,17 @@ export function createLiveQuery<T, Scope = string>(
     abortInFlight();
     setLoading(false);
     setError("");
+    const currentScope = untrack(options.scope);
+    const cacheKey = currentScope !== undefined ? options.staleCacheKey?.(currentScope) : undefined;
     if (next === undefined) {
+      if (cacheKey) LIVE_QUERY_STALE_CACHE.delete(cacheKey);
       setEntry(undefined);
       return;
     }
-    const currentScope = untrack(options.scope);
-    if (currentScope !== undefined) setEntry({ scope: currentScope, value: next });
+    if (currentScope !== undefined) {
+      if (cacheKey) setStaleCache(cacheKey, next);
+      setEntry({ scope: currentScope, value: next });
+    }
   }
 
   const hasReadProvider = Boolean(useKabiroReadStatus());
@@ -600,6 +705,7 @@ export function createLiveQuery<T, Scope = string>(
       return currentScope !== undefined ? options.readSource(currentScope) : null;
     },
     (signal) => {
+      if (options.shouldRefresh && !options.shouldRefresh()) return Promise.resolve();
       const currentScope = untrack(options.scope);
       if (currentScope === undefined) return Promise.resolve();
       lastReadSourceKey = JSON.stringify(untrack(() => options.readSource(currentScope)));

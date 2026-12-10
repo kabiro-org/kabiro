@@ -1,12 +1,19 @@
-import type { Setter, SourceAccessor } from "solid-js";
-import { onSettled } from "solid-js";
+import type { Accessor, Setter, SourceAccessor } from "solid-js";
+import { onSettled, untrack } from "solid-js";
+import type { StudioFocus } from "#domain/conversation";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { serverCall } from "../../platform/server-functions/result";
 import { startTicketWorkspace } from "../../platform/server-functions/runtime";
 import { t } from "../i18n/client";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createConversationState } from "./conversation-state";
-import type { DesktopSpaceKind, SplitPaneSlot } from "./desktop-space-state";
+import {
+  type ChatTarget,
+  type DesktopSpaceKind,
+  popChatHistory,
+  pushChatHistory,
+  type SplitPaneSlot,
+} from "./desktop-space-state";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import type { createKabiroWindowState } from "./kabiro-window-state";
 import type { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
@@ -16,7 +23,11 @@ import type { createRuntimeNavigation } from "./runtime-navigation";
 type DesktopSpaceActionDependencies = {
   selectedProjectID: SourceAccessor<string | undefined>;
   assistantTicketID: () => string | undefined;
-  setChatThreadTicketID: Setter<string | undefined>;
+  chatTarget: Accessor<ChatTarget>;
+  setChatTarget: Setter<ChatTarget>;
+  chatHistory: Accessor<ChatTarget[]>;
+  setChatHistory: Setter<ChatTarget[]>;
+  setActiveStudioFocus?: Setter<StudioFocus | undefined>;
   canDevelopProject: () => boolean;
   windowState: ReturnType<typeof createKabiroWindowState>;
   agentState: ReturnType<typeof createKabiroAgentState>;
@@ -69,18 +80,25 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
   };
 
   function focusChatComposer() {
+    if (
+      typeof document !== "undefined" &&
+      document.querySelector(":popover-open, [role='dialog'][data-open], [role='menu'][data-open]")
+    ) {
+      return;
+    }
     dependencies.requestComposerFocus();
   }
 
-  function clearSplitAndSwap() {
+  function clearAllSplits() {
+    windowState.setChatDock("closed");
     windowState.setSecondaryPane(null);
     windowState.setRuntimeSplit("none");
     windowState.setPanesSwapped(false);
   }
 
   function openSecondaryRuntimePane(pane: "ide" | "preview") {
+    windowState.setChatDock("closed");
     windowState.setRuntimeSplit("none");
-    windowState.setTicketChatOpen(false);
     windowState.setSecondaryPane(pane);
   }
 
@@ -154,14 +172,13 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       return;
     }
     await runtimeNavigation.openIDETarget(target);
-    windowState.setTicketChatOpen(false);
     if (companion === "preview") {
+      windowState.setChatDock("closed");
       windowState.setSecondaryPane(null);
       windowState.setRuntimeSplit("ide-preview");
-    } else {
-      windowState.setRuntimeSplit("none");
-      windowState.setSecondaryPane(companion === "ide" ? null : companion);
+      return;
     }
+    windowState.applySplitCompanion(companion, "ide");
   }
 
   async function openPreviewBesideDocument(
@@ -185,24 +202,21 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       return;
     }
     await runtimeNavigation.openPreviewTarget(target);
-    windowState.setTicketChatOpen(false);
     if (companion === "ide") {
+      windowState.setChatDock("closed");
       windowState.setSecondaryPane(null);
       windowState.setRuntimeSplit("ide-preview");
-    } else {
-      windowState.setRuntimeSplit("none");
-      windowState.setSecondaryPane(companion === "preview" ? null : companion);
+      return;
     }
+    windowState.applySplitCompanion(companion, "preview");
   }
 
   async function openPreviewWithOpenIDE(
     currentSpace: DesktopSpaceKind,
     target: NonNullable<ReturnType<typeof mainPreviewTarget>>,
   ) {
-    windowState.setSecondaryPane(null);
-    windowState.setPanesSwapped(false);
+    clearAllSplits();
     if (currentSpace === "ticket") {
-      windowState.setTicketChatOpen(false);
       windowState.setTicketArtifactMode("split-ide-preview");
       await runtimeNavigation.openPreviewTarget(resolveTicketPreviewTarget(currentSpace, target), {
         activate: false,
@@ -214,7 +228,6 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await runtimeNavigation.openPreviewTarget(target, { activate: false });
       return;
     }
-    // IDE was open as secondaryPane beside another space: keep IDE on the left and Preview on the right.
     await runtimeNavigation.openPreviewTarget(target);
   }
 
@@ -252,25 +265,19 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
     switch (companion) {
       case "board":
         workspaceActions.openBoard();
-        windowState.setTicketChatOpen(false);
         return true;
       case "ide": {
         const ideTarget = personalIDETarget();
         if (ideTarget) await runtimeNavigation.openIDETarget(ideTarget);
-        windowState.setTicketChatOpen(false);
         return true;
       }
       case "preview": {
         const previewTarget = mainPreviewTarget();
         if (previewTarget) await runtimeNavigation.openPreviewTarget(previewTarget);
-        windowState.setTicketChatOpen(false);
         return true;
       }
       case "document":
-        if (space === "ticket") {
-          windowState.setTicketArtifactMode("document");
-          windowState.setTicketChatOpen(true);
-        }
+        if (space === "ticket") windowState.setTicketArtifactMode("document");
         return true;
       default:
         return false;
@@ -278,87 +285,28 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
   }
 
   async function openOrchestratorWithCompanion(
-    projectID: string,
     space: DesktopSpaceKind,
     companion: SplitPaneSlot | null,
   ): Promise<boolean> {
     if (companion === null || companion === "chat") {
-      windowState.setSecondaryPane(null);
-      windowState.setTicketChatOpen(false);
+      windowState.setPanesSwapped(false);
       windowState.setRuntimeSplit("none");
-      workspaceActions.openChat(projectID);
+      windowState.setSecondaryPane(null);
+      windowState.setChatDock("expanded");
       focusChatComposer();
       return true;
     }
     const prepared = await prepareOrchestratorCompanion(space, companion);
     if (!prepared) return false;
     windowState.setRuntimeSplit("none");
-    windowState.setSecondaryPane("chat");
+    windowState.setSecondaryPane(null);
+    windowState.setChatDock("docked");
     focusChatComposer();
     return true;
   }
 
-  async function openOrchestratorFull(projectID: string) {
-    clearSplitAndSwap();
-    windowState.setTicketChatOpen(false);
-    workspaceActions.openChat(projectID);
-    const active = await settleAndRefreshConversation(projectID, { mode: "current" });
-    if (active) focusChatComposer();
-  }
-
-  function dockOrchestratorFromFullChat(toggle: boolean) {
-    windowState.setRuntimeSplit("none");
-    windowState.setPanesSwapped(false);
-    windowState.setTicketChatOpen(false);
-    workspaceActions.openBoard();
-    windowState.setSecondaryPane(toggle ? null : "chat");
-    if (!toggle) focusChatComposer();
-  }
-
-  function toggleOrchestratorOnTicket(toggle: boolean) {
-    if (windowState.ticketArtifactMode() === "none") {
-      windowState.setTicketArtifactMode("document");
-      windowState.setTicketChatOpen(!toggle);
-      windowState.setSecondaryPane(toggle ? null : "chat");
-      return;
-    }
-    const isOpen = windowState.ticketChatOpen() || windowState.secondaryPane() === "chat";
-    if (toggle && isOpen) {
-      windowState.setTicketChatOpen(false);
-      windowState.setSecondaryPane(null);
-      return;
-    }
-    if (windowState.ticketArtifactMode() === "split-ide-preview") {
-      windowState.setTicketArtifactMode("document");
-    }
-    windowState.setRuntimeSplit("none");
-    windowState.setSecondaryPane("chat");
-    windowState.setTicketChatOpen(true);
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-    focusChatComposer();
-  }
-
-  async function toggleOrchestratorBeside(projectID: string, toggle: boolean) {
-    if (toggle && windowState.secondaryPane() === "chat") {
-      windowState.setSecondaryPane(null);
-      windowState.setTicketChatOpen(false);
-      return;
-    }
-    windowState.setRuntimeSplit("none");
-    windowState.setSecondaryPane("chat");
-    windowState.setTicketChatOpen(true);
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-    const active = await settleAndRefreshConversation(projectID, { mode: "current" });
-    if (active) focusChatComposer();
-  }
-
   function openHome() {
-    windowState.setRuntimeSplit("none");
-    // Preserve the left Chat Side Panel if it was open; clear any non-chat split companion.
-    if (windowState.secondaryPane() !== "chat") {
-      windowState.setSecondaryPane(null);
-    }
-    windowState.setPanesSwapped(false);
+    windowState.clearStageSplit();
     workspaceActions.openBoard();
   }
 
@@ -373,7 +321,7 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await openIDEBesideDocument(target);
       return;
     }
-    clearSplitAndSwap();
+    windowState.clearStageSplit();
     await runtimeNavigation.openIDETarget(target);
   }
 
@@ -385,7 +333,6 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await openPreviewWithCompanion(currentSpace, target, companion);
       return;
     }
-    // Sidequest UX rule: whenever IDE is open, opening Preview always opens IDE | Preview split-screen.
     if (isIDECurrentlyOpen(currentSpace) && !beside) {
       await openPreviewWithOpenIDE(currentSpace, target);
       return;
@@ -394,15 +341,8 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await openPreviewBesideDocument(currentSpace, target);
       return;
     }
-    clearSplitAndSwap();
+    windowState.clearStageSplit();
     await runtimeNavigation.openPreviewTarget(target);
-  }
-
-  function closeTicketArtifact() {
-    windowState.setTicketArtifactMode("none");
-    windowState.setTicketChatOpen(false);
-    clearSplitAndSwap();
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
   }
 
   async function openTicketPreview(beside = false) {
@@ -411,8 +351,7 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
     const ideCurrentlyOpen =
       windowState.ticketArtifactMode() === "ide" || windowState.secondaryPane() === "ide";
     if (ideCurrentlyOpen && !beside) {
-      clearSplitAndSwap();
-      windowState.setTicketChatOpen(false);
+      clearAllSplits();
       windowState.setTicketArtifactMode("split-ide-preview");
       if (windowState.narrowViewport()) windowState.setNarrowSplitPane("secondary");
       await runtimeNavigation.openPreviewTarget(target, { activate: false });
@@ -424,9 +363,8 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await runtimeNavigation.openPreviewTarget(target, { activate: false });
       return;
     }
-    clearSplitAndSwap();
+    clearAllSplits();
     windowState.setTicketArtifactMode("preview");
-    windowState.setTicketChatOpen(false);
     if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
     await runtimeNavigation.openPreviewTarget(target, { activate: false });
   }
@@ -441,37 +379,44 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
       await runtimeNavigation.openIDETarget(target, { activate: false });
       return;
     }
-    clearSplitAndSwap();
+    clearAllSplits();
     windowState.setTicketArtifactMode("ide");
-    windowState.setTicketChatOpen(false);
     if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
     await runtimeNavigation.openIDETarget(target, { activate: false });
   }
 
-  async function openTicketThread(ticketID: string) {
-    const projectID = dependencies.selectedProjectID();
-    if (!projectID || !ticketID) return;
-    dependencies.setChatThreadTicketID(ticketID);
-    ensureThreadSelection(projectID, ticketID);
-    if (windowState.desktopSpace() === "ticket") {
-      resetTicketArtifactIfMode(["split-ide-preview"]);
-      windowState.setTicketChatOpen(true);
-    }
-    windowState.setRuntimeSplit("none");
-    windowState.setSecondaryPane("chat");
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-    const active = await settleAndRefreshConversation(projectID, { mode: "exact", ticketID });
-    if (active) focusChatComposer();
+  function chatBackTarget(): ChatTarget | undefined {
+    if (dependencies.chatTarget().kind === "orchestrator") return undefined;
+    return dependencies.chatHistory().at(-1) ?? { kind: "orchestrator" };
   }
 
-  async function returnToOrchestrator() {
-    const projectID = dependencies.selectedProjectID();
-    if (!projectID) return;
-    dependencies.setChatThreadTicketID(undefined);
-    conversationSelection.setSelections((previous) => ({
-      ...previous,
-      [`${projectID}:none`]: "original",
-    }));
+  function dockChatBesideStage(openOnlyIfClosed = false) {
+    windowState.setRuntimeSplit("none");
+    windowState.setSecondaryPane(null);
+    resetTicketArtifactIfMode(["split-ide-preview"]);
+    if (!openOnlyIfClosed || untrack(windowState.chatDock) === "closed") {
+      windowState.setChatDock("docked");
+    }
+    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
+  }
+
+  async function refreshChatTarget(projectID: string, next: ChatTarget) {
+    if (next.kind === "ticket") {
+      ensureThreadSelection(projectID, next.ticketID);
+      const active = await settleAndRefreshConversation(projectID, {
+        mode: "exact",
+        ticketID: next.ticketID,
+      });
+      if (active) focusChatComposer();
+      return;
+    }
+    if (next.kind === "orchestrator") {
+      ensureThreadSelection(projectID, undefined);
+    }
+    if (next.kind === "coding" && next.space === "ide") {
+      focusChatComposer();
+      return;
+    }
     const active = await settleAndRefreshConversation(projectID, {
       mode: "exact",
       ticketID: undefined,
@@ -479,33 +424,49 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
     if (active) focusChatComposer();
   }
 
-  async function openOrchestratorForSpace(
-    projectID: string,
-    space: DesktopSpaceKind,
-    beside: boolean,
-    toggle: boolean,
+  async function selectChatTarget(
+    next: ChatTarget,
+    options?: { recordHistory?: boolean; openDock?: boolean },
   ) {
-    // If currently in expanded full-width chat, dock back cleanly onto Home (or close if toggling)
-    if (space === "chat") {
-      dockOrchestratorFromFullChat(toggle);
-      return;
+    const projectID = dependencies.selectedProjectID();
+    const from = untrack(dependencies.chatTarget);
+    if (next.kind === "orchestrator") {
+      dependencies.setChatHistory([]);
+      dependencies.setActiveStudioFocus?.(undefined);
+    } else if (options?.recordHistory !== false) {
+      dependencies.setChatHistory((history) => pushChatHistory(history, from, next));
     }
-    // On a Ticket, toggle/open the unified Left Chat Side Panel without changing the active thread
-    if (space === "ticket") {
-      toggleOrchestratorOnTicket(toggle);
-      return;
-    }
-    // On Board, Wiki, IDE, Preview, Settings, Trash, etc.: toggle/open Side Panel WITHOUT closing window
-    if (beside !== false) {
-      await toggleOrchestratorBeside(projectID, toggle);
+    dependencies.setChatTarget(next);
+    if (options?.openDock) dockChatBesideStage(true);
+    if (projectID) {
+      await refreshChatTarget(projectID, next).catch(() => undefined);
     }
   }
 
+  async function openTicketThread(ticketID: string, recordHistory = true) {
+    if (!ticketID) return;
+    await selectChatTarget({ kind: "ticket", ticketID }, { recordHistory, openDock: true });
+  }
+
+  async function goBackChat() {
+    const history = untrack(dependencies.chatHistory);
+    const { target, rest } = popChatHistory(history);
+    dependencies.setChatHistory(rest);
+    await selectChatTarget(target, { recordHistory: false });
+  }
+
+  async function expandOrchestratorFull(projectID: string) {
+    windowState.setPanesSwapped(false);
+    windowState.setRuntimeSplit("none");
+    windowState.setSecondaryPane(null);
+    windowState.setChatDock("expanded");
+    const active = await settleAndRefreshConversation(projectID, { mode: "current" });
+    if (active) focusChatComposer();
+  }
+
   /**
-   * ONE unified Chat Side Panel: opens/toggles beside whatever window is currently open
-   * (Board, Ticket, Wiki, IDE, Preview, Settings) without closing it and without
-   * overriding the user's chosen thread (Main Orchestrator vs drilled-in Ticket Thread).
-   * Only expands to full-width chat when `options.full === true` (via the panel's Expand button).
+   * ONE unified Chat Dock ("closed" | "docked" | "expanded"):
+   * opens/toggles beside any stage without overriding the active ChatTarget.
    */
   async function openOrchestrator(
     beside = true,
@@ -517,16 +478,39 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
 
     const full = Boolean(options?.full);
     const toggle = Boolean(options?.toggle);
-    const space = windowState.desktopSpace();
-
     if (options?.companion !== undefined && !full) {
-      if (await openOrchestratorWithCompanion(projectID, space, options.companion)) return;
+      if (await openOrchestratorWithCompanion(windowState.desktopSpace(), options.companion))
+        return;
     }
     if (full) {
-      await openOrchestratorFull(projectID);
+      await expandOrchestratorFull(projectID);
       return;
     }
-    await openOrchestratorForSpace(projectID, space, beside, toggle);
+
+    const currentDock = windowState.chatDock();
+    if (toggle && currentDock !== "closed") {
+      windowState.setChatDock("closed");
+      return;
+    }
+    if (currentDock === "expanded") {
+      windowState.setPanesSwapped(false);
+      dockChatBesideStage();
+      focusChatComposer();
+      return;
+    }
+    if (beside === false) return;
+    const space = windowState.desktopSpace();
+    if (
+      currentDock === "closed" &&
+      dependencies.chatTarget().kind === "orchestrator" &&
+      (space === "system" || space === "agents")
+    ) {
+      await selectChatTarget({ kind: "coding", space }, { openDock: true });
+      return;
+    }
+    dockChatBesideStage();
+    const active = await settleAndRefreshConversation(projectID, { mode: "current" });
+    if (active) focusChatComposer();
   }
 
   return {
@@ -534,11 +518,12 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
     openHome,
     openPersonalIDE,
     openLiveApp,
-    closeTicketArtifact,
     openTicketPreview,
     openTicketIDE,
     openOrchestrator,
+    selectChatTarget,
     openTicketThread,
-    returnToOrchestrator,
+    goBackChat,
+    chatBackTarget,
   };
 }

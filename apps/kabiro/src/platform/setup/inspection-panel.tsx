@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { z } from "zod";
 import {
   type SetupInspectionView,
@@ -7,7 +7,7 @@ import {
   setupFeedbackKey,
 } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Textarea } from "../../app/ui/input";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { APIRequestError } from "../../shared/api-client";
@@ -126,6 +126,7 @@ export function SetupInspection(props: {
   const inspection = createLiveQuery<SetupInspectionView | null>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    staleCacheKey: (scope) => `setup:inspection:${scope}`,
     fetch: (projectID, signal) =>
       serverCall(getSetupInspection({ data: [projectID], ...(signal ? { signal } : {}) })),
     fallbackError: t("settingsCore.setupInspectionUnavailable"),
@@ -145,12 +146,14 @@ export function SetupInspection(props: {
     },
     onError: () => setActionError(""),
   });
+  const initialInspection = untrack(inspection.data);
+  if (initialInspection) syncDraft(initialInspection);
   const value = inspection.data;
   const reading = inspection.loading;
   const readFailed = () => Boolean(inspection.error());
   const error = () => actionError() || inspection.error();
   const blocked = () => busy() || Boolean(pending()) || readFailed();
-  createEffect(commandKey, (key) => {
+  createChangeEffect(commandKey, (key) => {
     try {
       const saved = retainedCommand.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
       if (saved.success) setPending(saved.data);
@@ -462,6 +465,7 @@ export function SetupReadiness(props: {
   const readiness = createLiveQuery<SetupTaskView[]>({
     scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    staleCacheKey: (scope) => `setup:readiness:${scope}`,
     fetch: (projectID, signal) =>
       serverCall(getSetupReadiness({ data: [projectID], ...(signal ? { signal } : {}) })),
     fallbackError: t("settingsCore.setupReadinessUnavailable"),

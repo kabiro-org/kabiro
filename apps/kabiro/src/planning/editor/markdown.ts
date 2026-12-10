@@ -84,9 +84,129 @@ function escapeHTML(value: string) {
     .replaceAll('"', "&quot;");
 }
 
+const CALLOUT_LABELS: Readonly<Record<"note" | "tip" | "warning", string>> = {
+  note: "Note",
+  tip: "Tip",
+  warning: "Warning",
+};
+
+export type SpecBlockKind = "acceptance" | "non-goal";
+
+const SPEC_BLOCK_LABELS: Readonly<Record<SpecBlockKind, string>> = {
+  acceptance: "Acceptance criteria",
+  "non-goal": "Out of scope",
+};
+
+const SPEC_ACCEPTANCE_HEADING_RE =
+  /^#{1,3}[ \t]+(?:acceptance[ \t]+criteri(?:a|on)|akzeptanzkriterien)[ \t]*#*[ \t]*(?:\r?\n|$)/i;
+const SPEC_NON_GOAL_HEADING_RE =
+  /^#{1,3}[ \t]+(?:out[ \t]+of[ \t]+scope|non[-\s]?goals?|exclusions?|nicht[ \t]+im[ \t]+umfang|außerhalb[ \t]+des[ \t]+umfangs|abgrenzung)[ \t]*#*[ \t]*(?:\r?\n|$)/i;
+export const SPEC_BLOCK_START_RE =
+  /^#{1,3}[ \t]+(?:acceptance[ \t]+criteri(?:a|on)|akzeptanzkriterien|out[ \t]+of[ \t]+scope|non[-\s]?goals?|exclusions?|nicht[ \t]+im[ \t]+umfang|außerhalb[ \t]+des[ \t]+umfangs|abgrenzung)[ \t]*#*[ \t]*(?:\r?\n|$)/im;
+
+const SPEC_LIST_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)/;
+const SPEC_EMPTY_LIST_LINE_RE = /^[ \t]*(?:[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])[ \t]*$/;
+const SPEC_INDENTED_CONTINUATION_RE = /^(?:[ ]{2,}|\t)\S/;
+
+function nextSpecSourceLine(src: string, cursor: number): { line: string; nextCursor: number } {
+  const newlineIdx = src.indexOf("\n", cursor);
+  const nextCursor = newlineIdx === -1 ? src.length : newlineIdx + 1;
+  const rawLine = src.slice(cursor, newlineIdx === -1 ? src.length : newlineIdx);
+  return { line: rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine, nextCursor };
+}
+
+function normalizeSpecBodyLine(line: string): string {
+  return /^[ \t]*[-*+]\s+\[[ xX]\]$/.test(line) ? `${line} ` : line;
+}
+
+export function matchSpecBlockMarkdown(src: string):
+  | {
+      raw: string;
+      kind: SpecBlockKind;
+      body: string;
+    }
+  | undefined {
+  const acceptanceMatch = SPEC_ACCEPTANCE_HEADING_RE.exec(src);
+  const headingMatch = acceptanceMatch ?? SPEC_NON_GOAL_HEADING_RE.exec(src);
+  if (!headingMatch) return undefined;
+
+  const kind: SpecBlockKind = acceptanceMatch ? "acceptance" : "non-goal";
+  let cursor = headingMatch[0].length;
+  let consumedEnd = cursor;
+  let inList = false;
+  const bodyLines: string[] = [];
+  const pendingBlanks: string[] = [];
+
+  while (cursor < src.length) {
+    const { line, nextCursor } = nextSpecSourceLine(src, cursor);
+    if (!line.trim()) {
+      pendingBlanks.push("");
+      cursor = nextCursor;
+      continue;
+    }
+    const isList = SPEC_LIST_LINE_RE.test(line);
+    const isContinuation =
+      inList && pendingBlanks.length === 0 && SPEC_INDENTED_CONTINUATION_RE.test(line);
+    if (!isList && !isContinuation) break;
+
+    if (isList && inList && pendingBlanks.length > 0) bodyLines.push(...pendingBlanks);
+    pendingBlanks.length = 0;
+    inList = true;
+    bodyLines.push(isList ? normalizeSpecBodyLine(line) : line);
+    cursor = nextCursor;
+    consumedEnd = nextCursor;
+  }
+
+  const allEmptyMarkers =
+    bodyLines.length > 0 &&
+    bodyLines.every((line) => !line.trim() || SPEC_EMPTY_LIST_LINE_RE.test(line));
+  return {
+    raw: src.slice(0, consumedEnd),
+    kind,
+    body: allEmptyMarkers ? "" : bodyLines.join("\n").replace(/\n+$/, ""),
+  };
+}
+
+export function matchBalancedDetails(src: string):
+  | {
+      raw: string;
+      open: boolean;
+      summaryText: string;
+      bodyText: string;
+    }
+  | undefined {
+  const openMatch = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>/i.exec(src);
+  if (!openMatch) return undefined;
+  const tagRe =
+    /(?:^|\r?\n)[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\1[ \t]*(?=\r?\n|$)|$)|<details(?:\s+open)?>|<\/details>/gi;
+  tagRe.lastIndex = openMatch[0].length;
+  let depth = 1;
+  for (let tag = tagRe.exec(src); tag !== null; tag = tagRe.exec(src)) {
+    const token = tag[0];
+    if (tag[1] !== undefined) continue;
+    if (token.startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) {
+        const closeEnd = tag.index + token.length;
+        const trailing = /^[ \t]*(?:\r?\n|$)/.exec(src.slice(closeEnd));
+        if (!trailing) return undefined;
+        return {
+          raw: src.slice(0, closeEnd + trailing[0].length),
+          open: Boolean(openMatch[1]),
+          summaryText: (openMatch[2] ?? "").trim(),
+          bodyText: src.slice(openMatch[0].length, tag.index).trim(),
+        };
+      }
+    } else {
+      depth += 1;
+    }
+  }
+  return undefined;
+}
+
 // Reader and editor use the same pinned GFM parser. Raw HTML never enters the DOM.
 function createReader(codeControls = false) {
-  return new Marked({
+  const instance = new Marked({
     gfm: true,
     hooks: {
       // Wide tables scroll sideways, so keyboard users must be able to focus and scroll them.
@@ -130,6 +250,79 @@ function createReader(codeControls = false) {
       },
     },
   });
+  instance.use({
+    extensions: [
+      {
+        name: "kabiroSpecBlock",
+        level: "block",
+        start: (source) => source.search(SPEC_BLOCK_START_RE),
+        tokenizer(source) {
+          const match = matchSpecBlockMarkdown(source);
+          if (!match) return;
+          const tokens = match.body ? this.lexer.blockTokens(match.body) : [];
+          return { type: "kabiroSpecBlock", raw: match.raw, kind: match.kind, tokens };
+        },
+        renderer(token) {
+          const kind: SpecBlockKind = token["kind"] === "non-goal" ? "non-goal" : "acceptance";
+          const inner = this.parser.parse(token.tokens ?? []);
+          const titleClass =
+            kind === "acceptance"
+              ? "font-sans text-xs font-semibold tracking-[0.01em] text-ink-soft"
+              : "font-sans text-xs font-medium tracking-[0.01em] text-ink-muted";
+          return `<section class="document-spec-block my-3 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_55%,transparent)] px-3.5 py-2.5" data-spec-block="${kind}"><div class="document-spec-block-header mb-2 flex items-center gap-1.5"><span class="${titleClass}">${SPEC_BLOCK_LABELS[kind]}</span></div><div class="document-spec-block-body [&>:first-child]:mt-0 [&>:last-child]:mb-0">${inner}</div></section>\n`;
+        },
+      },
+      {
+        name: "kabiroCallout",
+        level: "block",
+        start: (source) => source.search(/^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im),
+        tokenizer(source) {
+          const match =
+            /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i.exec(
+              source,
+            );
+          if (!match) return;
+          const kind = (match[1] ?? "note").toLowerCase() as "note" | "tip" | "warning";
+          const body = (match[2] ?? "").replace(/^>[ \t]?/gm, "").trimEnd();
+          const tokens = body ? this.lexer.blockTokens(body) : [];
+          return { type: "kabiroCallout", raw: match[0], kind, tokens };
+        },
+        renderer(token) {
+          const kind: "note" | "tip" | "warning" =
+            token["kind"] === "tip" || token["kind"] === "warning" ? token["kind"] : "note";
+          const inner = this.parser.parse(token.tokens ?? []);
+          return `<div class="document-callout" data-callout="${kind}"><div class="document-callout-header">${CALLOUT_LABELS[kind]}</div><div class="document-callout-body">${inner}</div></div>\n`;
+        },
+      },
+      {
+        name: "kabiroToggle",
+        level: "block",
+        start: (source) => source.search(/^<details(?:\s+open)?>/im),
+        tokenizer(source) {
+          const match = matchBalancedDetails(source);
+          if (!match) return;
+          const summaryTokens = match.summaryText ? this.lexer.inlineTokens(match.summaryText) : [];
+          const tokens = match.bodyText ? this.lexer.blockTokens(match.bodyText) : [];
+          return {
+            type: "kabiroToggle",
+            raw: match.raw,
+            open: match.open,
+            summaryTokens,
+            tokens,
+          };
+        },
+        renderer(token) {
+          const openAttr = token["open"] ? " open" : "";
+          const summary = this.parser.parseInline(
+            (token["summaryTokens"] as Parameters<typeof this.parser.parseInline>[0]) ?? [],
+          );
+          const body = this.parser.parse(token.tokens ?? []);
+          return `<details class="document-toggle"${openAttr}><summary class="document-toggle-summary">${summary}</summary><div class="document-toggle-body">${body}</div></details>\n`;
+        },
+      },
+    ],
+  });
+  return instance;
 }
 const reader = createReader();
 const documentReader = createReader(true);

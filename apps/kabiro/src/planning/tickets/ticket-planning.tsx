@@ -1,5 +1,4 @@
 import {
-  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -12,6 +11,7 @@ import {
 import { documentationLanguage } from "#domain/knowledge";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Input, Textarea } from "../../app/ui/input";
@@ -91,7 +91,7 @@ function TechnicalProse(props: {
   const rendered = createMemo(() => formatTechnicalDesignHTML(props.value, props.citations));
   const clipboard = createClipboardFeedback(scope);
   const [copyButton, setCopyButton] = createSignal<HTMLButtonElement>();
-  createEffect(
+  createChangeEffect(
     () => ({ button: copyButton(), state: clipboard.state() }),
     (current, previous) => {
       if (previous?.button && previous.button !== current.button)
@@ -145,7 +145,7 @@ function ArchitectureFigure(props: {
   svg: string | null;
 }) {
   const [url, setURL] = createSignal("");
-  createEffect(
+  createChangeEffect(
     () => props.svg,
     (svg) => {
       if (!svg) {
@@ -531,7 +531,7 @@ export function TicketChapterNavigation(props: {
     target.focus({ preventScroll: true });
     setActive(id);
   }
-  createEffect(
+  createChangeEffect(
     () => ({
       root: props.root,
       ids: chapters()

@@ -14,6 +14,7 @@ import { expect, test } from "bun:test";
 const KEYS = [
   "KABIRO_FORGEJO_API_URL",
   "KABIRO_FORGEJO_PUBLIC_URL",
+  "KABIRO_FORGEJO_ACTOR_URL",
   "KABIRO_INTERNAL_URL",
   "KABIRO_BASE_URL",
   "KABIRO_RUNTIME_HOST",
@@ -70,6 +71,38 @@ test("substrateRepositoryCloneURL and substrateKabiroURL enforce TLS bindings", 
     delete process.env["KABIRO_FORGEJO_PUBLIC_URL"];
     expect(() => clone(int)).toThrow("configured Forge HTTPS origin");
   });
+
+  // Cluster-internal Actor Git URL overrides browser-facing *.localhost Forge URL
+  withEnv(
+    {
+      KABIRO_FORGEJO_API_URL: "http://kabiro-forgejo.kabiro-local.svc:3000/api/v1/",
+      KABIRO_FORGEJO_PUBLIC_URL: "https://git.kabiro.localhost",
+      KABIRO_FORGEJO_ACTOR_URL: "https://kabiro-git-edge.kabiro-local.svc.cluster.local",
+    },
+    () => {
+      const actorBinding = {
+        connectorURL: "wss://kabiro-edge.kabiro-local.svc.cluster.local/internal/runtime-connect",
+        egressHosts: ["kabiro-git-edge.kabiro-local.svc.cluster.local"],
+      };
+      expect(
+        substrateRepositoryCloneURL(
+          "http://kabiro-forgejo.kabiro-local.svc:3000/team/demo.git",
+          actorBinding,
+        ),
+      ).toBe("https://kabiro-git-edge.kabiro-local.svc.cluster.local/team/demo.git");
+      expect(
+        substrateRepositoryCloneURL("https://git.kabiro.localhost/team/demo.git", actorBinding),
+      ).toBe("https://kabiro-git-edge.kabiro-local.svc.cluster.local/team/demo.git");
+      // Direct .localhost Actor Git destinations are rejected (RFC 6761 loopback trap)
+      delete process.env["KABIRO_FORGEJO_ACTOR_URL"];
+      expect(() =>
+        substrateRepositoryCloneURL("https://git.kabiro.localhost/team/demo.git", {
+          connectorURL: "wss://kabiro.localhost/internal/runtime-connect",
+          egressHosts: ["git.kabiro.localhost"],
+        }),
+      ).toThrow("admitted Forge TLS origin");
+    },
+  );
 
   const conn = "wss://frozen-kabiro.example/internal/runtime-connect";
   const kEnv = {

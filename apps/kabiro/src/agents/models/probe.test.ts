@@ -67,7 +67,7 @@ const mkSink = (onBegin?: () => void | Promise<void>) => {
 const runBuild = (
   baseURL: string,
   extra: Partial<Parameters<typeof probeBuildModel>[0]> = {},
-  provider?: "openai" | "anthropic" | "deepseek",
+  provider?: "openai" | "anthropic" | "deepseek" | "google",
 ) =>
   probeBuildModel({
     connection: { ...(provider ? { provider } : {}), apiKey: key, baseURL },
@@ -77,7 +77,7 @@ const runBuild = (
   });
 const runPlan = (
   baseURL: string,
-  provider: "openai" | "anthropic" | "deepseek",
+  provider: "openai" | "anthropic" | "deepseek" | "google",
   modelId: string,
   signal: AbortSignal = sig(),
 ) => probeModel({ connection: { provider, apiKey: key, baseURL }, modelId, signal });

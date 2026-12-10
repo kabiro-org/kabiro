@@ -63,6 +63,7 @@ import {
 import {
   createIsolatedStartIntentIn,
   createVerificationStartIntentIn,
+  recordCrashedAttemptIn,
   resumeActorIn,
   stopIn,
   suspendIn,
@@ -351,21 +352,7 @@ function getExecution(ctx: SubstrateExecContext) {
       };
     const actor = await observe(ctx, sql, saved);
     if (actor.status.state === "ACTOR_STATE_CRASHED") {
-      const failure =
-        actor.status.crash?.message === "killed for exceeding its memory limit"
-          ? "Native execution exceeded its memory limit. Its latest filesystem state is not a confirmed recovery point; retained resources were not reverted or replaced."
-          : "Native execution crashed. A pending snapshot is not a confirmed recovery point; retained resources were not reverted or replaced.";
-      await drizzleTransaction(sql)
-        .update(runtimeAttempt)
-        .set({ state: "failed", failure, updatedAt: expression`now()` })
-        .where(
-          and(
-            eq(runtimeAttempt.id, ctx.attemptID),
-            inArray(runtimeAttempt.state, ["starting", "ready", "pausing", "paused", "failed"]),
-            isNull(runtimeAttempt.stopIntendedAt),
-            expression`(${runtimeAttempt.state}<>'failed' OR ${runtimeAttempt.failure} IS DISTINCT FROM ${failure})`,
-          ),
-        );
+      await recordCrashedAttemptIn(ctx, sql, actor);
     }
     if (actor.status.state === "ACTOR_STATE_SUSPENDED" && saved.checkpoint) {
       // Independently re-observe the exact recorded durable ROOTFS checkpoint.
@@ -605,6 +592,10 @@ function recoverExecution(ctx: SubstrateExecContext) {
     if (saved.deleting || saved.stopping) return stopIn(ctx, sql);
     if (saved.deleted || !saved.attemptedAt) return;
     const actor = await observe(ctx, sql, saved);
+    if (actor.status.state === "ACTOR_STATE_CRASHED") {
+      await recordCrashedAttemptIn(ctx, sql, actor);
+      return;
+    }
     const workspaceID = ctx.workspaceID;
     if (
       workspaceID &&

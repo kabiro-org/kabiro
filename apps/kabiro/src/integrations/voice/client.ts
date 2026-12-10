@@ -1,1 +1,1 @@
-export { insertDictatedText, VoiceInputButton } from "./voice-input";
+export { insertDictatedText, VoiceInputButton, type VoiceInputHandle } from "./voice-input";

@@ -140,7 +140,7 @@ function createWebSocketAuthorizer(
     authFailureMessage: string;
     checkMaintenance?: boolean;
     authorize: (userID: string) => Promise<void>;
-  }): Promise<{ userID: string } | Response> {
+  }): Promise<{ userID: string; sessionID: string } | Response> {
     if (!sameKabiroOrigin(options.request, kabiroOrigin)) {
       return json({ error: options.originError }, 403);
     }
@@ -166,7 +166,7 @@ function createWebSocketAuthorizer(
       if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
       return json({ error: options.authFailureMessage }, 503);
     }
-    return { userID: session.user.id };
+    return { userID: session.user.id, sessionID: session.session.id };
   };
 }
 
@@ -238,6 +238,7 @@ function createWebSocketUpgradeDispatcher(
       data: {
         kind: "voice-stream",
         userID: auth.userID,
+        sessionID: auth.sessionID,
         ...(language ? { language } : {}),
         ...(prompt ? { prompt } : {}),
       },
@@ -271,7 +272,15 @@ function createWebSocketUpgradeDispatcher(
       server,
       request,
       connectionRequest,
-      { kind: "desktop-vnc", mode: "qa-live", readOnly: true, userID: auth.userID, sessionId },
+      {
+        kind: "desktop-vnc",
+        mode: "qa-live",
+        readOnly: true,
+        userID: auth.userID,
+        sessionID: auth.sessionID,
+        changeId,
+        sessionId,
+      },
       "Live QA desktop upgrade failed",
     );
   }
@@ -298,7 +307,14 @@ function createWebSocketUpgradeDispatcher(
       server,
       request,
       connectionRequest,
-      { kind: "desktop-vnc", mode: "preview", readOnly: false, userID: auth.userID, attemptID },
+      {
+        kind: "desktop-vnc",
+        mode: "preview",
+        readOnly: false,
+        userID: auth.userID,
+        sessionID: auth.sessionID,
+        attemptID,
+      },
       "Remote desktop preview upgrade failed",
     );
   }

@@ -108,12 +108,12 @@ test("document titles share their action row and remain editable, wrapping and k
       await page.screenshot({ path: `${evidence}/draft-${width}.png` });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole("button", { name: "Save as idea", exact: true }).click();
+    await page.getByRole("button", { name: "Park in Ideas", exact: true }).click();
     const ticketDocument = page.getByRole("article", { name: "Ticket document", exact: true });
     for (const width of [1440, 1024, 760, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
       const title = ticketDocument.getByRole("textbox", { name: "Ticket title", exact: true });
-      await expect(title).toHaveText("Ship onboarding");
+      await expect(title).toHaveValue("Ship onboarding");
       await page.mouse.move(0, 0);
       await page.screenshot({ path: `${evidence}/ticket-${width}.png` });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
@@ -136,7 +136,6 @@ test("document titles share their action row and remain editable, wrapping and k
     const longTitle =
       "Onboarding guide with a long but readable title for project contributors reviewing the exact implementation and delivery";
     await page.setViewportSize({ width: 1440, height: 900 });
-    await wiki.getByRole("button", { name: /edit wiki title$/i }).click();
     const titleField = wiki.getByRole("textbox", { name: "Wiki page title", exact: true });
     await titleField.fill(longTitle);
     await expect
@@ -153,9 +152,7 @@ test("document titles share their action row and remain editable, wrapping and k
       await titleField.evaluate((element) => element.scrollHeight - element.clientHeight),
     ).toBeLessThanOrEqual(1);
     await page.screenshot({ path: `${evidence}/wiki-edit-long-390.png` });
-    await wiki.getByRole("button", { name: "Page options", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Read page", exact: true }).click();
-    await expect(wiki.getByRole("button", { name: "Edit Wiki title" })).toHaveText(longTitle);
+    await expect(titleField).toHaveValue(longTitle);
     await page.setViewportSize({ width: 1440, height: 900 });
     await wiki.getByRole("button", { name: "Page options", exact: true }).click();
     await page.getByRole("menuitem", { name: "History", exact: true }).click();

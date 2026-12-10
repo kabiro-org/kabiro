@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
+import { APIRequestError } from "../../shared/api-client";
+import { CommandError } from "../../shared/command-error";
 import { deriveWorkspaceID } from "./client";
 import { developerIDEOrigin } from "./developer-ide-origin";
+import {
+  createWaitTimers,
+  retryPersonalWorkspaceStart,
+  scheduleWorkspaceSelectionHandshake,
+  WORKSPACE_SELECTION_RETRY_DELAYS_MS,
+} from "./ide-handshake";
 import {
   applyEditorObservedReady,
   applySourceChecked,
@@ -9,7 +17,6 @@ import {
   beginSourceCheck,
   beginSourceObservation,
   createDeveloperIDESession,
-  createWaitTimers,
   editorFrameOverlayMessage,
   editorPlaceholderMessage,
   initialEditorPhase,
@@ -19,10 +26,12 @@ import {
   markEditorWorkspaceSelected,
   postWorkspaceSelection,
   resetEditorForScopeChange,
+  resetEditorToLoadingFrame,
   resumeEditorFromFailure,
   setEditorSlowPhase,
   sourceWaitDetailMessage,
 } from "./ide-messages";
+import { selectWorkspaceState } from "./personal-coding";
 import { boundedSourceBody } from "./source-controller";
 import { createWorkspaceSourceProtocol } from "./source-protocol";
 
@@ -40,10 +49,15 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
     expect(editorFrameOverlayMessage(slow)).toContain("still opening");
     const ready = markEditorWorkspaceSelected(markEditorReadyMessage(slow), "ws-1");
     expect(ready.kind === "ready" && ready.selectedWorkspaceID).toBe("ws-1");
-    const failed = markEditorFailed(ready, "Connection dropped");
+    const failed = markEditorFailed({ ...ready, state: "failed" }, "Connection dropped");
     expect(failed.kind === "failed" && failed.wasReady).toBe(true);
     const resumed = resumeEditorFromFailure(failed);
     expect(resumed.kind === "ready" && resumed.selectedWorkspaceID).toBe("ws-1");
+    expect(resumed.state).toBeUndefined();
+    const preparingFailed = markEditorFailed({ ...preparing, state: "failed" }, "Pod failed");
+    const preparingResumed = resumeEditorFromFailure(preparingFailed);
+    expect(preparingResumed.kind).toBe("preparing");
+    expect(preparingResumed.state).toBeUndefined();
     expect(resetEditorForScopeChange(resumed).kind).toBe("ready");
 
     const obs = beginSourceObservation(initialSourcePhase(), "ws-1", true);
@@ -266,4 +280,213 @@ describe("source protocol routing and body bounds", () => {
     await expect(pending).rejects.toThrow("Source upload canceled");
     expect(canceledAbort).toBe(true);
   });
+});
+
+describe("workspace self-healing startup transitions", () => {
+  test.each([
+    [true, "ready", "ready"],
+    [true, "starting", "ready"],
+    [false, "create-intended", "waking"],
+    [false, "starting", "waking"],
+    [false, "resuming", "waking"],
+    [false, "ready", "waking"],
+    [false, "paused", "stopped"],
+    [false, "stopped", "stopped"],
+    [false, "failed", "failed"],
+    [false, null, "stopped"],
+  ] as const)(
+    "selectWorkspaceState(connected=%s, attemptState=%s) -> %s",
+    (connected, attemptState, expected) => {
+      expect(selectWorkspaceState(connected, attemptState)).toBe(expected);
+    },
+  );
+
+  test.each([
+    {
+      name: "cancels immediately once workspace is selected",
+      cancelAfterSends: 2,
+      expectedSends: 2,
+      expectedStalled: 0,
+      expectedDelays: [500],
+    },
+    {
+      name: "retries with bounded backoff and fires onStalled once when handshake hangs",
+      cancelAfterSends: null,
+      expectedSends: 1 + WORKSPACE_SELECTION_RETRY_DELAYS_MS.length,
+      expectedStalled: 1,
+      expectedDelays: [...WORKSPACE_SELECTION_RETRY_DELAYS_MS, 5_000],
+    },
+  ])(
+    "scheduleWorkspaceSelectionHandshake: $name",
+    ({ cancelAfterSends, expectedSends, expectedStalled, expectedDelays }) => {
+      let sends = 0;
+      let stalled = 0;
+      const recordedDelays: number[] = [];
+      const queue: Array<() => void> = [];
+      let cancel!: () => void;
+      cancel = scheduleWorkspaceSelectionHandshake({
+        send: () => {
+          sends++;
+          if (cancelAfterSends !== null && sends >= cancelAfterSends) cancel();
+        },
+        onStalled: () => {
+          stalled++;
+        },
+        timers: {
+          setTimeout: (cb, ms) => {
+            recordedDelays.push(ms);
+            queue.push(cb);
+            return queue.length as unknown as ReturnType<typeof setTimeout>;
+          },
+          clearTimeout: () => {},
+        },
+      });
+      while (queue.length > 0) queue.shift()?.();
+      expect({ sends, stalled, recordedDelays }).toEqual({
+        sends: expectedSends,
+        stalled: expectedStalled,
+        recordedDelays: [...expectedDelays],
+      });
+
+      const ready = markEditorWorkspaceSelected(
+        markEditorReadyMessage(applyEditorObservedReady(initialEditorPhase(), 3, "ready").phase),
+        "ws-1",
+      );
+      const reloaded = resetEditorToLoadingFrame(ready);
+      expect(reloaded).toMatchObject({
+        kind: "loading-frame",
+        attachment: { epoch: 3 },
+        slow: false,
+        reconnecting: false,
+      });
+    },
+  );
+
+  test.each([
+    {
+      name: "succeeds on first attempt",
+      failuresBeforeSuccess: 0,
+      abortOnCall: null,
+      expectedCalls: 1,
+      expectedWorkspaceID: "ws-ready",
+    },
+    {
+      name: "recovers silently after two transient failures",
+      failuresBeforeSuccess: 2,
+      abortOnCall: null,
+      expectedCalls: 3,
+      expectedWorkspaceID: "ws-ready",
+    },
+    {
+      name: "stops quietly after bounded retries exhaust",
+      failuresBeforeSuccess: 10,
+      abortOnCall: null,
+      expectedCalls: 4,
+      expectedWorkspaceID: undefined,
+    },
+    {
+      name: "stops immediately when aborted",
+      failuresBeforeSuccess: 10,
+      abortOnCall: 1,
+      expectedCalls: 1,
+      expectedWorkspaceID: undefined,
+    },
+  ])(
+    "retryPersonalWorkspaceStart: $name",
+    async ({ failuresBeforeSuccess, abortOnCall, expectedCalls, expectedWorkspaceID }) => {
+      let calls = 0;
+      const discovered: string[] = [];
+      const controller = new AbortController();
+      const result = await retryPersonalWorkspaceStart(
+        async () => {
+          calls++;
+          if (abortOnCall === calls) controller.abort();
+          if (calls <= failuresBeforeSuccess) throw new Error("transient startup failure");
+          return { workspaceId: "ws-ready" };
+        },
+        {
+          signal: controller.signal,
+          delaysMS: [1, 1, 1],
+          onWorkspaceID: (id) => discovered.push(id),
+        },
+      );
+      expect(calls).toBe(expectedCalls);
+      expect(result).toBe(expectedWorkspaceID);
+      expect(discovered).toEqual(expectedWorkspaceID ? [expectedWorkspaceID] : []);
+    },
+  );
+
+  test.each([
+    {
+      name: "fails fast on 403 CommandError with 0 retries",
+      makeError: () => new CommandError("forbidden", "Developers only"),
+      failLimit: 10,
+      expectedCalls: 1,
+      expectedWorkspaceID: undefined,
+    },
+    {
+      name: "fails fast on 400 CommandError with 0 retries",
+      makeError: () => new CommandError("invalid", "Bad project ID"),
+      failLimit: 10,
+      expectedCalls: 1,
+      expectedWorkspaceID: undefined,
+    },
+    {
+      name: "fails fast on 401 APIRequestError with 0 retries",
+      makeError: () => new APIRequestError(401, "Session expired"),
+      failLimit: 10,
+      expectedCalls: 1,
+      expectedWorkspaceID: undefined,
+    },
+    {
+      name: "fails fast on 403 APIRequestError with 0 retries",
+      makeError: () => new APIRequestError(403, "Forbidden"),
+      failLimit: 10,
+      expectedCalls: 1,
+      expectedWorkspaceID: undefined,
+    },
+    {
+      name: "fails fast on 400 APIRequestError with 0 retries",
+      makeError: () => new APIRequestError(400, "Bad request"),
+      failLimit: 10,
+      expectedCalls: 1,
+      expectedWorkspaceID: undefined,
+    },
+    {
+      name: "retries 503 CommandError unavailable with backoff",
+      makeError: () => new CommandError("unavailable", "Substrate warming"),
+      failLimit: 2,
+      expectedCalls: 3,
+      expectedWorkspaceID: "ws-recovered",
+    },
+    {
+      name: "retries 503 APIRequestError with backoff",
+      makeError: () => new APIRequestError(503, "Service unavailable"),
+      failLimit: 2,
+      expectedCalls: 3,
+      expectedWorkspaceID: "ws-recovered",
+    },
+    {
+      name: "retries network TypeError with backoff",
+      makeError: () => new TypeError("Failed to fetch"),
+      failLimit: 2,
+      expectedCalls: 3,
+      expectedWorkspaceID: "ws-recovered",
+    },
+  ])(
+    "retryPersonalWorkspaceStart error classification: $name",
+    async ({ makeError, failLimit, expectedCalls, expectedWorkspaceID }) => {
+      let calls = 0;
+      const result = await retryPersonalWorkspaceStart(
+        async () => {
+          calls++;
+          if (calls <= failLimit) throw makeError();
+          return { workspaceId: "ws-recovered" };
+        },
+        { delaysMS: [1, 1, 1] },
+      );
+      expect(calls).toBe(expectedCalls);
+      expect(result).toBe(expectedWorkspaceID);
+    },
+  );
 });

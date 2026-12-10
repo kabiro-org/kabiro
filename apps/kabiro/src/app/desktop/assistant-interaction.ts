@@ -1,9 +1,5 @@
 import { createStickToBottom } from "@ui-sdk/core";
-
-export function resizeComposer(element: HTMLTextAreaElement) {
-  element.style.height = "auto";
-  element.style.height = `${element.scrollHeight}px`;
-}
+export { resizeComposer } from "../ui/client";
 
 export function composerKeyDown(event: KeyboardEvent) {
   if (

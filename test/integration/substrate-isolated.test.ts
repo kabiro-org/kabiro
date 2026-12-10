@@ -774,7 +774,7 @@ test(
           (originalTemplate["containers"] as { env: { value: string }[] }[])[0]?.env[0]?.value ??
             "null",
         );
-        const kabiroCA = await Bun.file(owned.config.kabiroCAFile).text();
+        const kabiroCA = await Bun.file(owned.config.kabiroCAFile ?? "").text();
         expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
         expect((originalTemplate["containers"] as { image: string }[])[0]?.image).toBe(
           originalImage,

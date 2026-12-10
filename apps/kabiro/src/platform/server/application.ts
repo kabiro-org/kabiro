@@ -19,7 +19,7 @@ export async function createKabiroApplication() {
   const runtimeSecret = kabiroSigningSecret();
   const hooks = createWiringHooks();
 
-  const platform = await wirePlatform({ config, database, runtimeSecret });
+  const platform = await wirePlatform({ config, database, runtimeSecret, hooks });
   const runtime = await wireRuntime({
     config,
     database,
@@ -44,6 +44,7 @@ export async function createKabiroApplication() {
     platform,
     runtime,
     product,
+    hooks,
   });
 
   return {
@@ -99,6 +100,8 @@ export async function createKabiroApplication() {
     reviewMedia: runtime.reviewMedia,
     reviewMediaRoutes: runtime.reviewMediaRoutes,
     desktopVncHandler: runtime.desktopVncHandler,
+    sweepDesktopVnc: runtime.sweepDesktopVnc,
+    sweepVoiceStreams: services.sweepVoiceStreams,
     runtimeAccess: runtime.runtimeAccess,
     runtimeController: runtime.runtimeController,
     runtimeEnvironmentEndpoint: runtime.runtimeEnvironmentEndpoint,

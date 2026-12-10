@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import {
   type LearningDay,
   type LearningView,
@@ -13,6 +13,7 @@ import {
   formatPlural,
   t,
 } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 
@@ -82,7 +83,7 @@ export function WorkChart(props: { days: LearningDay[] }) {
   let plot: HTMLDivElement | undefined;
   const [chartWidth, setChartWidth] = createSignal(760);
   const [tableOpen, setTableOpen] = createSignal(false);
-  createEffect(
+  createChangeEffect(
     () => props.days,
     () => {
       let disposed = false;

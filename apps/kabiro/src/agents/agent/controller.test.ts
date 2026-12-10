@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
-import { agentMessageSchema } from "./contracts";
-import { activityNavigation, navigationMessages, projectMessages } from "./message-projection";
+import { agentMessageSchema, agentTodoItemSchema } from "./contracts";
+import {
+  activityNavigation,
+  extractOpenCodeTodos,
+  navigationMessages,
+  projectMessages,
+} from "./message-projection";
 import { projectFailureNotice, readableError } from "./native-errors";
 import { classifyAgentTurn } from "./turn-lifecycle";
 
@@ -380,4 +385,186 @@ test("activityNavigation, readableError, and projectFailureNotice", () => {
   expect(projectFailureNotice({ state: "stopped", summary: null })).toBe(
     "This response was stopped. Your input is saved; no request was resent.",
   );
+});
+
+const todoAssistantMsg = (id: string, created: number, content: unknown[]) => ({
+  id,
+  type: "assistant",
+  time: { created },
+  content,
+});
+
+test.each([
+  [
+    "todowrite normalizes all status aliases",
+    {
+      data: [
+        todoAssistantMsg("a1", 100, [
+          toolPart("todowrite", {
+            status: "completed",
+            input: {
+              todos: [
+                { id: "s1", content: "Inspect schema", status: "done" },
+                { id: "s2", content: "Implement API", status: "in-progress" },
+                { id: "s3", content: "Run suite", status: "queued" },
+                { id: "s4", content: "Legacy path", status: "skipped" },
+              ],
+            },
+          }),
+        ]),
+      ],
+    },
+    [
+      { id: "s1", content: "Inspect schema", status: "completed" },
+      { id: "s2", content: "Implement API", status: "in_progress" },
+      { id: "s3", content: "Run suite", status: "pending" },
+      { id: "s4", content: "Legacy path", status: "cancelled" },
+    ],
+  ],
+  [
+    "todo_write supports text/step/title fields and stable index ids",
+    [
+      todoAssistantMsg("a1", 50, [
+        toolPart("todo_write", {
+          status: "completed",
+          input: {
+            todos: [
+              { text: "Wire routes", status: "complete" },
+              { step: "Add tests", status: "active" },
+              { title: "Verify UI", status: "canceled" },
+            ],
+          },
+        }),
+      ]),
+    ],
+    [
+      { id: "todo-1", content: "Wire routes", status: "completed" },
+      { id: "todo-2", content: "Add tests", status: "in_progress" },
+      { id: "todo-3", content: "Verify UI", status: "cancelled" },
+    ],
+  ],
+  [
+    "update_plan and prefixed tools read plan array",
+    {
+      data: [
+        todoAssistantMsg("a1", 100, [
+          toolPart("mcp_update_plan", {
+            status: "running",
+            input: {
+              plan: [
+                { id: "p1", step: "Check types", status: "completed" },
+                { id: "p2", step: "Run biome", status: "running" },
+              ],
+            },
+          }),
+        ]),
+      ],
+    },
+    [
+      { id: "p1", content: "Check types", status: "completed" },
+      { id: "p2", content: "Run biome", status: "in_progress" },
+    ],
+  ],
+  [
+    "multi-turn overwrite takes chronologically latest valid list",
+    {
+      data: [
+        todoAssistantMsg("a3", 300, [
+          toolPart("todowrite", { status: "error", input: { todos: [] } }),
+        ]),
+        todoAssistantMsg("a2", 200, [
+          toolPart("opencode_todowrite", {
+            status: "completed",
+            input: { todos: [{ id: "t1", content: "Latest step", status: "in_progress" }] },
+          }),
+        ]),
+        todoAssistantMsg("a1", 100, [
+          toolPart("todowrite", {
+            status: "completed",
+            input: { todos: [{ id: "t1", content: "Older step", status: "pending" }] },
+          }),
+        ]),
+      ],
+    },
+    [{ id: "t1", content: "Latest step", status: "in_progress" }],
+  ],
+  [
+    "explicit todowrite({ todos: [] }) clears prior todos",
+    {
+      data: [
+        todoAssistantMsg("a2", 200, [
+          toolPart("todowrite", { status: "completed", input: { todos: [] } }),
+        ]),
+        todoAssistantMsg("a1", 100, [
+          toolPart("todowrite", {
+            status: "completed",
+            input: { todos: [{ id: "t1", content: "Prior step", status: "in_progress" }] },
+          }),
+        ]),
+      ],
+    },
+    [],
+  ],
+  [
+    "explicit update_plan({ plan: [] }) clears prior todos",
+    {
+      data: [
+        todoAssistantMsg("a2", 200, [
+          toolPart("update_plan", { status: "completed", input: { plan: [] } }),
+        ]),
+        todoAssistantMsg("a1", 100, [
+          toolPart("update_plan", {
+            status: "completed",
+            input: { plan: [{ id: "p1", step: "Prior plan step", status: "in_progress" }] },
+          }),
+        ]),
+      ],
+    },
+    [],
+  ],
+  [
+    "invalid, streaming, error, or non-todo payloads fall back to empty list",
+    {
+      data: [
+        todoAssistantMsg("a1", 100, [
+          toolPart("todowrite", {
+            status: "streaming",
+            input: { todos: [{ id: "1", content: "Partial", status: "pending" }] },
+          }),
+          toolPart("todowrite", {
+            status: "error",
+            input: { todos: [{ id: "2", content: "Failed", status: "pending" }] },
+          }),
+          toolPart("read", { status: "completed", input: { path: "src/app.ts" } }),
+          toolPart("update_plan", {
+            status: "completed",
+            input: { plan: [{ content: "   " }, null, 42] },
+          }),
+        ]),
+      ],
+    },
+    [],
+  ],
+  ["null or malformed page returns empty list", null, []],
+] as const)("extractOpenCodeTodos: %s", (_label, page, expected) => {
+  const todos = extractOpenCodeTodos(page);
+  expect(agentTodoItemSchema.array().parse(todos)).toEqual([...expected]);
+});
+
+test("extractOpenCodeTodos enforces 30-item cap and 400-char content bound", () => {
+  const rawTodos = Array.from({ length: 40 }, (_, index) => ({
+    id: `step-${index + 1}`,
+    content: index === 0 ? "x".repeat(450) : `Step ${index + 1}`,
+    status: index < 5 ? "completed" : "pending",
+  }));
+  const todos = extractOpenCodeTodos({
+    data: [
+      todoAssistantMsg("cap", 100, [
+        toolPart("todowrite", { status: "completed", input: { todos: rawTodos } }),
+      ]),
+    ],
+  });
+  expect(todos).toHaveLength(30);
+  expect(todos[0]?.content.length).toBe(400);
+  expect(agentTodoItemSchema.array().max(30).parse(todos)).toHaveLength(30);
 });

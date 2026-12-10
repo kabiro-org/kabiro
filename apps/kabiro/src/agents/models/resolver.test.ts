@@ -153,20 +153,25 @@ test.each(modelProvider.options)(
 
     let reqs = 0;
     const isAnth = provider === "anthropic";
+    const isGoogle = provider === "google";
     const srv = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
         reqs++;
-        const b = (await req.json()) as { model: string };
-        expect(b.model).toBe("owned-model");
+        const b = (await req.json()) as { model?: string };
+        if (!isGoogle) expect(b.model).toBe("owned-model");
         expect([
           new URL(req.url).pathname,
-          req.headers.get(isAnth ? "x-api-key" : "authorization"),
-          req.headers.get(isAnth ? "authorization" : "x-api-key"),
+          req.headers.get(isAnth ? "x-api-key" : isGoogle ? "x-goog-api-key" : "authorization"),
+          req.headers.get(isAnth || isGoogle ? "authorization" : "x-api-key"),
         ]).toEqual([
-          isAnth ? "/v1/messages" : "/v1/chat/completions",
-          isAnth ? "owned-native-key" : "Bearer owned-native-key",
+          isAnth
+            ? "/v1/messages"
+            : isGoogle
+              ? "/v1/models/owned-model:generateContent"
+              : "/v1/chat/completions",
+          isAnth || isGoogle ? "owned-native-key" : "Bearer owned-native-key",
           null,
         ]);
         return Response.json(
@@ -181,20 +186,34 @@ test.each(modelProvider.options)(
                 stop_sequence: null,
                 usage: { input_tokens: 3, output_tokens: 1 },
               }
-            : {
-                id: "c1",
-                object: "chat.completion",
-                created: 1,
-                model: b.model,
-                choices: [
-                  {
-                    index: 0,
-                    message: { role: "assistant", content: "ok" },
-                    finish_reason: "stop",
+            : isGoogle
+              ? {
+                  candidates: [
+                    {
+                      content: { role: "model", parts: [{ text: "ok" }] },
+                      finishReason: "STOP",
+                    },
+                  ],
+                  usageMetadata: {
+                    promptTokenCount: 3,
+                    candidatesTokenCount: 1,
+                    totalTokenCount: 4,
                   },
-                ],
-                usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
-              },
+                }
+              : {
+                  id: "c1",
+                  object: "chat.completion",
+                  created: 1,
+                  model: b.model,
+                  choices: [
+                    {
+                      index: 0,
+                      message: { role: "assistant", content: "ok" },
+                      finish_reason: "stop",
+                    },
+                  ],
+                  usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+                },
         );
       },
     });

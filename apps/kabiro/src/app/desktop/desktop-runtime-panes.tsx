@@ -5,14 +5,15 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
+import { createChangeEffect } from "../realtime/reads";
 import { PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs";
+import { KeepMounted } from "../ui/workspace-chrome";
 import {
   browserWarmupEnvironment,
   type SplitPaneSlot,
   scheduleWarmup,
-  setActiveIDEContext,
   setActiveIDEFile,
 } from "./desktop-space-state";
 import { useDesktopWorkspace } from "./kabiro-view-models";
@@ -74,25 +75,27 @@ export function DesktopRuntimePanes(props: {
   >();
 
   // Reset per-pane context pins when switching project or active ticket change.
-  createEffect(
+  createChangeEffect(
     () => [doc.selectedProjectID(), doc.selectedChange()?.id] as const,
     () => {
       setPinnedIDETargetID(undefined);
       setPinnedPreviewTargetID(undefined);
     },
+    { defer: true },
   );
 
   // Sync per-pane pins when an external action activates an IDE or Preview tab directly.
-  createEffect(
+  createChangeEffect(
     () => [doc.activeWorkspaceTab()?.id, doc.activeWorkspaceTab()?.view] as const,
     ([, view]) => {
       if (view === "ide") setPinnedIDETargetID(undefined);
       if (view === "preview") setPinnedPreviewTargetID(undefined);
     },
+    { defer: true },
   );
 
   // Follow explicit Ticket-level IDE/Preview actions.
-  createEffect(
+  createChangeEffect(
     () => [space(), doc.ticketArtifactMode()] as const,
     ([currentSpace, artifactMode]) => {
       if (currentSpace !== "ticket") return;
@@ -103,10 +106,11 @@ export function DesktopRuntimePanes(props: {
         setPinnedPreviewTargetID(undefined);
       }
     },
+    { defer: true },
   );
 
   const [idleWarm, setIdleWarm] = createSignal(false);
-  createEffect(
+  createChangeEffect(
     () => ({ developer: doc.canDevelopProject(), warm: idleWarm() }),
     ({ developer, warm }) => {
       if (!developer || warm) return;
@@ -199,26 +203,6 @@ export function DesktopRuntimePanes(props: {
       ) ?? tabs.find((tab) => tab.view === "preview")
     );
   });
-
-  // Keep IDE <-> Coding Agent bridge in 1:1 sync while the IDE pane is visible.
-  createEffect(
-    () => [props.paneVisible("ide"), resolvedIDETab(), doc.changes()] as const,
-    ([visible, tab, changes]) => {
-      if (!visible) {
-        setActiveIDEContext(undefined);
-        return;
-      }
-      const change = tab?.changeID
-        ? changes.find((candidate) => candidate.id === tab.changeID)
-        : undefined;
-      setActiveIDEContext({
-        workspaceID: tab?.workspaceID,
-        kind: change ? "ticket" : "personal",
-        ticketID: change?.ticketId,
-        label: change ? ticketReference(change.ticketId) : t("desktop.myWorkspace"),
-      });
-    },
-  );
 
   const ideExternalURL = () => {
     const tab = resolvedIDETab();
@@ -460,10 +444,10 @@ export function DesktopRuntimePanes(props: {
   }
 
   function enterSplitIDEPreview() {
+    doc.setChatDock("closed");
     doc.setSecondaryPane(null);
     doc.setPanesSwapped(false);
     if (space() === "ticket") {
-      doc.setTicketChatOpen(false);
       doc.setTicketArtifactMode("split-ide-preview");
     } else {
       doc.setRuntimeSplit("ide-preview");
@@ -544,7 +528,11 @@ export function DesktopRuntimePanes(props: {
           }
           actions={
             <>
-              <Show when={ideMounted() && props.paneVisible("ide") && doc.canDevelopProject()}>
+              <KeepMounted
+                active={ideMounted() && props.paneVisible("ide") && doc.canDevelopProject()}
+                resetKey={doc.selectedProjectID()}
+                class="inline-flex items-center"
+              >
                 <WorkspaceSharingBar
                   compact
                   projectID={doc.selectedProjectID()}
@@ -553,12 +541,13 @@ export function DesktopRuntimePanes(props: {
                   onAvailableWorkspaces={setSharedWorkspaces}
                   onOpen={openSharedWorkspace}
                 />
-              </Show>
+              </KeepMounted>
               <ExternalLinkAction href={ideExternalURL()} ariaLabel={t("desktop.openIdeNewTab")} />
             </>
           }
           split={props.isSplit()}
-          onSwap={doc.swapPanes}
+          draggable={props.isSplit()}
+          onSwap={props.isSplit() ? doc.swapPanes : undefined}
           onClose={() => props.onClosePane("ide")}
           closeLabel={t("desktop.closeIde")}
           onContextMenu={(event) => props.onHeaderContextMenu(event, "ide")}
@@ -623,7 +612,7 @@ export function DesktopRuntimePanes(props: {
                     : undefined;
                   if (change) {
                     doc.selectTicket(change.ticketId);
-                    doc.setTicketChatOpen(true);
+                    doc.setChatDock("docked");
                   }
                 }}
               />
@@ -702,7 +691,8 @@ export function DesktopRuntimePanes(props: {
             />
           }
           split={props.isSplit()}
-          onSwap={doc.swapPanes}
+          draggable={props.isSplit()}
+          onSwap={props.isSplit() ? doc.swapPanes : undefined}
           onClose={() => props.onClosePane("preview")}
           closeLabel={t("desktop.closePreview")}
           onContextMenu={(event) => props.onHeaderContextMenu(event, "preview")}

@@ -1,6 +1,7 @@
 import { bindDrag } from "@ui-sdk/core";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 
 const minimum = 168;
 const maximum = 360;
@@ -14,7 +15,7 @@ export function WikiNavigationResize(props: {
   const [width, setWidth] = createSignal(initial);
   let activeDrag: (() => void) | undefined;
 
-  createEffect(
+  createChangeEffect(
     () => props.projectID,
     (id) => {
       let value = initial;

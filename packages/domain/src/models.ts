@@ -43,7 +43,7 @@ export const modelSettingsView = modelDefaultsInput.extend({
   connection: z.object({
     configured: z.boolean(),
     host: z.string().nullable(),
-    buildProvider: z.enum(["openai", "anthropic", "deepseek"]).default("openai"),
+    buildProvider: z.enum(["openai", "anthropic", "deepseek", "google"]).default("openai"),
   }),
 });
 
@@ -66,7 +66,7 @@ export function approvedModelCatalogue(input: {
   ].map((id) => modelIdInput.parse(id));
 }
 
-export const modelProvider = z.enum(["openai", "anthropic", "deepseek"]);
+export const modelProvider = z.enum(["openai", "anthropic", "deepseek", "google"]);
 
 export type ModelProvider = z.output<typeof modelProvider>;
 

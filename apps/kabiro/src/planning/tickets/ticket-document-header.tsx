@@ -1,49 +1,36 @@
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { For, Match, Show, Switch } from "solid-js";
 import type { ProjectAgentEvalSummary } from "#domain/project-agents";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
+import { Icon } from "../../app/ui/icon";
 import { localizeTicketActionLabel, TicketActionBar } from "../../app/ui/ticket-action-bar";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { type ReviewActions, ReviewThreadStatus } from "../../coding/review/panel";
 import { getProjectAgentEvalSummary } from "../../platform/server-functions/project-agents";
 import { serverCall } from "../../platform/server-functions/result";
 import { sourceReviewURL } from "../../shared/source-review";
+import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { formatLocalizedBoardStatus } from "./ticket-board-cards";
-import { TicketChecks, TicketSecondaryActions } from "./ticket-checks";
+import { TicketBuildStatusCard, TicketRecoveryAlert } from "./ticket-build-status";
+import { TicketChecks } from "./ticket-checks";
+import { TicketSecondaryActions } from "./ticket-secondary-menu";
 import {
   effectiveOpenReviewThreads,
   hasSuppressedTicketCheckAlert,
+  resolveBuildStatus,
   resolveHeaderPlanningBadges,
   resolveTicketActivityNotice,
   resolveTicketChecksFlags,
   resolveTicketProgressBanner,
+  resolveTicketRecoveryAction,
   resolveTicketSaveFeedback,
   resolveTicketTechnicalBadge,
 } from "./ticket-section-state";
 import type { TicketWorkspaceActionsController } from "./ticket-workspace-actions";
-import type { TicketDraftController } from "./ticket-workspace-draft";
-import { RichTextSurface } from "./ticket-workspace-slash";
-import type {
-  RequirementRevisionView,
-  RichTextHandlerOptions,
-  RichTextHandlers,
-  TicketWorkspaceProps,
-} from "./ticket-workspace-types";
-
-type WorkflowStepState = "done" | "current" | "upcoming";
-type WorkflowStep = {
-  id: "plan" | "build" | "review" | "delivered";
-  labelKey: TranslationKey;
-  state: WorkflowStepState;
-  complete?: boolean;
-};
-
-const WORKFLOW_STEPS = [
-  { id: "plan", labelKey: "tickets.workflowPlan" },
-  { id: "build", labelKey: "tickets.workflowBuild" },
-  { id: "review", labelKey: "tickets.workflowReview" },
-  { id: "delivered", labelKey: "tickets.workflowDelivered" },
-] as const satisfies ReadonlyArray<{ id: WorkflowStep["id"]; labelKey: TranslationKey }>;
+import { resolveTicketWorkflowSteps, type TicketDraftController } from "./ticket-workspace-draft";
+import type { RequirementRevisionView, TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const TECHNICAL_BADGE_KEYS: Readonly<Record<string, TranslationKey>> = {
   "Editing technical design": "tickets.badgeEditingDesign",
@@ -65,42 +52,6 @@ function localizeTechnicalBadge(value: string): string {
   return key ? t(key) : value;
 }
 
-function resolveTicketWorkflowSteps(options: {
-  workspace: TicketWorkspaceProps;
-  implementationBusy: boolean;
-}): readonly WorkflowStep[] | undefined {
-  const { workspace, implementationBusy } = options;
-  const ticket = workspace.current.ticket;
-  if (ticket.trashedAt || ticket.convertedToEpicId || ticket.state === "cancelled") {
-    return undefined;
-  }
-  const change = workspace.change;
-  if (change?.state === "cancelled") {
-    return undefined;
-  }
-  if (change?.state === "delivered" || ticket.state === "done") {
-    return WORKFLOW_STEPS.map((step, index) => ({
-      ...step,
-      state: index === 3 ? "current" : "done",
-      complete: true,
-    }));
-  }
-  let currentIndex = 0;
-  if (change?.state === "delivering") {
-    currentIndex = 3;
-  } else if (change) {
-    const correcting = ["pending", "dispatching", "running"].includes(
-      workspace.delivery?.correctionState ?? "",
-    );
-    const inBuild = implementationBusy || correcting || change.implementationState !== "committed";
-    currentIndex = inBuild ? 1 : 2;
-  }
-  return WORKFLOW_STEPS.map((step, index) => ({
-    ...step,
-    state: index < currentIndex ? "done" : index === currentIndex ? "current" : "upcoming",
-  }));
-}
-
 export function TicketDocumentHeader(props: {
   workspace: TicketWorkspaceProps;
   draft: TicketDraftController;
@@ -109,11 +60,15 @@ export function TicketDocumentHeader(props: {
   openReviewThreads: number | undefined;
   technical: TechnicalDesignRevision | undefined;
   technicalDirty: boolean;
+  historyAvailable: boolean;
   historyOpen: boolean;
   technicalOpen: boolean;
   documentNotice: boolean;
   implementationRevision: RequirementRevisionView | undefined;
-  richTextHandlers: (options: RichTextHandlerOptions) => RichTextHandlers;
+  onEditTitle: (value: string) => void;
+  onEditDescription: (value: string) => void;
+  onFocusBody: () => void;
+  onEditorKeyDown: (event: KeyboardEvent) => void;
   onToggleHistory: () => void;
   onToggleTechnical: () => void;
   onOpenCurrentHistory: () => void;
@@ -154,30 +109,14 @@ export function TicketDocumentHeader(props: {
       implementationPreparing: props.actions.implementationPreparing(),
       openThreads: openThreads(),
     });
-  const [agentEvalSummary, setAgentEvalSummary] = createSignal<ProjectAgentEvalSummary | undefined>(
-    undefined,
-  );
-
-  createEffect(
-    () => (props.workspace.change ? props.workspace.projectID : undefined),
-    (projectID) => {
-      if (!projectID) {
-        setAgentEvalSummary(undefined);
-        return;
-      }
-      let active = true;
-      void serverCall(getProjectAgentEvalSummary({ data: [projectID] }))
-        .then((summary) => {
-          if (active) setAgentEvalSummary(summary);
-        })
-        .catch(() => {
-          if (active) setAgentEvalSummary(undefined);
-        });
-      return () => {
-        active = false;
-      };
-    },
-  );
+  const agentEvalSummary = createLiveQuery<ProjectAgentEvalSummary>({
+    scope: () => (props.workspace.change ? props.workspace.projectID : undefined),
+    staleCacheKey: (id) => `agent-eval-summary:${id}`,
+    readSource: (projectId) => ({ projectId, scope: "agents", resourceId: projectId }),
+    fetch: (projectID, signal) =>
+      serverCall(getProjectAgentEvalSummary({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: "",
+  });
 
   const checksFlags = () =>
     resolveTicketChecksFlags({
@@ -222,9 +161,29 @@ export function TicketDocumentHeader(props: {
   const hasSecondaryMenu = () =>
     Boolean(
       !props.workspace.current.ticket.convertedToEpicId ||
-        props.workspace.current.revisions.length ||
-        props.workspace.current.documentRevisions.length,
+        props.historyAvailable ||
+        props.workspace.people,
     );
+  const assignedEpic = () =>
+    props.workspace.epics.find((epic) => epic.id === props.workspace.current.ticket.epicId);
+  const activeBlockers = () =>
+    props.workspace.dependencies.prerequisites.filter((item) => !item.delivered);
+  const buildStatus = () =>
+    resolveBuildStatus({
+      change: props.workspace.change,
+      delivery: props.workspace.delivery,
+      implementationBusy: props.actions.implementationBusy(),
+      computeWait: props.workspace.computeWait,
+      trashed: Boolean(props.workspace.current.ticket.trashedAt),
+      buildTodos: props.workspace.buildTodos,
+      buildActivity: props.workspace.buildActivity,
+    });
+  const recoveryAction = () =>
+    resolveTicketRecoveryAction({
+      workspace: props.workspace,
+      implementationBusy: props.actions.implementationBusy(),
+      canDeliver: props.actions.canDeliver(),
+    });
   const hasActions = () => props.actions.headerActions().length > 0;
   const hasFlowStatus = () =>
     Boolean(
@@ -305,40 +264,28 @@ export function TicketDocumentHeader(props: {
             <Show when={hasSecondaryMenu()}>
               <TicketSecondaryActions
                 people={props.workspace.people}
+                canDevelop={props.workspace.canDevelop}
                 compactActions={props.actions.compactActions()}
-                onReloadReview={props.reviewActions?.reload}
                 requestDetails={
                   props.draft.separateSummary() ? (
-                    <RichTextSurface
+                    <DocumentEditor
+                      variant="compact"
+                      slashEnabled={false}
                       attachmentScopeKey={`ticket:${props.workspace.current.ticket.id}:description`}
                       value={props.draft.description()}
                       label={t("tickets.requestDetails")}
                       field="description"
                       editable={props.actions.canEditSpecification()}
                       placeholder={t("tickets.requestDetailsPlaceholder")}
-                      class="ticket-inline-description markdown-body -mx-1.5 min-h-6 p-1.5 text-md leading-[var(--leading-body)] text-ink-muted [&>:first-child]:mt-0 [&>:last-child]:mb-0"
-                      {...props.richTextHandlers({
-                        slash: true,
-                        update: props.draft.updateDescription,
-                      })}
+                      surfaceClass="ticket-inline-description"
+                      onChange={props.onEditDescription}
+                      onKeyDown={(event) => props.onEditorKeyDown(event)}
                     />
                   ) : undefined
                 }
                 reviewSourceURL={
                   props.workspace.canDevelop
                     ? sourceReviewURL(props.workspace.delivery?.pullRequestUrl)
-                    : undefined
-                }
-                onRetryReview={
-                  !props.workspace.current.ticket.trashedAt &&
-                  props.workspace.change &&
-                  props.workspace.onRetryReview &&
-                  ["incomplete", "failed", "stopped", "passed", "changes-requested"].includes(
-                    props.workspace.delivery?.reviewState ?? "",
-                  )
-                    ? () =>
-                        props.workspace.change &&
-                        props.workspace.onRetryReview?.(props.workspace.change.id)
                     : undefined
                 }
                 technicalAvailable={Boolean(props.workspace.canDevelop && props.technical)}
@@ -351,9 +298,7 @@ export function TicketDocumentHeader(props: {
                 pullRequestUrl={props.workspace.delivery?.pullRequestUrl}
                 failure={props.workspace.change?.failure}
                 cleanupError={props.workspace.delivery?.cleanupError}
-                canStop={props.actions.implementationBusy()}
                 onAssignEpic={props.workspace.onAssignEpic}
-                onStop={props.workspace.onStopImplementation}
                 dependencies={{
                   candidates: props.workspace.dependencies.candidates,
                   admitted: props.workspace.dependencies.admitted,
@@ -361,10 +306,7 @@ export function TicketDocumentHeader(props: {
                 }}
                 trashed={Boolean(props.workspace.current.ticket.trashedAt)}
                 onTrash={props.workspace.onTrash}
-                historyAvailable={Boolean(
-                  props.workspace.current.revisions.length ||
-                    props.workspace.current.documentRevisions.length,
-                )}
+                historyAvailable={props.historyAvailable}
                 historyOpen={props.historyOpen}
                 onHistory={props.onToggleHistory}
                 onConnectLocalAgent={
@@ -375,16 +317,50 @@ export function TicketDocumentHeader(props: {
           </div>
         </div>
         <div class="ticket-title-row mt-2.5 mb-3 w-full min-w-0">
-          <RichTextSurface
+          <DocumentTitle
             value={props.draft.title()}
             label={t("tickets.ticketTitleLabel")}
-            field="title"
             editable={props.actions.canEditSpecification()}
-            plain={true}
             placeholder={t("tickets.untitledTicket")}
-            class="ticket-inline-title -mx-1 block min-h-8 min-w-0 px-1 py-0.5 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]"
-            {...props.richTextHandlers({ update: props.draft.setTitle })}
+            class="ticket-inline-title"
+            onChange={props.onEditTitle}
+            onEnter={props.onFocusBody}
+            onKeyDown={(event) => props.onEditorKeyDown(event)}
           />
+          <Show when={assignedEpic() || activeBlockers().length > 0}>
+            <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
+              <Show when={assignedEpic()}>
+                {(epic) => (
+                  <Button
+                    variant="pill"
+                    size="xs"
+                    class="max-w-full text-ink-muted"
+                    onClick={() => props.workspace.onOpenEpic(epic().id)}
+                  >
+                    <Icon name="epic" />
+                    <span class="truncate">
+                      {t("tickets.propertyEpic", { title: epic().title })}
+                    </span>
+                  </Button>
+                )}
+              </Show>
+              <For each={activeBlockers()}>
+                {(blocker) => (
+                  <Button
+                    variant="pill"
+                    size="xs"
+                    class="max-w-full text-ink-muted"
+                    onClick={() => props.workspace.dependencies.onOpen(blocker.id)}
+                  >
+                    <Icon name="link" />
+                    <span class="truncate">
+                      {t("tickets.propertyBlockedBy", { title: blocker.title })}
+                    </span>
+                  </Button>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
         <Show when={hasActions() || hasFlowStatus()}>
           <div class="ticket-flow-bar flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2.5 [&>.ticket-header-actions]:w-auto [&>.ticket-header-actions]:flex-[0_1_auto] [&>.ticket-header-actions]:justify-start [&>.ticket-header-actions]:gap-2 [&>.ticket-header-actions]:p-0">
@@ -405,7 +381,7 @@ export function TicketDocumentHeader(props: {
                 >
                   <TicketChecks
                     details={props.workspace.delivery}
-                    agentEvals={agentEvalSummary()}
+                    agentEvals={agentEvalSummary.data()}
                     fallback={formatLocalizedBoardStatus(props.actions.effectiveStatus())}
                     alertsOnly={Boolean(props.workspace.userID)}
                     {...checksFlags()}
@@ -437,6 +413,20 @@ export function TicketDocumentHeader(props: {
               </div>
             </Show>
           </div>
+        </Show>
+        <Show when={buildStatus()}>
+          {(status) => (
+            <TicketBuildStatusCard
+              status={status()}
+              pending={props.workspace.pending}
+              onStop={props.workspace.onStopImplementation}
+            />
+          )}
+        </Show>
+        <Show when={!buildStatus() ? recoveryAction() : undefined}>
+          {(recovery) => (
+            <TicketRecoveryAlert recovery={recovery()} pending={props.workspace.pending} />
+          )}
         </Show>
         <Show when={actionableProgressBanner()}>
           {(banner) => (
@@ -484,7 +474,7 @@ export function TicketDocumentHeader(props: {
           </span>
         </Show>
       </div>
-      <Show when={activityNotice().kind === "compute-wait"}>
+      <Show when={activityNotice().kind === "compute-wait" && !buildStatus()}>
         <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
           {t("tickets.computeWaitNotice")}
         </p>
@@ -530,7 +520,7 @@ export function TicketDocumentHeader(props: {
             title={t("tickets.dismissDocUpdate")}
             onClick={props.onDismissDocumentNotice}
           >
-            ×
+            <Icon name="close" />
           </button>
         </div>
       </Show>

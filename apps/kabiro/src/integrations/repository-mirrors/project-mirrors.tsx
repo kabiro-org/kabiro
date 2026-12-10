@@ -1,7 +1,7 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { RepositoryMirror, RepositoryMirrorView } from "#domain/project";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import {
   acknowledgeRepositoryMirrorOperation,
   createRepositoryMirror,
@@ -10,6 +10,7 @@ import {
   syncRepositoryMirrors,
 } from "../../platform/server-functions/repository-mirrors";
 import { serverCall } from "../../platform/server-functions/result";
+import { plainErrorMessage } from "../../shared/command-error";
 import { MirrorAddForm, MirrorTargetCard } from "./mirror-form";
 import {
   clearMirrorToken,
@@ -23,7 +24,6 @@ import {
 } from "./mirror-state";
 
 export function ProjectMirrors(props: { projectID: string; active: boolean }) {
-  const [view, setView] = createSignal<RepositoryMirrorView>();
   const [action, setAction] = createSignal<MirrorActionState>({ kind: "idle" });
   const [draft, setDraft] = createSignal<MirrorDraftState>(emptyMirrorDraft());
   let targetInput: HTMLInputElement | undefined;
@@ -31,48 +31,51 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
   let syncButton: HTMLButtonElement | undefined;
   let disposed = false;
 
-  const busy = () => isMirrorBusy(action());
-  const error = () => mirrorActionError(action());
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  const query = createLiveQuery<RepositoryMirrorView>({
+    scope: () => (props.active && props.projectID ? props.projectID : undefined),
+    readSource: () => null,
+    staleCacheKey: (projectID) => `mirrors:project:${projectID}`,
+    fetch: (projectID, signal) =>
+      serverCall(getRepositoryMirrors({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsOps.mirrorStatusUnavailable"),
+    formatError: (cause) =>
+      cause instanceof Error
+        ? plainErrorMessage(cause.message)
+        : t("settingsOps.mirrorStatusUnavailable"),
+    onSuccess: (current) => {
+      if (current.mirrors.length && !untrack(draft).open) setDraft(clearMirrorToken);
+    },
+  });
+  const view = query.data;
+  const busy = () => isMirrorBusy(action()) || query.loading();
+  const error = () => mirrorActionError(action()) || query.error();
   const notice = () => mirrorActionNotice(action());
 
-  createEffect(
+  createChangeEffect(
     () => props.active,
     (active) => {
       if (!active) setDraft(clearMirrorToken);
     },
   );
 
+  createChangeEffect(
+    () => props.projectID,
+    () => {
+      setAction({ kind: "idle" });
+      setDraft(emptyMirrorDraft());
+    },
+    { defer: true },
+  );
+
   async function load() {
     if (busy() || disposed) return;
-    setAction({ kind: "loading" });
-    try {
-      const current = await serverCall(getRepositoryMirrors({ data: [props.projectID] }));
-      if (!disposed) {
-        setView(current);
-        if (current.mirrors.length && !draft().open) setDraft(clearMirrorToken);
-        setAction({ kind: "idle" });
-      }
-    } catch (cause) {
-      if (!disposed)
-        setAction({
-          kind: "idle",
-          error:
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("settingsOps.mirrorStatusUnavailable"),
-        });
-    }
+    setAction({ kind: "idle" });
+    await query.reload();
   }
-
-  createEffect(
-    () => true,
-    () => {
-      void untrack(load);
-      return () => {
-        disposed = true;
-      };
-    },
-  );
 
   async function runCommand(
     pendingState: Extract<
@@ -84,16 +87,17 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     onSuccess?: () => void,
   ) {
     if (busy() || disposed) return;
+    const targetProjectID = props.projectID;
     setAction(pendingState);
     try {
       const result = await run();
-      if (!disposed) {
-        setView(result);
+      if (!disposed && untrack(() => props.projectID) === targetProjectID) {
+        query.mutate(result);
         setAction({ kind: "idle", notice: message });
         onSuccess?.();
       }
     } catch (cause) {
-      if (!disposed) {
+      if (!disposed && untrack(() => props.projectID) === targetProjectID) {
         const messageText =
           cause instanceof Error
             ? plainErrorMessage(cause.message)
@@ -226,7 +230,9 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
         when={view()}
         fallback={
           <p role="status">
-            {busy() ? t("settingsOps.mirrorLoading") : t("settingsOps.mirrorRefreshToLoad")}
+            {busy() || (!error() && props.active && Boolean(props.projectID))
+              ? t("settingsOps.mirrorLoading")
+              : t("settingsOps.mirrorRefreshToLoad")}
           </p>
         }
       >

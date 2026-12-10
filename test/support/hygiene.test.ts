@@ -3,6 +3,7 @@ import {
   findAdvisoryLock32BitViolations,
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
+  findCssLayerDisplayOverrideViolations,
   findDeprecatedZodV3Violations,
   findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
@@ -11,13 +12,17 @@ import {
   findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
+  findMissingStaleCacheKeyViolations,
   findNonApiAuthorizeViolations,
+  findObjectKeyedShowViolations,
   findOversizedClassAttributeViolations,
+  findRawServerCallReadInEffectViolations,
   findSignalPropBagViolations,
   findSolidErroredAccessorViolations,
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
+  findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
@@ -592,6 +597,217 @@ describe("Kabiro hygiene checks", () => {
   ])("$name", ({ source, expected }) => {
     expect(
       findUnpinnedDockerfileFromViolations("deploy/runtime-host/Dockerfile", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags inline array literal tuple in createEffect",
+      source: `createEffect(() => [a(), b()], ([x, y]) => { run(x, y); });`,
+      expected: "createChangeEffect",
+    },
+    {
+      name: "flags inline array literal with as const in createEffect",
+      source: `createEffect(() => [props.projectID, props.active] as const, ([id]) => { run(id); });`,
+      expected: "createChangeEffect",
+    },
+    {
+      name: "flags inline object literal in createEffect",
+      source: `createEffect(() => ({ id: id(), open: open() }), ({ id }) => { run(id); });`,
+      expected: "createChangeEffect",
+    },
+    {
+      name: "flags block body returning inline array literal in createEffect",
+      source: `createEffect(() => { if (!ready()) return null; return [a(), b()]; }, (v) => { run(v); });`,
+      expected: "createChangeEffect",
+    },
+    {
+      name: "flags unmemoized props.* property chain without previous value param",
+      source: `createEffect(() => props.projectID, (id) => { reset(id); });`,
+      expected: "createChangeEffect(() => props.projectID",
+    },
+    {
+      name: "flags unmemoized nested props.* optional chain without previous value param",
+      source: `createEffect(() => props.selected?.id, () => { reset(); });`,
+      expected: "createChangeEffect(() => props.selected?.id",
+    },
+    {
+      name: "allows props.* chain when effect callback reads previous value",
+      source: `createEffect(() => props.current.ticket.id, (id, prev) => { if (id !== prev) reset(id); });`,
+      expected: null,
+    },
+    {
+      name: "allows mount-only createEffect(() => undefined, ...)",
+      source: `createEffect(() => undefined, () => { mount(); });`,
+      expected: null,
+    },
+    {
+      name: "allows mount-only createEffect(() => true, ...)",
+      source: `createEffect(() => true, () => { attach(); });`,
+      expected: null,
+    },
+    {
+      name: "allows createEffect with memo/signal identifier",
+      source: `createEffect(selectedKey, (key) => { load(key); });`,
+      expected: null,
+    },
+    {
+      name: "allows createEffect with scalar signal call or boolean expression",
+      source: `createEffect(() => count(), (n) => { log(n); });\ncreateEffect(() => props.active && !props.locked, (ready) => { if (ready) focus(); });`,
+      expected: null,
+    },
+    {
+      name: "allows createChangeEffect with inline tuple or props.*",
+      source: `createChangeEffect(() => [a(), b()] as const, ([x]) => { run(x); });\ncreateChangeEffect(() => props.projectID, (id) => { reset(id); });`,
+      expected: null,
+    },
+  ])("$name", ({ source, expected }) => {
+    const violations = findUnmemoizedSolidEffectViolations(
+      "apps/kabiro/src/demo/panel.tsx",
+      source,
+    );
+    if (expected === null) {
+      expect(violations).toEqual([]);
+    } else {
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toContain(expected);
+    }
+  });
+
+  test.each([
+    {
+      name: "flags createLiveQuery missing staleCacheKey",
+      source: `const q = createLiveQuery({ scope: () => props.id, readSource: (id) => ({ projectId: id, scope: "ticket", resourceId: id }), fetch: load, fallbackError: "err" });`,
+      expected: 1,
+    },
+    {
+      name: "flags generic createLiveQuery<View> missing staleCacheKey",
+      source: `const q = createLiveQuery<SystemData>({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err" });`,
+      expected: 1,
+    },
+    {
+      name: "allows createLiveQuery with staleCacheKey function",
+      source: `const q = createLiveQuery<SystemData>({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err", staleCacheKey: (id) => \`sys:\${id}\` });`,
+      expected: 0,
+    },
+    {
+      name: "allows createLiveQuery with explicit staleCacheKey opt-out",
+      source: `const q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: load, fallbackError: "err", staleCacheKey: () => undefined });`,
+      expected: 0,
+    },
+    {
+      name: "allows createLiveQuery with shorthand or method staleCacheKey",
+      source: `const q1 = createLiveQuery({ scope, readSource, fetch, fallbackError: "e", staleCacheKey });\nconst q2 = createLiveQuery({ scope, readSource, fetch, fallbackError: "e", staleCacheKey(s) { return s; } });`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findMissingStaleCacheKeyViolations("apps/kabiro/src/demo/settings.tsx", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags indexed lookup inside <Show when={...} keyed>",
+      source: `export function V() { return <Show when={model.epicProposals()[id()]} keyed>{(p) => <div>{p.title}</div>}</Show>; }`,
+      expected: 1,
+    },
+    {
+      name: "flags object accessor calls draft()/proposal()/entry()/snapshot() inside <Show keyed>",
+      source: `export function V() { return <><Show keyed when={draft()}>{() => <div />}</Show><Show when={activeProposal()} keyed>{() => <div />}</Show><Show when={props.snapshot()} keyed>{() => <div />}</Show></>; }`,
+      expected: 3,
+    },
+    {
+      name: "flags detail()/item()/view()/selected() inside <Show keyed>",
+      source: `export function V() { return <><Show when={detail()} keyed>{() => <div />}</Show><Show when={item()} keyed>{() => <div />}</Show><Show when={view()} keyed>{() => <div />}</Show><Show when={selected()} keyed>{() => <div />}</Show></>; }`,
+      expected: 4,
+    },
+    {
+      name: "allows scalar ID/key/slug/template/typeof expressions in <Show keyed>",
+      source: `export function V() { return <><Show when={selectedProjectID()} keyed>{() => <div />}</Show><Show when={draftId()} keyed>{() => <div />}</Show><Show when={mountedKey()} keyed>{() => <div />}</Show><Show when={proposalSlug()} keyed>{() => <div />}</Show><Show when={state().selectedID} keyed>{() => <div />}</Show><Show when={workspaceView()} keyed>{() => <div />}</Show><Show when={\`\${a()}:\${b()}\`} keyed>{() => <div />}</Show><Show when={typeof x() === "string" ? x() : undefined} keyed>{() => <div />}</Show></>; }`,
+      expected: 0,
+    },
+    {
+      name: "allows unkeyed <Show> and keyed={false} on data objects",
+      source: `export function V() { return <><Show when={draft()}>{() => <div />}</Show><Show when={draft()} keyed={false}>{() => <div />}</Show></>; }`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findObjectKeyedShowViolations("apps/kabiro/src/demo/view.tsx", source)).toHaveLength(
+      expected,
+    );
+  });
+
+  test.each([
+    {
+      name: "flags serverCall(get*(...)) inside createEffect in .tsx",
+      file: "apps/kabiro/src/demo/panel.tsx",
+      source: `createEffect(() => props.id, (id) => { void serverCall(getTicketDetail({ data: [id] })); });`,
+      expected: 1,
+    },
+    {
+      name: "flags serverCall(list*(...)) inside createEffect in .tsx",
+      file: "apps/kabiro/src/demo/panel.tsx",
+      source: `createEffect(() => props.id, (id) => { void serverCall(listProjectDeployTargets({ data: [id] })); });`,
+      expected: 1,
+    },
+    {
+      name: "allows serverCall(get*(...)) inside createLiveQuery fetch",
+      file: "apps/kabiro/src/demo/panel.tsx",
+      source: `const q = createLiveQuery({ scope: () => props.id, readSource: () => null, fetch: (id) => serverCall(getTicketDetail({ data: [id] })), fallbackError: "e", staleCacheKey: (id) => id });`,
+      expected: 0,
+    },
+    {
+      name: "allows serverCall(get*(...)) inside event handler outside createEffect",
+      file: "apps/kabiro/src/demo/panel.tsx",
+      source: `async function onRefresh() { return serverCall(getTicketDetail({ data: [id()] })); }`,
+      expected: 0,
+    },
+    {
+      name: "allows mutation serverCall(save*(...)) inside createEffect",
+      file: "apps/kabiro/src/demo/panel.tsx",
+      source: `createEffect(draft, (value) => { void serverCall(saveDesktopState({ data: [value] })); });`,
+      expected: 0,
+    },
+    {
+      name: "ignores non-.tsx files",
+      file: "apps/kabiro/src/demo/reads.ts",
+      source: `createEffect(id, (v) => { void serverCall(getTicketDetail({ data: [v] })); });`,
+      expected: 0,
+    },
+  ])("$name", ({ file, source, expected }) => {
+    expect(findRawServerCallReadInEffectViolations(file, source)).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags .workspace-navigation-trigger display override inside @layer components",
+      source: `@layer components {\n  @media (max-width: 760px) {\n    .settings-content .workspace-navigation-trigger {\n      display: inline-flex;\n    }\n  }\n}\n`,
+      expected: 1,
+    },
+    {
+      name: "flags media-query display override on .settings-content inside @layer components",
+      source: `@layer components {\n  @media (max-width: 760px) {\n    .settings-content .workspace-action-leading {\n      display: flex;\n    }\n  }\n}\n`,
+      expected: 1,
+    },
+    {
+      name: "flags unlayered .workspace-navigation-trigger display override",
+      source: `@media (max-width: 760px) {\n  .workspace-navigation-trigger {\n    display: inline-flex;\n  }\n}\n`,
+      expected: 1,
+    },
+    {
+      name: "allows .workspace-navigation-trigger and .settings-content display overrides inside @layer utilities",
+      source: `@layer ui-sdk, theme, base, components, utilities;\n@layer utilities {\n  @media (max-width: 760px) {\n    .settings-content .workspace-navigation-trigger {\n      display: inline-flex;\n    }\n    .settings-content .workspace-action-leading {\n      display: flex;\n    }\n  }\n}\n`,
+      expected: 0,
+    },
+    {
+      name: "allows non-display media rules on .settings-content inside @layer components",
+      source: `@layer components {\n  @media (max-width: 760px) {\n    .settings-content .skill-library-heading {\n      padding-inline: 1rem;\n    }\n  }\n}\n`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findCssLayerDisplayOverrideViolations("apps/kabiro/src/app/styles/surfaces.css", source),
     ).toHaveLength(expected);
   });
 });

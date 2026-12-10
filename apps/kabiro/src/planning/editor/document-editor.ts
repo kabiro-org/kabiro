@@ -1,4 +1,4 @@
-import { Editor } from "@tiptap/core";
+import { Editor, Extension } from "@tiptap/core";
 import { CodeBlockLowlight } from "@tiptap/extension-code-block-lowlight";
 import { Image } from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
@@ -7,15 +7,92 @@ import { TaskList } from "@tiptap/extension-task-list";
 import { Markdown } from "@tiptap/markdown";
 import type { Node as DocumentNode } from "@tiptap/pm/model";
 import type { SelectionBookmark, Transaction } from "@tiptap/pm/state";
-import { TextSelection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { StarterKit } from "@tiptap/starter-kit";
+import { t } from "../../app/i18n/client";
 import {
+  CalloutNode,
+  insertSpecBlock,
+  SpecBlockNode,
+  ToggleNode,
+  ToggleSummaryNode,
+} from "./document-editor-blocks";
+import {
+  type DocumentActiveMarks,
   type DocumentBlockState,
   type DocumentEditor,
   type DocumentFormat,
   documentSlash,
 } from "./document-model";
 import { codeBlockHighlighter } from "./markdown";
+
+const emptyParagraphHintKey = new PluginKey<boolean>("emptyParagraphHint");
+
+function emptyParagraphHintExtension(getHint: () => string) {
+  return Extension.create({
+    name: "emptyParagraphHint",
+    addProseMirrorPlugins() {
+      return [
+        new Plugin<boolean>({
+          key: emptyParagraphHintKey,
+          state: {
+            init: () => false,
+            apply(tr, focused) {
+              const meta = tr.getMeta(emptyParagraphHintKey);
+              return typeof meta === "boolean" ? meta : focused;
+            },
+          },
+          props: {
+            handleDOMEvents: {
+              focus: (view) => {
+                view.dispatch(
+                  view.state.tr
+                    .setMeta(emptyParagraphHintKey, true)
+                    .setMeta("addToHistory", false)
+                    .setMeta("preventUpdate", true),
+                );
+                return false;
+              },
+              blur: (view) => {
+                view.dispatch(
+                  view.state.tr
+                    .setMeta(emptyParagraphHintKey, false)
+                    .setMeta("addToHistory", false)
+                    .setMeta("preventUpdate", true),
+                );
+                return false;
+              },
+            },
+            decorations: (state) => {
+              const focused = emptyParagraphHintKey.getState(state);
+              if (!focused || !this.editor.isEditable) return DecorationSet.empty;
+              const hint = getHint();
+              if (!hint) return DecorationSet.empty;
+              const { selection } = state;
+              if (!selection.empty) return DecorationSet.empty;
+              const { $from } = selection;
+              const node = $from.parent;
+              if (node.type.name !== "paragraph" || node.content.size !== 0) {
+                return DecorationSet.empty;
+              }
+              if (state.doc.childCount === 1 && $from.depth === 1) {
+                return DecorationSet.empty;
+              }
+              const pos = $from.before($from.depth);
+              return DecorationSet.create(state.doc, [
+                Decoration.node(pos, pos + node.nodeSize, {
+                  class: "is-empty-focused",
+                  "data-empty-hint": hint,
+                }),
+              ]);
+            },
+          },
+        }),
+      ];
+    },
+  });
+}
 
 // A broad structural replacement may span unchanged prose. Retain positions within
 // an exact unchanged text block; duplicated blocks keep ProseMirror's mapped fallback.
@@ -36,11 +113,15 @@ export function preserveDocumentSelection(transaction: Transaction, selection: T
   return transaction;
 }
 
-export function documentExtensions() {
+export function documentExtensions(options?: { emptyLineHint?: (() => string) | undefined }) {
   return [
     StarterKit.configure({ link: { openOnClick: false }, codeBlock: false }),
     CodeBlockLowlight.configure({ lowlight: codeBlockHighlighter, defaultLanguage: "plaintext" }),
     Markdown,
+    CalloutNode,
+    ToggleSummaryNode,
+    ToggleNode,
+    SpecBlockNode,
     Image.extend({
       addNodeView() {
         return ({ node }) => {
@@ -85,9 +166,10 @@ export function documentExtensions() {
       allowBase64: false,
       HTMLAttributes: { class: "document-attachment-image", loading: "lazy" },
     }),
-    TableKit.configure({ table: { resizable: false } }),
+    TableKit.configure({ table: { resizable: true } }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    emptyParagraphHintExtension(options?.emptyLineHint ?? (() => t("tickets.editorEmptyLineHint"))),
   ];
 }
 
@@ -127,6 +209,37 @@ export function insertDocumentText(
   });
 }
 
+export function readDocumentActiveMarks(editor: Editor): DocumentActiveMarks {
+  let block: DocumentActiveMarks["block"] = "paragraph";
+  if (editor.isActive("heading", { level: 1 })) block = "heading-1";
+  else if (editor.isActive("heading", { level: 2 })) block = "heading-2";
+  else if (editor.isActive("heading", { level: 3 })) block = "heading-3";
+  else if (editor.isActive("specBlock", { kind: "acceptance" })) block = "acceptance";
+  else if (editor.isActive("specBlock", { kind: "non-goal" })) block = "non-goal";
+  else if (editor.isActive("taskList")) block = "checklist";
+  else if (editor.isActive("bulletList")) block = "bullet-list";
+  else if (editor.isActive("orderedList")) block = "numbered-list";
+  else if (editor.isActive("callout")) block = "callout";
+  else if (editor.isActive("toggle")) block = "toggle";
+  else if (editor.isActive("blockquote")) block = "quote";
+  else if (editor.isActive("codeBlock")) block = "code-block";
+
+  const linkAttrs = editor.getAttributes("link");
+  const linkHref =
+    editor.isActive("link") && typeof linkAttrs["href"] === "string" && linkAttrs["href"].length > 0
+      ? linkAttrs["href"]
+      : null;
+
+  return {
+    block,
+    bold: editor.isActive("bold"),
+    italic: editor.isActive("italic"),
+    strike: editor.isActive("strike"),
+    code: editor.isActive("code"),
+    linkHref,
+  };
+}
+
 export function createDocumentEditor(input: {
   host: HTMLElement;
   value: string;
@@ -134,6 +247,7 @@ export function createDocumentEditor(input: {
   label: string;
   className: string;
   placeholder?: string;
+  emptyLineHint?: (() => string) | undefined;
   field: string;
   onFocus(element: HTMLElement): void;
   onInput(value: string, element: HTMLElement): void;
@@ -145,15 +259,31 @@ export function createDocumentEditor(input: {
   let publishedValue = input.value;
   let selectingWithPointer = false;
   const pendingAttachments = new Set<{ bookmark: SelectionBookmark }>();
+  const clearPointerSelectionListeners = () => {
+    document.removeEventListener("pointerup", finishPointerSelection);
+    document.removeEventListener("pointercancel", finishPointerSelection);
+    document.removeEventListener("mouseup", finishPointerSelection);
+    window.removeEventListener("blur", finishPointerSelection);
+  };
   const finishPointerSelection = () => {
+    if (!selectingWithPointer) return;
     selectingWithPointer = false;
+    clearPointerSelectionListeners();
     queueMicrotask(() => !disposed && input.onSelection(editor.view.dom));
+  };
+  const startPointerSelection = () => {
+    if (selectingWithPointer) return;
+    selectingWithPointer = true;
+    document.addEventListener("pointerup", finishPointerSelection);
+    document.addEventListener("pointercancel", finishPointerSelection);
+    document.addEventListener("mouseup", finishPointerSelection);
+    window.addEventListener("blur", finishPointerSelection);
   };
   const editor: Editor = new Editor({
     element: input.host,
     content: input.value,
     contentType: "markdown",
-    extensions: documentExtensions(),
+    extensions: documentExtensions({ emptyLineHint: input.emptyLineHint }),
     editable: input.editable,
     injectCSS: false,
     editorProps: {
@@ -183,9 +313,12 @@ export function createDocumentEditor(input: {
         return nested;
       },
       handleDOMEvents: {
+        pointerdown: () => {
+          startPointerSelection();
+          return false;
+        },
         mousedown: () => {
-          selectingWithPointer = true;
-          document.addEventListener("mouseup", finishPointerSelection, { once: true });
+          startPointerSelection();
           return false;
         },
         keydown: (view, event) => {
@@ -290,14 +423,24 @@ export function createDocumentEditor(input: {
       case "paragraph":
         chain.setParagraph().run();
         break;
+      case "heading-1":
+        chain.toggleHeading({ level: 1 }).run();
+        break;
+      case "heading-2":
       case "heading":
         chain.toggleHeading({ level: 2 }).run();
+        break;
+      case "heading-3":
+        chain.toggleHeading({ level: 3 }).run();
         break;
       case "bold":
         chain.toggleBold().run();
         break;
       case "italic":
         chain.toggleItalic().run();
+        break;
+      case "strike":
+        chain.toggleStrike().run();
         break;
       case "code":
         chain.toggleCode().run();
@@ -314,6 +457,33 @@ export function createDocumentEditor(input: {
       case "quote":
         chain.toggleBlockquote().run();
         break;
+      case "callout":
+        if (editor.isActive("callout")) chain.lift("callout").run();
+        else if (!chain.wrapIn("callout", { kind: "note" }).run()) {
+          editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: "callout",
+              attrs: { kind: "note" },
+              content: [{ type: "paragraph" }],
+            })
+            .run();
+        }
+        break;
+      case "toggle": {
+        const insertPos = editor.state.selection.from;
+        chain
+          .insertContent({
+            type: "toggle",
+            attrs: { open: true },
+            content: [{ type: "toggleSummary" }, { type: "paragraph" }],
+          })
+          .run();
+        const target = Math.min(insertPos + 1, editor.state.doc.content.size);
+        editor.commands.setTextSelection(target);
+        break;
+      }
       case "code-block":
         chain.toggleCodeBlock().run();
         break;
@@ -322,6 +492,10 @@ export function createDocumentEditor(input: {
         break;
       case "divider":
         chain.setHorizontalRule().run();
+        break;
+      case "acceptance":
+      case "non-goal":
+        insertSpecBlock(editor, command, chain);
         break;
       case "image":
       case "file":
@@ -388,6 +562,7 @@ export function createDocumentEditor(input: {
       editor.view.dom.setAttribute("aria-readonly", value ? "false" : "true");
       editor.view.dom.classList.toggle("inline-editor-surface", value);
     },
+    activeMarks: () => readDocumentActiveMarks(editor),
     format,
     prepareAttachment: () => {
       const pending = { bookmark: editor.state.selection.getBookmark() };
@@ -418,7 +593,15 @@ export function createDocumentEditor(input: {
       editor.view.focus();
     },
     link: (href, selection) => {
-      selectedChain(selection)?.setLink({ href }).run();
+      const clean = href.trim();
+      if (!clean) {
+        selectedChain(selection)?.extendMarkRange("link").unsetLink().run();
+        return;
+      }
+      selectedChain(selection)?.setLink({ href: clean }).run();
+    },
+    unlink: (selection) => {
+      selectedChain(selection)?.extendMarkRange("link").unsetLink().run();
     },
     insertText: (text, selection) => {
       if (!editor.isEditable) return;
@@ -436,21 +619,24 @@ export function createDocumentEditor(input: {
       }
       if (insertDocumentText(editor, text, target)) editor.view.focus();
     },
-    removeSlash: () => {
+    removeSlash: (fallbackLength) => {
       const { from } = editor.state.selection;
       const token = slash();
-      if (token)
+      const length = token?.length ?? fallbackLength ?? 0;
+      if (length > 0 && from >= length) {
         editor
           .chain()
           .focus()
-          .deleteRange({ from: from - token.length, to: from })
+          .deleteRange({ from: from - length, to: from })
           .run();
+      }
     },
     slash,
     destroy: () => {
       disposed = true;
+      selectingWithPointer = false;
+      clearPointerSelectionListeners();
       tableObserver.disconnect();
-      document.removeEventListener("mouseup", finishPointerSelection);
       editor.destroy();
     },
   };

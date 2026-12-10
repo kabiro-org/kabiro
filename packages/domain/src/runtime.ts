@@ -84,6 +84,10 @@ export function substrateKabiroURL(path: string, binding: unknown) {
   return callback.href;
 }
 
+function isLoopbackLocalhostHost(hostname: string) {
+  return hostname === "localhost" || hostname.endsWith(".localhost");
+}
+
 // Native Actors may reach only the immutable Connector binding's admitted TLS
 // destinations. Never translate Git to a legacy internal HTTP Service or host.
 export function substrateRepositoryCloneURL(
@@ -95,23 +99,32 @@ export function substrateRepositoryCloneURL(
     .object({ connectorURL: z.url(), egressHosts: z.array(z.string()).default([]) })
     .parse(binding);
   const publicURL = environment["KABIRO_FORGEJO_PUBLIC_URL"];
+  const actorURL = environment["KABIRO_FORGEJO_ACTOR_URL"];
   const apiURL = environment["KABIRO_FORGEJO_API_URL"];
-  if (!publicURL || !apiURL)
+  const cloneOrigin = actorURL || publicURL;
+  if (!cloneOrigin || !apiURL)
     throw new Error("Native Git requires the configured Forge HTTPS origin");
   const connector = new URL(native.connectorURL);
-  const forge = new URL(publicURL);
+  const forge = new URL(cloneOrigin);
   const repository = new URL(repositoryURL);
   if (
     !isPlainUrl(connector, "wss:", "/internal/runtime-connect") ||
     !isPlainUrl(forge, "https:", "/") ||
+    isLoopbackLocalhostHost(connector.hostname) ||
+    isLoopbackLocalhostHost(forge.hostname) ||
     Number(forge.port || 443) !== Number(connector.port || 443) ||
     ![connector.hostname, ...native.egressHosts].includes(forge.hostname)
   )
     throw new Error("Native Git requires an admitted Forge TLS origin on the pinned port");
+  const admittedRepoOrigins = [
+    new URL(apiURL).origin,
+    forge.origin,
+    ...(publicURL ? [new URL(publicURL).origin] : []),
+  ];
   const parts = repository.pathname.split("/").slice(1).map(decodeURIComponent);
   if (
     !isPlainUrl(repository, ["http:", "https:"]) ||
-    ![new URL(apiURL).origin, forge.origin].includes(repository.origin) ||
+    !admittedRepoOrigins.includes(repository.origin) ||
     parts.length !== 2 ||
     parts.some((part) => !part || part === "." || part === ".." || /[/\\\0]/.test(part))
   )

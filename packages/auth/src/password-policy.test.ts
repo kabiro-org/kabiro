@@ -55,3 +55,97 @@ test("the exact length limits are accepted and one character beyond is not", () 
   expect(edge(passwordPolicy.maxLength)).toBeUndefined();
   expect(edge(passwordPolicy.maxLength + 1)).toBe("too-long");
 });
+
+const ssoProvider: NonNullable<policy.IdentityPolicy["provider"]> = {
+  providerId: "company",
+  domain: "company.test",
+  oidcConfig: {
+    issuer: "https://identity.example.test",
+    discoveryEndpoint: "https://identity.example.test/.well-known/openid-configuration",
+    clientId: "kabiro",
+    clientSecret: "secret",
+    pkce: true,
+    scopes: ["openid", "profile", "email"],
+  },
+};
+
+const regularUserId = "01994a7d-0000-7000-8000-000000000002";
+
+test.each([
+  {
+    name: "rejects identity-test sessions for emergency administrator",
+    loginMethod: "identity-test",
+    ageMs: 0,
+    userId: policy.emergencyAdministratorID,
+    identityPolicy: { sessionDays: 7 },
+    disallowed: true,
+  },
+  {
+    name: "rejects non-emergency sessions during emergencyOnly recovery",
+    loginMethod: "sso",
+    ageMs: 0,
+    userId: regularUserId,
+    identityPolicy: { sessionDays: 7, emergencyOnly: true },
+    disallowed: true,
+  },
+  {
+    name: "allows emergency administrator during emergencyOnly recovery",
+    loginMethod: "emergency",
+    ageMs: 0,
+    userId: policy.emergencyAdministratorID,
+    identityPolicy: { sessionDays: 7, emergencyOnly: true },
+    disallowed: false,
+  },
+  {
+    name: "rejects non-emergency password sessions when company SSO provider is active",
+    loginMethod: "password",
+    ageMs: 0,
+    userId: regularUserId,
+    identityPolicy: { sessionDays: 7, provider: ssoProvider },
+    disallowed: true,
+  },
+  {
+    name: "allows emergency administrator password sessions when company SSO provider is active",
+    loginMethod: "password",
+    ageMs: 0,
+    userId: policy.emergencyAdministratorID,
+    identityPolicy: { sessionDays: 7, provider: ssoProvider },
+    disallowed: false,
+  },
+  {
+    name: "allows local password sessions when no company SSO provider is active",
+    loginMethod: "password",
+    ageMs: 0,
+    userId: regularUserId,
+    identityPolicy: { sessionDays: 7 },
+    disallowed: false,
+  },
+  {
+    name: "allows fresh SSO sessions within SSO_SESSION_MAX_AGE_MS",
+    loginMethod: "sso",
+    ageMs: policy.SSO_SESSION_MAX_AGE_MS - 60_000,
+    userId: regularUserId,
+    identityPolicy: { sessionDays: 7, provider: ssoProvider },
+    disallowed: false,
+  },
+  {
+    name: "rejects SSO sessions older than SSO_SESSION_MAX_AGE_MS",
+    loginMethod: "sso",
+    ageMs: policy.SSO_SESSION_MAX_AGE_MS + 60_000,
+    userId: regularUserId,
+    identityPolicy: { sessionDays: 7, provider: ssoProvider },
+    disallowed: true,
+  },
+])(
+  "isSessionPolicyDisallowed $name",
+  ({ loginMethod, ageMs, userId, identityPolicy, disallowed }) => {
+    expect(policy.SSO_SESSION_MAX_AGE_MS).toBe(24 * 60 * 60_000);
+    expect(
+      policy.isSessionPolicyDisallowed(
+        { loginMethod, authenticatedAt: new Date(Date.now() - ageMs) },
+        userId,
+        identityPolicy,
+      ),
+    ).toBe(disallowed);
+  },
+);

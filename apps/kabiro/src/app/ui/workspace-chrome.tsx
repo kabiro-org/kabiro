@@ -1,6 +1,48 @@
-import { Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Icon } from "./icon";
+
+/**
+ * Lazily mounts children on first `active === true`, then preserves their DOM & Solid state
+ * hidden/inert when inactive for instant 0-ms tab returns. Automatically resets when `resetKey`
+ * changes (e.g., switching projects).
+ */
+export function KeepMounted(props: {
+  active: boolean;
+  resetKey?: string | undefined;
+  class?: string | undefined;
+  children: JSX.Element;
+}) {
+  const [mountedKey, setMountedKey] = createSignal<string | undefined>(
+    props.active ? (props.resetKey ?? "__default__") : undefined,
+  );
+  const state = createMemo(() => ({ active: props.active, key: props.resetKey ?? "__default__" }), {
+    equals: (a, b) => a.active === b.active && a.key === b.key,
+  });
+
+  createEffect(state, ({ active, key }) => {
+    if (active) {
+      setMountedKey(key);
+    } else if (mountedKey() && mountedKey() !== key) {
+      setMountedKey(undefined);
+    }
+  });
+
+  return (
+    <Show when={mountedKey()} keyed>
+      {(_key) => (
+        <div
+          class={props.class ? `${props.class} [&[hidden]]:hidden` : "[&[hidden]]:hidden"}
+          hidden={!props.active}
+          inert={!props.active}
+        >
+          {props.children}
+        </div>
+      )}
+    </Show>
+  );
+}
 
 export function DesktopEmpty(props: { onChoose(): void }) {
   return (

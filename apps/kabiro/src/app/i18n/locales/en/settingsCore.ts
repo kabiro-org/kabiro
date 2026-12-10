@@ -115,6 +115,8 @@ export const settingsCoreEn = {
   profileUploadPhoto: "Upload photo",
   profileRemovePhoto: "Remove photo",
   profileDisplayNameLabel: "Display name",
+  preferencesLanguageTitle: "Language",
+  preferencesLanguageDescription: "Choose the display language for Kabiro on this device.",
 
   // Access — security settings
   securityLoadFailed: "Could not load security settings",

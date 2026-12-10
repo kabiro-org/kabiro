@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { AgentBlockers } from "../../agents/agent/configuration";
 import { conversationQuestion } from "../../agents/conversations/conversation-components";
 import { ChatSkillPicker } from "../../agents/skills/chat-picker";
@@ -103,13 +103,29 @@ function HistoricalCodingNotice(props: { model: AssistantPanelModel }) {
   );
 }
 
-type ViewingTicketContext = { id: string; ref: string; title: string | undefined };
+type StageContextBridge =
+  | {
+      readonly kind: "ticket";
+      readonly id: string;
+      readonly ref: string;
+      readonly title: string | undefined;
+    }
+  | {
+      readonly kind: "draft";
+      readonly title: string;
+      readonly inMainOrchestrator: boolean;
+    }
+  | {
+      readonly kind: "studio";
+      readonly space: "agents" | "system" | "ide";
+      readonly label: string;
+    };
 
 function ComposerContextStrips(props: {
   model: AssistantPanelModel;
   explicitReplyTarget: InterviewReplyTarget | undefined;
   activeReplyTarget: InterviewReplyTarget | undefined;
-  viewingOtherTicket: ViewingTicketContext | undefined;
+  stageContext: StageContextBridge | undefined;
   buildStatusLine: string | undefined;
   onClearReplyTarget?: (() => void) | undefined;
 }) {
@@ -139,32 +155,103 @@ function ComposerContextStrips(props: {
         )}
       </Show>
 
-      <Show when={!props.explicitReplyTarget && props.viewingOtherTicket}>
-        {(ticket) => (
+      <Show when={!props.explicitReplyTarget && props.stageContext}>
+        {(ctx) => (
           <div
             class="chat-composer-context-strip is-viewing flex items-center justify-between gap-2 py-1 px-2.5 mb-1.5 border border-line-subtle rounded-sm bg-glass-subtle text-xs text-ink-muted"
             role="status"
           >
-            <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-              {t("desktop.viewingPrefix")} <strong>{ticket().ref}</strong>
-              <Show when={ticket().title}>
-                {(title) => (
-                  <span class="chat-composer-context-title text-ink-faint"> · {title()}</span>
-                )}
-              </Show>
-            </span>
-            <button
-              type="button"
-              class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
-              onClick={() => props.model.openTicketThread(ticket().id)}
-            >
-              {t("desktop.switchToThread")}
-            </button>
+            <Switch>
+              <Match when={ctx().kind === "ticket" ? ctx() : undefined}>
+                {(ticket) => {
+                  const item = () => ticket() as Extract<StageContextBridge, { kind: "ticket" }>;
+                  return (
+                    <>
+                      <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                        {t("desktop.viewingPrefix")} <strong>{item().ref}</strong>
+                        <Show when={item().title}>
+                          {(title) => (
+                            <span class="chat-composer-context-title text-ink-faint">
+                              {" "}
+                              · {title()}
+                            </span>
+                          )}
+                        </Show>
+                      </span>
+                      <button
+                        type="button"
+                        class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
+                        onClick={() => props.model.openTicketThread(item().id)}
+                      >
+                        {t("desktop.switchToThread")}
+                      </button>
+                    </>
+                  );
+                }}
+              </Match>
+              <Match when={ctx().kind === "draft" ? ctx() : undefined}>
+                {(draft) => {
+                  const item = () => draft() as Extract<StageContextBridge, { kind: "draft" }>;
+                  return (
+                    <>
+                      <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                        {t("desktop.viewingPrefix")} <strong>{t("desktop.draftPillBadge")}</strong>
+                        <Show when={item().title}>
+                          <span class="chat-composer-context-title text-ink-faint">
+                            {" "}
+                            · {item().title}
+                          </span>
+                        </Show>
+                      </span>
+                      <button
+                        type="button"
+                        class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
+                        onClick={() => {
+                          if (item().inMainOrchestrator) {
+                            props.model.requestComposer({
+                              text: t("desktop.refineDraftPrefill", { title: item().title }),
+                              focus: true,
+                            });
+                          } else {
+                            props.model.selectChatTarget({ kind: "orchestrator" });
+                          }
+                        }}
+                      >
+                        {item().inMainOrchestrator
+                          ? t("desktop.askAboutDraft")
+                          : t("desktop.switchToOrchestrator")}
+                      </button>
+                    </>
+                  );
+                }}
+              </Match>
+              <Match when={ctx().kind === "studio" ? ctx() : undefined}>
+                {(studio) => {
+                  const item = () => studio() as Extract<StageContextBridge, { kind: "studio" }>;
+                  return (
+                    <>
+                      <span class="chat-composer-context-label min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                        {t("desktop.viewingPrefix")} <strong>{item().label}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        class="chat-composer-context-switch flex-none border-0 p-0 min-h-0 bg-transparent text-river-deep text-xs font-semibold cursor-pointer hover:underline"
+                        onClick={() =>
+                          props.model.selectChatTarget({ kind: "coding", space: item().space })
+                        }
+                      >
+                        {t("desktop.openSpaceThread", { space: item().label })}
+                      </button>
+                    </>
+                  );
+                }}
+              </Match>
+            </Switch>
           </div>
         )}
       </Show>
 
-      <Show when={!props.activeReplyTarget && !props.viewingOtherTicket && props.buildStatusLine}>
+      <Show when={!props.activeReplyTarget && !props.stageContext && props.buildStatusLine}>
         {(status) => (
           <div
             class="chat-composer-context-strip is-build flex items-center justify-between gap-2 py-1 px-2.5 mb-1.5 border border-line-subtle rounded-sm bg-glass-subtle text-xs text-ink-muted"
@@ -215,18 +302,45 @@ export function AssistantComposer(props: {
     };
   });
 
-  // Decoupled Ticket context pill: shown ONLY when viewing a Ticket that differs from the current Chat thread.
-  const viewingOtherTicket = createMemo<ViewingTicketContext | undefined>(() => {
-    if (activeReplyTarget()) return undefined;
-    if (props.model.workspaceView() !== "ticket") return undefined;
-    const selectedID = props.model.selectedTicketID();
-    if (!selectedID || selectedID === props.model.assistantTicketID()) return undefined;
-    const ticket = props.model.ticketList().find((candidate) => candidate.id === selectedID);
-    return {
-      id: selectedID,
-      ref: ticketReference(selectedID),
-      title: ticket?.title,
-    };
+  // Decoupled Stage-to-Thread context bridge: Ticket, Ticket Draft, Agents Studio, System Studio, or IDE.
+  const stageContext = createMemo<StageContextBridge | undefined>(() => {
+    if (activeReplyTarget() || props.model.chatDock() === "expanded") return undefined;
+    const target = props.model.chatTarget();
+    const view = props.model.workspaceView();
+    if (view === "ticket") {
+      const selectedID = props.model.selectedTicketID();
+      if (!selectedID || (target.kind === "ticket" && target.ticketID === selectedID))
+        return undefined;
+      const ticket = props.model.ticketList().find((candidate) => candidate.id === selectedID);
+      return {
+        kind: "ticket",
+        id: selectedID,
+        ref: ticketReference(selectedID),
+        title: ticket?.title,
+      };
+    }
+    if (view === "ticket-draft") {
+      const title = props.model.activeWorkspaceTab()?.label || t("desktop.newTicket");
+      return {
+        kind: "draft",
+        title,
+        inMainOrchestrator: target.kind === "orchestrator",
+      };
+    }
+    if (view === "agents" && (target.kind !== "coding" || target.space !== "agents")) {
+      return { kind: "studio", space: "agents", label: t("desktop.agents") };
+    }
+    if (view === "system" && (target.kind !== "coding" || target.space !== "system")) {
+      return { kind: "studio", space: "system", label: t("desktop.system") };
+    }
+    if (
+      view === "ide" &&
+      props.model.canDevelopProject() &&
+      (target.kind !== "coding" || target.space !== "ide")
+    ) {
+      return { kind: "studio", space: "ide", label: t("desktop.ide") };
+    }
+    return undefined;
   });
 
   const buildStatusLine = createMemo(() => {
@@ -268,7 +382,7 @@ export function AssistantComposer(props: {
           model={props.model}
           explicitReplyTarget={props.replyTarget}
           activeReplyTarget={activeReplyTarget()}
-          viewingOtherTicket={viewingOtherTicket()}
+          stageContext={stageContext()}
           buildStatusLine={buildStatusLine()}
           onClearReplyTarget={props.onClearReplyTarget}
         />

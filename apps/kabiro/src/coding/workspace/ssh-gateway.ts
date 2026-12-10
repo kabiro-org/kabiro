@@ -1,10 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
+import { and, eq, sql as expression, gt } from "drizzle-orm";
+import { emergencyAdministratorID } from "#auth/policy";
 import type { createDatabase } from "#db/client";
+import { authSession } from "#db/schema";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
+import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
-import { CommandError } from "../../shared/command-error";
 import { json, readBoundedJSON } from "../../platform/server/http";
+import { CommandError } from "../../shared/command-error";
 import type { RuntimeSocketData } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 
@@ -78,6 +82,7 @@ export function createWorkspaceSSHGateway(services: {
     has?: (token: string) => boolean;
   };
   kabiroOrigin: string;
+  policy?: RuntimeIdentityPolicyReader | undefined;
   hostKeySecret?: string | undefined;
   gatewaySecret?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
@@ -118,6 +123,55 @@ export function createWorkspaceSSHGateway(services: {
     return createHmac("sha256", base).update("kabiro-ssh-gateway-host-key-v1").digest("hex");
   }
 
+  async function checkIdentityPolicy(userID: string): Promise<Response | null> {
+    const currentPolicy = await services.policy?.();
+    if (!currentPolicy || userID === emergencyAdministratorID) return null;
+    if (currentPolicy.emergencyOnly) {
+      return json(
+        { error: "Company sign-in is temporarily unavailable; SSH access is paused." },
+        403,
+      );
+    }
+    if (!currentPolicy.companySignIn) return null;
+    const ssoSessions = await services.database.db
+      .select({ id: authSession.id })
+      .from(authSession)
+      .where(
+        and(
+          eq(authSession.userId, userID),
+          gt(authSession.expiresAt, expression`now()`),
+          eq(authSession.loginMethod, "sso"),
+          gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+        ),
+      )
+      .limit(1);
+    if (!ssoSessions.length) {
+      return json(
+        {
+          error: "Active company sign-in session required for SSH. Sign in to Kabiro and retry.",
+        },
+        401,
+      );
+    }
+    return null;
+  }
+
+  async function parseAuthorizeBody(
+    request: Request,
+  ): Promise<{ workspaceID: string; fingerprint: string } | Response> {
+    const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
+    if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+    const body = (parsed.value && typeof parsed.value === "object" ? parsed.value : {}) as {
+      username?: unknown;
+      fingerprint?: unknown;
+    };
+    const username = typeof body.username === "string" ? body.username : "";
+    const fingerprint = typeof body.fingerprint === "string" ? body.fingerprint : "";
+    const workspaceID = parseWorkspaceSSHUsername(username);
+    if (!workspaceID || !fingerprint) return json({ error: "Unauthorized" }, 401);
+    return { workspaceID, fingerprint };
+  }
+
   return {
     secret: gatewaySecret,
 
@@ -131,24 +185,17 @@ export function createWorkspaceSSHGateway(services: {
         return json({ error: "Forbidden" }, 403);
       }
       try {
-        const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
-        if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
-        const body = (parsed.value && typeof parsed.value === "object" ? parsed.value : {}) as {
-          username?: unknown;
-          fingerprint?: unknown;
-          keyType?: unknown;
-        };
-        const username = typeof body.username === "string" ? body.username : "";
-        const fingerprint = typeof body.fingerprint === "string" ? body.fingerprint : "";
-        const workspaceID = parseWorkspaceSSHUsername(username);
-        if (!workspaceID || !fingerprint) {
-          return json({ error: "Unauthorized" }, 401);
-        }
+        const credentials = await parseAuthorizeBody(request);
+        if (credentials instanceof Response) return credentials;
+        const { workspaceID, fingerprint } = credentials;
 
         const keyOwner = await services.sshKeys.resolveUserByFingerprint(fingerprint);
         if (!keyOwner) {
           return json({ error: "Unauthorized" }, 401);
         }
+
+        const policyRejection = await checkIdentityPolicy(keyOwner.userID);
+        if (policyRejection) return policyRejection;
 
         const auth = await services.database.client.begin((sql) =>
           workspaceAuthorityIn(sql, workspaceID, keyOwner.userID),

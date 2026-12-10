@@ -20,6 +20,7 @@ import { authorizedKabiroOrigin } from "./kabiro-parent-context";
 import { KabiroRuntimeContribution, kabiroProcessHub } from "./kabiro-runtime-widget";
 import {
   applyKabiroThemeSurface,
+  type KabiroThemeMode,
   type KabiroThemeSync,
   kabiroDarkTheme,
   kabiroTheme,
@@ -106,6 +107,8 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   #sourceSubscription: Disposable | undefined;
   #editorSubscription: Disposable | undefined;
   #workspaceSubscription: Disposable | undefined;
+  #themeSubscription: Disposable | undefined;
+  #desiredThemeMode: KabiroThemeMode = "light";
   #wideExplorerWidth: number | undefined;
   readonly #autoOpenedWorkspaces = new Set<string>();
 
@@ -158,8 +161,15 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
 
     const embedded = window.parent !== window;
     const initialSync = parseKabiroThemeQuery(window.location.search);
+    this.#desiredThemeMode = initialSync.mode;
     applyKabiroThemeSurface(document, initialSync, embedded);
     this.themes.setCurrentTheme(kabiroThemeIDForMode(initialSync.mode), false);
+    this.#themeSubscription = this.themes.onDidColorThemeChange((event) => {
+      const expectedID = kabiroThemeIDForMode(this.#desiredThemeMode);
+      if (event.newTheme.id !== expectedID) {
+        this.themes.setCurrentTheme(expectedID, false);
+      }
+    });
 
     this.#bindParentMessages(embedded);
     this.#bindKeyboardShortcuts();
@@ -256,6 +266,7 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   }
 
   #applyThemeSync(sync: KabiroThemeSync, embedded: boolean): void {
+    this.#desiredThemeMode = sync.mode;
     applyKabiroThemeSurface(document, sync, embedded);
     this.themes.setCurrentTheme(kabiroThemeIDForMode(sync.mode), false);
   }
@@ -338,6 +349,7 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
   }
 
   onStop(): void {
+    this.#themeSubscription?.dispose();
     this.#workspaceSubscription?.dispose();
     this.#sourceSubscription?.dispose();
     this.#editorSubscription?.dispose();

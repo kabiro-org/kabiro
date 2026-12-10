@@ -14,6 +14,7 @@ import {
 import { serverCall } from "../../platform/server-functions/result";
 import { t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
+import { KeepMounted } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
 import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
@@ -83,8 +84,46 @@ async function updateKnowledgePageIcon(
   }).server;
 }
 
+const TODO_TOOL_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
+
+function isTodoActivityName(name: string | undefined): boolean {
+  if (!name) return false;
+  const normalized = name.trim().toLowerCase();
+  return (
+    TODO_TOOL_NAMES.has(normalized) ||
+    normalized.endsWith("_todowrite") ||
+    normalized.endsWith("_todo_write") ||
+    normalized.endsWith("_update_plan")
+  );
+}
+
+function agentMatchesSelectedChange(model: DocumentWindowModel, ticketID: string): boolean {
+  const selectedChangeID = model.selectedChange()?.id;
+  if (!selectedChangeID) return false;
+  const assistantTicketID = model.assistantTicketID();
+  if (!assistantTicketID || assistantTicketID === ticketID) return true;
+  const threadHasOtherChange = model
+    .changes()
+    .some((entry) => entry.ticketId === assistantTicketID && entry.id !== selectedChangeID);
+  return !threadHasOtherChange;
+}
+
+function latestBuildActivity(model: DocumentWindowModel, ticketID: string): string | undefined {
+  if (!agentMatchesSelectedChange(model, ticketID) || !model.agentTurnBusy()) return undefined;
+  const messages = model.agent().messages;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== "tool") continue;
+    if (isTodoActivityName(message.activity?.name)) continue;
+    const text = message.text.trim();
+    if (text) return text;
+  }
+  return undefined;
+}
+
 export function DocumentWindowPanels() {
   const { documentWindowModel: model } = useDesktopWorkspace();
+
   const optimisticTicket = () => {
     if (model.workspaceView() !== "ticket" || model.detail()) return undefined;
     const id = model.activeWorkspaceTab()?.ticketID;
@@ -97,276 +136,312 @@ export function DocumentWindowPanels() {
   );
 
   return (
-    <PaneBoundary loadingOn={model.activeWorkspaceTab()?.id} loading={loadingFallback()}>
-      <Switch>
-        <Match
-          when={model.workspaceView() === "epic-proposal" && model.activeWorkspaceTab()?.proposalID}
-        >
-          <Show when={model.epicProposals()[model.activeWorkspaceTab()?.proposalID ?? ""]} keyed>
-            {(proposal) => (
-              <EpicProposalWorkspace
-                initial={proposal}
-                storageKey={`epic-proposal:${model.bootstrap.session.user.id}:${model.activeWorkspaceTab()?.proposalID}`}
-                pending={model.pending()}
-                onConfirm={(value) =>
-                  model.confirmEpicWork(model.activeWorkspaceTab()?.proposalID ?? "", value)
-                }
-              />
-            )}
-          </Show>
-        </Match>
-        <Match when={model.workspaceView() === "ticket-draft"}>
-          <Show when={model.selectedProjectID()} keyed>
-            {(projectID) => (
-              <TicketDraftWorkspace
-                storageKey={`ticket-draft:${model.bootstrap.session.user.id}:${projectID}`}
-                initial={
-                  model.personalDrafts.get(projectID) ??
-                  readPersonalTicketDraft(
-                    `ticket-draft:${model.bootstrap.session.user.id}:${projectID}`,
-                  )
-                }
-                pending={model.pending()}
-                onCreate={(draft, state) => model.publishTicketDraft(draft, state, projectID)}
-                onChange={(draft) => {
-                  model.personalDrafts.set(projectID, draft);
-                  model.updateWorkspaceTab(
-                    {
-                      id: `ticket-draft:${projectID}`,
-                      view: "ticket-draft",
-                      label: draft.title || t("desktop.newTicket"),
-                    },
-                    projectID,
-                  );
-                }}
-              />
-            )}
-          </Show>
-        </Match>
-        <Match when={model.workspaceView() === "ticket" ? model.detail() : undefined}>
-          {(current) => (
-            <TicketWorkspace
-              projectID={current().ticket.projectId}
-              people={
-                <Show when={!current().ticket.trashedAt && !current().ticket.convertedToEpicId}>
-                  <TicketAttentionControls
-                    ticketID={current().ticket.id}
-                    projectID={current().ticket.projectId}
-                  />
-                </Show>
-              }
-              feedbackID={model.inboxFeedbackID()}
-              drafts={model.ticketDrafts}
-              current={current()}
-              storageKey={`ticket-edit:${model.bootstrap.session.user.id}:${current().ticket.id}`}
-              onConfirmRequirements={model.confirmRequirements}
-              clarificationAction={model.ticketClarificationAction()}
-              awaitingAnswer={
-                model.ticketClarificationAction().question &&
-                model.assistantTicketID() === current().ticket.id
-              }
-              ticketReference={ticketReference(current().ticket.id)}
-              change={model.selectedChange()}
-              delivery={model.delivery()}
-              deliveryBlock={model.deliveryBlockFor(model.selectedChange())}
-              latestRevision={model.latestRevision()}
-              latestRequirement={model.latestRequirement()}
-              pending={model.pending()}
-              buildInProgress={model.agentTurnBusy()}
-              epics={model.epicList()}
-              dependencies={{
-                prerequisites: model.prerequisitesFor(current().ticket.id),
-                candidates: model.dependencyCandidates(current().ticket.id),
-                admitted: Boolean(model.selectedChange()),
-                onOpen: model.selectTicket,
-                onAdd: (id) => model.editDependency("add", id),
-                onRemove: (id) => void model.editDependency("remove", id),
-              }}
-              onAssignEpic={(epicId) => void model.assignTicketEpic(epicId)}
-              onInterview={() => void model.beginRequirementsInterview()}
-              onFullPlanning={() => void model.beginRequirementsInterview("full-planning")}
-              onTechnicalPlanning={() =>
-                void model.beginRequirementsInterview("technical-planning")
-              }
-              onSaveTechnicalDesign={model.saveTechnicalDesign}
-              planningBusy={
-                model.assistantPending() && model.assistantTicketID() === current().ticket.id
-              }
-              onSaveDocument={model.saveTicketDocument}
-              onFollowUp={() => void model.createFollowUp()}
-              onOpenTicket={model.selectTicket}
-              onOpenEpic={(id) => {
-                model.setSelectedEpicID(id);
-                model.openBoard();
-              }}
-              onTrash={() => void model.ticketTrashCommand(current().ticket.id, "trash")}
-              onRestore={() => void model.ticketTrashCommand(current().ticket.id, "restore")}
-              onImplement={(revisionID) =>
-                void model.implementTicket(revisionID, model.preparingImplementation()?.reasoning)
-              }
-              onCodingOptions={model.openCodingOptions}
-              codingOptionsOpen={Boolean(model.preparingImplementation())}
-              implementationAvailable={model.modelRelayConfigured()}
-              computeWait={model.agent().computeWait}
-              onStopImplementation={() => void model.stopAgent()}
-              onOpenIDE={() => void model.openTicketIDE()}
-              onOpenLocalConnect={
-                model.canDevelopProject()
-                  ? () => {
-                      void resolveLocalConnectContext({
-                        projectID: model.selectedProjectID(),
-                        userID: model.bootstrap.session.user.id,
-                        canDevelop: true,
-                        ticket: current().ticket,
-                        change: model.selectedChange(),
-                        attempts: model.attempts(),
-                      }).then(openLocalConnect);
-                    }
-                  : undefined
-              }
-              onOpenPreview={
-                model.selectedChange() &&
-                (model.ticketPreviewTarget(model.selectedChange()?.id) ||
-                  (model.canDevelopProject() && model.selectedChange()?.state === "active"))
-                  ? () => void model.openTicketPreview()
-                  : undefined
-              }
-              livePreview={
-                model.selectedChange() &&
-                model.ticketPreviewTarget(model.selectedChange()?.id)?.attemptId
-                  ? () => {
-                      const target = model.ticketPreviewTarget(model.selectedChange()?.id);
-                      if (!target?.attemptId) return null;
-                      const syntheticTab = {
-                        id: `qa-stage-preview:${target.id}`,
-                        view: "preview" as const,
-                        label: target.label,
-                        attemptID: target.attemptId,
-                        appChannel: target.appChannel ?? ("app" as const),
-                        ...(target.changeId ? { changeID: target.changeId } : {}),
-                      };
-                      return (
-                        <RuntimeWorkspaceTabs
-                          projectID={model.selectedProjectID() ?? ""}
-                          tabs={[syntheticTab]}
-                          activeTabID={syntheticTab.id}
-                          attempts={model.attempts()}
-                          previews={model.appPreviews()}
-                          pending={model.pending()}
-                          userID={model.bootstrap.session.user.id}
-                          canDevelop={model.canDevelopProject()}
-                          onRetryMainPreview={model.retryMainPreview}
-                        />
-                      );
-                    }
-                  : undefined
-              }
-              active={
-                model.workspaceVisible() &&
-                model.workspaceView() === "ticket" &&
-                model.ticketArtifactMode() === "document"
-              }
-              onApproveDelivery={(changeID) => void model.approveDelivery(changeID)}
-              onRetryReview={(changeID) => void model.retryReview(changeID)}
-              onRetryPromotion={(changeID) => void model.retryPromotion(changeID)}
-              onResumeChecks={(changeID) => void model.resumeChecks(changeID)}
-              canDevelop={model.canDevelopProject()}
-              userID={model.bootstrap.session.user.id}
-            />
-          )}
-        </Match>
-        <Match when={optimisticTicket()}>
-          {(cached) => (
-            <section
-              class="ticket-workspace ticket-optimistic-shell"
-              aria-label={t("desktop.ticketPreviewAria")}
-              aria-busy="true"
-            >
-              <div class="ticket-editor-frame">
-                <article class="ticket-document" aria-label={t("desktop.ticketDocumentAria")}>
-                  <header class="ticket-document-heading workspace-heading">
-                    <div class="ticket-eyebrow">
-                      <span class="ticket-reference-pill">{ticketReference(cached().id)}</span>
-                    </div>
-                    <h1 class="ticket-title workspace-heading-title font-sans text-xl font-medium leading-[1.3] tracking-[var(--tracking-tight)] text-ink">
-                      {cached().title}
-                    </h1>
-                  </header>
-                  <Show when={cached().description.trim()}>
-                    <p class="ticket-description m-0 mt-3 text-sm leading-[var(--leading-body)] text-ink-muted">
-                      {cached().description}
-                    </p>
+    <>
+      <PaneBoundary loadingOn={model.activeWorkspaceTab()?.id} loading={loadingFallback()}>
+        <Switch>
+          <Match
+            when={
+              model.workspaceView() === "epic-proposal" && model.activeWorkspaceTab()?.proposalID
+            }
+          >
+            {(proposalID) => (
+              <Show when={proposalID()} keyed>
+                {(id) => (
+                  <Show when={model.epicProposals()[id]}>
+                    {(proposal) => (
+                      <EpicProposalWorkspace
+                        initial={proposal()}
+                        storageKey={`epic-proposal:${model.bootstrap.session.user.id}:${id}`}
+                        pending={model.pending()}
+                        onConfirm={(value) => model.confirmEpicWork(id, value)}
+                      />
+                    )}
                   </Show>
-                </article>
-              </div>
-            </section>
-          )}
-        </Match>
-        <Match when={model.workspaceView() === "agents"}>
-          <Show when={model.selectedProjectID()} keyed>
-            {(projectID) => (
-              <AgentsWorkspace
-                projectID={projectID}
-                projectName={model.selectedProject()?.name ?? t("desktop.project")}
-                active={model.workspaceVisible() && model.workspaceView() === "agents"}
-                initialTarget={model.agentsInitialTarget()}
-                onBuildWithOrchestrator={(input) =>
-                  void model.openStudioOrchestrator({
-                    focus: {
-                      studio: "agents",
-                      kind: "agent",
-                      id: input.title,
-                      label: input.title,
-                    },
-                    message: input.prompt,
-                    autoSend: false,
-                  })
+                )}
+              </Show>
+            )}
+          </Match>
+          <Match when={model.workspaceView() === "ticket-draft"}>
+            <Show
+              when={
+                model.selectedProjectID()
+                  ? `${model.selectedProjectID()}\0${
+                      model.activeWorkspaceTab()?.view === "ticket-draft"
+                        ? (model.activeWorkspaceTab()?.id ??
+                          `ticket-draft:${model.selectedProjectID()}`)
+                        : `ticket-draft:${model.selectedProjectID()}`
+                    }`
+                  : undefined
+              }
+              keyed
+            >
+              {(slotKey) => {
+                const [projectID = "", tabID = `ticket-draft:${projectID}`] = slotKey.split("\0");
+                const primaryTabID = `ticket-draft:${projectID}`;
+                const storageKey = tabID.replace(
+                  /^ticket-draft:/,
+                  `ticket-draft:${model.bootstrap.session.user.id}:`,
+                );
+                return (
+                  <TicketDraftWorkspace
+                    storageKey={storageKey}
+                    initial={
+                      model.personalDrafts.get(tabID) ??
+                      (tabID === primaryTabID ? model.personalDrafts.get(projectID) : undefined) ??
+                      readPersonalTicketDraft(storageKey)
+                    }
+                    pending={model.pending()}
+                    onCreate={(draft, state) =>
+                      model.publishTicketDraft(draft, state, projectID, tabID)
+                    }
+                    onChange={(draft) => {
+                      model.personalDrafts.set(tabID, draft);
+                      if (tabID === primaryTabID) {
+                        model.personalDrafts.set(projectID, draft);
+                      }
+                      model.updateWorkspaceTab(
+                        {
+                          id: tabID,
+                          view: "ticket-draft",
+                          label: draft.title || t("desktop.newTicket"),
+                        },
+                        projectID,
+                      );
+                    }}
+                  />
+                );
+              }}
+            </Show>
+          </Match>
+          <Match when={model.workspaceView() === "ticket" ? model.detail() : undefined}>
+            {(current) => (
+              <TicketWorkspace
+                projectID={current().ticket.projectId}
+                people={
+                  <Show when={!current().ticket.trashedAt && !current().ticket.convertedToEpicId}>
+                    <TicketAttentionControls
+                      ticketID={current().ticket.id}
+                      projectID={current().ticket.projectId}
+                    />
+                  </Show>
                 }
-                onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
-                onOpenSettings={() => model.openSettings()}
-                onOpenSystem={() => model.openSystemSpace(false, undefined, "topology")}
-                onOpenSystemSignals={() => model.openSystemSpace(false, undefined, "signals")}
-                onOpenPreview={() => model.openPreviewSpace()}
-                onOpenIDE={() => {
-                  const target = model.ideTargets().find((entry) => !entry.changeId);
-                  if (target) void model.openIDETarget(target);
+                feedbackID={model.inboxFeedbackID()}
+                drafts={model.ticketDrafts}
+                current={current()}
+                storageKey={`ticket-edit:${model.bootstrap.session.user.id}:${current().ticket.id}`}
+                onConfirmRequirements={model.confirmRequirements}
+                clarificationAction={model.ticketClarificationAction()}
+                awaitingAnswer={
+                  model.ticketClarificationAction().question &&
+                  model.assistantTicketID() === current().ticket.id
+                }
+                ticketReference={ticketReference(current().ticket.id)}
+                change={model.selectedChange()}
+                delivery={model.delivery()}
+                deliveryBlock={model.deliveryBlockFor(model.selectedChange())}
+                latestRevision={model.latestRevision()}
+                latestRequirement={model.latestRequirement()}
+                pending={model.pending()}
+                buildInProgress={model.agentTurnBusy()}
+                buildTodos={
+                  agentMatchesSelectedChange(model, current().ticket.id)
+                    ? model.agent().todos
+                    : undefined
+                }
+                buildActivity={latestBuildActivity(model, current().ticket.id)}
+                epics={model.epicList()}
+                dependencies={{
+                  prerequisites: model.prerequisitesFor(current().ticket.id),
+                  candidates: model.dependencyCandidates(current().ticket.id),
+                  admitted: Boolean(model.selectedChange()),
+                  onOpen: model.selectTicket,
+                  onAdd: (id) => model.editDependency("add", id),
+                  onRemove: (id) => void model.editDependency("remove", id),
                 }}
-              />
-            )}
-          </Show>
-        </Match>
-        <Match when={model.workspaceView() === "system"}>
-          <Show when={model.selectedProjectID()} keyed>
-            {(projectID) => (
-              <SystemStudioWorkspace
-                projectID={projectID}
-                projectName={model.selectedProject()?.name ?? t("desktop.project")}
-                projectSlug={model.selectedProject()?.slug}
-                active={model.workspaceVisible() && model.workspaceView() === "system"}
-                initialTab={model.systemInitialTab()}
-                orchestratorOpen={model.secondaryPane() === "chat"}
-                onFocusForOrchestrator={(focus) => model.setActiveStudioFocus(focus)}
-                onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
-                onBuildWithOrchestrator={(input) =>
-                  void model.openStudioOrchestrator({
-                    focus: {
-                      studio: "system",
-                      kind: "topology",
-                      id: "system-topology",
-                      label: input.title,
-                    },
-                    message: input.prompt,
-                    autoSend: false,
-                  })
+                onAssignEpic={(epicId) => void model.assignTicketEpic(epicId)}
+                onInterview={() => void model.beginRequirementsInterview()}
+                onFullPlanning={() => void model.beginRequirementsInterview("full-planning")}
+                onTechnicalPlanning={() =>
+                  void model.beginRequirementsInterview("technical-planning")
                 }
-                onOpenAgents={(target) => model.openAgentsSpace(false, undefined, target)}
-                onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
-                onOpenSettings={() => model.openSettings()}
+                onSaveTechnicalDesign={model.saveTechnicalDesign}
+                planningBusy={
+                  model.assistantPending() && model.assistantTicketID() === current().ticket.id
+                }
+                onSaveDocument={model.saveTicketDocument}
+                onFollowUp={() => void model.createFollowUp()}
+                onOpenTicket={model.selectTicket}
+                onOpenEpic={(id) => {
+                  model.setSelectedEpicID(id);
+                  model.openBoard();
+                }}
+                onTrash={() => void model.ticketTrashCommand(current().ticket.id, "trash")}
+                onRestore={() => void model.ticketTrashCommand(current().ticket.id, "restore")}
+                onImplement={(revisionID) =>
+                  void model.implementTicket(revisionID, model.preparingImplementation()?.reasoning)
+                }
+                onCodingOptions={model.openCodingOptions}
+                codingOptionsOpen={Boolean(model.preparingImplementation())}
+                implementationAvailable={model.modelRelayConfigured()}
+                computeWait={model.agent().computeWait}
+                onStopImplementation={() => void model.stopAgent()}
+                onOpenIDE={() => void model.openTicketIDE()}
+                onOpenLocalConnect={
+                  model.canDevelopProject()
+                    ? () => {
+                        void resolveLocalConnectContext({
+                          projectID: model.selectedProjectID(),
+                          userID: model.bootstrap.session.user.id,
+                          canDevelop: true,
+                          ticket: current().ticket,
+                          change: model.selectedChange(),
+                          attempts: model.attempts(),
+                        }).then(openLocalConnect);
+                      }
+                    : undefined
+                }
+                onOpenPreview={
+                  model.selectedChange() &&
+                  (model.ticketPreviewTarget(model.selectedChange()?.id) ||
+                    (model.canDevelopProject() && model.selectedChange()?.state === "active"))
+                    ? () => void model.openTicketPreview()
+                    : undefined
+                }
+                livePreview={
+                  model.selectedChange() &&
+                  model.ticketPreviewTarget(model.selectedChange()?.id)?.attemptId
+                    ? () => {
+                        const target = model.ticketPreviewTarget(model.selectedChange()?.id);
+                        if (!target?.attemptId) return null;
+                        const syntheticTab = {
+                          id: `qa-stage-preview:${target.id}`,
+                          view: "preview" as const,
+                          label: target.label,
+                          attemptID: target.attemptId,
+                          appChannel: target.appChannel ?? ("app" as const),
+                          ...(target.changeId ? { changeID: target.changeId } : {}),
+                        };
+                        return (
+                          <RuntimeWorkspaceTabs
+                            projectID={model.selectedProjectID() ?? ""}
+                            tabs={[syntheticTab]}
+                            activeTabID={syntheticTab.id}
+                            attempts={model.attempts()}
+                            previews={model.appPreviews()}
+                            pending={model.pending()}
+                            userID={model.bootstrap.session.user.id}
+                            canDevelop={model.canDevelopProject()}
+                            onRetryMainPreview={model.retryMainPreview}
+                          />
+                        );
+                      }
+                    : undefined
+                }
+                active={
+                  model.workspaceVisible() &&
+                  model.workspaceView() === "ticket" &&
+                  model.ticketArtifactMode() === "document"
+                }
+                onApproveDelivery={(changeID) => void model.approveDelivery(changeID)}
+                onRetryReview={(changeID) => void model.retryReview(changeID)}
+                onRetryPromotion={(changeID) => void model.retryPromotion(changeID)}
+                onResumeChecks={(changeID) => void model.resumeChecks(changeID)}
+                canDevelop={model.canDevelopProject()}
+                userID={model.bootstrap.session.user.id}
               />
             )}
-          </Show>
-        </Match>
-        <Match when={model.workspaceView() === "knowledge"}>
+          </Match>
+          <Match when={optimisticTicket()}>
+            {(cached) => (
+              <section
+                class="ticket-workspace ticket-optimistic-shell"
+                aria-label={t("desktop.ticketPreviewAria")}
+                aria-busy="true"
+              >
+                <div class="ticket-editor-frame">
+                  <article class="ticket-document" aria-label={t("desktop.ticketDocumentAria")}>
+                    <header class="ticket-document-heading workspace-heading">
+                      <div class="ticket-eyebrow">
+                        <span class="ticket-reference-pill">{ticketReference(cached().id)}</span>
+                      </div>
+                      <h1 class="ticket-title workspace-heading-title font-sans text-xl font-medium leading-[1.3] tracking-[var(--tracking-tight)] text-ink">
+                        {cached().title}
+                      </h1>
+                    </header>
+                    <Show when={cached().description.trim()}>
+                      <p class="ticket-description m-0 mt-3 text-sm leading-[var(--leading-body)] text-ink-muted">
+                        {cached().description}
+                      </p>
+                    </Show>
+                  </article>
+                </div>
+              </section>
+            )}
+          </Match>
+          <Match when={model.workspaceView() === "trash"}>
+            <TrashWorkspace
+              tickets={
+                (model.trashTickets.data() as Ticket[] | undefined)?.slice(0, model.trashLimit()) ??
+                []
+              }
+              pending={model.pending()}
+              onOpen={model.selectTicket}
+              onRestore={(id) => void model.ticketTrashCommand(id, "restore")}
+              onRetry={(id) => void model.ticketTrashCommand(id, "trash")}
+              hasMore={(model.trashTickets.data()?.length ?? 0) > model.trashLimit()}
+              onShowMore={() => model.setTrashLimit((limit) => limit + 50)}
+            />
+          </Match>
+        </Switch>
+      </PaneBoundary>
+      <KeepMounted
+        active={Boolean(model.selectedProjectID()) && model.workspaceView() === "system"}
+        resetKey={model.selectedProjectID()}
+        class="system-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      >
+        <PaneBoundary loading={loadingFallback()}>
+          <SystemStudioWorkspace
+            projectID={model.selectedProjectID() ?? ""}
+            projectName={model.selectedProject()?.name ?? t("desktop.project")}
+            projectSlug={model.selectedProject()?.slug}
+            active={model.workspaceVisible() && model.workspaceView() === "system"}
+            initialTab={model.systemInitialTab()}
+            orchestratorOpen={model.chatDock() !== "closed"}
+            onFocusForOrchestrator={(focus) => model.setActiveStudioFocus(focus)}
+            onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
+            onBuildWithOrchestrator={(input) =>
+              void model.openStudioOrchestrator({
+                focus: {
+                  studio: "system",
+                  kind: "topology",
+                  id: "system-topology",
+                  label: input.title,
+                },
+                message: input.prompt,
+                autoSend: false,
+              })
+            }
+            onOpenAgents={(target) => model.openAgentsSpace(false, undefined, target)}
+            onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
+            onOpenSettings={(category) =>
+              model.openSettings(
+                category === "environment" ||
+                  category === "monitoring" ||
+                  category === "deployTargets"
+                  ? { scope: "project", category }
+                  : undefined,
+              )
+            }
+            personalWorkspaceID={model.personalWorkspaceID()}
+          />
+        </PaneBoundary>
+      </KeepMounted>
+      <KeepMounted
+        active={model.workspaceView() === "knowledge"}
+        resetKey={model.selectedProjectID()}
+        class="knowledge-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      >
+        <PaneBoundary loading={loadingFallback()}>
           <KnowledgeWorkspace
             projectID={model.selectedProjectID() ?? ""}
             userID={model.bootstrap.session.user.id}
@@ -407,8 +482,13 @@ export function DocumentWindowPanels() {
               createTicketFromWikiSelection(model, text, title)
             }
           />
-        </Match>
-        <Match when={model.workspaceView() === "inbox"}>
+        </PaneBoundary>
+      </KeepMounted>
+      <KeepMounted
+        active={model.workspaceView() === "inbox"}
+        class="inbox-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      >
+        <PaneBoundary loading={loadingFallback()}>
           <InboxWorkspace
             position={model.inboxPosition()}
             restoreKey={model.inboxRestoreKey()}
@@ -423,22 +503,63 @@ export function DocumentWindowPanels() {
             onOpen={(item, queue) => void model.startInboxItem(item, queue)}
             onMark={(item, action) => model.inbox.mark(item, action)}
           />
-        </Match>
-        <Match when={model.workspaceView() === "trash"}>
-          <TrashWorkspace
-            tickets={
-              (model.trashTickets.data() as Ticket[] | undefined)?.slice(0, model.trashLimit()) ??
-              []
+        </PaneBoundary>
+      </KeepMounted>
+      <KeepMounted
+        active={Boolean(model.selectedProjectID()) && model.workspaceView() === "agents"}
+        resetKey={model.selectedProjectID()}
+        class="agents-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      >
+        <PaneBoundary loading={loadingFallback()}>
+          <AgentsWorkspace
+            projectID={model.selectedProjectID() ?? ""}
+            projectName={model.selectedProject()?.name ?? t("desktop.project")}
+            active={model.workspaceVisible() && model.workspaceView() === "agents"}
+            initialTarget={model.agentsInitialTarget()}
+            orchestratorOpen={model.chatDock() !== "closed"}
+            personalWorkspaceID={model.personalWorkspaceID()}
+            onOpenTicket={(ticketID) => model.selectTicket(ticketID)}
+            onBuildWithOrchestrator={(input) =>
+              void model.openStudioOrchestrator({
+                focus: {
+                  studio: "agents",
+                  kind: "agent",
+                  id: input.title,
+                  label: input.title,
+                },
+                message: input.prompt,
+                autoSend: false,
+              })
             }
-            pending={model.pending()}
-            onOpen={model.selectTicket}
-            onRestore={(id) => void model.ticketTrashCommand(id, "restore")}
-            onRetry={(id) => void model.ticketTrashCommand(id, "trash")}
-            hasMore={(model.trashTickets.data()?.length ?? 0) > model.trashLimit()}
-            onShowMore={() => model.setTrashLimit((limit) => limit + 50)}
+            onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
+            onOpenSettings={(category) =>
+              model.openSettings(
+                category === "environment"
+                  ? { scope: "project", category: "environment" }
+                  : undefined,
+              )
+            }
+            onOpenSystem={() => model.openSystemSpace(false, undefined, "topology")}
+            onOpenSystemSignals={() => model.openSystemSpace(false, undefined, "signals")}
+            onOpenPreview={() => model.openPreviewSpace()}
+            onRequestCapability={(input) => {
+              model.openTicketDraft?.({
+                id: crypto.randomUUID(),
+                title: input.title.slice(0, 140),
+                description: input.description.slice(0, 10_000),
+              });
+            }}
+            onOpenIDE={(file) => {
+              if (file?.path) {
+                void model.openIDEFile(file.path, file.line);
+                return;
+              }
+              const target = model.ideTargets().find((entry) => !entry.changeId);
+              if (target) void model.openIDETarget(target);
+            }}
           />
-        </Match>
-      </Switch>
-    </PaneBoundary>
+        </PaneBoundary>
+      </KeepMounted>
+    </>
   );
 }

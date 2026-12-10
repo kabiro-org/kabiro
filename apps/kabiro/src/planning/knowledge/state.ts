@@ -1,5 +1,6 @@
 import { type Accessor, createEffect, createSignal } from "solid-js";
 import { usePlanning } from "../../app/realtime/planning-state";
+import { createChangeEffect } from "../../app/realtime/reads";
 import {
   archiveKnowledgePage,
   generateKnowledge,
@@ -61,7 +62,7 @@ export function createKnowledgeState(options: {
   let documentsRequested = false;
   let documentsLoaded = "";
   let documentsRead: Promise<void> | undefined;
-  createEffect(
+  createChangeEffect(
     () => ({
       key: `${options.projectID()}:${options.canDevelop()}`,
       canDevelop: options.canDevelop(),
@@ -84,7 +85,7 @@ export function createKnowledgeState(options: {
   );
   // An explicit URL selection must not silently jump to a different Wiki page
   // while a partial planning projection is arriving.
-  createEffect(
+  createChangeEffect(
     () => ({
       firstPageID: pages.data()?.[0]?.id,
       id: selectedPageID(),

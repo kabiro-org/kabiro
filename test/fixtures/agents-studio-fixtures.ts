@@ -250,30 +250,32 @@ export function buildWorkflowCanvasSnapshot(projectID: string): ProjectAgentsStu
   };
 }
 
-const ANNA_BASE_CAPABILITIES: ProjectAgentCapabilities = {
-  tools: ["vertex-answer", "fuel-prices"],
+const CLARA_BASE_CAPABILITIES: ProjectAgentCapabilities = {
+  tools: ["site-knowledge", "fuel-prices"],
+  mcpServers: [],
   voice: null,
   channels: [],
   guardrails: { pii: [], promptInjection: false, customProcessors: ["pii-guardrail"] },
-  scorers: ["adac-grounding"],
+  scorers: ["citation-grounding"],
   schedules: [],
   a2a: { enabled: false },
 };
 
-export function buildMastraAnnaSnapshot(
+export function buildMastraClaraSnapshot(
   projectID: string,
-  annaID: string,
+  claraID: string,
   now: string,
   capabilities: ProjectAgentCapabilities,
   updatedAt: string,
 ): ProjectAgentsStudioSnapshot {
   const root = "apps/assistant-api/src/mastra";
-  const instructions = "Du bist Anna, die KI-Assistentin des ADAC.";
+  const instructions = "You are Clara, the mobility portal AI assistant.";
   const shared = {
-    name: "Anna",
-    description: "ADAC KI-Assistentin für Websitewissen, Spritpreise, Verkehr und Autosuche",
+    name: "Clara",
+    description:
+      "Mobility AI assistant for site knowledge, fuel prices, traffic, and vehicle search",
     instructions,
-    temperature: 0,
+    reasoningEffort: "low" as const,
     skills: [],
     knowledgeDocs: [],
   };
@@ -297,9 +299,9 @@ export function buildMastraAnnaSnapshot(
     agents: [
       {
         ...shared,
-        id: annaID,
+        id: claraID,
         projectId: projectID,
-        slug: "anna",
+        slug: "clara",
         modelId: "gemini-3.1-flash-lite",
         memoryEnabled: true,
         mcpConnectionIds: [],
@@ -316,32 +318,37 @@ export function buildMastraAnnaSnapshot(
     repoAgents: [
       {
         ...shared,
-        id: "anna",
-        path: `${root}/agents/anna/config.ts`,
+        id: "clara",
+        path: `${root}/agents/clara/config.ts`,
         mastraRoot: root,
         model: "google/gemini-3.1-flash-lite",
         instructionsPreview: instructions,
-        capabilities: ANNA_BASE_CAPABILITIES,
+        capabilities: CLARA_BASE_CAPABILITIES,
         evals: [],
         sourceCode: "",
       },
     ],
     repoTools: [
-      ["vertex-answer", "ADAC Websitewissen"],
-      ["fuel-prices", "Live Kraftstoffpreise"],
-      ["traffic-news", "Aktuelle Verkehrsmeldungen"],
-      ["vehicle-search", "ADAC Autokatalog"],
+      ["site-knowledge", "Portal knowledge search"],
+      ["fuel-prices", "Live fuel prices"],
+      ["traffic-news", "Current traffic alerts"],
+      ["vehicle-search", "Vehicle catalog lookup"],
     ].map(([id, description]) => entry("tools", id ?? "", id ?? "", description ?? "")),
     repoProcessors: [
       entry(
         "processors",
         "pii-guardrail",
-        "ADAC PII & Prompt-Injection Guardrail",
+        "PII & Prompt-Injection Guardrail",
         "Redacts PII and blocks prompt injection.",
       ),
     ],
     repoScorers: [
-      entry("scorers", "adac-grounding", "ADAC Grounding", "Verifies approved adac.de citations."),
+      entry(
+        "scorers",
+        "citation-grounding",
+        "Citation Grounding",
+        "Verifies approved domain citations.",
+      ),
     ],
   };
 }

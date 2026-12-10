@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { type BoardStage, boardStages } from "#domain/interface";
 import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
@@ -287,7 +288,7 @@ export function EpicFolderDialog(props: {
     }
   };
 
-  createEffect(
+  createChangeEffect(
     () => props.selected?.id,
     (id) => {
       props.onSelectedEpicChanged();
@@ -666,7 +667,7 @@ export function createStageImpactTracker(options: {
     );
   }
 
-  createEffect(
+  createChangeEffect(
     () =>
       ({
         entries: options.tickets().map((ticket) => [ticket.id, options.stage(ticket)] as const),

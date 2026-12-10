@@ -16,6 +16,7 @@ import {
   attachmentURL,
 } from "#domain/conversation";
 import { formatPlural, t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { AttachmentPendingProvider } from "../../app/ui/attachment-pending";
 import { Feedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
@@ -205,7 +206,20 @@ export function AttachmentPicker(props: {
   const ids = () => attachmentIDs(props.content ?? "");
   const uploaded = () => draft().files.filter((file) => ids().includes(file.id));
   const prepared = () => (props.compact ? draft().queued : [...uploaded(), ...draft().queued]);
-  const [limitsState, setLimitsState] = createSignal<LimitsState>({ kind: "loading" });
+  const usageLimits = createLiveQuery({
+    scope: project,
+    staleCacheKey: (id) => `attachment:usage:${id}`,
+    readSource: () => null,
+    fetch: async (id, signal) =>
+      (await serverCall(getAttachmentUsage({ data: [id], ...(signal ? { signal } : {}) }))).limits,
+    fallbackError: "unavailable",
+  });
+  const limitsState = (): LimitsState => {
+    const limits = usageLimits.data();
+    if (limits) return { kind: "ready", limits };
+    if (usageLimits.error()) return { kind: "unavailable" };
+    return { kind: "loading" };
+  };
   const [dragging, setDragging] = createSignal(false);
 
   const isMessage = () => ["send", "personal", "feedback"].includes(props.privacy ?? "save");
@@ -242,25 +256,6 @@ export function AttachmentPicker(props: {
     if (!props.disabled && busy()) drafts.setError(identity(), t("common.attachmentBusyUpload"));
   }
 
-  createEffect(
-    () => project(),
-    (id) => {
-      setLimitsState({ kind: "loading" });
-      let active = true;
-      if (id)
-        void serverCall(getAttachmentUsage({ data: [id] }))
-          .then((usage) => {
-            if (active) setLimitsState({ kind: "ready", limits: usage.limits });
-          })
-          .catch(() => {
-            if (active) setLimitsState({ kind: "unavailable" });
-          });
-      return () => {
-        active = false;
-      };
-    },
-  );
-
   async function upload(files: File[], retry = false) {
     if (disposed || !files.length) return;
     if (blocked()) {
@@ -285,7 +280,7 @@ export function AttachmentPicker(props: {
       beginScopeUpload: scope?.begin,
       prepare: props.prepare,
       isActive: () => !disposed && identity() === key,
-      onLimits: (limits) => setLimitsState({ kind: "ready", limits }),
+      onLimits: (limits) => usageLimits.mutate(limits),
       onFinished: () => {
         if (input) input.value = "";
       },
@@ -305,31 +300,36 @@ export function AttachmentPicker(props: {
   }
   props.ref?.({ choose, upload: (files) => void upload(files) });
 
-  const requestedMetadata = new Set<string>();
-  createEffect(
-    () => [identity(), ids()] as const,
-    ([key, currentIds]) => {
-      if (props.compact) return;
-      for (const id of currentIds) {
-        const request = `${key}:${id}`;
-        if (
-          untrack(() => drafts.get(key).files.some((file) => file.id === id)) ||
-          requestedMetadata.has(request)
-        )
-          continue;
-        requestedMetadata.add(request);
-        void serverCall(getAttachmentMetadata({ data: [id] }))
-          .then((file) => {
-            const current = drafts.get(key);
-            if (!current.files.some((item) => item.id === id))
-              drafts.update(key, { files: [...current.files, file] });
-          })
-          .catch(() => {
-            drafts.setError(key, t("common.attachmentDetailsUnavailable"));
-          });
-      }
+  const [failedMetadata, setFailedMetadata] = createSignal<ReadonlySet<string>>(new Set());
+  createLiveQuery<AttachmentSummary, { key: string; id: string }>({
+    scope: () => {
+      if (props.compact) return undefined;
+      const key = identity();
+      const known = drafts.get(key).files;
+      const failed = failedMetadata();
+      const nextID = ids().find(
+        (id) => !known.some((file) => file.id === id) && !failed.has(`${key}:${id}`),
+      );
+      return nextID ? { key, id: nextID } : undefined;
     },
-  );
+    staleCacheKey: ({ id }) => `attachment:meta:${id}`,
+    readSource: () => null,
+    fetch: ({ id }, signal) =>
+      serverCall(getAttachmentMetadata({ data: [id], ...(signal ? { signal } : {}) })),
+    fallbackError: "unavailable",
+    onSuccess: (file, { key, id }) => {
+      const current = drafts.get(key);
+      if (!current.files.some((item) => item.id === id))
+        drafts.update(key, { files: [...current.files, file] });
+    },
+    onError: (_cause, { key, id }) => {
+      const request = `${key}:${id}`;
+      setFailedMetadata((previous) =>
+        previous.has(request) ? previous : new Set([...previous, request]),
+      );
+      drafts.setError(key, t("common.attachmentDetailsUnavailable"));
+    },
+  });
 
   function attachQueuedFile(file: AttachmentSummary) {
     const insert = props.prepare();
@@ -458,7 +458,7 @@ export function TextareaAttachments(props: {
     if (textarea) restoreAttachmentContent(textarea, "");
     queueMicrotask(sync);
   };
-  createEffect(
+  createChangeEffect(
     () => [props.scopeKey, props.content] as const,
     () => {
       queueMicrotask(() => {
@@ -550,7 +550,7 @@ function AttachmentFiles(props: {
   };
   const scroll = (direction: number) =>
     list?.scrollBy({ left: direction * list.clientWidth * 0.8 });
-  createEffect(
+  createChangeEffect(
     () => [props.count, props.scope] as const,
     (current, previous) => {
       queueMicrotask(() => {

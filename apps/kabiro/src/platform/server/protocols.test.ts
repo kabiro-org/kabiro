@@ -581,6 +581,8 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         mode: "qa-live",
         readOnly: true,
         userID: "user-1",
+        sessionID: "sess-1",
+        changeId: changeB,
         sessionId: sessionForChangeB,
       });
 
@@ -596,6 +598,7 @@ describe("runtime-origin routing, API grants, and VNC upgrades", () => {
         mode: "preview",
         readOnly: false,
         userID: "user-1",
+        sessionID: "sess-1",
         attemptID,
       });
       expect(runtimeChecks).toEqual([

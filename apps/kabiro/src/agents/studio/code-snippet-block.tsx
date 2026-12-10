@@ -1,7 +1,28 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { highlightedCode } from "../../planning/editor/client";
+
+type Highlighter = (text: string, language: string) => string | undefined;
+
+let cachedHighlighter: Highlighter | undefined;
+let highlighterPromise: Promise<Highlighter> | undefined;
+
+function loadHighlighter(): Promise<Highlighter> {
+  if (cachedHighlighter) return Promise.resolve(cachedHighlighter);
+  if (!highlighterPromise) {
+    highlighterPromise = import("../../planning/editor/client")
+      .then((mod) => {
+        cachedHighlighter = mod.highlightedCode;
+        return mod.highlightedCode;
+      })
+      .catch((cause) => {
+        highlighterPromise = undefined;
+        throw cause;
+      });
+  }
+  return highlighterPromise;
+}
 
 function escapeHtml(raw: string): string {
   return raw.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -17,17 +38,35 @@ export function CodeSnippetBlock(props: {
   onOpenIDE?: (() => void) | undefined;
 }) {
   const [copied, setCopied] = createSignal(false);
+  const [highlighterReady, setHighlighterReady] = createSignal(Boolean(cachedHighlighter));
   let scrollContainer: HTMLDivElement | undefined;
+
+  createEffect(
+    () => highlighterReady(),
+    (ready) => {
+      if (ready) return;
+      let cancelled = false;
+      void loadHighlighter()
+        .then(() => {
+          if (!cancelled) setHighlighterReady(true);
+        })
+        .catch(() => undefined);
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
 
   const lines = createMemo(() => props.code.replace(/\n$/, "").split("\n"));
   const highlightedLines = createMemo(() => {
+    const highlight = highlighterReady() ? cachedHighlighter : undefined;
     const lang = props.language ?? "typescript";
-    return lines().map((line) => highlightedCode(line, lang) ?? escapeHtml(line));
+    return lines().map((line) => highlight?.(line, lang) ?? escapeHtml(line));
   });
 
   const baseLine = () => props.startLine ?? 1;
 
-  createEffect(
+  createChangeEffect(
     () => props.highlightStartLine,
     (targetLine) => {
       if (!targetLine || !scrollContainer) return;
@@ -49,7 +88,7 @@ export function CodeSnippetBlock(props: {
   }
 
   return (
-    <div class="code-viewer flex min-h-0 flex-1 flex-col overflow-hidden rounded-[8px] border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)]">
+    <div class="code-viewer flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden rounded-[8px] border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)]">
       <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-3.5 py-2">
         <span class="truncate font-mono text-[11px] font-medium text-ink-muted">
           {props.filePath ?? props.language ?? "typescript"}

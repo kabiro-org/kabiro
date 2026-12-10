@@ -234,7 +234,7 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     CASE TG_TABLE_NAME
       WHEN 'monitoring_hook' THEN IF (OLD.project_id,OLD.name,OLD.version,OLD.enabled,OLD.secret_digest,OLD.policy_id,OLD.delegated_by,OLD.delegation,OLD.instructions,OLD.capture_otel_payloads,OLD.source_ids) IS NOT DISTINCT FROM (NEW.project_id,NEW.name,NEW.version,NEW.enabled,NEW.secret_digest,NEW.policy_id,NEW.delegated_by,NEW.delegation,NEW.instructions,NEW.capture_otel_payloads,NEW.source_ids) THEN RETURN NULL; END IF;
-      WHEN 'project_agent' THEN IF (OLD.slug,OLD.name,OLD.description,OLD.instructions,OLD.model_id,OLD.temperature,OLD.memory_enabled,OLD.published_branch,OLD.published_pr_url,OLD.published_at,OLD.updated_at) IS NOT DISTINCT FROM (NEW.slug,NEW.name,NEW.description,NEW.instructions,NEW.model_id,NEW.temperature,NEW.memory_enabled,NEW.published_branch,NEW.published_pr_url,NEW.published_at,NEW.updated_at) THEN RETURN NULL; END IF;
+      WHEN 'project_agent' THEN IF (OLD.slug,OLD.name,OLD.description,OLD.instructions,OLD.model_id,OLD.reasoning_effort,OLD.memory_enabled,OLD.published_branch,OLD.published_pr_url,OLD.published_at,OLD.updated_at) IS NOT DISTINCT FROM (NEW.slug,NEW.name,NEW.description,NEW.instructions,NEW.model_id,NEW.reasoning_effort,NEW.memory_enabled,NEW.published_branch,NEW.published_pr_url,NEW.published_at,NEW.updated_at) THEN RETURN NULL; END IF;
       WHEN 'project_agent_run' THEN IF (OLD.source,OLD.status,OLD.feedback_score,OLD.error_message,OLD.duration_ms,OLD.input_tokens,OLD.output_tokens,OLD.environment,OLD.prompt_version,OLD.model_id,OLD.entity_name,OLD.agent_id) IS NOT DISTINCT FROM (NEW.source,NEW.status,NEW.feedback_score,NEW.error_message,NEW.duration_ms,NEW.input_tokens,NEW.output_tokens,NEW.environment,NEW.prompt_version,NEW.model_id,NEW.entity_name,NEW.agent_id) THEN RETURN NULL; END IF;
       WHEN 'workspace_coding_session' THEN IF (OLD.workspace_id,OLD.space,OLD.title,OLD.runtime_attempt_id,OLD.opencode_session_id,OLD.state,OLD.active_prompt_id,OLD.model_id,OLD.coding_reasoning,OLD.last_error,OLD.last_checkpoint_tree,OLD.updated_at) IS NOT DISTINCT FROM (NEW.workspace_id,NEW.space,NEW.title,NEW.runtime_attempt_id,NEW.opencode_session_id,NEW.state,NEW.active_prompt_id,NEW.model_id,NEW.coding_reasoning,NEW.last_error,NEW.last_checkpoint_tree,NEW.updated_at) THEN RETURN NULL; END IF;
       ELSE IF (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) = (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token','lease_owner','lease_expires_at']) THEN RETURN NULL; END IF;
@@ -934,7 +934,7 @@ CREATE TABLE "kabiro"."model_connection_version" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "model_connection_version_pkey" PRIMARY KEY("connection_id","version"),
 	CONSTRAINT "model_connection_version_secret_key_key" UNIQUE("secret_key"),
-	CONSTRAINT "model_connection_version_provider_check" CHECK ("kabiro"."model_connection_version"."provider" = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text])),
+	CONSTRAINT "model_connection_version_provider_check" CHECK ("kabiro"."model_connection_version"."provider" = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'google'::text])),
 	CONSTRAINT "model_connection_version_version_check" CHECK ("kabiro"."model_connection_version"."version" > 0)
 );
 
@@ -1191,7 +1191,7 @@ CREATE TABLE "kabiro"."project_agent" (
 	"description" text DEFAULT '' NOT NULL,
 	"instructions" text DEFAULT '' NOT NULL,
 	"model_id" text,
-	"temperature" double precision,
+	"reasoning_effort" text,
 	"memory_enabled" boolean DEFAULT true NOT NULL,
 	"mcp_connection_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"sub_agent_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
@@ -1208,7 +1208,7 @@ CREATE TABLE "kabiro"."project_agent" (
 	CONSTRAINT "project_agent_project_slug_key" UNIQUE("project_id","slug"),
 	CONSTRAINT "project_agent_slug_check" CHECK ((length("kabiro"."project_agent"."slug") >= 1) AND (length("kabiro"."project_agent"."slug") <= 80)),
 	CONSTRAINT "project_agent_name_check" CHECK ((length("kabiro"."project_agent"."name") >= 1) AND (length("kabiro"."project_agent"."name") <= 120)),
-	CONSTRAINT "project_agent_temperature_check" CHECK (("kabiro"."project_agent"."temperature" IS NULL) OR (("kabiro"."project_agent"."temperature" >= 0) AND ("kabiro"."project_agent"."temperature" <= 2)))
+	CONSTRAINT "project_agent_reasoning_effort_check" CHECK (("kabiro"."project_agent"."reasoning_effort" IS NULL) OR ("kabiro"."project_agent"."reasoning_effort" = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text])))
 );
 
 CREATE TABLE "kabiro"."project_agent_eval" (
@@ -2294,5 +2294,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'3040ac29df354ee73e9249be5cab1ccc7a7dbc26104f07977713b99568a0d2c1');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'02a0ef3756ede4f7e562f0d4c88a3b338c0447e3f3079eb135dd6a682fed890b');
 COMMIT;

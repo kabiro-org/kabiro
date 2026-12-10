@@ -7,7 +7,7 @@ import type {
   ProjectAgentWorkflowStepState,
 } from "#domain/project-agents";
 import {
-  buildMastraAnnaSnapshot,
+  buildMastraClaraSnapshot,
   buildWorkflowCanvasSnapshot,
   insertStudioProject,
 } from "../fixtures/agents-studio-fixtures";
@@ -132,7 +132,7 @@ test("Workflow Canvas supports tactile pill nodes, code highlighting, edge inser
 
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
   const nav = page.getByRole("navigation", { name: "Agents Studio" });
-  await nav.getByRole("button", { name: /Customer Support Triage/i }).click();
+  await nav.getByRole("button", { name: /Workflows/i }).click();
 
   // 1. Node selection, agent reference badge & source code line highlighting
   const draftNode = page.getByRole("button", { name: /^draft-reply · Agent/i });
@@ -201,27 +201,27 @@ test("Workflow Canvas supports tactile pill nodes, code highlighting, edge inser
 test("System Studio deep-links into Agents Studio and low/no-code Mastra integrations persist to real PostgreSQL", async ({
   page,
 }) => {
-  const projectID = await addProject("ADAC Astro", "adac-astro");
-  const annaID = crypto.randomUUID();
+  const projectID = await addProject("Mobility Portal", "mobility-portal");
+  const claraID = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,description,instructions,model_id,temperature,memory_enabled,capabilities,created_by)
+  await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,description,instructions,model_id,reasoning_effort,memory_enabled,capabilities,created_by)
     VALUES(
-      ${annaID},
+      ${claraID},
       ${projectID},
-      'anna',
-      'Anna',
-      'ADAC KI-Assistentin für Websitewissen, Spritpreise, Verkehr und Autosuche',
-      'Du bist Anna, die KI-Assistentin des ADAC.',
+      'clara',
+      'Clara',
+      'Mobility AI assistant for site knowledge, fuel prices, traffic, and vehicle search',
+      'You are Clara, the mobility portal AI assistant.',
       'gemini-3.1-flash-lite',
-      0,
+      'low',
       true,
       ${JSON.stringify({
-        tools: ["vertex-answer", "fuel-prices"],
+        tools: ["site-knowledge", "fuel-prices"],
         voice: null,
         channels: [],
         guardrails: { pii: [], promptInjection: false, customProcessors: ["pii-guardrail"] },
-        scorers: ["adac-grounding"],
+        scorers: ["citation-grounding"],
         schedules: [],
         a2a: { enabled: false },
       })}::jsonb,
@@ -234,8 +234,8 @@ test("System Studio deep-links into Agents Studio and low/no-code Mastra integra
   }> {
     const [row] = await database.client<
       Array<{ capabilities: ProjectAgentCapabilities; updated_at: Date | string }>
-    >`SELECT capabilities, updated_at FROM kabiro.project_agent WHERE id = ${annaID}`;
-    if (!row) throw new Error("Expected Anna row in PostgreSQL");
+    >`SELECT capabilities, updated_at FROM kabiro.project_agent WHERE id = ${claraID}`;
+    if (!row) throw new Error("Expected Clara row in PostgreSQL");
     return {
       capabilities: row.capabilities,
       updatedAt:
@@ -247,47 +247,58 @@ test("System Studio deep-links into Agents Studio and low/no-code Mastra integra
     projectAgents: {
       snapshot: async () => {
         const dbRow = await readDbCapabilities();
-        return buildMastraAnnaSnapshot(projectID, annaID, now, dbRow.capabilities, dbRow.updatedAt);
+        return buildMastraClaraSnapshot(
+          projectID,
+          claraID,
+          now,
+          dbRow.capabilities,
+          dbRow.updatedAt,
+        );
       },
     },
   });
 
-  // 1. Start in System Studio -> click Anna -> deep-link straight into Anna in Agents Studio
+  // 1. Start in System Studio -> click Clara -> deep-link straight into Clara in Agents Studio
   await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
-  const annaNode = page.locator('[data-system-node="agent:anna"]');
-  await expect(annaNode).toBeVisible();
-  await annaNode.click();
+  const claraNode = page.locator('[data-system-node="agent:clara"]');
+  await expect(claraNode).toBeVisible();
+  await claraNode.click();
   await expect(page.getByRole("button", { name: "Open in Agents Studio" })).toBeVisible();
   await page.getByRole("button", { name: "Open in Agents Studio" }).click();
 
-  await expect(page.getByRole("heading", { name: "Anna", exact: true })).toBeVisible();
-  await expect(page.getByText("Live Mastra (Workspace)")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Clara", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Flow", exact: true }).click();
+  await expect(page.locator('[data-agent-flow-canvas="true"]')).toBeVisible();
 
-  // 2. Toggle repo tool `traffic-news` on -> persisted to real PostgreSQL
-  const trafficBtn = page.getByRole("button", { name: "traffic-news", exact: true });
-  await trafficBtn.click();
+  // 2. Add repo tool `traffic-news` via unified "+ Add" Capabilities menu -> persisted to PostgreSQL
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: /traffic-news/i }).click();
   await expect
     .poll(async () => (await readDbCapabilities()).capabilities.tools)
     .toContain("traffic-news");
 
-  // 3. Enable Realtime (Dual Voice) -> persisted & Speak replies toggle appears in Chat
+  // 3. Enable Realtime (Dual Voice) via "+ Add" -> persisted & Speak replies toggle appears in Playground
+  await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("button", { name: /Realtime \(Dual Voice\)/i }).click();
   await expect
     .poll(async () => (await readDbCapabilities()).capabilities.voice?.mode)
     .toBe("realtime");
+  await expect(page.getByRole("button", { name: /Needs sync/i }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Playground", exact: true }).click();
   await expect(page.getByRole("button", { name: /Speak replies/i })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Install & wire/i }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Configure", exact: true }).click();
 
   // 4. Add Slack channel via the "+ Add" menu
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Slack" }).click();
+  await page.getByRole("button", { name: /^Slack/ }).click();
   await expect
     .poll(async () =>
       (await readDbCapabilities()).capabilities.channels.some((c) => c.kind === "slack"),
     )
     .toBe(true);
 
-  // 5. Toggle Safety & Quality: prompt injection + IBAN redaction + repo processor & scorer active
+  // 5. Expand Guardrails row: toggle prompt injection + IBAN redaction & verify repo processor/scorer active
+  await page.getByRole("button", { name: /Guardrails pii-guardrail/i }).click();
   await page.getByLabel("Block prompt injection").check();
   await page.getByRole("button", { name: "IBAN", exact: true }).click();
   await expect
@@ -300,21 +311,24 @@ test("System Studio deep-links into Agents Studio and low/no-code Mastra integra
     "data-active",
     "true",
   );
-  await expect(page.getByRole("button", { name: "adac-grounding", exact: true })).toHaveAttribute(
-    "data-active",
-    "true",
-  );
+  await expect(
+    page.getByRole("button", { name: "citation-grounding", exact: true }),
+  ).toHaveAttribute("data-active", "true");
 
-  // 6. "Install & wire" hands off to Orchestrator focused on Anna with @mastra/voice-google-gemini-live
+  // 6. "Needs sync" hands off to Orchestrator focused on Clara with @mastra/voice-google-gemini-live
   await page
-    .getByRole("button", { name: /Install & wire/i })
+    .getByRole("button", { name: /Needs sync/i })
     .first()
     .click();
   await expect(page.locator('textarea[name="message"]').first()).toHaveValue(
     /voice-google-gemini-live/,
   );
 
-  // 7. "System" button jumps back to System Studio
-  await page.getByRole("button", { name: "System", exact: true }).last().click();
-  await expect(page.locator('[data-system-node="agent:anna"]')).toBeVisible();
+  // 7. "System" action in More menu jumps back to System Studio
+  await page.getByRole("button", { name: "More agent actions", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "More agent actions" })
+    .getByRole("button", { name: "System", exact: true })
+    .click();
+  await expect(page.locator('[data-system-node="agent:clara"]')).toBeVisible();
 });

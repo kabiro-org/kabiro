@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import { and, desc, eq, sql as expression, gt, inArray, like, lte, ne, or } from "drizzle-orm";
 import { z } from "zod";
+import { emergencyAdministratorID } from "#auth/policy";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, authUser, authVerification } from "#db/schema";
 import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-ide";
+import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
@@ -53,7 +55,11 @@ function createDeveloperIDEAccess(
   editors: ReturnType<typeof createDeveloperIDEController>,
   kabiroOrigin: string,
   onRevoke: (token: string) => void,
-  options?: { now?: () => number; validationCacheTTLMS?: number },
+  options?: {
+    now?: () => number;
+    validationCacheTTLMS?: number;
+    policy?: RuntimeIdentityPolicyReader;
+  },
 ) {
   const now = options?.now ?? Date.now;
   const validationCacheTTLMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
@@ -144,6 +150,8 @@ function createDeveloperIDEAccess(
   }
   async function valid(grant: DeveloperIDEGrant) {
     if (grant.expires <= now()) return false;
+    const currentPolicy = await options?.policy?.();
+    if (currentPolicy?.emergencyOnly && grant.userID !== emergencyAdministratorID) return false;
     const sessions = await database.db
       .select({ id: authSession.id })
       .from(authSession)
@@ -153,6 +161,9 @@ function createDeveloperIDEAccess(
           eq(authSession.userId, grant.userID),
           gt(authSession.expiresAt, expression`now()`),
           ne(authSession.loginMethod, "identity-test"),
+          ...(currentPolicy?.companySignIn && grant.userID !== emergencyAdministratorID
+            ? [ne(authSession.loginMethod, "password")]
+            : []),
           or(
             ne(authSession.loginMethod, "sso"),
             gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
@@ -567,15 +578,26 @@ export function createDeveloperIDEEdge(
   kabiroOrigin: string,
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
   collaboration?: ReturnType<typeof createWorkspaceCollaboration>,
+  options?: {
+    now?: () => number;
+    validationCacheTTLMS?: number;
+    policy?: RuntimeIdentityPolicyReader;
+  },
 ) {
   const sockets = new Map<EditorSocket, Connection>();
   const requests = new Map<AbortController, string>();
-  const access = createDeveloperIDEAccess(database, editors, kabiroOrigin, (token) => {
-    runtime.revokeEditor(token);
-    for (const [socket] of sockets)
-      if (socket.data.token === token) socket.close(1008, "Editor access revoked");
-    for (const [controller, owner] of requests) if (owner === token) controller.abort();
-  });
+  const access = createDeveloperIDEAccess(
+    database,
+    editors,
+    kabiroOrigin,
+    (token) => {
+      runtime.revokeEditor(token);
+      for (const [socket] of sockets)
+        if (socket.data.token === token) socket.close(1008, "Editor access revoked");
+      for (const [controller, owner] of requests) if (owner === token) controller.abort();
+    },
+    options,
+  );
 
   async function dispatchTrackedRoute(input: {
     request: Request;

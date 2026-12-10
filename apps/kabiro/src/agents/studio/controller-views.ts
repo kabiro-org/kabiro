@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { projectAgent, projectAgentEval, projectAgentRun } from "#db/schema";
 import {
+  type AgentReasoningEffort,
   normalizeProjectAgentCapabilities,
   type ProjectAgentChatMessage,
   type ProjectAgentEvalView,
@@ -374,7 +375,7 @@ export async function executeAgentTurn(
     skills: input.agentRow.skills ?? [],
     knowledgeDocs: input.agentRow.knowledgeDocs ?? [],
     modelId: input.modelId,
-    temperature: input.agentRow.temperature,
+    reasoningEffort: input.agentRow.reasoningEffort,
     memoryEnabled: input.memoryEnabled,
     connection: input.connection,
     message: input.message,
@@ -466,7 +467,7 @@ export type ProjectAgentChatExecutionInput = {
   skills: readonly ProjectAgentSkill[];
   knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
   modelId: string;
-  temperature: number | null;
+  reasoningEffort: AgentReasoningEffort | null;
   memoryEnabled: boolean;
   connection: ResolvedModelConnection;
   message: string;
@@ -562,6 +563,23 @@ async function runStructuredMastraAgent<S extends z.ZodType>(params: {
   return params.schema.parse(response.object);
 }
 
+function resolveChatProviderOptions(
+  connection: ResolvedModelConnection,
+  modelId: string,
+  reasoningEffort: AgentReasoningEffort | null,
+) {
+  const base = modelProviderOptions(connection, modelId);
+  if (!reasoningEffort) return base;
+  const provider = connection.provider ?? "openai";
+  if (provider === "openai") {
+    return { ...base, openai: { ...(base?.openai ?? {}), reasoningEffort } };
+  }
+  if (provider === "google") {
+    return { ...base, google: { thinkingConfig: { thinkingLevel: reasoningEffort } } };
+  }
+  return base;
+}
+
 export async function executeProjectAgentChat(
   input: ProjectAgentChatExecutionInput,
 ): Promise<ProjectAgentChatExecutionResult> {
@@ -638,7 +656,11 @@ export async function executeProjectAgentChat(
     { role: "user", content: input.message },
   ];
 
-  const providerOptions = modelProviderOptions(input.connection, input.modelId);
+  const providerOptions = resolveChatProviderOptions(
+    input.connection,
+    input.modelId,
+    input.reasoningEffort,
+  );
   const modelStepStart = Date.now();
   const runOptions = {
     abortSignal: signal,
@@ -646,7 +668,6 @@ export async function executeProjectAgentChat(
     modelSettings: {
       maxRetries: 0,
       maxOutputTokens: 4_000,
-      ...(input.temperature !== null ? { temperature: input.temperature } : {}),
     },
     ...(providerOptions ? { providerOptions } : {}),
   };

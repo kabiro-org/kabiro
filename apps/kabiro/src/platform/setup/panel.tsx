@@ -1,10 +1,11 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type ProjectSetupFields,
   type ProjectSetupView,
   projectSetupFields,
 } from "#domain/project";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -27,12 +28,12 @@ const slugifySetupName = (value: string) =>
     .replace(/^-|-$/g, "");
 
 export function createProjectSetupInteraction(userID: string, openPanel: () => void) {
-  const [draft, setDraft] = createSignal<ProjectSetupView>();
   const [visible, setVisible] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal("");
   const visibilityKey = `project-setup:${userID}:visible`;
   let navigation = 0;
+  let initialVisibilityApplied = false;
   function show(value: boolean) {
     setVisible(value);
     try {
@@ -42,14 +43,32 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
     }
     if (value) openPanel();
   }
+  const draftQuery = createLiveQuery<ProjectSetupView | null, string>({
+    scope: () => userID,
+    readSource: () => null,
+    staleCacheKey: (id) => `setup:draft:${id}`,
+    fetch: (_id, signal) => serverCall(getSetupDraft({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: "",
+    onSuccess: (value) => {
+      if (initialVisibilityApplied || navigation !== 0) return;
+      initialVisibilityApplied = true;
+      try {
+        if (value && sessionStorage.getItem(visibilityKey) === "true") show(true);
+      } catch {
+        /* Navigation remains usable. */
+      }
+    },
+  });
+  const draft = () => draftQuery.data() ?? undefined;
   async function action(work: () => Promise<ProjectSetupView | null>) {
     if (pending()) return;
     setPending(true);
     setError("");
     const admittedNavigation = navigation;
+    draftQuery.reset();
     try {
       const value = await work();
-      if (value && navigation === admittedNavigation) setDraft(value);
+      if (value && navigation === admittedNavigation) draftQuery.mutate(value);
     } catch (error) {
       setError(
         error instanceof Error
@@ -60,54 +79,33 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
       setPending(false);
     }
   }
-  createEffect(
-    () => undefined,
-    () => {
-      const loadedNavigation = navigation;
-      void serverCall(getSetupDraft({ data: [] }))
-        .then((value) => {
-          if (loadedNavigation !== navigation) return;
-          if (value) setDraft(value);
-          try {
-            if (value && sessionStorage.getItem(visibilityKey) === "true") show(true);
-          } catch {
-            /* Navigation remains usable. */
-          }
-        })
-        .catch(() => {
-          /* Opening setup exposes a retryable error. */
-        });
-    },
-  );
-  createEffect(
+  createChangeEffect(
     () => [visible(), draft()?.id, draft()?.state] as const,
     ([shown, setupID, state]) => {
       if (!shown || !setupID || !["creating", "checking"].includes(state ?? "")) return;
       const admittedNavigation = navigation;
-      const abort = new AbortController();
       let disposed = false;
       let timer: ReturnType<typeof setTimeout>;
       const observe = async () => {
         try {
-          const value = await serverCall(getSetupDraft({ ...{ signal: abort.signal }, data: [] }));
           if (
-            !disposed &&
+            !untrack(pending) &&
             navigation === admittedNavigation &&
-            draft()?.id === setupID &&
-            value?.id === setupID
-          )
-            setDraft(value);
-        } catch {
-          // Status reads neither repeat creation nor discard the retained draft.
+            untrack(draft)?.id === setupID
+          ) {
+            await draftQuery.reload();
+          }
         } finally {
-          if (!disposed) timer = setTimeout(() => void observe(), 2_000);
+          if (!disposed && navigation === admittedNavigation && untrack(draft)?.id === setupID) {
+            timer = setTimeout(() => void observe(), 2_000);
+          }
         }
       };
       timer = setTimeout(() => void observe(), 2_000);
       return () => {
         disposed = true;
         clearTimeout(timer);
-        abort.abort();
+        draftQuery.reset();
       };
     },
   );
@@ -116,6 +114,7 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
     if (pending()) return;
     navigation++;
     commandID = undefined;
+    draftQuery.reset();
     await action(() => serverCall(beginSetupDraft({ data: [] })));
   }
   async function save(fields: ProjectSetupFields, setupID: string) {
@@ -125,7 +124,7 @@ export function createProjectSetupInteraction(userID: string, openPanel: () => v
     const next = await serverCall(
       saveSetupDraft({ data: [{ id: value.id, version: value.version, ...fields }] }),
     );
-    if (draft()?.id === next.id) setDraft(next);
+    if (draft()?.id === next.id) draftQuery.mutate(next);
   }
   let commandID: string | undefined;
   async function create(token: string | undefined) {

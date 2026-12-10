@@ -1,17 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  lazy,
-  Match,
-  onCleanup,
-  Show,
-  Switch,
-} from "solid-js";
+import { createMemo, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { FeedbackItem, ReviewComposer } from "./feedback-item";
@@ -382,7 +373,7 @@ export function ReviewPanelBody(props: {
     });
   });
 
-  createEffect(
+  createChangeEffect(
     () => props.changeID,
     () => {
       setUserChoseStageTab(false);
@@ -390,7 +381,7 @@ export function ReviewPanelBody(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => ({
       chosen: userChoseStageTab(),
       mode: presentation(),

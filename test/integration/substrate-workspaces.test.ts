@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { ServerWebSocket } from "bun";
+import { runtimeIdentity } from "#domain/runtime";
 import { defaultExecutionPolicy } from "#domain/usage";
 import {
   nativeActor,
@@ -17,8 +19,10 @@ import {
 } from "../../apps/kabiro/src/coding/delivery/integration";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
+import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import {
+  retireCrashedBootstrapAttempt,
   substrateWorkspaceGrantIn,
   substrateWorkspaceSourceIn,
 } from "../../apps/kabiro/src/coding/runtime/substrate-grant";
@@ -28,6 +32,7 @@ import {
 } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/coding/runtime/types";
+import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createChangeWriterController } from "../../apps/kabiro/src/coding/writer/writer-controller";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/platform/access/change-writer";
@@ -269,7 +274,7 @@ test("native Workspace bootstrap carries installation registry CA without changi
         ?.get("ActorTemplate") as { containers: { env: { value: string }[] }[] } | undefined;
       if (!template) throw new Error("Owned native template missing");
       const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
-      const kabiroCA = await Bun.file(f.configuration.kabiroCAFile).text();
+      const kabiroCA = await Bun.file(f.configuration.kabiroCAFile ?? "").text();
       expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
       expect(
         await f.database
@@ -1325,3 +1330,333 @@ test("native Build push and Delivery integration validate their admitted TLS des
     await f.dispose();
   }
 }, 60_000);
+
+test(
+  "crashed wakeup-probe bootstrap marks attempt failed, self-heals to generation 2 on retry, and bridges Hub connectivity to personal-coding SSE",
+  () =>
+    withTempDir("substrate-crashed-bootstrap-", async (dir) => {
+      const repo = join(dir, "repository");
+      const revision = await initGitRepo(repo, {
+        README: "owned self-healing source\n",
+        [nativeProjectTemplate.path]: nativeProjectTemplate.content,
+      });
+      const f = await substrateFixture(revision);
+      const sql = f.database.client;
+      const ca = await writeCA(dir);
+      const gen1AttemptID = runtimeIdentity(f.workspaceID, 1).attemptID;
+      const gen2AttemptID = runtimeIdentity(f.workspaceID, 2).attemptID;
+      const gen1Atespace = `fa-${gen1AttemptID.replaceAll("-", "")}`;
+      const gen1ActorName = `runtime-${gen1AttemptID.replaceAll("-", "")}`;
+      const resources = new Map<string, Record<string, unknown>>();
+      const deletedActors: Array<{ atespace: string; name: string; uid: string; version: string }> =
+        [];
+      const clock = async () => {
+        const [row] = await sql<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
+        if (!row) throw new Error("Owned native creation clock is unavailable");
+        return new Date(row.at).toISOString();
+      };
+      const call: SubstrateCall = async (method, rawInput) => {
+        const input = (rawInput ?? {}) as Record<string, unknown>;
+        if (method === "GetAtespace") {
+          const ref = input["atespace"] as { name: string };
+          const value = resources.get(`Atespace:${ref.name}`);
+          if (!value) throw new SubstrateRPCError("NotFound", "absent");
+          return structuredClone(value);
+        }
+        if (method === "CreateAtespace") {
+          const spec = input["atespace"] as { metadata: { name: string } };
+          const value = {
+            ...spec,
+            metadata: { ...spec.metadata, uid: uid(), version: "1", createTime: await clock() },
+          };
+          resources.set(`Atespace:${spec.metadata.name}`, value);
+          return structuredClone(value);
+        }
+        if (method === "GetAtespaceAccessPolicy") {
+          const space = (input["atespace"] as { name: string }).name;
+          const name = String(input["name"] ?? "default");
+          const value = resources.get(`AtespaceAccessPolicy:${space}:${name}`);
+          if (!value) throw new SubstrateRPCError("NotFound", "absent");
+          return structuredClone(value);
+        }
+        if (method === "CreateAtespaceAccessPolicy") {
+          const space = (input["atespace"] as { name: string }).name;
+          const spec = input["accessPolicy"] as { metadata: { name: string } };
+          const value = {
+            ...spec,
+            metadata: { ...spec.metadata, uid: uid(), version: "1", createTime: await clock() },
+          };
+          resources.set(`AtespaceAccessPolicy:${space}:${spec.metadata.name}`, value);
+          return structuredClone(value);
+        }
+        if (method === "GetActorTemplate") {
+          const ref = input["actorTemplate"] as { atespace: string; name: string };
+          const value = resources.get(`ActorTemplate:${ref.atespace}:${ref.name}`);
+          if (!value) throw new SubstrateRPCError("NotFound", "absent");
+          return structuredClone(value);
+        }
+        if (method === "CreateActorTemplate") {
+          const spec = input["actorTemplate"] as { metadata: { atespace: string; name: string } };
+          const value = {
+            ...spec,
+            metadata: { ...spec.metadata, uid: uid(), version: "1", createTime: await clock() },
+          };
+          resources.set(`ActorTemplate:${spec.metadata.atespace}:${spec.metadata.name}`, value);
+          return structuredClone(value);
+        }
+        if (method === "GetActorEgressPolicy") {
+          const ref = input["actor"] as { atespace: string };
+          const name = String(input["name"] ?? "default");
+          const value = resources.get(`ActorEgressPolicy:${ref.atespace}:${name}`);
+          if (!value) throw new SubstrateRPCError("NotFound", "absent");
+          return structuredClone(value);
+        }
+        if (method === "CreateActorEgressPolicy") {
+          const spec = input["egressPolicy"] as { metadata: { atespace: string; name: string } };
+          const value = {
+            ...spec,
+            metadata: { ...spec.metadata, uid: uid(), version: "1", createTime: await clock() },
+          };
+          resources.set(`ActorEgressPolicy:${spec.metadata.atespace}:${spec.metadata.name}`, value);
+          return structuredClone(value);
+        }
+        if (method === "GetActor") {
+          const ref = input["actor"] as { atespace: string; name: string };
+          const value = resources.get(`Actor:${ref.atespace}:${ref.name}`);
+          if (!value) throw new SubstrateRPCError("NotFound", "absent");
+          return structuredClone(value);
+        }
+        if (method === "CreateActor") {
+          const spec = input["actor"] as { metadata: { atespace: string; name: string } };
+          const value = {
+            ...spec,
+            metadata: { ...spec.metadata, uid: uid(), version: "1", createTime: await clock() },
+            status: { state: "ACTOR_STATE_SUSPENDED" },
+          };
+          resources.set(`Actor:${spec.metadata.atespace}:${spec.metadata.name}`, value);
+          return structuredClone(value);
+        }
+        if (method === "ResumeActor") {
+          const ref = input["actor"] as { atespace: string; name: string };
+          const key = `Actor:${ref.atespace}:${ref.name}`;
+          const actor = nativeActor.parse(resources.get(key));
+          actor.metadata.version = String(Number(actor.metadata.version) + 1);
+          if (ref.atespace === gen1Atespace) {
+            actor.status = {
+              state: "ACTOR_STATE_CRASHED",
+              crash: {
+                message: 'wakeup probe for "kabiro-control" never returned 200 within 5m0s',
+              },
+            };
+            resources.set(key, actor);
+            throw new SubstrateRPCError(
+              "Internal",
+              `rpc error: code = Internal desc = internal server error: workflow failed at step CallAteletRestore: actor ${ref.name} crashed: wakeup probe for "kabiro-control" never returned 200 within 5m0s`,
+            );
+          }
+          actor.status = {
+            state: "ACTOR_STATE_RUNNING",
+            workerAssignment: { sandboxRuntime: f.config.runtime },
+          };
+          resources.set(key, actor);
+          return { actor: structuredClone(actor) };
+        }
+        if (method === "DeleteActor") {
+          const ref = input["actor"] as { atespace: string; name: string };
+          const opts = input["options"] as { uid?: string; version?: string } | undefined;
+          const key = `Actor:${ref.atespace}:${ref.name}`;
+          const current = resources.get(key) as
+            | { metadata: { uid: string; version: string } }
+            | undefined;
+          if (
+            !current ||
+            opts?.uid !== current.metadata.uid ||
+            opts?.version !== current.metadata.version
+          ) {
+            throw new Error(`Strict DeleteActor preconditions failed for ${key}`);
+          }
+          deletedActors.push({
+            atespace: ref.atespace,
+            name: ref.name,
+            uid: opts.uid,
+            version: opts.version,
+          });
+          resources.delete(key);
+          return {};
+        }
+        throw new Error(`Unexpected Substrate RPC: ${method}`);
+      };
+      const listener = f.database.coordination();
+      let listenMeta: { unlisten(): Promise<void> } | undefined;
+      let unsubConnectivity: (() => void) | undefined;
+      try {
+        await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
+        const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
+          configuration: installConfig(f, ca, "fresh-workspaces"),
+          call,
+          provisionerCall: call,
+          forge: envForgejoClient(),
+        });
+
+        await expect(runtime.start(f.projectID, f.userID, f.workspaceID)).rejects.toThrow(
+          'wakeup probe for "kabiro-control" never returned 200 within 5m0s',
+        );
+        const [gen1AfterCrash] = await sql<
+          {
+            state: string;
+            failure: string | null;
+            actorUID: string | null;
+            observed: string | null;
+          }[]
+        >`SELECT state, failure, actor_uid AS "actorUID", observation#>>'{status,state}' AS observed
+          FROM kabiro.runtime_attempt WHERE id=${gen1AttemptID}`;
+        expect(gen1AfterCrash?.state).toBe("failed");
+        expect(gen1AfterCrash?.failure).toContain("Native execution crashed");
+        expect(gen1AfterCrash?.observed).toBe("ACTOR_STATE_CRASHED");
+        expect(gen1AfterCrash?.actorUID).toBeTruthy();
+
+        expect(
+          await retireCrashedBootstrapAttempt({
+            database: f.database,
+            deployment: "fresh-workspaces",
+            workspaceID: f.workspaceID,
+            userID: f.userID,
+            sourceOnly: true,
+            loadSaved: async () => {
+              throw new Error("sourceOnly must never inspect or retire a crashed bootstrap Actor");
+            },
+            stopProvision: async () => {
+              throw new Error("sourceOnly must never stop a crashed bootstrap Actor");
+            },
+          }),
+        ).toBe(false);
+        expect(deletedActors).toEqual([]);
+
+        const restarted = await runtime.start(f.projectID, f.userID, f.workspaceID);
+        expect(restarted?.id).toBe(gen2AttemptID);
+        expect(restarted?.generation).toBe("2");
+        expect(restarted?.state).toBe("starting");
+        expect(restarted?.failure).toBeNull();
+        expect(restarted?.native?.state).toBe("ACTOR_STATE_RUNNING");
+        expect(deletedActors).toEqual([
+          {
+            atespace: gen1Atespace,
+            name: gen1ActorName,
+            uid: gen1AfterCrash?.actorUID ?? "",
+            version: "2",
+          },
+        ]);
+        const [gen1Retired] = await sql<{ state: string; deleted: boolean }[]>`
+          SELECT state, deleted_at IS NOT NULL AS deleted
+          FROM kabiro.runtime_attempt WHERE id=${gen1AttemptID}`;
+        expect(gen1Retired).toEqual({ state: "stopped", deleted: true });
+
+        // Hub -> SSE invalidation bridge: attempt is already 'ready' in Postgres while
+        // RuntimeHub has no attached connector sockets yet.
+        await sql`UPDATE kabiro.runtime_attempt SET state='ready', ready_at=now() WHERE id=${gen2AttemptID}`;
+        const personalCoding = createPersonalCoding(f.database, f.hub);
+        expect(f.hub.connected(gen2AttemptID)).toBe(false);
+        expect(await personalCoding.view(f.userID, f.workspaceID)).toMatchObject({
+          available: false,
+          workspaceState: "waking",
+        });
+
+        const invalidations: Array<{
+          projectId: string;
+          scope: string;
+          resourceId: string;
+          audience: string;
+        }> = [];
+        listenMeta = await listener.listen("kabiro_read_invalidation", (payload) => {
+          invalidations.push(JSON.parse(payload));
+        });
+        const connectivityEvents: Array<{ attemptID: string; event: string }> = [];
+        const invalidationWrites: Promise<unknown>[] = [];
+        unsubConnectivity = f.hub.onConnectivityChange((attemptID, event) => {
+          connectivityEvents.push({ attemptID, event });
+          if (!/^[0-9a-f-]{36}$/i.test(attemptID)) return;
+          invalidationWrites.push(
+            sql`
+              SELECT kabiro.notify_read_invalidation(w.project_id, 'personal-coding', w.id, w.owner_user_id::text)
+              FROM kabiro.runtime_attempt a
+              JOIN kabiro.development_workspace w ON w.id = a.workspace_id
+              WHERE a.id = ${attemptID}::uuid
+                AND w.kind = 'personal'
+                AND w.owner_user_id IS NOT NULL
+            `,
+          );
+        });
+
+        const parentSocket = {
+          data: { kind: "connector", role: "parent", attemptID: gen2AttemptID, generation: 2 },
+          send(raw: string | Buffer | Uint8Array) {
+            const frame = JSON.parse(String(raw)) as {
+              type?: string;
+              operationId?: string;
+              action?: string;
+            };
+            if (frame.type === "operation-request" && frame.operationId) {
+              queueMicrotask(() => {
+                f.hub.message(
+                  parentSocket,
+                  JSON.stringify({
+                    type: "operation-response",
+                    operationId: frame.operationId,
+                    action: frame.action,
+                    data: JSON.stringify({ branch: "main", ahead: 0, behind: 0, files: [] }),
+                  }),
+                );
+              });
+            }
+            return 1;
+          },
+          close() {},
+          getBufferedAmount: () => 0,
+        } as unknown as ServerWebSocket<RuntimeSocketData>;
+        const childSocket = {
+          data: { kind: "connector", role: "child", attemptID: gen2AttemptID, generation: 2 },
+          send: () => 1,
+          close() {},
+          getBufferedAmount: () => 0,
+        } as unknown as ServerWebSocket<RuntimeSocketData>;
+        f.hub.open(parentSocket);
+        f.hub.open(childSocket);
+        await Promise.all(invalidationWrites);
+
+        const deadline = Date.now() + 3_000;
+        while (
+          Date.now() < deadline &&
+          !invalidations.some(
+            (event) =>
+              event.scope === "personal-coding" &&
+              event.resourceId === f.workspaceID &&
+              event.projectId === f.projectID &&
+              event.audience === f.userID,
+          )
+        ) {
+          await Bun.sleep(15);
+        }
+        expect(connectivityEvents).toContainEqual({ attemptID: gen2AttemptID, event: "connected" });
+        expect(invalidations).toContainEqual({
+          projectId: f.projectID,
+          scope: "personal-coding",
+          resourceId: f.workspaceID,
+          audience: f.userID,
+        });
+        expect(f.hub.connected(gen2AttemptID)).toBe(true);
+        expect(await personalCoding.view(f.userID, f.workspaceID)).toMatchObject({
+          available: true,
+          workspaceState: "ready",
+        });
+      } finally {
+        unsubConnectivity?.();
+        f.hub.revoke(gen2AttemptID);
+        await listenMeta?.unlisten();
+        await listener.end({ timeout: 1 });
+        await removeRuntimeRepository(gen1AttemptID);
+        await removeRuntimeRepository(gen2AttemptID);
+        await f.dispose();
+      }
+    }),
+  60_000,
+);

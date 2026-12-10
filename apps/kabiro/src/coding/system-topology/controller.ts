@@ -17,11 +17,11 @@ import {
   type SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import type { createForgejoClient } from "#forge/forge";
-import { projectAccessIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "../../integrations/mcp/api";
-import type { RuntimeHub } from "../runtime/api";
+import { projectAccessIn } from "../../platform/access/authority";
 import { readTextBlob } from "../../platform/storage/objects";
+import { CommandError } from "../../shared/command-error";
+import type { RuntimeHub } from "../runtime/api";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const MAX_REPO_SCAN_CACHE = 32;
@@ -107,7 +107,7 @@ export function createSystemTopologyController(dependencies: {
     if (!forge || !forgeOwner || !repoName) return { repoPaths: [], repoFiles: [] };
     try {
       const repository = { owner: forgeOwner, name: repoName };
-      const defaultBranch = await forge.getDefaultBranch(repository);
+      const defaultBranch = await forge.getDefaultBranchCached(repository);
       const cacheKey = `${forgeOwner}/${repoName}@${defaultBranch.headSha}`;
       const cached = getCachedRepoScan(cacheKey);
       if (cached) return { repoPaths: [...cached.repoPaths], repoFiles: [...cached.repoFiles] };
@@ -132,26 +132,42 @@ export function createSystemTopologyController(dependencies: {
     }
   }
 
-  async function mergePersonalWorkspaceOverlay(
+  async function readBoundedPersonalOverlay(
     access: { develop: boolean },
     userID: string,
     projectID: string,
+    includeRepo: boolean,
+  ) {
+    if (!includeRepo || !access.develop || !runtimeHub) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        readPersonalWorkspaceOverlay(
+          database,
+          runtimeHub,
+          userID,
+          projectID,
+          isTopologyCandidatePath,
+        ),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 1_200);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function mergePersonalWorkspaceOverlay(
     scan: CachedRepoScan,
-  ): Promise<{
+    overlay: Awaited<ReturnType<typeof readPersonalWorkspaceOverlay>>,
+  ): {
     repoPaths: string[];
     repoFiles: Array<{ path: string; content: string }>;
     workspaceOverlayPaths: string[];
-  }> {
+  } {
     let { repoPaths, repoFiles } = scan;
     const workspaceOverlayPaths: string[] = [];
-    if (!access.develop || !runtimeHub) return { repoPaths, repoFiles, workspaceOverlayPaths };
-    const overlay = await readPersonalWorkspaceOverlay(
-      database,
-      runtimeHub,
-      userID,
-      projectID,
-      isTopologyCandidatePath,
-    );
     if (!overlay) return { repoPaths, repoFiles, workspaceOverlayPaths };
     const pathSet = new Set(repoPaths);
     for (const p of overlay.dirtyPaths) pathSet.add(p);
@@ -166,91 +182,113 @@ export function createSystemTopologyController(dependencies: {
   }
 
   return {
-    async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
+    async snapshot(
+      userID: string,
+      projectID: string,
+      options?: { includeRepo?: boolean | undefined },
+    ): Promise<SystemTopologySnapshot> {
       const access = await requireSystemAuthority(userID, projectID);
+      const includeRepo = options?.includeRepo ?? true;
 
-      const [[proj], hooks, agents, prodRuns, incidents, releases] = await Promise.all([
-        database.db
-          .select({
-            id: project.id,
-            name: project.name,
-            repositoryUrl: project.repositoryUrl,
-            systemLayout: project.systemLayout,
-            otelTopology: project.otelTopology,
-          })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .limit(1),
-        database.db
-          .select({ id: monitoringHook.id })
-          .from(monitoringHook)
-          .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
-          .limit(1),
-        database.db
-          .select({
-            id: projectAgent.id,
-            slug: projectAgent.slug,
-            name: projectAgent.name,
-            description: projectAgent.description,
-            mcpConnectionIds: projectAgent.mcpConnectionIds,
-            subAgentIds: projectAgent.subAgentIds,
-          })
-          .from(projectAgent)
-          .where(eq(projectAgent.projectId, projectID)),
-        database.db
-          .select({
-            id: projectAgentRun.id,
-            agentId: projectAgentRun.agentId,
-            entityName: projectAgentRun.entityName,
-            kind: projectAgentRun.kind,
-            status: projectAgentRun.status,
-            environment: projectAgentRun.environment,
-            promptVersion: projectAgentRun.promptVersion,
-            durationMs: projectAgentRun.durationMs,
-            feedbackScore: projectAgentRun.feedbackScore,
-          })
-          .from(projectAgentRun)
-          .where(
-            and(eq(projectAgentRun.projectId, projectID), eq(projectAgentRun.source, "production")),
-          )
-          .orderBy(desc(projectAgentRun.createdAt))
-          .limit(200),
-        database.db
-          .select({
-            id: monitoringIncident.id,
-            title: monitoringIncident.title,
-            status: monitoringIncident.state,
-            context: sql<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
-            ticketId: monitoringIncident.ticketId,
-            createdAt: monitoringIncident.lastSeenAt,
-          })
-          .from(monitoringIncident)
-          .where(eq(monitoringIncident.projectId, projectID))
-          .orderBy(desc(monitoringIncident.lastSeenAt))
-          .limit(60),
-        database.db
-          .select({
-            id: projectRelease.id,
-            version: projectRelease.version,
-            commitSha: projectRelease.commitSha,
-            publishedAt: projectRelease.publishedAt,
-            artifacts: projectRelease.artifacts,
-          })
-          .from(projectRelease)
-          .where(
-            and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
-          )
-          .orderBy(desc(projectRelease.publishedAt))
-          .limit(12),
-      ]);
+      const [{ proj, scan }, hooks, agents, prodRuns, hydratedIncidents, releases, mcps, overlay] =
+        await Promise.all([
+          database.db
+            .select({
+              id: project.id,
+              name: project.name,
+              repositoryUrl: project.repositoryUrl,
+              systemLayout: project.systemLayout,
+              otelTopology: project.otelTopology,
+            })
+            .from(project)
+            .where(eq(project.id, projectID))
+            .limit(1)
+            .then(async ([foundProject]) => ({
+              proj: foundProject,
+              scan: includeRepo
+                ? await scanProjectRepository(foundProject?.repositoryUrl)
+                : { repoPaths: [], repoFiles: [] },
+            })),
+          database.db
+            .select({ id: monitoringHook.id })
+            .from(monitoringHook)
+            .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
+            .limit(1),
+          database.db
+            .select({
+              id: projectAgent.id,
+              slug: projectAgent.slug,
+              name: projectAgent.name,
+              description: projectAgent.description,
+              mcpConnectionIds: projectAgent.mcpConnectionIds,
+              subAgentIds: projectAgent.subAgentIds,
+            })
+            .from(projectAgent)
+            .where(eq(projectAgent.projectId, projectID)),
+          database.db
+            .select({
+              id: projectAgentRun.id,
+              agentId: projectAgentRun.agentId,
+              entityName: projectAgentRun.entityName,
+              kind: projectAgentRun.kind,
+              status: projectAgentRun.status,
+              environment: projectAgentRun.environment,
+              promptVersion: projectAgentRun.promptVersion,
+              durationMs: projectAgentRun.durationMs,
+              feedbackScore: projectAgentRun.feedbackScore,
+            })
+            .from(projectAgentRun)
+            .where(
+              and(
+                eq(projectAgentRun.projectId, projectID),
+                eq(projectAgentRun.source, "production"),
+              ),
+            )
+            .orderBy(desc(projectAgentRun.createdAt))
+            .limit(200),
+          database.db
+            .select({
+              id: monitoringIncident.id,
+              title: monitoringIncident.title,
+              status: monitoringIncident.state,
+              context: sql<string>`coalesce(${monitoringIncident.meta}->>'context', '')`,
+              ticketId: monitoringIncident.ticketId,
+              createdAt: monitoringIncident.lastSeenAt,
+            })
+            .from(monitoringIncident)
+            .where(eq(monitoringIncident.projectId, projectID))
+            .orderBy(desc(monitoringIncident.lastSeenAt))
+            .limit(60)
+            .then((rows) =>
+              Promise.all(
+                rows.map(async (i) => ({
+                  ...i,
+                  context: await readTextBlob(i.context),
+                  createdAt: i.createdAt.toISOString(),
+                })),
+              ),
+            ),
+          database.db
+            .select({
+              id: projectRelease.id,
+              version: projectRelease.version,
+              commitSha: projectRelease.commitSha,
+              publishedAt: projectRelease.publishedAt,
+              artifacts: projectRelease.artifacts,
+            })
+            .from(projectRelease)
+            .where(
+              and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
+            )
+            .orderBy(desc(projectRelease.publishedAt))
+            .limit(12),
+          loadOptionalMcpConnections(userID, projectID),
+          readBoundedPersonalOverlay(access, userID, projectID, includeRepo),
+        ]);
 
-      const mcps = await loadOptionalMcpConnections(userID, projectID);
-      const scan = await scanProjectRepository(proj?.repositoryUrl);
-      const { repoPaths, repoFiles, workspaceOverlayPaths } = await mergePersonalWorkspaceOverlay(
-        access,
-        userID,
-        projectID,
+      const { repoPaths, repoFiles, workspaceOverlayPaths } = mergePersonalWorkspaceOverlay(
         scan,
+        overlay,
       );
 
       const releaseSummaries: SystemTopologyReleaseSummary[] = releases
@@ -273,14 +311,6 @@ export function createSystemTopologyController(dependencies: {
         services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
         edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
       };
-
-      const hydratedIncidents = await Promise.all(
-        incidents.map(async (i) => ({
-          ...i,
-          context: await readTextBlob(i.context),
-          createdAt: i.createdAt.toISOString(),
-        })),
-      );
 
       return synthesizeSystemTopology({
         projectId: projectID,

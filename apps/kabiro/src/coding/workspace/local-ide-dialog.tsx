@@ -1,9 +1,10 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getSSHGatewayInfo } from "../../platform/server-functions/access";
 import { serverCall } from "../../platform/server-functions/result";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
 
 export type LocalConnectTarget = {
   workspaceID?: string | undefined;
@@ -20,17 +21,24 @@ export function LocalIDEDialog(props: {
   onClose: () => void;
 }) {
   const [copiedKey, setCopiedKey] = createSignal<"prompt" | "url" | "ssh" | undefined>(undefined);
-  const [sshInfo, setSSHInfo] = createSignal<{ enabled: boolean; host: string; port: number }>();
 
-  createEffect(
+  const sshInfoQuery = createLiveQuery<{ enabled: boolean; host: string; port: number }, true>({
+    scope: () => (props.open ? true : undefined),
+    readSource: () => null,
+    staleCacheKey: () => "ssh:gateway-info",
+    fetch: async (_scope, signal) =>
+      serverCall(getSSHGatewayInfo({ ...(signal ? { signal } : {}), data: [] })).catch(() => ({
+        enabled: false,
+        host: "",
+        port: 2222,
+      })),
+    fallbackError: "",
+  });
+
+  createChangeEffect(
     () => props.open,
     (open) => {
-      if (!open) return;
-      setCopiedKey(undefined);
-      if (sshInfo() !== undefined) return;
-      void serverCall(getSSHGatewayInfo({ data: [] }))
-        .then((info) => setSSHInfo(info))
-        .catch(() => setSSHInfo({ enabled: false, host: "", port: 2222 }));
+      if (open) setCopiedKey(undefined);
     },
   );
 
@@ -44,7 +52,7 @@ export function LocalIDEDialog(props: {
   const mcpURL = () => `${origin()}/api/mcp`;
 
   const sshCommand = createMemo(() => {
-    const info = sshInfo();
+    const info = sshInfoQuery.data();
     const workspaceID = props.target?.workspaceID?.trim();
     if (!info?.enabled || !info.host || !workspaceID) return "";
     try {

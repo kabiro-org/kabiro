@@ -11,6 +11,8 @@ import {
   type StatusObservation,
 } from "./hub-frames";
 
+export type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
+
 export class RuntimeChannelState {
   readonly terminalSockets = new WeakSet<ServerWebSocket<RuntimeSocketData>>();
   readonly failedSourceParents = new WeakSet<ServerWebSocket<RuntimeSocketData>>();
@@ -32,6 +34,9 @@ export class RuntimeChannelState {
   readonly #activity = new Map<string, AttemptActivity>();
   readonly idleClaims = new Set<string>();
   readonly #appRunning: Array<(attemptID: string, app: string) => void> = [];
+  readonly #connectivityListeners = new Set<
+    (attemptID: string, event: RuntimeConnectivityEvent) => void
+  >();
   readonly #updateWaiters = new Map<string, Set<() => void>>();
   readonly #now: () => number;
 
@@ -81,6 +86,23 @@ export class RuntimeChannelState {
 
   onAppRunning(listener: (attemptID: string, app: string) => void) {
     this.#appRunning.push(listener);
+  }
+
+  onConnectivityChange(
+    listener: (attemptID: string, event: RuntimeConnectivityEvent) => void,
+  ): () => void {
+    this.#connectivityListeners.add(listener);
+    return () => this.#connectivityListeners.delete(listener);
+  }
+
+  #emitConnectivity(attemptID: string, event: RuntimeConnectivityEvent) {
+    for (const listener of this.#connectivityListeners) {
+      try {
+        listener(attemptID, event);
+      } catch {
+        // Advisory connectivity listeners must never interrupt WebSocket callbacks.
+      }
+    }
   }
 
   onCommandState(listener: (attemptID: string, data: string) => void) {
@@ -198,6 +220,7 @@ export class RuntimeChannelState {
   ) {
     if (socket.data.kind !== "connector") return;
     const { attemptID, role } = socket.data;
+    const wasConnected = this.connected(attemptID);
     const connections = role === "parent" ? this.parents : this.children;
     const existing = connections.get(attemptID);
     this.readyChildren.delete(socket);
@@ -217,6 +240,10 @@ export class RuntimeChannelState {
       }
     }
     this.touch(attemptID);
+    if (!wasConnected && this.connected(attemptID)) {
+      this.#notifyWaiters(attemptID);
+      this.#emitConnectivity(attemptID, "connected");
+    }
   }
 
   isCurrentConnector(socket: ServerWebSocket<RuntimeSocketData>): boolean {
@@ -293,6 +320,7 @@ export class RuntimeChannelState {
     if (this.ready(attemptID)) {
       this.#notifyWaiters(attemptID);
       this.observeStatus(socket, "ready");
+      this.#emitConnectivity(attemptID, "ready");
     }
   }
 
@@ -396,8 +424,10 @@ export class RuntimeChannelState {
     if (this.ready(attemptID)) {
       this.#notifyWaiters(attemptID);
       this.observeStatus(socket, "ready");
+      this.#emitConnectivity(attemptID, "ready");
     } else if (this.sourceParents.has(socket)) {
       this.observeStatus(socket, "source-ready");
+      this.#emitConnectivity(attemptID, "source-ready");
     }
     this.#notifyWaiters(attemptID);
   }
@@ -458,10 +488,14 @@ export class RuntimeChannelState {
     if (connections.get(socket.data.attemptID) === socket) {
       const role = socket.data.role;
       const attemptID = socket.data.attemptID;
+      const wasConnected = this.connected(attemptID);
       connections.delete(socket.data.attemptID);
       if (role === "parent" && this.#processes.get(attemptID)?.delete("setup"))
         this.processEvents.changed(attemptID);
       failAttemptStreams(attemptID, "Runtime channel disconnected", socket);
+      if (wasConnected && !this.connected(attemptID)) {
+        this.#emitConnectivity(attemptID, "disconnected");
+      }
       if (this.terminalSockets.has(socket)) return;
       this.observeStatus(socket, "reconnecting", `${role} connector reconnecting`);
       const timerKey = `${attemptID}:${role}`;
@@ -501,6 +535,7 @@ export class RuntimeChannelState {
       if (disconnected) clearTimeout(disconnected);
       this.disconnectTimers.delete(key);
     }
+    const wasConnected = this.connected(attemptID);
     const parent = this.parents.get(attemptID);
     const child = this.children.get(attemptID);
     this.parents.delete(attemptID);
@@ -511,6 +546,7 @@ export class RuntimeChannelState {
     this.appTargets.delete(attemptID);
     parent?.close(1000, "Runtime stopped");
     child?.close(1000, "Runtime stopped");
+    if (wasConnected) this.#emitConnectivity(attemptID, "disconnected");
   }
 
   connected(attemptID: string) {

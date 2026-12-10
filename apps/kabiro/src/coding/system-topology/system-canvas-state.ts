@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type {
   DeployPlanAction,
@@ -11,8 +11,8 @@ import type {
   SystemTopologyNode,
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import {
   approveAndApplyDeployPromotion,
   cancelDeployPromotion,
@@ -22,6 +22,7 @@ import {
 } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
+import { plainErrorMessage } from "../../shared/command-error";
 import type { CardConnectionChip } from "./system-architecture-stack";
 import type { SystemCanvasWorkspaceProps, SystemStudioTab } from "./system-canvas-workspace";
 import type { StudioOrchestratorHandoff, SystemDeployData } from "./system-studio-workspace";
@@ -361,45 +362,53 @@ function resolveSelectedTargetId(
   return undefined;
 }
 
-async function fetchLocalCanvasData(
-  projectID: string,
-  callbacks: {
-    setSnapshot: (v: SystemTopologySnapshot) => void;
-    setDeployData: (v: SystemDeployData) => void;
-    setError: (v: string) => void;
-    setLoading: (v: boolean) => void;
-  },
-) {
-  callbacks.setLoading(true);
-  try {
-    const [next, deploy] = await Promise.all([
-      serverCall(getProjectSystemTopology({ data: [projectID] })),
-      serverCall(listProjectDeployTargets({ data: [projectID] })).catch(() => null),
-    ]);
-    callbacks.setSnapshot(next);
-    if (deploy) callbacks.setDeployData(deploy);
-  } catch (cause) {
-    callbacks.setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-  } finally {
-    callbacks.setLoading(false);
-  }
-}
+type LocalCanvasData = {
+  topology: SystemTopologySnapshot | null;
+  deployData: SystemDeployData | null;
+};
 
 function createCanvasDataLoader(props: SystemCanvasWorkspaceProps, setError: (v: string) => void) {
-  const [localSnapshot, setLocalSnapshot] = createSignal<SystemTopologySnapshot | null>(null);
-  const [localDeployData, setLocalDeployData] = createSignal<SystemDeployData | null>(null);
-  const [localLoading, setLocalLoading] = createSignal(true);
   const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
 
   const isControlled = () => props.onRefresh !== undefined;
+  const localQuery = createLiveQuery<LocalCanvasData>({
+    scope: () =>
+      !isControlled() && props.projectID && props.active !== false ? props.projectID : undefined,
+    readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
+    staleCacheKey: (projectId) => `system-topology:${projectId}`,
+    fetch: async (projectID, signal): Promise<LocalCanvasData> => {
+      const request = signal ? { signal } : {};
+      const [topology, deployData] = await Promise.all([
+        serverCall(getProjectSystemTopology({ data: [projectID], ...request })),
+        serverCall(listProjectDeployTargets({ data: [projectID], ...request })).catch(() => null),
+      ]);
+      return { topology, deployData };
+    },
+    fallbackError: "",
+    formatError: (cause) =>
+      plainErrorMessage(cause instanceof Error ? cause.message : String(cause)),
+    onSuccess: () => setError(""),
+    onError: (cause) =>
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause))),
+  });
+
   const snapshot = createMemo(() =>
-    isControlled() ? (props.sharedTopology ?? localSnapshot()) : localSnapshot(),
+    isControlled()
+      ? (props.sharedTopology ?? localQuery.data()?.topology ?? null)
+      : (localQuery.data()?.topology ?? null),
   );
   const deployData = createMemo(() =>
-    isControlled() ? (props.sharedDeployData ?? localDeployData()) : localDeployData(),
+    isControlled()
+      ? (props.sharedDeployData ?? localQuery.data()?.deployData ?? null)
+      : (localQuery.data()?.deployData ?? null),
   );
   const loading = createMemo(() =>
-    isControlled() ? Boolean(props.sharedLoading) : localLoading(),
+    isControlled()
+      ? Boolean(props.sharedLoading)
+      : localQuery.loading() ||
+        (!localQuery.data() &&
+          !localQuery.error() &&
+          Boolean(props.projectID && props.active !== false)),
   );
   const targets = createMemo<DeployTargetView[]>(() => deployData()?.targets ?? []);
   const promotions = createMemo<DeployPromotionView[]>(() => deployData()?.promotions ?? []);
@@ -411,7 +420,7 @@ function createCanvasDataLoader(props: SystemCanvasWorkspaceProps, setError: (v:
     return tgt ? promotions().find((p) => p.targetId === tgt.id) : undefined;
   });
 
-  createEffect(
+  createChangeEffect(
     () => [targets(), props.selectedTargetId] as const,
     ([list, preferred]) => {
       const next = resolveSelectedTargetId(list, preferred, selectedTargetId());
@@ -425,19 +434,15 @@ function createCanvasDataLoader(props: SystemCanvasWorkspaceProps, setError: (v:
       await props.onRefresh();
       return;
     }
-    await fetchLocalCanvasData(props.projectID, {
-      setSnapshot: setLocalSnapshot,
-      setDeployData: setLocalDeployData,
-      setError,
-      setLoading: setLocalLoading,
-    });
+    await localQuery.reload();
   }
 
-  createEffect(
-    () => [props.projectID, props.active, props.refreshTrigger] as const,
-    ([id, active]) => {
-      if (id && active !== false && !isControlled()) void refreshData();
+  createChangeEffect(
+    () => props.refreshTrigger,
+    () => {
+      if (props.projectID && props.active !== false && !isControlled()) void localQuery.reload();
     },
+    { defer: true },
   );
 
   return {
@@ -459,8 +464,19 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
   const [envFilter, setEnvFilter] = createSignal<string>("all");
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
+  const [pendingComponents, setPendingComponents] = createSignal<SystemComponentCatalogItem[]>([]);
 
   const data = createCanvasDataLoader(props, setError);
+  let lastTopologyNodeCount = 0;
+  createChangeEffect(
+    () => data.snapshot()?.nodes.length ?? 0,
+    (count) => {
+      if (lastTopologyNodeCount > 0 && count !== lastTopologyNodeCount) {
+        setPendingComponents([]);
+      }
+      lastTopologyNodeCount = count;
+    },
+  );
   const runners = createPromotionRunners({
     projectID: () => props.projectID,
     activeTarget: data.activeTarget,
@@ -498,6 +514,10 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
     selectedNodeId,
     setSelectedNodeId,
     setHoveredNodeId,
+    pendingComponents,
+    dismissPendingComponent(id: string) {
+      setPendingComponents((prev) => prev.filter((item) => item.id !== id));
+    },
     runners,
     view,
     openSystemChat,
@@ -518,7 +538,15 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
     handleAddComponent(entry: SystemComponentCatalogItem) {
       setAddMenuOpen(false);
       setSelectedNodeId(null);
-      openSystemChat(buildAddComponentHandoff(entry, data.activeTarget()));
+      const handoff = buildAddComponentHandoff(entry, data.activeTarget());
+      if (props.personalWorkspaceID && props.onOpenStudioOrchestrator) {
+        setPendingComponents((prev) =>
+          prev.some((item) => item.id === entry.id) ? prev : [...prev, entry],
+        );
+        openSystemChat({ ...handoff, autoSend: true, background: true });
+        return;
+      }
+      openSystemChat(handoff);
     },
   };
 }

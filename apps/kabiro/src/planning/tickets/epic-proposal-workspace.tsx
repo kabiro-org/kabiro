@@ -4,50 +4,37 @@ import { epicProposalProblem } from "../../agents/conversations/client";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
-import { Textarea } from "../../app/ui/input";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import { MarkdownEditor } from "../editor/markdown-editor";
+import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
+import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
+import { AcceptanceCriteriaList, OutOfScopeList } from "./requirement-criteria";
 
 const PROPOSAL_LABEL_CLASS = "epic-proposal-label mt-4 mb-0 text-xs text-ink-muted";
 
-function ProposalListSection(props: {
-  heading: string;
-  items: readonly string[];
-  emptyText?: string;
-  placeholder: string;
-  ariaLabel: (itemIndex: number) => string;
-  onItemChange: (itemIndex: number, value: string) => void;
-}) {
-  return (
-    <>
-      <h3 class="mt-4 mb-2 font-sans text-sm font-medium leading-[var(--leading-label)]">
-        {props.heading}
-      </h3>
-      <For
-        each={props.items.map((_, i) => i)}
-        fallback={props.emptyText ? <p class="muted">{props.emptyText}</p> : undefined}
-      >
-        {(itemIndex) => (
-          <div class="specification-list-item grid min-w-0 grid-cols-[var(--space-5)_minmax(0,1fr)] items-start gap-2 [.specification-list-item+&]:border-t [.specification-list-item+&]:border-line-subtle [.specification-list-item+&]:pt-1.5">
-            <span
-              class="requirement-marker py-1 text-center text-xs leading-[calc(var(--text-md)*var(--leading-body))] text-ink-muted"
-              aria-hidden="true"
-            >
-              ·
-            </span>
-            <Textarea
-              class="specification-rich-text -mx-1.5 min-h-6 px-1.5 py-1 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0"
-              rows={1}
-              aria-label={props.ariaLabel(itemIndex)}
-              placeholder={props.placeholder}
-              value={props.items[itemIndex] ?? ""}
-              onValueChange={(nextValue) => props.onItemChange(itemIndex, nextValue)}
-            />
-          </div>
-        )}
-      </For>
-    </>
-  );
+function insertStringAt(
+  items: readonly string[],
+  afterIndex?: number,
+): { next: string[]; insertedIndex: number } {
+  if (afterIndex === undefined || afterIndex < 0 || afterIndex >= items.length) {
+    return { next: [...items, ""], insertedIndex: items.length };
+  }
+  const insertedIndex = afterIndex + 1;
+  return {
+    next: [...items.slice(0, insertedIndex), "", ...items.slice(insertedIndex)],
+    insertedIndex,
+  };
+}
+
+function moveStringItem(items: readonly string[], index: number, direction: -1 | 1): string[] {
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= items.length) return [...items];
+  const next = [...items];
+  const current = next[index];
+  const swap = next[target];
+  if (current === undefined || swap === undefined) return next;
+  next[index] = swap;
+  next[target] = current;
+  return next;
 }
 
 export function EpicProposalWorkspace(props: {
@@ -67,6 +54,8 @@ export function EpicProposalWorkspace(props: {
   }
   const [proposal, setProposal] = createSignal(initial);
   const [error, setError] = createSignal("");
+  let outcomeEditor: DocumentEditorHandle | undefined;
+  const memberEditors = new Map<string, DocumentEditorHandle>();
   function update(value: EpicProposal) {
     setProposal(value);
     try {
@@ -104,13 +93,13 @@ export function EpicProposalWorkspace(props: {
       <div class="ticket-document relative mx-auto block w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4">
         <h2 class="sr-only">{t("tickets.epicProposalHeading")}</h2>
         <header class="ticket-status-row workspace-heading min-h-[var(--control-height)] [&>.ticket-document-notice]:mt-2">
-          <Textarea
-            class="ticket-draft-title workspace-heading-title m-0 block min-h-[var(--control-height)] w-auto resize-none overflow-hidden rounded-xs border-0 bg-transparent px-0 py-1 font-sans text-xl font-medium leading-[var(--leading-label)] text-ink [field-sizing:content] [overflow-wrap:anywhere] max-[520px]:basis-full"
-            rows={1}
-            aria-label={t("tickets.epicTitleLabel")}
+          <DocumentTitle
+            class="ticket-draft-title workspace-heading-title w-auto max-[520px]:basis-full"
+            label={t("tickets.epicTitleLabel")}
             placeholder={t("tickets.epicTitleLabel")}
             value={proposal().epic.title}
-            onValueChange={(title) =>
+            onEnter={() => outcomeEditor?.element.focus()}
+            onChange={(title) =>
               update({
                 ...proposal(),
                 epic: { ...proposal().epic, title },
@@ -138,9 +127,12 @@ export function EpicProposalWorkspace(props: {
           </Show>
         </header>
         <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.outcomeLabel")}</p>
-        <MarkdownEditor
+        <DocumentEditor
           label={t("tickets.epicOutcomeAria")}
           value={proposal().epic.description}
+          onHandle={(handle) => {
+            outcomeEditor = handle;
+          }}
           onChange={(description) =>
             update({ ...proposal(), epic: { ...proposal().epic, description } })
           }
@@ -155,36 +147,42 @@ export function EpicProposalWorkspace(props: {
                     <small>{t("tickets.epicProposalExistingTicket")}</small>
                   </Show>
                 </header>
-                <Textarea
-                  class="ticket-inline-title -mx-1 block min-h-8 min-w-0 px-1 py-0.5 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]"
-                  rows={1}
-                  aria-label={t("tickets.epicProposalMemberTitleAria", { number: index() + 1 })}
+                <DocumentTitle
+                  class="ticket-inline-title"
+                  label={t("tickets.epicProposalMemberTitleAria", { number: index() + 1 })}
                   placeholder={t("tickets.ticketTitleLabel")}
-                  readonly={Boolean(item().existingTicketId)}
+                  editable={!item().existingTicketId}
                   value={item().title}
-                  onValueChange={(title) => member(item().key, { title })}
+                  onEnter={() => memberEditors.get(item().key)?.element.focus()}
+                  onChange={(title) => member(item().key, { title })}
                 />
                 <Show
                   when={!item().existingTicketId}
                   fallback={<p class="muted">{item().description}</p>}
                 >
                   <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.descriptionLabel")}</p>
-                  <MarkdownEditor
+                  <DocumentEditor
                     label={t("tickets.epicProposalMemberDescAria", { number: index() + 1 })}
                     value={item().description}
+                    onHandle={(handle) => {
+                      memberEditors.set(item().key, handle);
+                    }}
                     onChange={(description) => member(item().key, { description })}
                   />
                   <p class={PROPOSAL_LABEL_CLASS}>{t("tickets.outcomeLabel")}</p>
-                  <MarkdownEditor
+                  <DocumentEditor
                     label={t("tickets.epicProposalMemberOutcomeAria", { number: index() + 1 })}
                     value={item().requirement.summary}
                     onChange={(summary) =>
                       member(item().key, { requirement: { ...item().requirement, summary } })
                     }
                   />
-                  <ProposalListSection
-                    heading={t("tickets.acceptanceCriteria")}
-                    items={item().requirement.acceptanceCriteria}
+                  <AcceptanceCriteriaList
+                    editable={true}
+                    items={item().requirement.acceptanceCriteria.map((value, criterionIndex) => ({
+                      id: `${item().key}:ac:${criterionIndex}`,
+                      text: value,
+                    }))}
                     placeholder={t("tickets.epicProposalCriterionPlaceholder")}
                     ariaLabel={(criterionIndex) =>
                       t("tickets.epicProposalMemberCriterionAria", {
@@ -192,7 +190,7 @@ export function EpicProposalWorkspace(props: {
                         criterion: criterionIndex + 1,
                       })
                     }
-                    onItemChange={(criterionIndex, nextValue) =>
+                    onChange={(criterionIndex, nextValue) =>
                       member(item().key, {
                         requirement: {
                           ...item().requirement,
@@ -202,10 +200,46 @@ export function EpicProposalWorkspace(props: {
                         },
                       })
                     }
+                    onAdd={(afterIndex) => {
+                      const { next, insertedIndex } = insertStringAt(
+                        item().requirement.acceptanceCriteria,
+                        afterIndex,
+                      );
+                      member(item().key, {
+                        requirement: { ...item().requirement, acceptanceCriteria: next },
+                      });
+                      return `${item().key}:ac:${insertedIndex}`;
+                    }}
+                    onRemove={(criterionIndex) => {
+                      const next = item().requirement.acceptanceCriteria.filter(
+                        (_, i) => i !== criterionIndex,
+                      );
+                      member(item().key, {
+                        requirement: { ...item().requirement, acceptanceCriteria: next },
+                      });
+                      return next.length > 0
+                        ? `${item().key}:ac:${Math.max(0, criterionIndex - 1)}`
+                        : undefined;
+                    }}
+                    onMove={(criterionIndex, direction) =>
+                      member(item().key, {
+                        requirement: {
+                          ...item().requirement,
+                          acceptanceCriteria: moveStringItem(
+                            item().requirement.acceptanceCriteria,
+                            criterionIndex,
+                            direction,
+                          ),
+                        },
+                      })
+                    }
                   />
-                  <ProposalListSection
-                    heading={t("tickets.outOfScope")}
-                    items={item().requirement.nonGoals}
+                  <OutOfScopeList
+                    editable={true}
+                    items={item().requirement.nonGoals.map((value, nonGoalIndex) => ({
+                      id: `${item().key}:ng:${nonGoalIndex}`,
+                      text: value,
+                    }))}
                     emptyText={t("tickets.noneSpecified")}
                     placeholder={t("tickets.epicProposalNonGoalPlaceholder")}
                     ariaLabel={(nonGoalIndex) =>
@@ -214,12 +248,43 @@ export function EpicProposalWorkspace(props: {
                         nonGoal: nonGoalIndex + 1,
                       })
                     }
-                    onItemChange={(nonGoalIndex, nextValue) =>
+                    onChange={(nonGoalIndex, nextValue) =>
                       member(item().key, {
                         requirement: {
                           ...item().requirement,
                           nonGoals: item().requirement.nonGoals.map((value, i) =>
                             i === nonGoalIndex ? nextValue : value,
+                          ),
+                        },
+                      })
+                    }
+                    onAdd={(afterIndex) => {
+                      const { next, insertedIndex } = insertStringAt(
+                        item().requirement.nonGoals,
+                        afterIndex,
+                      );
+                      member(item().key, {
+                        requirement: { ...item().requirement, nonGoals: next },
+                      });
+                      return `${item().key}:ng:${insertedIndex}`;
+                    }}
+                    onRemove={(nonGoalIndex) => {
+                      const next = item().requirement.nonGoals.filter((_, i) => i !== nonGoalIndex);
+                      member(item().key, {
+                        requirement: { ...item().requirement, nonGoals: next },
+                      });
+                      return next.length > 0
+                        ? `${item().key}:ng:${Math.max(0, nonGoalIndex - 1)}`
+                        : undefined;
+                    }}
+                    onMove={(nonGoalIndex, direction) =>
+                      member(item().key, {
+                        requirement: {
+                          ...item().requirement,
+                          nonGoals: moveStringItem(
+                            item().requirement.nonGoals,
+                            nonGoalIndex,
+                            direction,
                           ),
                         },
                       })

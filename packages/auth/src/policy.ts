@@ -32,6 +32,11 @@ export type IdentityPolicy = {
   setupCommandID?: string;
   emergencyOnly?: boolean;
 };
+export type IdentityPolicyStatus = {
+  readonly sessionDays: number;
+  readonly companySignIn: boolean;
+  readonly emergencyOnly: boolean;
+};
 export type AccountAccess = {
   id: string;
   userId: string;
@@ -70,7 +75,7 @@ const BLOCKED_SELF_SERVICE_PATHS = new Set([
   "/sign-in/social",
 ]);
 
-const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
+export const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object";
@@ -93,6 +98,8 @@ export function isSessionPolicyDisallowed(
 ): boolean {
   if (session.loginMethod === "identity-test") return true;
   if (policy.emergencyOnly && userId !== emergencyAdministratorID) return true;
+  if (policy.provider && session.loginMethod === "password" && userId !== emergencyAdministratorID)
+    return true;
   return (
     session.loginMethod === "sso" &&
     Date.now() - session.authenticatedAt.getTime() > SSO_SESSION_MAX_AGE_MS

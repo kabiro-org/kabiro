@@ -453,6 +453,64 @@ async function resumeAlreadyActiveActor(
   return before;
 }
 
+export async function recordCrashedAttemptIn(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  actor: NativeActor,
+) {
+  if (actor.status.state !== "ACTOR_STATE_CRASHED") return;
+  const failure =
+    actor.status.crash?.message === "killed for exceeding its memory limit"
+      ? "Native execution exceeded its memory limit. Its latest filesystem state is not a confirmed recovery point; retained resources were not reverted or replaced."
+      : "Native execution crashed. A pending snapshot is not a confirmed recovery point; retained resources were not reverted or replaced.";
+  await drizzleTransaction(sql)
+    .update(runtimeAttempt)
+    .set({ state: "failed", failure, updatedAt: expression`now()` })
+    .where(
+      and(
+        eq(runtimeAttempt.id, ctx.attemptID),
+        inArray(runtimeAttempt.state, ["starting", "ready", "pausing", "paused", "failed"]),
+        isNull(runtimeAttempt.stopIntendedAt),
+        expression`(${runtimeAttempt.state}<>'failed' OR ${runtimeAttempt.failure} IS DISTINCT FROM ${failure})`,
+      ),
+    );
+}
+
+async function dispatchResumeRPC(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  userID: string | null,
+  sourceOnly: boolean | "start",
+) {
+  try {
+    await ctx.call("ResumeActor", { actor: ctx.ref });
+  } catch (cause) {
+    if (
+      (ctx.verificationID || ctx.workspaceID) &&
+      userID &&
+      cause instanceof SubstrateRPCError &&
+      cause.code === "ResourceExhausted"
+    ) {
+      const waiting = await recordCapacityWaitOnExhausted(ctx, sql, userID, sourceOnly);
+      if (waiting && ctx.workspaceID)
+        throw new CommandError(
+          "unavailable",
+          "Waiting for available compute capacity — no worker has room for this Workspace yet. Your files are safe; retry shortly.",
+        );
+    }
+    try {
+      const observedAfterError = await observe(ctx, sql, await binding(ctx, sql));
+      await recordCrashedAttemptIn(ctx, sql, observedAfterError);
+    } catch {
+      // Preserve the original ResumeActor error if re-observation fails.
+    }
+    throw cause;
+  }
+  const observed = await observe(ctx, sql, await binding(ctx, sql));
+  await recordCrashedAttemptIn(ctx, sql, observed);
+  return observed;
+}
+
 export async function resumeActorIn(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -468,14 +526,11 @@ export async function resumeActorIn(
     initialBefore,
   );
   const saved = reconciled.saved;
-  let before = reconciled.before;
+  const before = reconciled.before;
   if (["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(before.status.state))
     return resumeAlreadyActiveActor(ctx, sql, saved, before, userID, sourceOnly);
-  if (before.status.state === "ACTOR_STATE_CRASHED" && saved.checkpoint) {
-    // Automatically revert a crashed Actor (e.g. OOM) back to its last confirmed
-    // snapshot so Workspaces self-heal instead of staying permanently wedged.
-    await ctx.call("RevertActor", { actor: ctx.ref });
-    before = await observe(ctx, sql, saved);
+  if (before.status.state === "ACTOR_STATE_CRASHED") {
+    await recordCrashedAttemptIn(ctx, sql, before);
   }
   if (before.status.state !== "ACTOR_STATE_SUSPENDED")
     throw new CommandError(
@@ -527,25 +582,7 @@ export async function resumeActorIn(
       .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
   });
   allow(ctx, before.metadata.uid);
-  try {
-    await ctx.call("ResumeActor", { actor: ctx.ref });
-  } catch (cause) {
-    if (
-      (ctx.verificationID || ctx.workspaceID) &&
-      userID &&
-      cause instanceof SubstrateRPCError &&
-      cause.code === "ResourceExhausted"
-    ) {
-      const waiting = await recordCapacityWaitOnExhausted(ctx, sql, userID, sourceOnly);
-      if (waiting && ctx.workspaceID)
-        throw new CommandError(
-          "unavailable",
-          "Waiting for available compute capacity — no worker has room for this Workspace yet. Your files are safe; retry shortly.",
-        );
-    }
-    throw cause;
-  }
-  return observe(ctx, sql, await binding(ctx, sql));
+  return dispatchResumeRPC(ctx, sql, userID, sourceOnly);
 }
 
 async function resolveSuspendOperation(

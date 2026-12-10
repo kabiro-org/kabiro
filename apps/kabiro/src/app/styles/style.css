@@ -263,7 +263,6 @@
   /* Kabiro desktop & painting backdrop */
   .kabiro-desktop {
     --hairline: var(--line-default);
-    --notices-inset: 0px;
     --desktop-gutter: 10px;
     position: relative;
     overflow-x: clip;
@@ -296,7 +295,6 @@
     min-width: 0;
     min-height: 0;
     height: 100%;
-    padding-top: var(--notices-inset);
   }
 
   .kabiro-desktop:not([data-space]):has(> .workspace-window) {

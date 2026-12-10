@@ -1,4 +1,5 @@
 import {
+  type AgentReasoningEffort,
   DEFAULT_AGENT_CAPABILITIES,
   extractMastraRoot,
   isMastraCandidatePath,
@@ -351,6 +352,15 @@ function parseEvalList(raw: string): Array<{ name: string; prompt: string; expec
   );
 }
 
+function parseAgentReasoningEffort(source: string): AgentReasoningEffort | null {
+  const raw = (strField(source, "reasoningEffort") ?? strField(source, "thinkingLevel"))
+    ?.trim()
+    .toLowerCase();
+  if (raw === "minimal" || raw === "low") return "low";
+  if (raw === "medium" || raw === "high") return raw;
+  return null;
+}
+
 function parseFileBasedRepoAgent(
   file: RepoFile,
   folder: string,
@@ -361,12 +371,7 @@ function parseFileBasedRepoAgent(
 ): RepoAgentSummary {
   const folderPrefix = file.path.replace(/config\.(?:ts|js|mjs)$/, "");
   const id = strField(file.content, "id") ?? folder;
-  const tempMatch = file.content.match(/\btemperature\s*:\s*(-?\d+(?:\.\d+)?)/);
-  const parsedTemp = tempMatch?.[1] !== undefined ? Number(tempMatch[1]) : null;
-  const temperature =
-    parsedTemp !== null && Number.isFinite(parsedTemp) && parsedTemp >= 0 && parsedTemp <= 2
-      ? parsedTemp
-      : null;
+  const reasoningEffort = parseAgentReasoningEffort(file.content);
   const instructions = (fileMap.get(`${folderPrefix}instructions.md`) ?? "").trim();
 
   const skills: ProjectAgentSkill[] = [];
@@ -419,7 +424,7 @@ function parseFileBasedRepoAgent(
     path: file.path,
     mastraRoot,
     model: strField(file.content, "model") ?? null,
-    temperature,
+    reasoningEffort,
     instructionsPreview: instructions.slice(0, 400),
     instructions,
     skills,
@@ -435,6 +440,9 @@ function parseInlineRepoAgents(file: RepoFile, mastraRoot: string): RepoAgentSum
   const agents: RepoAgentSummary[] = [];
   for (const match of file.content.matchAll(/new\s+Agent\s*\(\s*\{/g)) {
     const snippet = extractBalancedBlock(file.content, match.index ?? 0);
+    // File-based agents are instantiated in index.ts via `new Agent({ ...fooConfig, ... })`;
+    // skip these wrappers so they don't show up as duplicate inline agents.
+    if (/\{\s*\.\.\.\w+Config\b/.test(snippet)) continue;
     const idField = strField(snippet, "id");
     const name = strField(snippet, "name") ?? idField ?? file.path.split("/").pop() ?? "Agent";
     const instr =
@@ -446,7 +454,7 @@ function parseInlineRepoAgents(file: RepoFile, mastraRoot: string): RepoAgentSum
       path: file.path,
       mastraRoot,
       model: strField(snippet, "model") ?? null,
-      temperature: null,
+      reasoningEffort: parseAgentReasoningEffort(snippet),
       instructionsPreview: instr.slice(0, 400),
       instructions: instr,
       skills: [],

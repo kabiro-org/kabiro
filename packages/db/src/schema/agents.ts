@@ -43,6 +43,13 @@ export type ProjectAgentRevisionRecord = {
 
 export type ProjectAgentCapabilitiesRecord = {
   tools?: string[] | undefined;
+  mcpServers?: Array<{
+    id: string;
+    name: string;
+    url: string;
+    authEnvVar?: string | undefined;
+    enabled: boolean;
+  }>;
   voice?: {
     mode: "off" | "composite" | "realtime";
     provider?: string | undefined;
@@ -84,7 +91,7 @@ export const projectAgent = kabiroSchema.table(
     description: text("description").default("").notNull(),
     instructions: text("instructions").default("").notNull(),
     modelId: text("model_id"),
-    temperature: doublePrecision("temperature"),
+    reasoningEffort: text("reasoning_effort").$type<"low" | "medium" | "high">(),
     memoryEnabled: boolean("memory_enabled").default(true).notNull(),
     mcpConnectionIds: jsonb("mcp_connection_ids").$type<string[]>().default([]).notNull(),
     subAgentIds: jsonb("sub_agent_ids").$type<string[]>().default([]).notNull(),
@@ -127,8 +134,8 @@ export const projectAgent = kabiroSchema.table(
       sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 120)`,
     ),
     check(
-      "project_agent_temperature_check",
-      sql`(${table.temperature} IS NULL) OR ((${table.temperature} >= 0) AND (${table.temperature} <= 2))`,
+      "project_agent_reasoning_effort_check",
+      sql`(${table.reasoningEffort} IS NULL) OR (${table.reasoningEffort} = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))`,
     ),
   ],
 );

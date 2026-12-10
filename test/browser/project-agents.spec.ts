@@ -41,28 +41,35 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
 
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
 
-  // 1. Verify slim IDE-style project tree sidebar
+  // 1. Verify calm typographic top nav (Agents | Tools & MCPs | Tests & Traces)
   await expect(page.getByRole("button", { name: "Agents", exact: true }).first()).toBeVisible();
   await expect(
     page.getByRole("heading", { name: /Build your first project agent/i }),
   ).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Agents Studio" });
-  await expect(nav.getByRole("button", { name: "Workflows", exact: true })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /Agents/ })).toBeVisible();
   await expect(nav.getByRole("button", { name: /Tools & MCPs/ })).toBeVisible();
   await expect(nav.getByRole("button", { name: /Tests & Traces/ })).toBeVisible();
 
-  // 2. Create an agent via starter preset -> enters full-width 2-column focus editor
+  // 2. Create an agent via starter preset -> enters calm 2-zone document editor with explicit Flow toggle
   await page.getByRole("button", { name: /Customer Support Agent/i }).click();
   await expect(
     page.getByRole("heading", { name: "Customer Support Agent", exact: true }),
   ).toBeVisible();
+  await expect(page.locator('[data-agent-flow-canvas="true"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Flow", exact: true }).click();
+  await expect(page.locator('[data-agent-flow-canvas="true"]')).toBeVisible();
+  await page.getByRole("button", { name: "Flow", exact: true }).click();
+  await expect(page.locator('[data-agent-flow-canvas="true"]')).toHaveCount(0);
   await expect(page.getByText("Draft", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Chat", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Playground", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Playground", exact: true }).click();
   await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toBeVisible();
+  await page.getByRole("button", { name: "Configure", exact: true }).click();
 
-  // 3. Reference docs upload, inline prompt revision diff & Skills in the flat left document
-  await expect(page.getByRole("heading", { name: /^Reference docs \(0\)/i })).toBeVisible();
-  await expect(page.getByText(/connect an MCP server in Settings/i)).toBeVisible();
+  // 3. Calm Capabilities empty state, Reference docs upload & inline prompt revision diff
+  await expect(page.getByRole("heading", { name: /^Capabilities$/i })).toBeVisible();
+  await expect(page.getByText(/Uses its model and instructions only/i)).toBeVisible();
   await page.locator('.agents-workspace input[type="file"]').setInputFiles({
     name: "faq.md",
     mimeType: "text/markdown",
@@ -70,21 +77,19 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
   });
   await expect(page.getByText("faq.md")).toBeVisible();
 
+  await page.getByRole("button", { name: "More agent actions", exact: true }).click();
   await page.getByRole("button", { name: "Save snapshot" }).click();
-  await expect(page.getByRole("button", { name: /Prompt history/i })).toBeVisible();
+  const promptHistoryBtn = page
+    .locator("#agent-section-core")
+    .getByRole("button", { name: /Prompt history/i });
+  await expect(promptHistoryBtn).toBeVisible();
   const promptBox = page.locator("#agent-instructions-input");
   const originalPrompt = await promptBox.inputValue();
   await promptBox.fill(`${originalPrompt}\nAlways cite the order number.`);
-  await page.getByRole("button", { name: /Prompt history/i }).click();
+  await promptHistoryBtn.click();
   await page.getByRole("button", { name: "Diff", exact: true }).first().click();
   await expect(page.locator('[data-diff-kind="add"]').first()).toContainText("order number");
   await page.getByRole("button", { name: "Close prompt history" }).click();
-
-  await page.getByRole("button", { name: "Add skill" }).click();
-  await page.getByPlaceholder(/Skill name/i).fill("Polite Handoff");
-  await page.getByPlaceholder(/Markdown guidelines/i).fill("Always summarize before escalating.");
-  await page.getByRole("button", { name: "Add skill" }).last().click();
-  await expect(page.getByText("Polite Handoff")).toBeVisible();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
 
   // 4. Since no Mastra folder exists yet, "Integrate in repo" opens the 2-option dialog
@@ -95,7 +100,7 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
   await expect(page.getByText(/Automatic \(Recommended\)/i)).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
 
-  // 5. Add an Eval test case + Batch CSV import on the right workbench
+  // 5. Add an Eval test case + Batch CSV import in the Tests tab
   await page.getByRole("button", { name: /^Tests \(0\)/ }).click();
   await page.getByPlaceholder(/Test name/i).fill("Shipping duration");
   await page.getByPlaceholder(/User message/i).fill("How long does shipping take?");
@@ -114,18 +119,10 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
   await expect(page.getByText("Return window")).toBeVisible();
   await expect(page.getByText("VIP escalation")).toBeVisible();
 
-  // 6. Navigate back to Studio overview & verify Workflows, Tools & MCPs, Tests & Traces
+  // 6. Navigate back to Studio overview & verify Tools & MCPs and Tests & Traces
   await page.getByRole("button", { name: "← Studio" }).click();
-  await nav
-    .getByRole("button", { name: /Workflows/ })
-    .first()
-    .click();
-  await expect(
-    page.getByRole("heading", { name: /No workflows in repository yet/i }),
-  ).toBeVisible();
-
   await nav.getByRole("button", { name: /Tools & MCPs/ }).click();
-  await expect(page.getByRole("heading", { name: "Tools & MCPs" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Repository tools/ })).toBeVisible();
 
   await nav.getByRole("button", { name: /Tests & Traces/ }).click();
   await expect(page.getByText("Shipping duration")).toBeVisible();
@@ -200,11 +197,13 @@ test("Agents Studio Version Comparison Traces support Turn into test and Replay 
   });
   expect(otlpRes.status()).toBe(200);
 
-  // 3. Reload Agents Studio -> verify Studio Chat stays clean (production traces never pollute it)
+  // 3. Reload Agents Studio -> verify Studio Playground stays clean (production traces never pollute it)
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
   const studioNav = page.getByRole("navigation", { name: "Agents Studio" });
-  await expect(studioNav.getByRole("button", { name: /Customer Support Agent/i })).toBeVisible();
-  await studioNav.getByRole("button", { name: /Customer Support Agent/i }).click();
+  const agentRow = page.getByRole("button", { name: /Customer Support Agent/i }).first();
+  await expect(agentRow).toBeVisible();
+  await agentRow.click();
+  await page.getByRole("button", { name: "Playground", exact: true }).click();
   await expect(page.getByText(/Test Customer Support Agent live/i)).toBeVisible();
   await expect(page.getByText(/Refund 780 EUR/i)).toHaveCount(0);
 

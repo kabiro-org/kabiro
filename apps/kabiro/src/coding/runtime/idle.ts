@@ -8,6 +8,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   notInArray,
   or,
 } from "drizzle-orm";
@@ -273,6 +274,32 @@ export function createIdleCompute(
     }
   }
 
+  async function reconcileStalledPauses(recordError: (label: string, cause: unknown) => void) {
+    // Finish any interrupted workspace pauses (e.g. control-plane restart mid-checkpoint)
+    // that rollbackUnconfirmedPause intentionally left in 'pausing'.
+    const stalled = await database.db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(
+        and(
+          isNotNull(runtimeAttempt.workspaceId),
+          eq(runtimeAttempt.state, "pausing"),
+          isNull(runtimeAttempt.stopIntendedAt),
+          lt(runtimeAttempt.updatedAt, expression`now() - interval '30 seconds'`),
+        ),
+      )
+      .orderBy(asc(runtimeAttempt.updatedAt))
+      .limit(16);
+    for (const attempt of stalled) {
+      if (closed) return;
+      try {
+        await runtimes.pause(attempt.id);
+      } catch (cause) {
+        recordError("Interrupted pause reconciliation failed", cause);
+      }
+    }
+  }
+
   async function reconcile() {
     if (!idleMS || closed) return;
     const candidates = await database.db
@@ -311,6 +338,7 @@ export function createIdleCompute(
         recordError("Idle compute candidate failed", cause);
       }
     }
+    await reconcileStalledPauses(recordError);
     if (onSweep && !closed) {
       try {
         await onSweep();

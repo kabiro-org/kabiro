@@ -1,5 +1,5 @@
 import { type Accessor, createSignal, onCleanup } from "solid-js";
-import type { ProjectAgentProgress } from "#domain/conversation";
+import type { NonTicketConversationSpace, ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { isActiveTurnState } from "../../planning/tickets/client";
@@ -48,6 +48,7 @@ type Selection = Pick<
 export function createConversationState(input: {
   projectID: Accessor<string | undefined>;
   ticketID: Accessor<string | undefined>;
+  space?: Accessor<NonTicketConversationSpace>;
   selection: Selection;
   onEntry(entry: ConversationView["entries"][number]): void;
 }) {
@@ -145,9 +146,15 @@ export function createConversationState(input: {
   const current = () => {
     if (disposed) return undefined;
     const value = stored();
-    return value &&
-      value.projectId === input.projectID() &&
-      (value.ticketId ?? undefined) === input.ticketID() &&
+    if (!value) return undefined;
+    const expectedTicket = input.ticketID();
+    const expectedSpace: NonTicketConversationSpace = expectedTicket
+      ? "project"
+      : (input.space?.() ?? "project");
+    const valueSpace: NonTicketConversationSpace = value.space ?? "project";
+    return value.projectId === input.projectID() &&
+      (value.ticketId ?? undefined) === expectedTicket &&
+      valueSpace === expectedSpace &&
       (!input.selection.selected() ||
         (value.contextId ?? "original") === input.selection.selected())
       ? value

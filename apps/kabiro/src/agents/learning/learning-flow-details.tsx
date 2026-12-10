@@ -1,6 +1,7 @@
 import { bindLayer } from "@ui-sdk/core";
-import { createEffect, For, onCleanup, Show } from "solid-js";
+import { For, onCleanup, Show } from "solid-js";
 import { formatDateTime, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { editorPopoverPosition } from "../../planning/editor/client";
 import type { LearningFlowRecord } from "./flow";
 import {
@@ -23,7 +24,7 @@ export function LearningFlowPreview(props: {
   onDismiss: () => void;
 }) {
   let panel: HTMLDivElement | undefined;
-  createEffect(
+  createChangeEffect(
     () => ({ record: props.record, anchor: props.anchor }),
     ({ record, anchor }) => {
       const popup = panel;

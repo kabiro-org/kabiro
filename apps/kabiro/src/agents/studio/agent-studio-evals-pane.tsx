@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   type ProjectAgentEvalView,
   type ProjectAgentRunStep,
@@ -6,6 +6,12 @@ import {
 } from "#domain/project-agents";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import {
+  COMPOSER_FORM_CLASS,
+  COMPOSER_PRIMARY_BUTTON_CLASS,
+  COMPOSER_TEXTAREA_CLASS,
+  resizeComposer,
+} from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
@@ -423,6 +429,14 @@ function ComparisonPane(props: {
   );
 }
 
+const PLAYGROUND_INPUT_SHELL_CLASS = [
+  "agent-input-shell pointer-events-auto mx-auto flex w-full max-w-2xl flex-col shrink-0",
+  "border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]",
+  "transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard",
+  "has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0",
+  "has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]",
+].join(" ");
+
 const visibleTurnSteps = (turn: AgentStudioChatTurn) =>
   (turn.steps ?? []).filter((s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1);
 
@@ -435,6 +449,14 @@ export function AgentStudioChatPane(props: {
 }) {
   let chatTextarea: HTMLTextAreaElement | undefined;
   const wb = () => props.wb;
+
+  createEffect(
+    () => wb().chatInput(),
+    () => {
+      if (chatTextarea) resizeComposer(chatTextarea);
+    },
+  );
+
   return (
     <div class="flex min-h-0 flex-1 flex-col">
       <Show when={!props.hasModel}>
@@ -470,8 +492,12 @@ export function AgentStudioChatPane(props: {
         <Show
           when={wb().turns().length > 0}
           fallback={
-            <div class="mx-auto flex max-w-sm flex-col items-center gap-3.5 py-16 text-center">
-              <AgentOrb seed={slugifyAgentName(props.agentName)} size={48} />
+            <div class="mx-auto flex max-w-md flex-col items-center gap-3.5 py-16 text-center">
+              <AgentOrb seed={slugifyAgentName(props.agentName || "agent")} size={44} />
+              <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-accent/55 bg-accent/55 px-2.5 py-0.5 text-[11px] font-medium text-river-deep">
+                <span class="size-1.5 rounded-full bg-river-deep" />
+                <span>{t("desktop.agentsPlaygroundSandboxBadge")}</span>
+              </span>
               <div class="grid gap-1">
                 <h2 class="m-0 font-sans text-sm font-semibold text-ink">
                   {t("desktop.agentsChatEmptyTitle", { name: props.agentName })}
@@ -501,7 +527,7 @@ export function AgentStudioChatPane(props: {
             </div>
           }
         >
-          <div class="mx-auto grid max-w-xl gap-3.5">
+          <div class="mx-auto grid max-w-2xl gap-3.5">
             <For each={wb().turns()}>
               {(turn) => (
                 <div
@@ -596,6 +622,15 @@ export function AgentStudioChatPane(props: {
                           })}
                         </span>
                       </Show>
+                      <Show when={wb().voiceActive() && turn.content}>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] font-medium text-ink-muted hover:text-river-deep"
+                          onClick={() => void wb().speakTurnText(turn.content)}
+                        >
+                          · {t("desktop.agentsVoiceReplay")}
+                        </button>
+                      </Show>
                     </div>
                   </Show>
                 </div>
@@ -605,47 +640,74 @@ export function AgentStudioChatPane(props: {
         </Show>
       </div>
 
-      <form
-        class="border-t border-line-subtle bg-card px-4 py-3"
-        onSubmit={(e) => void wb().sendChat(e)}
-      >
-        <div class="flex items-end gap-2">
-          <Textarea
-            ref={chatTextarea}
-            rows={2}
-            class="max-h-32 min-h-[42px] flex-1 resize-none rounded-md border border-line-subtle bg-window px-3 py-2 text-sm text-ink focus:border-line-accent focus:outline-none"
-            placeholder={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
-            value={wb().chatInput()}
-            onValueChange={wb().setChatInput}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void wb().sendChat();
-              }
+      <div class="flex-none px-4 pt-1 pb-3.5">
+        <div class={PLAYGROUND_INPUT_SHELL_CLASS}>
+          <form
+            class={`agent-composer playground-composer ${COMPOSER_FORM_CLASS}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (wb().sending() || !wb().chatInput().trim()) return;
+              void wb().sendChat();
             }}
-          />
-          <VoiceInputButton
-            compact
-            disabled={wb().sending()}
-            onTranscript={(transcript) => {
-              if (chatTextarea) {
-                insertDictatedText(chatTextarea, transcript);
-                wb().setChatInput(chatTextarea.value);
-              }
-            }}
-          />
-          <Button
-            type="submit"
-            class="primary-button h-[42px] px-4 text-xs"
-            disabled={wb().sending() || !wb().chatInput().trim()}
           >
-            <Icon name="send" />
-            <span>
-              {wb().sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")}
+            <Textarea
+              ref={chatTextarea}
+              rows={1}
+              name="message"
+              class={`${COMPOSER_TEXTAREA_CLASS} text-sm`}
+              aria-label={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
+              placeholder={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
+              value={wb().chatInput()}
+              onValueChange={(value) => {
+                wb().setChatInput(value);
+                if (chatTextarea) resizeComposer(chatTextarea);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  if (!wb().sending() && wb().chatInput().trim()) {
+                    void wb().sendChat();
+                  }
+                }
+              }}
+            />
+            <span class="min-w-0 self-center truncate text-[11px] text-ink-faint [grid-area:attachments]">
+              {t("desktop.agentsPlaygroundComposerHint")}
             </span>
-          </Button>
+            <div class="composer-actions [grid-area:send] m-0 flex flex-none items-center gap-1.5 justify-self-end self-center">
+              <VoiceInputButton
+                compact
+                disabled={wb().sending()}
+                onTranscript={(transcript) => {
+                  if (chatTextarea) {
+                    insertDictatedText(chatTextarea, transcript);
+                    wb().setChatInput(chatTextarea.value);
+                    resizeComposer(chatTextarea);
+                    if (wb().voiceActive() && wb().voiceAutoSend() && chatTextarea.value.trim()) {
+                      void wb().sendChat();
+                    }
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                class={COMPOSER_PRIMARY_BUTTON_CLASS}
+                disabled={wb().sending() || !wb().chatInput().trim()}
+                aria-label={
+                  wb().sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")
+                }
+                data-tip={t("desktop.sendMessage")}
+                data-tip-kbd="Enter"
+              >
+                <Icon name="send" />
+                <span class="sr-only">
+                  {wb().sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
-      </form>
+      </div>
     </div>
   );
 }

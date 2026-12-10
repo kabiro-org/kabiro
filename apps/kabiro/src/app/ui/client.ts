@@ -148,19 +148,138 @@ export interface TooltipPlacement {
   readonly side: "bottom" | "top";
 }
 
+export type TooltipAnchorMode = "edge" | "pointer";
+
 export function computeTooltipPlacement(
   anchor: TooltipRect,
   tooltip: { width: number; height: number },
   viewport: { width: number; height: number },
   gap = 8,
   edgePad = 8,
+  options?: {
+    anchorMode?: TooltipAnchorMode | undefined;
+    pointerY?: number | undefined;
+  },
 ): TooltipPlacement {
+  const centeredLeft = anchor.left + anchor.width / 2 - tooltip.width / 2;
+  const left = Math.max(edgePad, Math.min(centeredLeft, viewport.width - tooltip.width - edgePad));
+  if (options?.anchorMode === "pointer") {
+    const pointerGap = 14;
+    const minTop = Math.max(edgePad, anchor.top + edgePad);
+    const maxTop = Math.max(
+      minTop,
+      Math.min(
+        viewport.height - tooltip.height - edgePad,
+        anchor.bottom - tooltip.height - edgePad,
+      ),
+    );
+    const refY = options.pointerY ?? anchor.top + anchor.height / 2;
+    const aboveTop = refY - pointerGap - tooltip.height;
+    const preferBottom = aboveTop < minTop;
+    const side: "bottom" | "top" = preferBottom ? "bottom" : "top";
+    const rawTop = preferBottom ? refY + pointerGap + 4 : aboveTop;
+    const top = Math.max(edgePad, Math.min(rawTop, maxTop));
+    return { left: Math.round(left), top: Math.round(top), side };
+  }
   const preferTop = anchor.bottom + gap + tooltip.height + edgePad > viewport.height;
   const side: "bottom" | "top" =
     preferTop && anchor.top - gap - tooltip.height >= edgePad ? "top" : "bottom";
   const rawTop = side === "top" ? anchor.top - gap - tooltip.height : anchor.bottom + gap;
   const top = Math.max(edgePad, Math.min(rawTop, viewport.height - tooltip.height - edgePad));
-  const centeredLeft = anchor.left + anchor.width / 2 - tooltip.width / 2;
-  const left = Math.max(edgePad, Math.min(centeredLeft, viewport.width - tooltip.width - edgePad));
   return { left: Math.round(left), top: Math.round(top), side };
+}
+
+export interface InboxToastCandidate {
+  readonly id: string;
+  readonly eventId: string;
+  readonly ticketId: string | null;
+  readonly ticketTitle: string;
+  readonly title: string;
+  readonly preview: string;
+  readonly target: "ticket" | "conversation" | "coding" | "review" | "inputs";
+}
+
+/**
+ * Pure selector that returns newly arrived inbox items eligible for toast alerts
+ * while skipping items seen at baseline or already focused in an open chat thread.
+ */
+export function selectNewInboxNotifications<T extends InboxToastCandidate>(
+  items: readonly T[],
+  seenKeys: ReadonlySet<string>,
+  activeFocus: {
+    readonly chatOpen: boolean;
+    readonly assistantTicketID: string | undefined;
+  },
+): T[] {
+  const fresh: T[] = [];
+  for (const item of items) {
+    const key = `${item.id}:${item.eventId}`;
+    if (seenKeys.has(key)) continue;
+    const viewingExactThread =
+      activeFocus.chatOpen &&
+      ((item.ticketId !== null && item.ticketId === activeFocus.assistantTicketID) ||
+        (item.ticketId === null &&
+          activeFocus.assistantTicketID === undefined &&
+          item.target === "conversation"));
+    if (viewingExactThread) continue;
+    fresh.push(item);
+  }
+  return fresh;
+}
+
+const COMPOSER_LAYOUT_CLASSES = [
+  "grid min-w-0 min-h-0 grid-cols-[minmax(0,1fr)_auto]",
+  "[grid-template-areas:'files_files'_'message_message'_'options_options'_'attachments_send']",
+  "[&:not(:has(textarea))]:[grid-template-areas:'options_send']",
+  "gap-y-0 gap-x-2 mt-0 py-2 px-3 border-0 rounded-xs text-ink-muted bg-transparent text-sm",
+].join(" ");
+
+const COMPOSER_AREA_CLASSES = [
+  "[&>.attachment-composer]:contents [&_.attachment-insert]:contents [&>.agent-compose-toolbar]:contents",
+  "[&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1.5",
+  "[&_.attachment-text-entry]:[grid-area:message] [&_.attachment-text-entry]:mb-1",
+  "[&>textarea]:[grid-area:message] [&>textarea]:mb-1",
+  "[&_.attachment-toolbar]:[grid-area:attachments] [&_.attachment-toolbar]:flex-nowrap",
+  "[&_.attachment-count]:flex-1 [&_.attachment-count]:min-w-0 [&_.attachment-help]:ms-auto",
+].join(" ");
+
+const COMPOSER_ATTACHMENT_CLASSES = [
+  "[&_.attachment-file]:rounded-xs [&_.attachment-add_svg]:size-[14px]",
+  "[&_.attachment-add:hover:not(:disabled)]:bg-accent",
+  "[&_.attachment-help>summary]:rounded-xs max-[760px]:[&_.attachment-help>summary]:size-11 pointer-coarse:[&_.attachment-help>summary]:size-11",
+  "[&_.attachment-insert>button]:col-span-full [&_.attachment-insert>button]:mt-2",
+  "[&_.attachment-insert>.inline-error]:col-span-full [&_.attachment-insert>.inline-error]:mt-2",
+  "[&_.attachment-insert>.attachment-transfer-list]:col-span-full [&_.attachment-insert>.attachment-transfer-list]:mt-2",
+  "[&_.attachment-strip_.attachment-pending-list]:p-0.5",
+  "[&_.attachment-insert-strip_.attachment-add]:size-8 [&_.attachment-insert-strip_.attachment-add]:min-w-8 [&_.attachment-insert-strip_.attachment-add]:min-h-8 [&_.attachment-insert-strip_.attachment-add]:p-0 [&_.attachment-insert-strip_.attachment-add]:rounded-xs [&_.attachment-insert-strip_.attachment-add]:border-transparent [&_.attachment-insert-strip_.attachment-add]:bg-transparent",
+  "max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-w-11 max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-h-11",
+  "pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-w-11 pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-h-11",
+].join(" ");
+
+export const COMPOSER_FORM_CLASS = [
+  COMPOSER_LAYOUT_CLASSES,
+  COMPOSER_AREA_CLASSES,
+  COMPOSER_ATTACHMENT_CLASSES,
+].join(" ");
+
+export const COMPOSER_TEXTAREA_CLASS = [
+  "w-full min-h-[1.5rem] max-h-[var(--agent-composer-max-height)] py-0.5 px-0 overflow-y-auto resize-none",
+  "border-0 rounded-none outline-0 text-ink bg-transparent shadow-none font-[inherit] leading-[var(--leading-body)]",
+  "caret-focus placeholder:text-ink-muted placeholder:opacity-100",
+  "max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg",
+].join(" ");
+
+export const COMPOSER_PRIMARY_BUTTON_CLASS = [
+  "agent-control primary inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2",
+  "border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] rounded-pill text-ink-inverse bg-river-deep",
+  "[background-image:var(--material-primary-sheen)] shadow-primary text-xs",
+  "transition-[background,transform,opacity] duration-[var(--duration-fast)] ease-standard",
+  "hover:not-disabled:bg-river-deep hover:not-disabled:[background-image:var(--material-primary-sheen-hover)]",
+  "active:not-disabled:scale-[0.96] motion-reduce:active:not-disabled:transform-none disabled:opacity-45",
+  "[&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11",
+].join(" ");
+
+export function resizeComposer(element: HTMLTextAreaElement) {
+  element.style.height = "auto";
+  element.style.height = `${element.scrollHeight}px`;
 }

@@ -30,6 +30,11 @@ data:
   KABIRO_BASE_URL: {{ include "kabiro.publicURL" . | quote }}
   KABIRO_AUTH_COOKIE_PREFIX: "kabiro-{{ printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 16 }}"
   KABIRO_FORGEJO_PUBLIC_URL: {{ include "kabiro.forgeURL" . | quote }}
+  {{- if include "kabiro.internalActorEdge" . }}
+  KABIRO_ACTOR_CONNECTOR_URL: "wss://{{ include "kabiro.actorEdgeHost" . }}/internal/runtime-connect"
+  KABIRO_FORGEJO_ACTOR_URL: "https://{{ include "kabiro.actorGitHost" . }}"
+  KABIRO_ACTOR_CA_FILE: "/run/kabiro/substrate-configuration/kabiro-actor-ca.pem"
+  {{- end }}
   KABIRO_INTERNAL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
   KABIRO_WIKI_WEBHOOK_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
   KABIRO_AUTH_BACKCHANNEL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"

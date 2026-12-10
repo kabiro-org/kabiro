@@ -427,6 +427,171 @@ export function parseWorkspaceStepStdout(stdout: string): WorkspaceStepExecution
   };
 }
 
+export type WorkspaceVoiceSpeakResult =
+  | {
+      executed: true;
+      mediaType: "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/webm";
+      audioBase64: string;
+    }
+  | { executed: false };
+
+export type WorkspaceVoiceSynthesizer = (input: {
+  userID: string;
+  projectID: string;
+  mastraRoot: string;
+  agentSlug: string;
+  text: string;
+  speaker?: string | undefined;
+}) => Promise<WorkspaceVoiceSpeakResult>;
+
+const VOICE_RESULT_MARKER = "__KABIRO_AGENT_VOICE_RESULT__:";
+const VOICE_TIMEOUT_MS = 20_000;
+const MAX_SYNTHESIZED_AUDIO_BYTES = 4 * 1024 * 1024;
+const ALLOWED_AUDIO_MEDIA_TYPES = new Set(["audio/mpeg", "audio/wav", "audio/ogg", "audio/webm"]);
+
+/**
+ * Inline Bun runner executed inside an already-awake project Workspace.
+ * Synthesizes speech via the repo Mastra agent's `.voice.speak(...)` without exposing
+ * workspace ports or provider keys to the browser.
+ */
+const WORKSPACE_VOICE_SPEAK_HARNESS = `
+import { resolve } from "node:path";
+const marker = "${VOICE_RESULT_MARKER}";
+const mastraRoot = process.env.KABIRO_AGENT_MASTRA_ROOT || "src/mastra";
+const slug = (process.env.KABIRO_AGENT_SLUG || "").toLowerCase();
+const text = (process.env.KABIRO_VOICE_TEXT || "").slice(0, 1500);
+const speaker = (process.env.KABIRO_VOICE_SPEAKER || "").trim();
+const maxBytes = ${MAX_SYNTHESIZED_AUDIO_BYTES};
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function detectMediaType(buf) {
+  if (buf.length >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x41 && buf[10] === 0x56 && buf[11] === 0x45) return "audio/wav";
+  if (buf.length >= 4 && buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) return "audio/ogg";
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "audio/webm";
+  return "audio/mpeg";
+}
+async function collectBytes(out) {
+  if (!out) return null;
+  if (out instanceof Uint8Array) return out.slice(0, maxBytes);
+  if (out instanceof ArrayBuffer) return new Uint8Array(out.slice(0, maxBytes));
+  const chunks = [];
+  let total = 0;
+  if (typeof out.getReader === "function") {
+    const reader = out.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      if (total + chunk.byteLength > maxBytes) { await reader.cancel().catch(() => {}); return null; }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } else if (Symbol.asyncIterator in out) {
+    for await (const value of out) {
+      const chunk = value instanceof Uint8Array ? value : Buffer.from(value);
+      if (total + chunk.byteLength > maxBytes) return null;
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } else {
+    return null;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) { merged.set(c, offset); offset += c.byteLength; }
+  return merged;
+}
+try {
+  const candidates = [
+    resolve(process.cwd(), mastraRoot, "index.ts"),
+    resolve(process.cwd(), mastraRoot, "index.js"),
+    resolve(process.cwd(), mastraRoot, "index.mjs"),
+  ];
+  let mod = null;
+  for (const path of candidates) {
+    try { mod = await import(path); break; } catch {}
+  }
+  if (!mod) { console.log(marker + JSON.stringify({ ok: false })); process.exit(0); }
+  const host = mod.mastra ?? mod.default;
+  let agent = null;
+  if (host && typeof host.getAgent === "function") {
+    try { agent = host.getAgent(slug); } catch {}
+    if (!agent && typeof host.getAgents === "function") {
+      for (const [k, v] of Object.entries(host.getAgents() || {})) {
+        if (norm(k) === norm(slug) || norm(v?.id) === norm(slug) || norm(v?.name) === norm(slug)) { agent = v; break; }
+      }
+    }
+  }
+  if (!agent) {
+    for (const [k, v] of Object.entries(mod)) {
+      if (v && typeof v === "object" && v.voice && typeof v.voice.speak === "function") {
+        if (norm(k).includes(norm(slug)) || norm(v.id) === norm(slug) || norm(v.name) === norm(slug)) { agent = v; break; }
+      }
+    }
+  }
+  if (!agent?.voice || typeof agent.voice.speak !== "function") {
+    console.log(marker + JSON.stringify({ ok: false }));
+    process.exit(0);
+  }
+  const stream = await agent.voice.speak(text, speaker ? { speaker } : undefined);
+  const bytes = await collectBytes(stream);
+  if (!bytes || bytes.byteLength < 16) {
+    console.log(marker + JSON.stringify({ ok: false }));
+    process.exit(0);
+  }
+  console.log(marker + JSON.stringify({
+    ok: true,
+    mediaType: detectMediaType(bytes),
+    audioBase64: Buffer.from(bytes).toString("base64"),
+  }));
+} catch {
+  console.log(marker + JSON.stringify({ ok: false }));
+}
+`.trim();
+
+export function parseWorkspaceVoiceStdout(stdout: string): WorkspaceVoiceSpeakResult {
+  const parsed = extractMarkedJson<{
+    ok?: boolean;
+    mediaType?: string;
+    audioBase64?: string;
+  }>(stdout, VOICE_RESULT_MARKER);
+  if (
+    !parsed?.ok ||
+    typeof parsed.audioBase64 !== "string" ||
+    parsed.audioBase64.length < 16 ||
+    parsed.audioBase64.length > Math.ceil((MAX_SYNTHESIZED_AUDIO_BYTES * 4) / 3) + 16 ||
+    !parsed.mediaType ||
+    !ALLOWED_AUDIO_MEDIA_TYPES.has(parsed.mediaType)
+  ) {
+    return { executed: false };
+  }
+  return {
+    executed: true,
+    mediaType: parsed.mediaType as "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/webm",
+    audioBase64: parsed.audioBase64,
+  };
+}
+
+export function createWorkspaceVoiceSynthesizer(
+  dependencies: WorkspaceExecDeps,
+): WorkspaceVoiceSynthesizer {
+  return async (input) => {
+    const res = await runWorkspaceHarness(dependencies, {
+      userID: input.userID,
+      projectID: input.projectID,
+      command: 'bun -e "$KABIRO_VOICE_HARNESS"',
+      env: {
+        KABIRO_VOICE_HARNESS: WORKSPACE_VOICE_SPEAK_HARNESS,
+        KABIRO_AGENT_MASTRA_ROOT: input.mastraRoot,
+        KABIRO_AGENT_SLUG: input.agentSlug,
+        KABIRO_VOICE_TEXT: input.text.slice(0, 1500),
+        ...(input.speaker ? { KABIRO_VOICE_SPEAKER: input.speaker.slice(0, 80) } : {}),
+      },
+      timeoutMs: VOICE_TIMEOUT_MS,
+    });
+    return res.status === "done" ? parseWorkspaceVoiceStdout(res.stdout) : { executed: false };
+  };
+}
+
 /**
  * Dispatches custom TypeScript workflow steps into an ALREADY-AWAKE project Workspace.
  * Never wakes paused compute or spins up a new Workspace (preserves Kabiro lifecycle invariants).

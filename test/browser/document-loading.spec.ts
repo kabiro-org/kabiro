@@ -91,7 +91,7 @@ test("the Board defers the editor, which retains editing and drafts after its la
   await description.pressSequentially("/hea");
   await page
     .getByRole("menu", { name: "Specification blocks", exact: true })
-    .getByRole("menuitem", { name: "Heading", exact: true })
+    .getByRole("menuitem", { name: "Heading 2", exact: true })
     .click();
   await description.pressSequentially("A heading after lazy load");
   await expect(description.locator("h2")).toHaveText("A heading after lazy load");

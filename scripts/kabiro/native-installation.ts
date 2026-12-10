@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
-import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import {
+  applyActorEdgeConfiguration,
+  substrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import { type RuntimeArtifacts, runtimeImageReference } from "./artifacts";
 
@@ -13,7 +16,10 @@ export function requireNativeInstallation(
 ) {
   const file = environment["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
   if (!file) throw new Error("Kabiro startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
-  const configuration = substrateInstallationConfiguration(JSON.parse(readFileSync(file, "utf8")));
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  const configuration = substrateInstallationConfiguration(
+    applyActorEdgeConfiguration(raw, environment),
+  );
   if (configuration.deployment !== "fresh-workspaces")
     throw new Error("Kabiro installation requires the normal fresh-workspaces Substrate path");
   nativeRuntimeArchitecture(configuration.runtime);

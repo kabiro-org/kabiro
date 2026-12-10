@@ -59,15 +59,31 @@ const runAgent = (
   }).generate("hi", { abortSignal: AbortSignal.timeout(2000), ...opts });
 
 test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, and env defaults", async () => {
-  const cat = await providerCatalogue();
-  expect(cat.map((e) => e.provider)).toEqual(["openai", "anthropic", "deepseek"]);
+  const [cat, catConcurrent] = await Promise.all([providerCatalogue(), providerCatalogue()]);
+  expect(catConcurrent).toBe(cat);
+  expect(await providerCatalogue()).toBe(cat);
+  expect(cat.map((e) => e.provider)).toEqual(["openai", "anthropic", "deepseek", "google"]);
   expect(cat.every((e) => e.models.length > 0)).toBe(true);
   expect(await nativeModel({ provider: "anthropic", apiKey: "test" }, "claude-haiku-4-5")).toEqual({
     id: "anthropic/claude-haiku-4-5",
     apiKey: "test",
   });
+  expect(await nativeModel({ provider: "google", apiKey: "test" }, "gemini-2.5-flash")).toEqual({
+    id: "google/gemini-2.5-flash",
+    apiKey: "test",
+  });
+  const goog = cat.find((e) => e.provider === "google")?.models;
+  expect(goog).toContain("gemini-2.5-flash");
+  expect(goog).not.toContain("gemini-embedding-001");
+  expect(goog).not.toContain("gemini-2.5-flash-preview-tts");
   const oai = cat.find((e) => e.provider === "openai")?.models;
   expect(oai).toContain("gpt-4.1");
+  expect(oai).not.toContain("gpt-3.5-turbo");
+  expect(oai).not.toContain("gpt-4");
+  expect(oai).not.toContain("gpt-4-turbo");
+  expect(oai).not.toContain("gpt-4o-2024-05-13");
+  const anth = cat.find((e) => e.provider === "anthropic")?.models;
+  expect(anth).not.toContain("claude-haiku-4-5-20251001");
   const excluded = [
     "chatgpt-image-latest",
     "gpt-image-1",
@@ -180,7 +196,7 @@ test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, an
 });
 
 test("Mastra URL overrides select compatible Chat and keep credentials out of spans", async () => {
-  for (const p of ["anthropic", "deepseek", "openai"] as const) {
+  for (const p of ["anthropic", "deepseek", "google", "openai"] as const) {
     const r = new ModelRouterLanguageModel({
       id: `${p}/m`,
       url: "https://owned.invalid/v1",

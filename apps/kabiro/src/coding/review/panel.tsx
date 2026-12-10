@@ -8,9 +8,9 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { pendingReviewThreads, type ReviewFeedback } from "#domain/review";
+import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
-import { observeKabiroRead } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { serverCall } from "../../platform/server-functions/result";
 import { getVisualReview } from "../../platform/server-functions/review";
@@ -283,6 +283,7 @@ function ReviewPanelComposerPlacement(props: {
 
 export function ReviewPanel(props: {
   changeID: string;
+  attemptID?: string | undefined;
   userID: string;
   canDevelop: boolean;
   readOnly?: boolean;
@@ -301,7 +302,6 @@ export function ReviewPanel(props: {
   livePreview?: (() => JSX.Element) | undefined;
   onActions?(actions: Accessor<ReviewActions | undefined> | undefined): void;
 }) {
-  const [loadState, setLoadState] = createSignal<machine.ReviewLoadState>({ kind: "loading" });
   const [commandState, setCommandState] = createSignal<machine.ReviewCommandState>({
     kind: "idle",
   });
@@ -317,6 +317,41 @@ export function ReviewPanel(props: {
   let surface: HTMLElement | undefined;
   let stage: RecordingStageHandle | undefined;
 
+  type ReviewQueryScope = {
+    readonly changeID: string;
+    readonly attemptID?: string | undefined;
+  };
+
+  const reviewQuery = createLiveQuery<VisualReview, ReviewQueryScope>({
+    scope: () =>
+      props.changeID
+        ? {
+            changeID: props.changeID,
+            ...(props.attemptID ? { attemptID: props.attemptID } : {}),
+          }
+        : undefined,
+    staleCacheKey: (scope) => `review:${scope.changeID}:${scope.attemptID ?? "latest"}`,
+    readSource: ({ changeID }) =>
+      props.projectID && props.active !== false
+        ? { projectId: props.projectID, scope: "review", resourceId: changeID }
+        : null,
+    fetch: ({ changeID }, signal) =>
+      serverCall(getVisualReview({ data: [changeID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("workspace.reviewLoadFailed"),
+    shouldRefresh: () => !tracker.isInFlight(),
+    onError: () => {
+      setBanner((prev) =>
+        prev.error ? prev : { ...prev, error: t("workspace.reviewLoadFailed") },
+      );
+    },
+  });
+
+  const loadState = createMemo<machine.ReviewLoadState>(() => {
+    const current = reviewQuery.data();
+    if (current) return { kind: "loaded", view: current };
+    if (reviewQuery.error()) return { kind: "failed" };
+    return { kind: "loading" };
+  });
   const view = () => machine.reviewViewOf(loadState());
   const commandKey = () => reviewCommandKey(props.userID, props.changeID);
   const viewKey = () =>
@@ -330,17 +365,25 @@ export function ReviewPanel(props: {
   const setError = (error: string) => setBanner((prev) => ({ ...prev, error }));
   const setNotice = (notice: string) => setBanner((prev) => ({ ...prev, notice }));
 
-  const refresh = (fresh = false, changeID = props.changeID): Promise<void> =>
-    tracker.runRead(
-      fresh,
-      () => serverCall(getVisualReview({ data: [changeID] })),
-      (result) => {
-        setLoadState({ kind: "loaded", view: result });
-        props.onThreadCount?.(countOpenThreads(result.feedback));
-        props.onFeedback?.(result.feedback, Boolean(result.readOnly));
-      },
-      () => setLoadState(machine.markReviewLoadFailed),
-    );
+  createEffect(
+    () => reviewQuery.data(),
+    (result) => {
+      if (!result) return;
+      props.onThreadCount?.(countOpenThreads(result.feedback));
+      props.onFeedback?.(result.feedback, Boolean(result.readOnly));
+    },
+  );
+
+  const refresh = async (fresh = false, changeID = props.changeID): Promise<void> => {
+    // Initial scope mount reads are driven by `reviewQuery` (with staleCacheKey warm paint).
+    if (!fresh) return;
+    await reviewQuery.reload({
+      changeID,
+      ...(props.attemptID ? { attemptID: props.attemptID } : {}),
+    });
+    const loadError = untrack(reviewQuery.error);
+    if (loadError) throw new Error(loadError);
+  };
 
   const commandContext: PanelCommandContext = {
     changeID: () => props.changeID,
@@ -386,7 +429,7 @@ export function ReviewPanel(props: {
         setComposerPhase,
         getSelectedScenario: selectedScenario,
         setSelectedScenario,
-        setLoadState,
+        setLoadState: () => {},
         setCommandState,
         setBanner,
         setResolvedOpen,
@@ -399,16 +442,7 @@ export function ReviewPanel(props: {
       }),
   );
 
-  observeKabiroRead(
-    () =>
-      props.projectID && props.active !== false
-        ? { projectId: props.projectID, scope: "review", resourceId: props.changeID }
-        : null,
-    () => refresh(true),
-    () => setLoadState(machine.markReviewLoadFailed),
-  );
-
-  createEffect(
+  createChangeEffect(
     () => props.capture,
     (value) => {
       if (!value) return;
@@ -416,7 +450,7 @@ export function ReviewPanel(props: {
       setNotice("");
     },
   );
-  createEffect(
+  createChangeEffect(
     () => props.feedbackID,
     () => {
       setNotice("");
@@ -431,7 +465,7 @@ export function ReviewPanel(props: {
     setFrameURL(url);
     return () => URL.revokeObjectURL(url);
   });
-  createEffect(
+  createChangeEffect(
     () => props.active,
     (active) => {
       if (active === false) stage?.pause();
@@ -462,8 +496,8 @@ export function ReviewPanel(props: {
 
   async function reloadReview() {
     setError("");
-    if (loadState().kind === "failed") setLoadState({ kind: "loading" });
-    await refresh().catch(() => setError(t("workspace.reviewLoadFailed")));
+    if (loadState().kind === "failed") reviewQuery.reset();
+    await refresh(true).catch(() => setError(t("workspace.reviewLoadFailed")));
   }
 
   function addFeedback() {

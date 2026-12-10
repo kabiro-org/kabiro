@@ -1,36 +1,28 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type {
-  ProjectAgentEvalView,
-  ProjectAgentRunStep,
-  ProjectAgentRunView,
-  ProjectAgentView,
-  ProjectMcpOption,
-  RepoToolSummary,
-} from "#domain/project-agents";
-import { formatPlural, formatTime, t } from "../../app/i18n/client";
-import { Button } from "../../app/ui/button";
-import { Icon } from "../../app/ui/icon";
-import { ChoiceSelect } from "../../app/ui/select";
-import { SettingsScopeTabs } from "../../app/ui/settings-controls";
-import { markdownHTML } from "../../planning/editor/client";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import {
-  createProjectAgentEval,
-  runProjectAgentEvals,
-} from "../../platform/server-functions/project-agents";
-import { serverCall } from "../../platform/server-functions/result";
-import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
-import { estimateCostPer1kRuns, formatDuration } from "./agent-detail-helpers";
+  evaluateMastraIntegrationStatus,
+  type ProjectAgentMcpServer,
+  type RepoToolSummary,
+} from "#domain/project-agents";
+import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
+import { Checkbox } from "../../app/ui/checkbox";
+import { Icon } from "../../app/ui/icon";
+import { Input, Textarea } from "../../app/ui/input";
+import { SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
-import { evalStatusIndicator } from "./agent-studio-evals-pane";
 import { CodeSnippetBlock } from "./code-snippet-block";
 
-function ManageMcpButton(props: { onOpenSettings?: (() => void) | undefined; compact?: boolean }) {
+function ManageMcpButton(props: {
+  onOpenSettings?: ((category?: "environment") => void) | undefined;
+  compact?: boolean;
+}) {
   return (
     <Show when={props.onOpenSettings}>
       <Button
         type="button"
         class={props.compact ? "quiet-button h-8 px-3 text-xs" : "quiet-button"}
-        onClick={() => props.onOpenSettings?.()}
+        onClick={() => props.onOpenSettings?.("environment")}
       >
         <Icon name="settings" />
         <span>{t("desktop.agentsMcpManage")}</span>
@@ -39,52 +31,169 @@ function ManageMcpButton(props: { onOpenSettings?: (() => void) | undefined; com
   );
 }
 
+export type StudioAgentMcpEntry = ProjectAgentMcpServer & {
+  agentId?: string | undefined;
+  agentName: string;
+  agentSlug: string;
+};
+
 export function ToolsAndMcpsCatalogView(props: {
   tools: readonly RepoToolSummary[];
-  mcps: readonly ProjectMcpOption[];
-  onBuildTool: () => void;
+  agentMcpServers: readonly StudioAgentMcpEntry[];
+  installedMastraPackages: readonly string[];
+  configuredEnvKeys: readonly string[];
+  onSelectAgent?: ((slug: string) => void) | undefined;
+  onBuildTool: (input?: { name: string; description: string }) => void;
+  onUpdateAgentMcp?:
+    | ((input: {
+        agentSlug: string;
+        serverId: string;
+        next: ProjectAgentMcpServer | null;
+      }) => Promise<void>)
+    | undefined;
   onEditToolWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
-  onOpenSettings?: (() => void) | undefined;
-  onOpenIDE?: (() => void) | undefined;
+  onOpenSettings?: ((category?: "environment") => void) | undefined;
+  onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
 }) {
   const [tab, setTab] = createSignal<"tools" | "mcps">("tools");
   const [selectedToolId, setSelectedToolId] = createSignal<string | undefined>(undefined);
+  const [newToolOpen, setNewToolOpen] = createSignal(false);
+  const [newToolName, setNewToolName] = createSignal("");
+  const [newToolDesc, setNewToolDesc] = createSignal("");
+  const [buildingNotice, setBuildingNotice] = createSignal("");
+  const [editingKey, setEditingKey] = createSignal<string | null>(null);
+  const [editName, setEditName] = createSignal("");
+  const [editUrl, setEditUrl] = createSignal("");
+  const [editEnv, setEditEnv] = createSignal("");
+  const [savingMcp, setSavingMcp] = createSignal(false);
+
   const activeTool = () =>
     props.tools.find((item) => item.id === selectedToolId()) ?? props.tools[0];
 
+  function submitNewTool(e: SubmitEvent) {
+    e.preventDefault();
+    const name = newToolName().trim();
+    const description = newToolDesc().trim();
+    if (!name) return;
+    props.onBuildTool({ name, description });
+    setBuildingNotice(`Building "${name}" in session…`);
+    setNewToolName("");
+    setNewToolDesc("");
+    setNewToolOpen(false);
+  }
+
+  function startEditMcp(srv: StudioAgentMcpEntry) {
+    setEditingKey(`${srv.agentSlug}:${srv.id}`);
+    setEditName(srv.name);
+    setEditUrl(srv.url);
+    setEditEnv(srv.authEnvVar ?? "");
+  }
+
+  async function saveEditMcp(srv: StudioAgentMcpEntry) {
+    if (!props.onUpdateAgentMcp || savingMcp()) return;
+    const cleanName = editName().trim();
+    const cleanUrl = editUrl().trim();
+    const cleanEnv = editEnv().trim();
+    if (!cleanName || !/^https?:\/\/\S+/i.test(cleanUrl)) return;
+    if (cleanEnv && !/^[A-Z][A-Z0-9_]{1,63}$/.test(cleanEnv)) return;
+    setSavingMcp(true);
+    try {
+      await props.onUpdateAgentMcp({
+        agentSlug: srv.agentSlug,
+        serverId: srv.id,
+        next: {
+          id: srv.id,
+          name: cleanName,
+          url: cleanUrl,
+          ...(cleanEnv ? { authEnvVar: cleanEnv } : {}),
+          enabled: srv.enabled,
+        },
+      });
+      setEditingKey(null);
+    } finally {
+      setSavingMcp(false);
+    }
+  }
+
   return (
     <div class="flex h-full min-h-0 flex-col">
-      <header class="border-b border-line-subtle px-7 pt-6 pb-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-4">
-            <h1 class="m-0 font-sans text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
-              {t("desktop.agentsNavToolsAndMcps")}
-            </h1>
-            <SettingsScopeTabs
-              label={t("desktop.agentsNavToolsAndMcps")}
-              value={tab()}
-              options={[
-                { id: "tools", label: `${t("desktop.agentsToolsTitle")} (${props.tools.length})` },
-                { id: "mcps", label: `${t("desktop.agentsMcpsTitle")} (${props.mcps.length})` },
-              ]}
-              onChange={(next) => setTab(next)}
-            />
-          </div>
+      <header class="border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_25%,transparent)] px-5 py-1.5">
+        <div class="flex min-h-7 flex-wrap items-center justify-between gap-3">
+          <SettingsScopeTabs
+            label={t("desktop.agentsNavToolsAndMcps")}
+            value={tab()}
+            options={[
+              { id: "tools", label: `${t("desktop.agentsToolsTitle")} (${props.tools.length})` },
+              {
+                id: "mcps",
+                label: `${t("desktop.agentsMcpsTitle")} (${props.agentMcpServers.length})`,
+              },
+            ]}
+            onChange={(next) => setTab(next)}
+          />
 
-          <Show
-            when={tab() === "tools"}
-            fallback={<ManageMcpButton onOpenSettings={props.onOpenSettings} compact />}
-          >
-            <Button
-              type="button"
-              class="primary-button h-8 px-3.5 text-xs"
-              onClick={props.onBuildTool}
+          <div class="flex items-center gap-2">
+            <Show when={buildingNotice()}>
+              {(msg) => (
+                <span class="inline-flex items-center gap-1.5 rounded-pill border border-river-deep/35 bg-accent px-2.5 py-0.5 text-[11px] font-medium text-river-deep">
+                  <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
+                  <span>{msg()}</span>
+                </span>
+              )}
+            </Show>
+            <Show
+              when={tab() === "tools"}
+              fallback={<ManageMcpButton onOpenSettings={props.onOpenSettings} compact />}
             >
-              <Icon name="plus" />
-              <span>{t("desktop.agentsBuildCodeTool")}</span>
-            </Button>
-          </Show>
+              <Button
+                type="button"
+                class="primary-button h-7.5 px-3 text-xs"
+                onClick={() => setNewToolOpen((v) => !v)}
+              >
+                <Icon name="plus" />
+                <span>{t("desktop.agentsBuildCodeTool")}</span>
+              </Button>
+            </Show>
+          </div>
         </div>
+
+        <Show when={tab() === "tools" && newToolOpen()}>
+          <form
+            class="mt-2.5 mb-1 grid gap-2.5 rounded-xl border border-line-accent/60 bg-card p-3 shadow-control"
+            onSubmit={submitNewTool}
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <Input
+                class="h-8 w-56 font-mono text-xs"
+                placeholder="Tool ID (e.g. check-membership)"
+                value={newToolName()}
+                onValueChange={setNewToolName}
+              />
+              <Textarea
+                rows={1}
+                class="min-h-8 flex-1 resize-none rounded-sm border border-line-subtle bg-window px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:border-line-accent focus:outline-none"
+                placeholder="What should this tool fetch, validate, or return?"
+                value={newToolDesc()}
+                onValueChange={setNewToolDesc}
+              />
+              <Button
+                type="submit"
+                class="primary-button h-8 flex-none px-3.5 text-xs"
+                disabled={!newToolName().trim()}
+              >
+                Add to session
+              </Button>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+                aria-label="Close"
+                onClick={() => setNewToolOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+          </form>
+        </Show>
       </header>
 
       <Switch>
@@ -94,7 +203,7 @@ export function ToolsAndMcpsCatalogView(props: {
             fallback={
               <div class="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
                 <p class="m-0 text-sm text-ink-muted">{t("desktop.agentsToolsEmpty")}</p>
-                <Button type="button" class="primary-button" onClick={props.onBuildTool}>
+                <Button type="button" class="primary-button" onClick={() => setNewToolOpen(true)}>
                   <Icon name="plus" />
                   <span>{t("desktop.agentsBuildCodeTool")}</span>
                 </Button>
@@ -166,7 +275,11 @@ export function ToolsAndMcpsCatalogView(props: {
                         code={tool().sourceCode}
                         filePath={tool().path}
                         language="typescript"
-                        onOpenIDE={props.onOpenIDE}
+                        onOpenIDE={
+                          props.onOpenIDE
+                            ? () => props.onOpenIDE?.({ path: tool().path, line: 1 })
+                            : undefined
+                        }
                       />
                     </div>
                   )}
@@ -177,772 +290,166 @@ export function ToolsAndMcpsCatalogView(props: {
         </Match>
 
         <Match when={tab() === "mcps"}>
-          <div class="min-h-0 flex-1 overflow-y-auto p-6">
+          <div class="min-h-0 flex-1 overflow-y-auto">
             <Show
-              when={props.mcps.length > 0}
+              when={props.agentMcpServers.length > 0}
               fallback={
-                <div class="mx-auto flex max-w-md flex-col items-center gap-3 py-12 text-center">
+                <div class="mx-auto flex max-w-md flex-col items-center gap-3 px-6 py-12 text-center">
                   <p class="m-0 text-sm text-ink-muted">{t("desktop.agentsMcpEmpty")}</p>
                   <ManageMcpButton onOpenSettings={props.onOpenSettings} />
                 </div>
               }
             >
-              <div class="mx-auto w-full max-w-[52rem] divide-y divide-line-subtle border-b border-line-subtle">
-                <For each={props.mcps}>
-                  {(mcp) => (
-                    <article class="grid gap-1.5 py-3.5">
-                      <div class="flex items-center justify-between gap-2">
-                        <div class="flex items-center gap-2">
-                          <span
-                            class={`size-2 flex-none rounded-full ${
-                              mcp.connected ? "bg-[var(--color-success)]" : "bg-ink-faint"
-                            }`}
-                          />
-                          <h2 class="m-0 font-sans text-sm font-semibold text-ink">{mcp.name}</h2>
-                          <span class="text-xs text-ink-faint">
-                            {mcp.connected
-                              ? t("desktop.agentsMcpConnected")
-                              : t("desktop.agentsMcpPending")}
-                          </span>
-                        </div>
-                      </div>
-                      <Show when={mcp.description}>
-                        <p class="m-0 pl-4 text-xs leading-relaxed text-ink-muted">
-                          {mcp.description}
-                        </p>
-                      </Show>
-                      <Show when={mcp.toolNames.length > 0}>
-                        <div class="flex flex-wrap gap-x-2.5 gap-y-1 pl-4 font-mono text-[11px] text-ink-faint">
-                          <For each={mcp.toolNames.slice(0, 12)}>
-                            {(toolName) => <span>{toolName}</span>}
-                          </For>
-                        </div>
-                      </Show>
-                    </article>
-                  )}
+              <div class="divide-y divide-line-subtle border-b border-line-subtle px-5">
+                <For each={props.agentMcpServers}>
+                  {(srv) => {
+                    const rowKey = `${srv.agentSlug}:${srv.id}`;
+                    const isEditing = () => editingKey() === rowKey;
+                    const readiness = () =>
+                      evaluateMastraIntegrationStatus({
+                        installedPackages: props.installedMastraPackages,
+                        configuredEnvKeys: props.configuredEnvKeys,
+                        requiredPackages: ["@mastra/mcp"],
+                        requiredEnvVars: srv.authEnvVar ? [srv.authEnvVar] : [],
+                      });
+                    return (
+                      <article class="grid gap-2 py-3.5">
+                        <Show
+                          when={!isEditing()}
+                          fallback={
+                            <div class="grid gap-2 rounded-md border border-line-accent/60 bg-card p-3">
+                              <div class="grid gap-2 sm:grid-cols-2">
+                                <Input
+                                  class="h-8 text-xs"
+                                  placeholder={t("desktop.agentsMcpNamePlaceholder")}
+                                  value={editName()}
+                                  onValueChange={setEditName}
+                                />
+                                <Input
+                                  class="h-8 font-mono text-xs"
+                                  placeholder={t("desktop.agentsMcpAuthEnvPlaceholder")}
+                                  value={editEnv()}
+                                  onValueChange={(v) => setEditEnv(v.toUpperCase())}
+                                />
+                              </div>
+                              <div class="flex flex-wrap items-center gap-2">
+                                <Input
+                                  class="h-8 flex-1 font-mono text-xs"
+                                  placeholder="https://mcp.example.com/sse"
+                                  value={editUrl()}
+                                  onValueChange={setEditUrl}
+                                />
+                                <Button
+                                  type="button"
+                                  class="quiet-button h-8 px-3 text-xs"
+                                  onClick={() => setEditingKey(null)}
+                                >
+                                  {t("common.cancel")}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  class="primary-button h-8 px-3 text-xs"
+                                  disabled={
+                                    savingMcp() ||
+                                    !editName().trim() ||
+                                    !/^https?:\/\/\S+/i.test(editUrl().trim())
+                                  }
+                                  onClick={() => void saveEditMcp(srv)}
+                                >
+                                  {savingMcp() ? t("common.saving") : "Save"}
+                                </Button>
+                              </div>
+                            </div>
+                          }
+                        >
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2.5">
+                              <Show when={props.onUpdateAgentMcp}>
+                                <Checkbox
+                                  checked={srv.enabled}
+                                  onCheckedChange={(checked) =>
+                                    void props.onUpdateAgentMcp?.({
+                                      agentSlug: srv.agentSlug,
+                                      serverId: srv.id,
+                                      next: {
+                                        id: srv.id,
+                                        name: srv.name,
+                                        url: srv.url,
+                                        ...(srv.authEnvVar ? { authEnvVar: srv.authEnvVar } : {}),
+                                        enabled: Boolean(checked),
+                                      },
+                                    })
+                                  }
+                                />
+                              </Show>
+                              <h2 class="m-0 font-sans text-sm font-semibold text-ink">
+                                {srv.name}
+                              </h2>
+                              <span class="inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-window px-2 py-0.5 text-[10.5px] text-ink-muted">
+                                <span
+                                  class={`size-1.5 rounded-full ${
+                                    readiness().status === "ready" && srv.enabled
+                                      ? "bg-[var(--color-success)]"
+                                      : "bg-[var(--color-warning)]"
+                                  }`}
+                                />
+                                <span>
+                                  {readiness().status === "ready"
+                                    ? t("desktop.agentsStatusReady")
+                                    : "Needs sync"}
+                                </span>
+                              </span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                              <Show when={props.onSelectAgent}>
+                                <button
+                                  type="button"
+                                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card py-0.5 pr-2.5 pl-1.5 text-xs font-medium text-ink-soft hover:border-line-accent hover:text-ink"
+                                  onClick={() => props.onSelectAgent?.(srv.agentSlug)}
+                                >
+                                  <AgentOrb seed={srv.agentSlug} size={14} />
+                                  <span>{srv.agentName}</span>
+                                </button>
+                              </Show>
+                              <Show when={props.onUpdateAgentMcp}>
+                                <button
+                                  type="button"
+                                  class="cursor-pointer rounded-sm border border-line-subtle bg-window px-2 py-0.5 text-xs font-medium text-ink-muted hover:border-line-accent hover:text-ink"
+                                  onClick={() => startEditMcp(srv)}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-danger"
+                                  aria-label={`Remove ${srv.name}`}
+                                  onClick={() =>
+                                    void props.onUpdateAgentMcp?.({
+                                      agentSlug: srv.agentSlug,
+                                      serverId: srv.id,
+                                      next: null,
+                                    })
+                                  }
+                                >
+                                  ×
+                                </button>
+                              </Show>
+                            </div>
+                          </div>
+                          <p class="m-0 pl-6 font-mono text-xs text-ink-muted">
+                            {srv.url}
+                            {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
+                          </p>
+                        </Show>
+                      </article>
+                    );
+                  }}
                 </For>
               </div>
             </Show>
           </div>
         </Match>
       </Switch>
-    </div>
-  );
-}
-
-export function ActivityCatalogView(props: {
-  projectID: string;
-  agents: readonly ProjectAgentView[];
-  evals: readonly ProjectAgentEvalView[];
-  runs: readonly ProjectAgentRunView[];
-  hasMonitoringHook: boolean;
-  onSelectAgent: (agentID: string) => void;
-  onReplayInChat?: ((agentID: string, prompt: string) => void) | undefined;
-  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
-  onRefresh: () => Promise<void>;
-  onInvestigateWithAI: (input: { title: string; prompt: string }) => void;
-  onOpenSettings?: (() => void) | undefined;
-}) {
-  const [tab, setTab] = createSignal<"evals" | "traces">("evals");
-  const [runningEvalId, setRunningEvalId] = createSignal<string | null>(null);
-  const agentNameById = () => new Map(props.agents.map((a) => [a.id, a.name]));
-
-  async function runSingleEval(item: ProjectAgentEvalView) {
-    if (runningEvalId()) return;
-    setRunningEvalId(item.id);
-    try {
-      await serverCall(runProjectAgentEvals({ data: [props.projectID, item.agentId, item.id] }));
-      await props.onRefresh();
-    } finally {
-      setRunningEvalId(null);
-    }
-  }
-
-  return (
-    <div class="min-h-0 flex-1 overflow-y-auto px-7 pt-6 pb-8">
-      <div class="mx-auto w-full max-w-[52rem]">
-        <header class="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3.5">
-          <h1 class="m-0 font-sans text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
-            {t("desktop.agentsNavActivity")}
-          </h1>
-          <SettingsScopeTabs
-            label={t("desktop.agentsNavActivity")}
-            value={tab()}
-            options={[
-              {
-                id: "evals",
-                label: `${t("desktop.agentsEvalsCatalogTitle")} (${props.evals.length})`,
-              },
-              {
-                id: "traces",
-                label: `${t("desktop.agentsTracesCatalogTitle")} (${props.runs.length})`,
-              },
-            ]}
-            onChange={(next) => setTab(next)}
-          />
-        </header>
-
-        <Show
-          when={tab() === "evals"}
-          fallback={
-            <TracesList
-              projectID={props.projectID}
-              agents={props.agents}
-              runs={props.runs}
-              hasMonitoringHook={props.hasMonitoringHook}
-              onCreatedEval={props.onRefresh}
-              onReplayInChat={props.onReplayInChat}
-              onReplayWorkflow={props.onReplayWorkflow}
-              onInvestigateWithAI={props.onInvestigateWithAI}
-              onOpenSettings={props.onOpenSettings}
-            />
-          }
-        >
-          <Show
-            when={props.evals.length > 0}
-            fallback={
-              <p class="m-0 py-12 text-center text-sm text-ink-muted">
-                {t("desktop.agentsEvalsEmpty")}
-              </p>
-            }
-          >
-            <div class="divide-y divide-line-subtle border-b border-line-subtle">
-              <For each={props.evals}>
-                {(item) => (
-                  <article class="flex flex-wrap items-center justify-between gap-4 px-2 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]">
-                    <div class="grid min-w-0 flex-1 gap-0.5">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span
-                          class={`size-2 flex-none rounded-full ${evalStatusIndicator(item.lastStatus).dot}`}
-                          title={evalStatusIndicator(item.lastStatus).label}
-                        />
-                        <strong class="text-xs font-semibold text-ink">{item.name}</strong>
-                        <Show when={item.lastScore !== null}>
-                          <span class="font-mono text-[11px] tabular-nums text-ink-muted">
-                            {Math.round((item.lastScore ?? 0) * 100)}%
-                          </span>
-                        </Show>
-                      </div>
-                      <p class="m-0 pl-4 text-xs text-ink-muted">{item.prompt}</p>
-                      <Show when={item.lastReason}>
-                        {(reason) => <p class="m-0 pl-4 text-xs text-ink-soft">{reason()}</p>}
-                      </Show>
-                    </div>
-                    <div class="flex flex-none items-center gap-3">
-                      <button
-                        type="button"
-                        class="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-ink"
-                        onClick={() => props.onSelectAgent(item.agentId)}
-                      >
-                        <AgentOrb
-                          seed={(agentNameById().get(item.agentId) ?? "agent").toLowerCase()}
-                          size={16}
-                        />
-                        <span>{agentNameById().get(item.agentId) ?? "Agent"} →</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink disabled:opacity-50"
-                        disabled={runningEvalId() !== null}
-                        onClick={() => void runSingleEval(item)}
-                      >
-                        <Icon name="play" />
-                        <span>
-                          {runningEvalId() === item.id
-                            ? t("desktop.agentsEvalsRunning")
-                            : t("desktop.agentsEvalsRunOne")}
-                        </span>
-                      </button>
-                    </div>
-                  </article>
-                )}
-              </For>
-            </div>
-          </Show>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
-type PromptVersionSummary = {
-  version: string;
-  count: number;
-  errorRatePct: number;
-  avgDurationMs: number;
-  avgTokens: number | null;
-  avgScorePct: number | null;
-  costPer1k: ReturnType<typeof estimateCostPer1kRuns>;
-};
-
-const matchesSourceFilter = (
-  run: ProjectAgentRunView,
-  sourceFilter: "all" | "production" | "studio",
-) =>
-  sourceFilter === "all" ||
-  (sourceFilter === "production" ? run.source === "production" : run.source !== "production");
-
-function summarizePromptVersions(
-  runs: readonly ProjectAgentRunView[],
-  sourceFilter: "all" | "production" | "studio",
-): PromptVersionSummary[] {
-  const newGroup = (version: string) => ({
-    version,
-    count: 0,
-    errors: 0,
-    durationSum: 0,
-    inputTokenSum: 0,
-    outputTokenSum: 0,
-    tokenCount: 0,
-    modelId: null as string | null,
-    scoreSum: 0,
-    scoreCount: 0,
-  });
-  const groups = new Map<string, ReturnType<typeof newGroup>>();
-  for (const run of runs) {
-    if (!matchesSourceFilter(run, sourceFilter) || !run.promptVersion) continue;
-    const item = groups.get(run.promptVersion) ?? newGroup(run.promptVersion);
-    item.count += 1;
-    if (run.status === "error") item.errors += 1;
-    item.durationSum += run.durationMs;
-    if (run.modelId && !item.modelId) item.modelId = run.modelId;
-    if (run.inputTokens !== null || run.outputTokens !== null) {
-      item.inputTokenSum += run.inputTokens ?? 0;
-      item.outputTokenSum += run.outputTokens ?? 0;
-      item.tokenCount += 1;
-    }
-    if (run.feedbackScore !== null) {
-      item.scoreSum += run.feedbackScore;
-      item.scoreCount += 1;
-    }
-    groups.set(run.promptVersion, item);
-  }
-  return [...groups.values()].map((g) => ({
-    version: g.version,
-    count: g.count,
-    errorRatePct: Math.round((g.errors / g.count) * 100),
-    avgDurationMs: Math.round(g.durationSum / g.count),
-    avgTokens:
-      g.tokenCount > 0 ? Math.round((g.inputTokenSum + g.outputTokenSum) / g.tokenCount) : null,
-    avgScorePct: g.scoreCount > 0 ? Math.round((g.scoreSum / g.scoreCount) * 100) : null,
-    costPer1k: estimateCostPer1kRuns({
-      avgInputTokens: g.tokenCount > 0 ? g.inputTokenSum / g.tokenCount : null,
-      avgOutputTokens: g.tokenCount > 0 ? g.outputTokenSum / g.tokenCount : null,
-      modelId: g.modelId,
-    }),
-  }));
-}
-
-function MetricCell(props: {
-  label: string;
-  value: string | number;
-  valueClass?: string;
-  hideOnMobile?: boolean;
-}) {
-  return (
-    <div
-      class={`${props.hideOnMobile ? "hidden sm:flex" : "flex"} items-baseline justify-end gap-1.5 text-xs tabular-nums`}
-    >
-      <span class="text-[11px] text-ink-faint">{props.label}</span>
-      <span class={`font-mono ${props.valueClass ?? "font-medium text-ink"}`}>{props.value}</span>
-    </div>
-  );
-}
-
-function VersionCompareTable(props: {
-  summaries: readonly PromptVersionSummary[];
-  hasCostData: boolean;
-  activeVersion: string;
-  onSelectVersion: (version: string) => void;
-}) {
-  return (
-    <section class="grid gap-1.5">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="m-0 text-[11px] font-semibold tracking-[0.06em] text-ink-faint uppercase">
-          {t("desktop.agentsTracesCompareTitle")}
-        </h2>
-        <span class="text-[11px] text-ink-faint">{t("desktop.agentsTracesCompareHint")}</span>
-      </div>
-      <div class="divide-y divide-line-subtle border-y border-line-subtle">
-        <For each={props.summaries}>
-          {(row) => (
-            <button
-              type="button"
-              data-active={props.activeVersion === row.version ? "true" : "false"}
-              data-has-cost={props.hasCostData ? "true" : "false"}
-              class="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-cost=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))]"
-              onClick={() =>
-                props.onSelectVersion(props.activeVersion === row.version ? "all" : row.version)
-              }
-            >
-              <div class="flex min-w-0 items-center gap-2.5">
-                <span
-                  class={`size-1.5 flex-none rounded-full ${row.errorRatePct === 0 ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"}`}
-                />
-                <span class="truncate font-mono text-xs font-semibold text-ink">{row.version}</span>
-                <span class="text-xs text-ink-faint">
-                  {formatPlural(row.count, {
-                    one: "desktop.agentsTracesRunsOne",
-                    other: "desktop.agentsTracesRunsOther",
-                  })}
-                </span>
-              </div>
-              <MetricCell
-                label={t("desktop.agentsTracesMetricSuccess")}
-                value={`${100 - row.errorRatePct}%`}
-                valueClass={`font-semibold ${
-                  row.errorRatePct === 0
-                    ? "text-[var(--color-success)]"
-                    : row.errorRatePct >= 40
-                      ? "text-[var(--color-danger)]"
-                      : "text-ink"
-                }`}
-              />
-              <MetricCell
-                hideOnMobile
-                label={t("desktop.agentsTracesMetricLatency")}
-                value={formatDuration(row.avgDurationMs)}
-              />
-              <MetricCell
-                hideOnMobile
-                label={
-                  row.avgScorePct !== null
-                    ? t("desktop.agentsTracesMetricScore")
-                    : t("desktop.agentsTracesMetricTokens")
-                }
-                value={row.avgScorePct !== null ? `${row.avgScorePct}%` : (row.avgTokens ?? "—")}
-              />
-              <Show when={props.hasCostData}>
-                <MetricCell
-                  hideOnMobile
-                  label={t("desktop.agentsTracesMetricCost")}
-                  value={row.costPer1k?.label ?? "—"}
-                />
-              </Show>
-            </button>
-          )}
-        </For>
-      </div>
-    </section>
-  );
-}
-
-const STEP_KIND_TONE: Record<string, string> = {
-  "workflow-step": "bg-[var(--color-success)]",
-  "sub-agent": "bg-river-deep",
-  tool: "bg-ink-soft",
-};
-
-function TraceStepWaterfall(props: {
-  runDurationMs: number;
-  steps: readonly ProjectAgentRunStep[];
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const totalMs = () =>
-    Math.max(
-      props.runDurationMs,
-      props.steps.reduce((sum, s) => sum + s.durationMs, 0),
-      1,
-    );
-  return (
-    <div class="pt-1">
-      <button
-        type="button"
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent p-0 font-mono text-[11px] text-ink-faint transition-colors hover:text-ink"
-        onClick={props.onToggle}
-      >
-        <span>{props.expanded ? "▾" : "▸"}</span>
-        <span>
-          {t("desktop.agentsTraceWaterfallTitle")} ({props.steps.length})
-        </span>
-        <Show when={!props.expanded}>
-          <span class="truncate text-ink-faint">
-            ·{" "}
-            {props.steps
-              .slice(0, 3)
-              .map((s) => `${s.name} (${formatDuration(s.durationMs)})`)
-              .join(" → ")}
-          </span>
-        </Show>
-      </button>
-      <Show when={props.expanded}>
-        <div class="mt-2 grid gap-1.5 border-l border-line-subtle pl-3">
-          <For each={props.steps}>
-            {(step) => (
-              <div class="grid gap-0.5 py-0.5 text-[11px]">
-                <div class="grid grid-cols-[minmax(0,160px)_minmax(0,1fr)_auto] items-center gap-2.5 font-mono">
-                  <span class="truncate font-medium text-ink">{step.name}</span>
-                  <div class="h-2 overflow-hidden rounded-pill bg-code">
-                    <div
-                      class={`h-full rounded-pill ${
-                        step.status === "error"
-                          ? "bg-[var(--color-danger)]"
-                          : (STEP_KIND_TONE[step.kind] ?? "bg-river-deep/75")
-                      }`}
-                      style={{
-                        width: `${Math.max(6, Math.min(100, Math.round((step.durationMs / totalMs()) * 100)))}%`,
-                      }}
-                    />
-                  </div>
-                  <span class="tabular-nums text-ink-faint">{formatDuration(step.durationMs)}</span>
-                </div>
-                <Show when={step.outputPreview || step.error}>
-                  <span class="truncate font-mono text-[10.5px] text-ink-muted">
-                    {step.error ?? step.outputPreview}
-                  </span>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-function buildInvestigatePrompt(run: ProjectAgentRunView): string {
-  return [
-    `Investigate this ${run.source} trace for **${run.entityName}**${run.promptVersion ? ` (${run.promptVersion})` : ""}.`,
-    run.errorMessage ? `Error: ${run.errorMessage}` : "",
-    `Input: ${run.inputText}`,
-    run.outputText ? `Output: ${run.outputText.slice(0, 600)}` : "",
-    "Diagnose the root cause in code or prompt instructions and propose a clean fix + regression test.",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-}
-
-const TRACE_ACTION_BTN =
-  "cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink";
-
-function TraceRunCard(props: {
-  run: ProjectAgentRunView;
-  agents: readonly ProjectAgentView[];
-  expanded: boolean;
-  promoted: boolean;
-  promoting: boolean;
-  onToggleExpanded: () => void;
-  onPromoteToEval: () => void;
-  onReplayInChat?: ((agentId: string, prompt: string) => void) | undefined;
-  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
-  onInvestigateWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
-}) {
-  const scorePct = () =>
-    props.run.feedbackScore !== null ? Math.round(props.run.feedbackScore * 100) : null;
-  const visibleSteps = () =>
-    props.run.steps.filter((s) => s.kind !== "model" || props.run.steps.length > 1);
-
-  return (
-    <article class="grid gap-1.5 px-2 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          <span
-            class={`size-2 flex-none rounded-full ${
-              props.run.status === "ok" ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"
-            }`}
-          />
-          <AgentOrb seed={props.run.entityName.toLowerCase()} size={16} />
-          <span class="truncate font-semibold text-ink">{props.run.entityName}</span>
-          <span class="text-ink-faint">·</span>
-          <span class="text-ink-muted">
-            {props.run.source === "production"
-              ? props.run.environment || t("desktop.agentsTracesSourceProd")
-              : t("desktop.agentsTracesSourceStudio")}
-          </span>
-          <Show when={props.run.promptVersion}>
-            {(ver) => (
-              <>
-                <span class="text-ink-faint">·</span>
-                <span class="font-mono text-[11px] text-ink-soft">{ver()}</span>
-              </>
-            )}
-          </Show>
-          <Show when={scorePct() !== null}>
-            <span class="text-ink-faint">·</span>
-            <span
-              class={`text-[11px] font-medium tabular-nums ${
-                (scorePct() ?? 0) >= 80
-                  ? "text-[var(--color-success)]"
-                  : (scorePct() ?? 0) < 50
-                    ? "text-danger"
-                    : "text-ink-soft"
-              }`}
-            >
-              {t("desktop.agentsTracesScoreLabel", { score: scorePct() ?? 0 })}
-            </span>
-          </Show>
-        </div>
-        <div class="flex flex-none flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-faint">
-          <Show when={props.run.modelId}>{(m) => <span class="text-ink-muted">{m()}</span>}</Show>
-          <span>· {formatDuration(props.run.durationMs)}</span>
-          <Show when={props.run.inputTokens !== null || props.run.outputTokens !== null}>
-            <span>
-              ·{" "}
-              {t("desktop.agentsTracesTokensLabel", {
-                count: (props.run.inputTokens ?? 0) + (props.run.outputTokens ?? 0),
-              })}
-            </span>
-          </Show>
-          <span>· {formatTime(props.run.createdAt)}</span>
-        </div>
-      </div>
-
-      <div class="flex flex-wrap items-end justify-between gap-4 pl-4">
-        <div class="grid min-w-0 flex-1 gap-0.5 text-xs leading-relaxed">
-          <p class="m-0 line-clamp-2 whitespace-pre-wrap font-medium text-ink">
-            {props.run.inputText}
-          </p>
-          <Show when={props.run.outputText}>
-            <div
-              class={`${MARKDOWN_BODY_CLASS} line-clamp-2 text-xs text-ink-muted`}
-              innerHTML={markdownHTML(props.run.outputText)}
-            />
-          </Show>
-          <Show when={props.run.errorMessage}>
-            {(err) => <p class="m-0 text-xs font-medium text-danger">{err()}</p>}
-          </Show>
-          <Show when={visibleSteps().length > 0}>
-            <TraceStepWaterfall
-              runDurationMs={props.run.durationMs}
-              steps={visibleSteps()}
-              expanded={props.expanded}
-              onToggle={props.onToggleExpanded}
-            />
-          </Show>
-        </div>
-
-        <Show
-          when={
-            props.agents.length > 0 ||
-            props.onReplayInChat ||
-            props.onReplayWorkflow ||
-            props.onInvestigateWithAI
-          }
-        >
-          <div class="flex flex-none flex-wrap items-center gap-1">
-            <Show when={props.onReplayWorkflow && props.run.kind === "workflow"}>
-              <button
-                type="button"
-                class={TRACE_ACTION_BTN}
-                onClick={() =>
-                  props.onReplayWorkflow?.(
-                    props.run.threadId || props.run.entityName,
-                    props.run.inputText || "{}",
-                  )
-                }
-              >
-                {t("desktop.agentsTraceReplayWorkflow")}
-              </button>
-            </Show>
-            <Show
-              when={
-                props.onReplayInChat &&
-                props.run.kind !== "workflow" &&
-                props.agents.length > 0 &&
-                props.run.inputText
-              }
-            >
-              <button
-                type="button"
-                class={TRACE_ACTION_BTN}
-                onClick={() => {
-                  const targetAgentId = props.run.agentId ?? props.agents[0]?.id;
-                  if (targetAgentId) props.onReplayInChat?.(targetAgentId, props.run.inputText);
-                }}
-              >
-                {t("desktop.agentsTraceReplayInChat")}
-              </button>
-            </Show>
-            <Show when={props.agents.length > 0}>
-              <button
-                type="button"
-                class={`${TRACE_ACTION_BTN} disabled:opacity-50`}
-                disabled={props.promoted || props.promoting}
-                onClick={props.onPromoteToEval}
-              >
-                {props.promoted
-                  ? `${t("desktop.agentsTracePromoted")} ✓`
-                  : t("desktop.agentsTracePromoteEval")}
-              </button>
-            </Show>
-            <Show when={props.onInvestigateWithAI}>
-              <button
-                type="button"
-                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep transition-colors hover:bg-accent"
-                onClick={() =>
-                  props.onInvestigateWithAI?.({
-                    title: `Investigate trace: ${props.run.entityName}`,
-                    prompt: buildInvestigatePrompt(props.run),
-                  })
-                }
-              >
-                {t("desktop.agentsTraceInvestigateAi")}
-              </button>
-            </Show>
-          </div>
-        </Show>
-      </div>
-    </article>
-  );
-}
-
-function TracesList(props: {
-  projectID: string;
-  agents: readonly ProjectAgentView[];
-  runs: readonly ProjectAgentRunView[];
-  hasMonitoringHook: boolean;
-  onCreatedEval?: (() => Promise<void>) | undefined;
-  onReplayInChat?: ((agentId: string, prompt: string) => void) | undefined;
-  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
-  onInvestigateWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
-  onOpenSettings?: (() => void) | undefined;
-}) {
-  const [sourceFilter, setSourceFilter] = createSignal<"all" | "production" | "studio">("all");
-  const [versionFilter, setVersionFilter] = createSignal<string>("all");
-  const [promotedIds, setPromotedIds] = createSignal<Record<string, boolean>>({});
-  const [promotingId, setPromotingId] = createSignal<string | null>(null);
-  const [expandedRunId, setExpandedRunId] = createSignal<string | null>(null);
-
-  const prodCount = createMemo(() => props.runs.filter((r) => r.source === "production").length);
-  const studioCount = createMemo(() => props.runs.filter((r) => r.source !== "production").length);
-
-  const availableVersions = createMemo(() =>
-    [...new Set(props.runs.flatMap((r) => (r.promptVersion ? [r.promptVersion] : [])))].sort(),
-  );
-  const filteredRuns = createMemo(() =>
-    props.runs.filter(
-      (run) =>
-        matchesSourceFilter(run, sourceFilter()) &&
-        (versionFilter() === "all" || run.promptVersion === versionFilter()),
-    ),
-  );
-
-  const versionSummaries = createMemo(() => summarizePromptVersions(props.runs, sourceFilter()));
-  const hasVersionCostData = createMemo(() =>
-    versionSummaries().some((row) => row.costPer1k !== null),
-  );
-
-  async function promoteToEval(run: ProjectAgentRunView) {
-    const targetAgentId = run.agentId ?? props.agents[0]?.id;
-    if (!targetAgentId || promotingId()) return;
-    setPromotingId(run.id);
-    try {
-      await serverCall(
-        createProjectAgentEval({
-          data: [
-            props.projectID,
-            targetAgentId,
-            {
-              name: `${run.source === "production" ? "Prod" : "Trace"}: ${run.inputText.slice(0, 48)}`,
-              prompt: run.inputText.slice(0, 3500),
-              expected: run.errorMessage
-                ? `Avoid previous error (${run.errorMessage.slice(0, 200)}) and answer accurately.`
-                : run.outputText
-                  ? `Consistent, verified response comparable to: ${run.outputText.slice(0, 240)}`
-                  : "Answer accurately using verified context.",
-            },
-          ],
-        }),
-      );
-      setPromotedIds((prev) => ({ ...prev, [run.id]: true }));
-      await props.onCreatedEval?.();
-    } finally {
-      setPromotingId(null);
-    }
-  }
-
-  return (
-    <div class="grid gap-6">
-      <Show when={!props.hasMonitoringHook && props.onOpenSettings}>
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-4 text-xs">
-          <div class="grid gap-0.5">
-            <strong class="font-semibold text-ink">{t("desktop.agentsOtelConnectTitle")}</strong>
-            <span class="text-ink-muted">{t("desktop.agentsOtelConnectDesc")}</span>
-          </div>
-          <Button
-            type="button"
-            class="quiet-button h-7.5 px-3 text-xs"
-            onClick={() => props.onOpenSettings?.()}
-          >
-            <Icon name="settings" />
-            <span>{t("desktop.agentsOtelConnectAction")}</span>
-          </Button>
-        </div>
-      </Show>
-
-      <Show when={props.runs.length > 0}>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <SettingsScopeTabs
-            label={t("desktop.agentsTracesCatalogTitle")}
-            value={sourceFilter()}
-            options={[
-              { id: "all", label: `${t("desktop.agentsTracesFilterAll")} (${props.runs.length})` },
-              {
-                id: "production",
-                label: `${t("desktop.agentsTracesSourceProd")} (${prodCount()})`,
-              },
-              {
-                id: "studio",
-                label: `${t("desktop.agentsTracesSourceStudio")} (${studioCount()})`,
-              },
-            ]}
-            onChange={(next) => setSourceFilter(next)}
-          />
-
-          <Show when={availableVersions().length > 0}>
-            <ChoiceSelect
-              aria-label={t("desktop.agentsTracesVersionFilter")}
-              class="min-h-8 py-1 text-xs"
-              value={versionFilter()}
-              options={[
-                { value: "all", label: t("desktop.agentsTracesAllVersions") },
-                ...availableVersions().map((v) => ({ value: v, label: v })),
-              ]}
-              onChange={(next) => setVersionFilter(next)}
-            />
-          </Show>
-        </div>
-      </Show>
-
-      <Show when={versionSummaries().length > 0}>
-        <VersionCompareTable
-          summaries={versionSummaries()}
-          hasCostData={hasVersionCostData()}
-          activeVersion={versionFilter()}
-          onSelectVersion={setVersionFilter}
-        />
-      </Show>
-
-      <Show
-        when={filteredRuns().length > 0}
-        fallback={
-          <p class="m-0 py-10 text-center text-sm text-ink-muted">
-            {t("desktop.agentsTracesEmpty")}
-          </p>
-        }
-      >
-        <div class="divide-y divide-line-subtle border-b border-line-subtle">
-          <For each={filteredRuns()}>
-            {(run) => (
-              <TraceRunCard
-                run={run}
-                agents={props.agents}
-                expanded={expandedRunId() === run.id}
-                promoted={Boolean(promotedIds()[run.id])}
-                promoting={promotingId() === run.id}
-                onToggleExpanded={() =>
-                  setExpandedRunId(expandedRunId() === run.id ? null : run.id)
-                }
-                onPromoteToEval={() => void promoteToEval(run)}
-                onReplayInChat={props.onReplayInChat}
-                onReplayWorkflow={props.onReplayWorkflow}
-                onInvestigateWithAI={props.onInvestigateWithAI}
-              />
-            )}
-          </For>
-        </div>
-      </Show>
     </div>
   );
 }

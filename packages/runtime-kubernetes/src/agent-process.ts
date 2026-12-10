@@ -1,4 +1,4 @@
-import type { CodingReasoning } from "#domain/models";
+import type { CodingReasoning, ModelProvider } from "#domain/models";
 
 // Fixed Kabiro tools from the native read-only image volume. This selects a
 // shipped ABI, never a Project executable, copied payload or runtime provider.
@@ -23,10 +23,7 @@ fi`;
 // Reviewed Azure model/version: gpt-6.1-sol-2026-09-29. Keep the selected
 // deployment's native context independent of a retained models.dev cache.
 // https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning
-export function openCodeModelMetadata(
-  provider: "openai" | "anthropic" | "deepseek" | undefined,
-  modelID: string,
-) {
+export function openCodeModelMetadata(provider: ModelProvider | undefined, modelID: string) {
   if (
     (provider ?? "openai") === "openai" &&
     ["gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"].includes(modelID)
@@ -43,7 +40,7 @@ export function openCodeModelMetadata(
 // Used by both the native access probe and the runtime composition. Absence of
 // reasoning identifies a frozen historical configuration, never a new default.
 export function openCodeModelConfiguration(input: {
-  provider?: "openai" | "anthropic" | "deepseek";
+  provider?: ModelProvider;
   modelID: string;
   reasoningEffort?: CodingReasoning;
 }) {
@@ -54,9 +51,11 @@ export function openCodeModelConfiguration(input: {
         ? "@opencode/ai/providers/anthropic"
         : provider === "deepseek"
           ? "@opencode/ai/providers/deepseek"
-          : input.reasoningEffort
-            ? "@opencode/ai/providers/openai/responses"
-            : "@opencode/ai/providers/openai/chat",
+          : provider === "google"
+            ? "@opencode/ai/providers/google"
+            : input.reasoningEffort
+              ? "@opencode/ai/providers/openai/responses"
+              : "@opencode/ai/providers/openai/chat",
     settings:
       provider !== "openai"
         ? {}
@@ -77,7 +76,7 @@ export interface RuntimeAgentConfiguration {
   readonly modelToken: string;
   readonly modelID: string;
   readonly modelIDs: readonly string[];
-  readonly provider?: "openai" | "anthropic" | "deepseek";
+  readonly provider?: ModelProvider;
   readonly reasoningEffort?: CodingReasoning;
   readonly browserToolsImage: string;
   readonly browserURL: string;

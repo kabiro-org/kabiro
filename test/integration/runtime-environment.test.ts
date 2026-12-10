@@ -1,13 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { hashConnectorToken } from "#domain/runtime";
+import { workspaceSSHUsername } from "#domain/workspace";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import {
   createRuntimeEnvironmentEndpoint,
   freezeRuntimeEnvironment,
 } from "../../apps/kabiro/src/coding/environments/runtime";
-import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/coding/workspace/ssh-gateway";
+import {
+  createRuntimeAccess,
+  type RuntimeIdentityPolicy,
+} from "../../apps/kabiro/src/platform/access/runtime";
+import { createUserSSHKeys } from "../../apps/kabiro/src/platform/access/ssh-keys";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
@@ -353,4 +360,311 @@ describe("runtime App grants and process isolation", () => {
       await process.dispose();
     }
   }, 30_000);
+});
+
+describe("identity policy enforcement for runtime and SSH grants", () => {
+  type SessionKind = "none" | "password" | "sso-fresh" | "sso-stale" | "sso-expired";
+  let owned: Awaited<ReturnType<typeof fixture>>;
+  let regularKey: { id: string; fingerprint: string };
+  let emergencyKey: { id: string; fingerprint: string };
+
+  beforeAll(async () => {
+    owned = await fixture();
+    const sql = owned.database.client;
+    await sql`INSERT INTO auth."user"(id, name, email, email_verified)
+      VALUES (${emergencyAdministratorID}, 'Emergency Admin', 'emergency@kabiro.local', true)
+      ON CONFLICT (id) DO NOTHING`;
+    await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now())
+      WHERE user_id=${emergencyAdministratorID}`;
+    await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
+      VALUES (${owned.projectID}, ${emergencyAdministratorID}, 'developer', ${owned.userID})
+      ON CONFLICT (project_id, user_id) DO NOTHING`;
+    await sql`UPDATE kabiro.runtime_attempt SET state='ready', ready_at=now() WHERE id=${owned.attemptID}`;
+    await sql`UPDATE kabiro.change SET writer_state='human', writer_user_id=${owned.userID}, writer_updated_at=now()
+      WHERE id=${owned.changeID}`;
+
+    const seedKey = async (userID: string, suffix: string) => {
+      const id = uid();
+      const fingerprint = `SHA256:policytest${suffix}`;
+      await sql`INSERT INTO kabiro.user_ssh_key(id, user_id, title, key_type, public_key, fingerprint)
+        VALUES (${id}, ${userID}, ${`Key ${suffix}`}, 'ssh-ed25519', ${`ssh-ed25519 AAAA${suffix}`}, ${fingerprint})`;
+      return { id, fingerprint };
+    };
+    regularKey = await seedKey(owned.userID, "regular");
+    emergencyKey = await seedKey(emergencyAdministratorID, "emergency");
+  }, 30_000);
+
+  afterAll(async () => {
+    await owned?.dispose();
+  });
+
+  async function seedSession(userID: string, kind: SessionKind): Promise<string | undefined> {
+    const sql = owned.database.client;
+    await sql`DELETE FROM auth.session WHERE user_id=${userID}`;
+    if (kind === "none") return undefined;
+    const sessionID = uid();
+    if (kind === "password") {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${uid()}, ${userID}, 'password', now(), now() + interval '1 hour')`;
+    } else if (kind === "sso-fresh") {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${uid()}, ${userID}, 'sso', now() - interval '1 hour', now() + interval '1 hour')`;
+    } else if (kind === "sso-stale") {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${uid()}, ${userID}, 'sso', now() - interval '25 hours', now() + interval '1 hour')`;
+    } else if (kind === "sso-expired") {
+      await sql`INSERT INTO auth.session(id, token, user_id, login_method, authenticated_at, expires_at)
+        VALUES (${sessionID}, ${uid()}, ${userID}, 'sso', now() - interval '1 hour', now() - interval '1 second')`;
+    }
+    return sessionID;
+  }
+
+  test.each<{
+    label: string;
+    actor: "regular" | "emergency";
+    session: Exclude<SessionKind, "none">;
+    policy: RuntimeIdentityPolicy;
+    allowed: boolean;
+  }>([
+    {
+      label: "regular password allowed when companySignIn is off",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: false, emergencyOnly: false },
+      allowed: true,
+    },
+    {
+      label: "regular password rejected when companySignIn is on",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: false,
+    },
+    {
+      label: "regular fresh SSO allowed when companySignIn is on",
+      actor: "regular",
+      session: "sso-fresh",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: true,
+    },
+    {
+      label: "regular stale SSO (>24h) rejected when companySignIn is on",
+      actor: "regular",
+      session: "sso-stale",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: false,
+    },
+    {
+      label: "emergency administrator password allowed when companySignIn is on",
+      actor: "emergency",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: false },
+      allowed: true,
+    },
+    {
+      label: "regular fresh SSO rejected when emergencyOnly is on",
+      actor: "regular",
+      session: "sso-fresh",
+      policy: { companySignIn: true, emergencyOnly: true },
+      allowed: false,
+    },
+    {
+      label: "regular password rejected when emergencyOnly is on",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: false, emergencyOnly: true },
+      allowed: false,
+    },
+    {
+      label: "emergency administrator password allowed when emergencyOnly is on",
+      actor: "emergency",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: true },
+      allowed: true,
+    },
+  ])("runtimeAccess session grant: $label", async ({ actor, session, policy, allowed }) => {
+    const userID = actor === "emergency" ? emergencyAdministratorID : owned.userID;
+    const sessionID = fixtureValue(await seedSession(userID, session), "sessionID");
+    let currentPolicy: RuntimeIdentityPolicy = policy;
+    const revoked: string[] = [];
+    const access = createRuntimeAccess(owned.database, (token) => revoked.push(token), {
+      policy: () => currentPolicy,
+    });
+    const grant = {
+      attemptID: owned.attemptID,
+      channel: "app" as const,
+      userID,
+      sessionID,
+      expires: Date.now() + 60_000,
+      mode: "embedded" as const,
+    };
+
+    if (!allowed) {
+      await expect(access.issue(grant)).rejects.toMatchObject({ code: "forbidden" });
+      return;
+    }
+
+    const token = await access.issue(grant);
+    expect(access.has(token)).toBe(true);
+    if (actor === "regular") {
+      currentPolicy = { companySignIn: true, emergencyOnly: true };
+      await access.sweep();
+      expect(revoked).toContain(token);
+      expect(access.has(token)).toBe(false);
+    }
+  });
+
+  test.each<{
+    label: string;
+    actor: "regular" | "emergency";
+    session: SessionKind;
+    policy: RuntimeIdentityPolicy;
+    gatewayStatus: number;
+    grantAllowed: boolean;
+  }>([
+    {
+      label: "regular SSH without session rejected under companySignIn",
+      actor: "regular",
+      session: "none",
+      policy: { companySignIn: true, emergencyOnly: false },
+      gatewayStatus: 401,
+      grantAllowed: false,
+    },
+    {
+      label: "regular SSH with password session rejected under companySignIn",
+      actor: "regular",
+      session: "password",
+      policy: { companySignIn: true, emergencyOnly: false },
+      gatewayStatus: 401,
+      grantAllowed: false,
+    },
+    {
+      label: "regular SSH with expired SSO session rejected under companySignIn",
+      actor: "regular",
+      session: "sso-expired",
+      policy: { companySignIn: true, emergencyOnly: false },
+      gatewayStatus: 401,
+      grantAllowed: false,
+    },
+    {
+      label: "regular SSH with >24h SSO session rejected under companySignIn",
+      actor: "regular",
+      session: "sso-stale",
+      policy: { companySignIn: true, emergencyOnly: false },
+      gatewayStatus: 401,
+      grantAllowed: false,
+    },
+    {
+      label: "regular SSH with <=24h SSO session allowed under companySignIn",
+      actor: "regular",
+      session: "sso-fresh",
+      policy: { companySignIn: true, emergencyOnly: false },
+      gatewayStatus: 200,
+      grantAllowed: true,
+    },
+    {
+      label: "emergency administrator SSH allowed without session under companySignIn",
+      actor: "emergency",
+      session: "none",
+      policy: { companySignIn: true, emergencyOnly: false },
+      gatewayStatus: 200,
+      grantAllowed: true,
+    },
+    {
+      label: "regular SSH with fresh SSO rejected under emergencyOnly",
+      actor: "regular",
+      session: "sso-fresh",
+      policy: { companySignIn: true, emergencyOnly: true },
+      gatewayStatus: 403,
+      grantAllowed: false,
+    },
+    {
+      label: "regular SSH without session rejected under emergencyOnly",
+      actor: "regular",
+      session: "none",
+      policy: { companySignIn: false, emergencyOnly: true },
+      gatewayStatus: 403,
+      grantAllowed: false,
+    },
+    {
+      label: "emergency administrator SSH allowed under emergencyOnly",
+      actor: "emergency",
+      session: "none",
+      policy: { companySignIn: true, emergencyOnly: true },
+      gatewayStatus: 200,
+      grantAllowed: true,
+    },
+  ])(
+    "ssh-gateway & runtimeAccess SSH grant: $label",
+    async ({ actor, session, policy, gatewayStatus, grantAllowed }) => {
+      const userID = actor === "emergency" ? emergencyAdministratorID : owned.userID;
+      const key = actor === "emergency" ? emergencyKey : regularKey;
+      await seedSession(userID, session);
+      await owned.database
+        .client`UPDATE kabiro.change SET writer_user_id=${userID} WHERE id=${owned.changeID}`;
+
+      const currentPolicy: RuntimeIdentityPolicy = policy;
+      const revoked: string[] = [];
+      const runtimeAccess = createRuntimeAccess(owned.database, (token) => revoked.push(token), {
+        policy: () => currentPolicy,
+      });
+      const sshGateway = createWorkspaceSSHGateway({
+        database: owned.database,
+        sshKeys: createUserSSHKeys(owned.database),
+        runtimeHub: { ready: () => true, sourceConnected: () => true },
+        runtimeController: {
+          start: async () => {
+            throw new Error("Unexpected start");
+          },
+          startPersisted: async () => {
+            throw new Error("Unexpected startPersisted");
+          },
+          resumeForSource: async () => {
+            throw new Error("Unexpected resumeForSource");
+          },
+          get: async () => null,
+        },
+        runtimeAccess,
+        kabiroOrigin: "https://kabiro.test",
+        policy: () => currentPolicy,
+      });
+
+      const response = await sshGateway.authorize(
+        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+          method: "POST",
+          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
+          body: JSON.stringify({
+            username: workspaceSSHUsername(owned.workspaceID),
+            fingerprint: key.fingerprint,
+          }),
+        }),
+      );
+      expect(response.status).toBe(gatewayStatus);
+
+      const sshGrant = {
+        attemptID: owned.attemptID,
+        channel: "ide" as const,
+        userID,
+        sshKeyID: key.id,
+        expires: Date.now() + 60_000,
+        mode: "top-level" as const,
+      };
+      if (!grantAllowed) {
+        await expect(runtimeAccess.issue(sshGrant)).rejects.toMatchObject({ code: "forbidden" });
+        await sshGateway.close();
+        return;
+      }
+
+      const issued = await runtimeAccess.issue(sshGrant);
+      expect(runtimeAccess.has(issued)).toBe(true);
+      if (actor === "regular") {
+        // Ending the SSO session tears down active SSH grants on sweep.
+        await owned.database.client`DELETE FROM auth.session WHERE user_id=${userID}`;
+        await runtimeAccess.sweep();
+        expect(revoked).toContain(issued);
+        expect(runtimeAccess.has(issued)).toBe(false);
+      }
+      await sshGateway.close();
+    },
+  );
 });

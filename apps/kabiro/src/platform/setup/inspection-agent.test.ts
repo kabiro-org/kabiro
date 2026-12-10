@@ -326,7 +326,7 @@ test("inspection prompts, sequential reads, step reservation for final output, a
   let contReads = 0;
   const contProposal = {
     purpose: "Astro monorepo configured from confirmed answers",
-    services: [{ name: "ADAC Astro Web", description: "Astro web app", port: 4321 }],
+    services: [{ name: "Astro Web App", description: "Astro web app", port: 4321 }],
     uncertainty: [],
     questions: [],
     files: [

@@ -1,11 +1,13 @@
 import { createEffect, createMemo, createSignal, onCleanup, type Setter } from "solid-js";
 import {
+  type AgentReasoningEffort,
   DEFAULT_AGENT_CAPABILITIES,
   normalizeProjectAgentCapabilities,
   type ProjectAgentCapabilities,
   type ProjectAgentChatMessage,
   type ProjectAgentSkill,
 } from "#domain/project-agents";
+import { createChangeEffect } from "../../app/realtime/reads";
 import {
   compareProjectAgentPrompt,
   createProjectAgentEval,
@@ -27,9 +29,11 @@ import {
   hydrateThreadTurns,
   newChatThreadId,
   type ParsedEvalCase,
+  playBase64Audio,
   runGuardedAction,
   speakPreviewText,
   streamAgentChatTurn,
+  synthesizeAgentVoice,
   totalRunTokens,
 } from "./agent-detail-helpers";
 import type { AgentStudioDetailProps } from "./agent-studio-detail";
@@ -81,14 +85,61 @@ export function useAgentWorkbenchState(
   draft: AgentDraftState,
   isPublished: () => boolean,
 ) {
-  const [workbenchTab, setWorkbenchTab] = createSignal<"chat" | "evals">("chat");
+  const [workbenchTab, setWorkbenchTab] = createSignal<"configure" | "chat" | "evals">("configure");
   const [threadId, setThreadId] = createSignal("");
   const [turns, setTurns] = createSignal<AgentStudioChatTurn[]>([]);
   const [chatInput, setChatInput] = createSignal("");
   const [replayHintVisible, setReplayHintVisible] = createSignal(false);
   const [compareMode, setCompareMode] = createSignal(false);
   const [speakReplies, setSpeakReplies] = createSignal(false);
+  const [voiceAutoSend, setVoiceAutoSend] = createSignal(false);
+  const [voicePlaybackSource, setVoicePlaybackSource] = createSignal<
+    "idle" | "synthesizing" | "mastra" | "browser"
+  >("idle");
   const [sending, setSending] = createSignal(false);
+  let activeAudioStop: (() => void) | undefined;
+  let activeVoiceAbort: AbortController | undefined;
+
+  function stopVoicePlayback() {
+    activeVoiceAbort?.abort();
+    activeVoiceAbort = undefined;
+    activeAudioStop?.();
+    activeAudioStop = undefined;
+    if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+    setVoicePlaybackSource("idle");
+  }
+
+  onCleanup(stopVoicePlayback);
+
+  async function speakTurnText(rawText: string, agentID?: string) {
+    if (!rawText.trim()) return;
+    stopVoicePlayback();
+    const voice = draft.capabilities().voice;
+    const resolvedAgentID = agentID ?? props.agent?.id;
+    if (resolvedAgentID && props.workspaceAwake) {
+      const controller = new AbortController();
+      activeVoiceAbort = controller;
+      setVoicePlaybackSource("synthesizing");
+      const synth = await synthesizeAgentVoice({
+        projectID: props.projectID,
+        agentID: resolvedAgentID,
+        text: rawText,
+        speaker: voice?.speaker,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (synth.source === "mastra") {
+        setVoicePlaybackSource("mastra");
+        activeAudioStop = playBase64Audio(synth.audioBase64, synth.mediaType, () => {
+          activeAudioStop = undefined;
+          setVoicePlaybackSource("idle");
+        });
+        return;
+      }
+    }
+    setVoicePlaybackSource("browser");
+    speakPreviewText(rawText, voice?.language, () => setVoicePlaybackSource("idle"));
+  }
   const [evalFormOpen, setEvalFormOpen] = createSignal(false);
   const [evalName, setEvalName] = createSignal("");
   const [evalPrompt, setEvalPrompt] = createSignal("");
@@ -125,19 +176,17 @@ export function useAgentWorkbenchState(
     setTurns(hydrateThreadTurns(agentChatRuns(), tid));
   }
 
-  createEffect(
-    () => props.activeOptionKey,
-    () => {
-      const first = chatThreads()[0];
-      if (first) loadThreadTurns(first.id);
-      else {
-        setThreadId(newChatThreadId());
-        setTurns([]);
-      }
-    },
-  );
+  const activeOptionKey = createMemo(() => props.activeOptionKey);
+  createEffect(activeOptionKey, () => {
+    const first = chatThreads()[0];
+    if (first) loadThreadTurns(first.id);
+    else {
+      setThreadId(newChatThreadId());
+      setTurns([]);
+    }
+  });
 
-  createEffect(
+  createChangeEffect(
     () => props.replayPrompt?.id,
     (replayId) => {
       if (!replayId || !props.replayPrompt?.text) return;
@@ -237,7 +286,7 @@ export function useAgentWorkbenchState(
             })),
           onDone: (run) => {
             if (speakReplies() && voiceActive()) {
-              speakPreviewText(run.outputText, draft.capabilities().voice?.language);
+              void speakTurnText(run.outputText, target.id);
             }
             patchTurn(setTurns, assistantTurnId, (item) => ({
               ...item,
@@ -276,6 +325,11 @@ export function useAgentWorkbenchState(
     setCompareMode,
     speakReplies,
     setSpeakReplies,
+    voiceAutoSend,
+    setVoiceAutoSend,
+    voicePlaybackSource,
+    speakTurnText,
+    stopVoicePlayback,
     sending,
     chatThreads,
     loadThreadTurns,
@@ -330,6 +384,7 @@ export function useAgentWorkbenchState(
 export type PersistOverrides = {
   instructions?: string;
   modelId?: string | null;
+  reasoningEffort?: AgentReasoningEffort | null;
   memoryEnabled?: boolean;
   mcpConnectionIds?: string[];
   subAgentIds?: string[];
@@ -338,7 +393,7 @@ export type PersistOverrides = {
 };
 
 function readInitialDraftValues(props: AgentStudioDetailProps) {
-  const temp = props.agent?.temperature ?? props.repoAgent?.temperature;
+  const reasoning = props.agent?.reasoningEffort ?? props.repoAgent?.reasoningEffort ?? null;
   const rm = props.repoAgent?.model;
   return {
     name: props.agent?.name ?? props.repoAgent?.name ?? "Agent",
@@ -355,7 +410,7 @@ function readInitialDraftValues(props: AgentStudioDetailProps) {
           ? rm.split("/").slice(1).join("/")
           : rm
         : "",
-    temperature: temp !== null && temp !== undefined ? String(temp) : "",
+    reasoningEffort: (reasoning ?? "") as "" | AgentReasoningEffort,
     memoryEnabled: props.agent?.memoryEnabled ?? true,
     mcpIds: props.agent?.mcpConnectionIds ?? [],
     subAgentIds: props.agent?.subAgentIds ?? [],
@@ -375,7 +430,9 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
   const [description, setDescription] = createSignal(init.description);
   const [instructions, setInstructions] = createSignal(init.instructions);
   const [modelId, setModelId] = createSignal(init.modelId);
-  const [temperature, setTemperature] = createSignal(init.temperature);
+  const [reasoningEffort, setReasoningEffort] = createSignal<"" | AgentReasoningEffort>(
+    init.reasoningEffort,
+  );
   const [memoryEnabled, setMemoryEnabled] = createSignal(init.memoryEnabled);
   const [mcpIds, setMcpIds] = createSignal<string[]>(init.mcpIds);
   const [subAgentIds, setSubAgentIds] = createSignal<string[]>(init.subAgentIds);
@@ -403,7 +460,7 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     setDescription(next.description);
     setInstructions(next.instructions);
     setModelId(next.modelId);
-    setTemperature(next.temperature);
+    setReasoningEffort(next.reasoningEffort);
     setMemoryEnabled(next.memoryEnabled);
     setMcpIds(next.mcpIds);
     setSubAgentIds(next.subAgentIds);
@@ -430,45 +487,52 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     },
   );
 
+  function buildPersistPayload(
+    fallbackName: string,
+    recordRevision: boolean,
+    overrides?: PersistOverrides,
+  ) {
+    return {
+      name: name().trim() || fallbackName,
+      description: description().trim(),
+      instructions: overrides?.instructions ?? instructions(),
+      modelId: overrides?.modelId !== undefined ? overrides.modelId : modelId().trim() || null,
+      reasoningEffort:
+        overrides?.reasoningEffort !== undefined
+          ? overrides.reasoningEffort
+          : reasoningEffort() || null,
+      memoryEnabled: overrides?.memoryEnabled ?? memoryEnabled(),
+      mcpConnectionIds: overrides?.mcpConnectionIds ?? mcpIds(),
+      subAgentIds: overrides?.subAgentIds ?? subAgentIds(),
+      skills: overrides?.skills ?? skills(),
+      capabilities: overrides?.capabilities ?? capabilities(),
+      recordRevision,
+    };
+  }
+
   async function persistNow(recordRevision = false, overrides?: PersistOverrides) {
     if (autosaveTimer) {
       clearTimeout(autosaveTimer);
       autosaveTimer = undefined;
     }
+    const payload = buildPersistPayload(
+      props.agent?.name ?? props.repoAgent?.name ?? "Untitled agent",
+      recordRevision,
+      overrides,
+    );
     pendingSaves += 1;
     setSaveState("saving");
     setError("");
     try {
       const target = props.agent ?? (await props.onEnsureMaterialized());
-      await serverCall(
+      const updated = await serverCall(
         updateProjectAgent({
-          data: [
-            props.projectID,
-            target.id,
-            {
-              name: name().trim() || target.name,
-              description: description().trim(),
-              instructions: overrides?.instructions ?? instructions(),
-              modelId:
-                overrides?.modelId !== undefined ? overrides.modelId : modelId().trim() || null,
-              temperature: (() => {
-                const n = Number(temperature().trim());
-                return temperature().trim() && Number.isFinite(n)
-                  ? Math.min(2, Math.max(0, n))
-                  : null;
-              })(),
-              memoryEnabled: overrides?.memoryEnabled ?? memoryEnabled(),
-              mcpConnectionIds: overrides?.mcpConnectionIds ?? mcpIds(),
-              subAgentIds: overrides?.subAgentIds ?? subAgentIds(),
-              skills: overrides?.skills ?? skills(),
-              capabilities: overrides?.capabilities ?? capabilities(),
-              recordRevision,
-            },
-          ],
+          data: [props.projectID, target.id, payload],
         }),
       );
       if (pendingSaves === 1) {
-        await props.onChanged();
+        if (props.onAgentUpdated) props.onAgentUpdated(updated);
+        else await props.onChanged();
         if (!autosaveTimer) setSaveState("saved");
       }
     } catch (cause) {
@@ -494,8 +558,8 @@ export function useAgentDraftState(props: AgentStudioDetailProps) {
     setInstructions,
     modelId,
     setModelId,
-    temperature,
-    setTemperature,
+    reasoningEffort,
+    setReasoningEffort,
     memoryEnabled,
     setMemoryEnabled,
     mcpIds,
@@ -547,7 +611,7 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
       file
         ? runGuardedAction(uploading, setUploading, draft.setError, async () => {
             const target = await ensureTarget();
-            await serverCall(
+            const updated = await serverCall(
               uploadProjectAgentKnowledge({
                 data: [
                   props.projectID,
@@ -560,17 +624,19 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
                 ],
               }),
             );
-            await props.onChanged();
+            if (props.onAgentUpdated) props.onAgentUpdated(updated);
+            else await props.onChanged();
           })
         : Promise.resolve(),
     async removeKnowledge(docID: string) {
       if (!props.agent) return;
       draft.setError("");
       try {
-        await serverCall(
+        const updated = await serverCall(
           deleteProjectAgentKnowledge({ data: [props.projectID, props.agent.id, docID] }),
         );
-        await props.onChanged();
+        if (props.onAgentUpdated) props.onAgentUpdated(updated);
+        else await props.onChanged();
       } catch (cause) {
         draft.setError(errorText(cause));
       }
@@ -591,10 +657,11 @@ export function useAgentRepoActions(props: AgentStudioDetailProps, draft: AgentD
     syncFromRepo: () =>
       props.agent
         ? runGuardedAction(syncingRepo, setSyncingRepo, draft.setError, async () => {
-            await serverCall(
+            const updated = await serverCall(
               syncProjectAgentFromRepo({ data: [props.projectID, props.agent?.id ?? ""] }),
             );
-            await props.onChanged();
+            if (props.onAgentUpdated) props.onAgentUpdated(updated);
+            else await props.onChanged();
           })
         : Promise.resolve(),
     handleDelete: () =>

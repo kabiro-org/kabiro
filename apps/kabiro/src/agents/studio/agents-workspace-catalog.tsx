@@ -1,300 +1,40 @@
-import { createSignal, For, Show } from "solid-js";
-import type {
-  ProjectAgentView,
-  RepoAgentSummary,
-  RepoWorkflowSummary,
-} from "#domain/project-agents";
-import { formatPlural, t } from "../../app/i18n/client";
-import { Button } from "../../app/ui/button";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-} from "../../app/ui/dialog";
-import { Icon, type IconName } from "../../app/ui/icon";
-import { Input, Textarea } from "../../app/ui/input";
+  type ProjectAgentView,
+  type RepoAgentSummary,
+  slugifyAgentName,
+} from "#domain/project-agents";
+import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
+import { Icon } from "../../app/ui/icon";
 import { AgentOrb } from "./agent-orb";
 
-const STARTER_PRESETS: ReadonlyArray<
-  [string, Parameters<typeof t>[0], Parameters<typeof t>[0], Parameters<typeof t>[0]]
-> = [
-  [
-    "customer-support-agent",
-    "desktop.agentsStarterSupportName",
-    "desktop.agentsStarterSupportDesc",
-    "desktop.agentsStarterSupportInstructions",
-  ],
-  [
-    "document-reviewer-jade",
-    "desktop.agentsStarterDocsName",
-    "desktop.agentsStarterDocsDesc",
-    "desktop.agentsStarterDocsInstructions",
-  ],
-  [
-    "daily-briefing-iris",
-    "desktop.agentsStarterBriefingName",
-    "desktop.agentsStarterBriefingDesc",
-    "desktop.agentsStarterBriefingInstructions",
-  ],
+export const AGENT_STARTER_PRESETS: ReadonlyArray<{
+  seed: string;
+  nameKey: Parameters<typeof t>[0];
+  descKey: Parameters<typeof t>[0];
+  instrKey: Parameters<typeof t>[0];
+}> = [
+  {
+    seed: "customer-support-agent",
+    nameKey: "desktop.agentsStarterSupportName",
+    descKey: "desktop.agentsStarterSupportDesc",
+    instrKey: "desktop.agentsStarterSupportInstructions",
+  },
+  {
+    seed: "document-reviewer-jade",
+    nameKey: "desktop.agentsStarterDocsName",
+    descKey: "desktop.agentsStarterDocsDesc",
+    instrKey: "desktop.agentsStarterDocsInstructions",
+  },
+  {
+    seed: "daily-briefing-iris",
+    nameKey: "desktop.agentsStarterBriefingName",
+    descKey: "desktop.agentsStarterBriefingDesc",
+    instrKey: "desktop.agentsStarterBriefingInstructions",
+  },
 ];
-
-export function AgentsCatalogHome(props: {
-  entries: readonly UnifiedAgentEntry[];
-  loading: boolean;
-  creating: boolean;
-  onRefresh: () => void;
-  onOpenCreate: () => void;
-  onSelectAgent: (key: string) => void;
-  onCreatePreset: (input: { name: string; description: string; instructions: string }) => void;
-}) {
-  return (
-    <div class="min-h-0 flex-1 overflow-y-auto px-7 pt-6 pb-8">
-      <div class="mx-auto w-full max-w-[52rem]">
-        <Show when={props.entries.length > 0}>
-          <header class="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-line-subtle pb-3">
-            <div class="min-w-0">
-              <h1 class="m-0 font-sans text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
-                {t("desktop.agentsNavAgents")}
-              </h1>
-              <p class="m-0 mt-1 text-xs text-ink-muted">{t("desktop.agentsSpaceSubtitle")}</p>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                class="inline-grid size-8 cursor-pointer place-items-center rounded-xs border-0 bg-transparent text-ink-muted hover:bg-code hover:text-ink disabled:opacity-50"
-                title={t("desktop.agentsRefresh")}
-                aria-label={t("desktop.agentsRefresh")}
-                disabled={props.loading}
-                onClick={props.onRefresh}
-              >
-                <Icon name="refresh" />
-              </button>
-              <Button
-                type="button"
-                class="primary-button h-8 px-3.5 text-xs"
-                onClick={props.onOpenCreate}
-              >
-                <Icon name="plus" />
-                <span>{t("desktop.agentsNewAgent")}</span>
-              </Button>
-            </div>
-          </header>
-        </Show>
-
-        <Show
-          when={props.entries.length > 0}
-          fallback={
-            <div class="mx-auto flex max-w-2xl flex-col items-center gap-6 py-10 text-center">
-              <div class="grid gap-2">
-                <h2 class="m-0 font-display text-3xl font-normal leading-tight text-ink">
-                  {t("desktop.agentsEmptyTitle")}
-                </h2>
-                <p class="m-0 mx-auto max-w-xl text-sm leading-relaxed text-ink-muted">
-                  {t("desktop.agentsEmptyDescription")}
-                </p>
-              </div>
-
-              <Button
-                type="button"
-                class="primary-button h-10 px-5 text-sm"
-                onClick={props.onOpenCreate}
-              >
-                <Icon name="plus" />
-                <span>{t("desktop.agentsNewAgent")}</span>
-              </Button>
-
-              <div class="grid w-full divide-y divide-line-subtle border-y border-line-subtle text-left">
-                <For each={STARTER_PRESETS}>
-                  {([seed, nameKey, descKey, instrKey]) => (
-                    <button
-                      type="button"
-                      disabled={props.creating}
-                      class="flex w-full cursor-pointer items-center justify-between gap-4 border-0 bg-transparent px-2 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
-                      onClick={() =>
-                        props.onCreatePreset({
-                          name: t(nameKey),
-                          description: t(descKey),
-                          instructions: t(instrKey),
-                        })
-                      }
-                    >
-                      <div class="flex min-w-0 items-center gap-3">
-                        <AgentOrb seed={seed} size={28} />
-                        <div class="grid min-w-0 gap-0.5">
-                          <strong class="text-sm font-semibold text-ink">{t(nameKey)}</strong>
-                          <span class="text-xs leading-relaxed text-ink-muted">{t(descKey)}</span>
-                        </div>
-                      </div>
-                      <span class="flex-none text-xs text-ink-faint">→</span>
-                    </button>
-                  )}
-                </For>
-              </div>
-            </div>
-          }
-        >
-          <div class="divide-y divide-line-subtle border-b border-line-subtle">
-            <For each={props.entries}>
-              {(entry) => (
-                <button
-                  type="button"
-                  class="group flex w-full cursor-pointer items-center justify-between gap-4 border-0 bg-transparent px-2 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
-                  onClick={() => props.onSelectAgent(entry.key)}
-                >
-                  <div class="flex min-w-0 flex-1 items-center gap-3">
-                    <AgentOrb
-                      seed={entry.slug}
-                      size={32}
-                      status={entry.published ? "published" : "draft"}
-                    />
-                    <div class="grid min-w-0 flex-1 gap-0.5">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <h3 class="m-0 truncate font-sans text-sm font-semibold text-ink">
-                          {entry.name}
-                        </h3>
-                        <span class="text-xs text-ink-faint">
-                          {entry.published
-                            ? t("desktop.agentsStatusPublished")
-                            : t("desktop.agentsStatusDraft")}
-                        </span>
-                        <Show when={entry.mastraRoot && entry.mastraRoot !== "src/mastra"}>
-                          <span class="truncate font-mono text-[11px] text-ink-faint">
-                            · {entry.mastraRoot}
-                          </span>
-                        </Show>
-                      </div>
-                      <p class="m-0 line-clamp-1 text-xs text-ink-muted">
-                        {entry.description ||
-                          entry.agent?.instructions.slice(0, 120) ||
-                          entry.repoAgent?.instructionsPreview.slice(0, 120)}
-                      </p>
-                    </div>
-                  </div>
-                  <div class="flex flex-none items-center gap-2.5 text-xs text-ink-faint">
-                    <Show when={entry.model}>
-                      {(m) => <span class="font-mono text-[11px]">{m()}</span>}
-                    </Show>
-                    <Show when={entry.knowledgeCount > 0}>
-                      <span>
-                        ·{" "}
-                        {formatPlural(entry.knowledgeCount, {
-                          one: "desktop.agentsMetaDocsOne",
-                          other: "desktop.agentsMetaDocsOther",
-                        })}
-                      </span>
-                    </Show>
-                    <Show when={entry.evalCount > 0}>
-                      <span>
-                        ·{" "}
-                        {formatPlural(entry.evalCount, {
-                          one: "desktop.agentsMetaTestsOne",
-                          other: "desktop.agentsMetaTestsOther",
-                        })}
-                      </span>
-                    </Show>
-                    <span class="text-ink-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink">
-                      →
-                    </span>
-                  </div>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
-export function CreateAgentDialog(props: {
-  open: boolean;
-  creating: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSubmit: (input: {
-    name: string;
-    description: string;
-    instructions: string;
-  }) => Promise<boolean>;
-}) {
-  const [name, setName] = createSignal("");
-  const [description, setDescription] = createSignal("");
-  const [instructions, setInstructions] = createSignal("");
-
-  async function handleSubmit(event: SubmitEvent) {
-    event.preventDefault();
-    const created = await props.onSubmit({
-      name: name(),
-      description: description(),
-      instructions: instructions(),
-    });
-    if (created) {
-      setName("");
-      setDescription("");
-      setInstructions("");
-    }
-  }
-
-  return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogBackdrop />
-      <DialogContent class="max-w-lg">
-        <div class="flex items-center justify-between gap-3">
-          <DialogTitle>{t("desktop.agentsCreateDialogTitle")}</DialogTitle>
-          <DialogClose class="quiet-button size-7 p-0">
-            <Icon name="close" />
-          </DialogClose>
-        </div>
-        <form class="mt-4 grid gap-3" onSubmit={(e) => void handleSubmit(e)}>
-          <label class="grid gap-1">
-            <span class="text-xs font-medium text-ink-soft">
-              {t("desktop.agentsCreateNameLabel")}
-            </span>
-            <Input
-              required
-              placeholder={t("desktop.agentsCreateNamePlaceholder")}
-              value={name()}
-              onValueChange={setName}
-            />
-          </label>
-          <label class="grid gap-1">
-            <span class="text-xs font-medium text-ink-soft">
-              {t("desktop.agentsCreateDescriptionLabel")}
-            </span>
-            <Input
-              placeholder={t("desktop.agentsCreateDescriptionPlaceholder")}
-              value={description()}
-              onValueChange={setDescription}
-            />
-          </label>
-          <label class="grid gap-1">
-            <span class="text-xs font-medium text-ink-soft">
-              {t("desktop.agentsCreateInstructionsLabel")}
-            </span>
-            <Textarea
-              rows={5}
-              class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
-              placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
-              value={instructions()}
-              onValueChange={setInstructions}
-            />
-          </label>
-          <div class="flex justify-end gap-2 pt-2">
-            <DialogClose class="quiet-button h-8 px-3 text-xs">{t("common.cancel")}</DialogClose>
-            <Button
-              type="submit"
-              class="primary-button h-8 px-4 text-xs"
-              disabled={props.creating || !name().trim()}
-            >
-              {props.creating ? t("desktop.agentsCreating") : t("desktop.agentsCreateSubmit")}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 export type StudioSection = "agents" | "workflows" | "tools" | "activity";
 
@@ -308,228 +48,369 @@ export type UnifiedAgentEntry = {
   published: boolean;
   knowledgeCount: number;
   evalCount: number;
+  toolCount?: number | undefined;
+  mcpCount?: number | undefined;
   agent?: ProjectAgentView | undefined;
   repoAgent?: RepoAgentSummary | undefined;
 };
 
-const NAV_ITEM_CLASS =
-  "flex min-h-[var(--control-height)] w-full min-w-0 cursor-pointer items-center gap-2 rounded-xs border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[var(--leading-label)] text-ink-muted transition-[background-color,color] duration-[var(--duration-fast)] ease-standard aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&:hover:not([aria-current='page'])]:bg-code [&:hover:not([aria-current='page'])]:text-ink";
-
-function SidebarResourceItem(props: {
-  active: boolean;
-  icon: IconName;
-  label: string;
-  count: number;
-  countClass?: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-current={props.active ? "page" : undefined}
-      class={`${NAV_ITEM_CLASS} justify-between`}
-      onClick={props.onClick}
-    >
-      <span class="flex min-w-0 flex-1 items-center gap-2">
-        <Icon name={props.icon} />
-        <span class="min-w-0 flex-1 truncate">{props.label}</span>
-      </span>
-      <Show when={props.count > 0}>
-        <span
-          class={`flex-none font-mono text-[11px] tabular-nums ${props.countClass ?? "text-ink-faint"}`}
-        >
-          {props.count}
-        </span>
-      </Show>
-    </button>
-  );
+function formatToolsSummary(toolCount: number, mcpCount: number): string {
+  const parts: string[] = [];
+  if (toolCount > 0) {
+    parts.push(
+      toolCount === 1
+        ? t("desktop.agentsMetaToolsOne")
+        : t("desktop.agentsMetaToolsOther", { count: toolCount }),
+    );
+  }
+  if (mcpCount > 0) parts.push(`${mcpCount} MCP`);
+  return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
-const SECTION_CLASS =
-  "grid min-w-0 gap-0.5 max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-1";
+function formatTestsSummary(count: number): string {
+  if (count <= 0) return "—";
+  return count === 1
+    ? t("desktop.agentsMetaTestsOne")
+    : t("desktop.agentsMetaTestsOther", { count });
+}
 
-function SidebarSectionHeader(props: {
-  title: string;
-  count: number;
-  clickable?: boolean;
-  onSelect: () => void;
-  addTitle: string;
-  onAdd: () => void;
+export function AgentsCatalogHome(props: {
+  entries: readonly UnifiedAgentEntry[];
+  creating: boolean;
+  repoToolsCount?: number | undefined;
+  mcpCount?: number | undefined;
+  totalEvalsCount?: number | undefined;
+  onOpenCreate: () => void;
+  onSelectAgent: (key: string) => void;
+  onCreatePreset: (input: { name: string; description: string; instructions: string }) => void;
 }) {
+  const [activePresetSeed, setActivePresetSeed] = createSignal<string | null>(null);
+  createChangeEffect(
+    () => props.creating,
+    (busy) => {
+      if (!busy) setActivePresetSeed(null);
+    },
+  );
+
+  function triggerPreset(preset: (typeof AGENT_STARTER_PRESETS)[number]) {
+    setActivePresetSeed(preset.seed);
+    props.onCreatePreset({
+      name: t(preset.nameKey),
+      description: t(preset.descKey),
+      instructions: t(preset.instrKey),
+    });
+  }
+
+  const remainingPresets = createMemo(() => {
+    const existingNames = new Set(props.entries.map((e) => e.name.trim().toLowerCase()));
+    const existingSlugs = new Set(props.entries.map((e) => e.slug));
+    return AGENT_STARTER_PRESETS.filter((preset) => {
+      const presetName = t(preset.nameKey).trim();
+      return (
+        !existingNames.has(presetName.toLowerCase()) &&
+        !existingSlugs.has(preset.seed) &&
+        !existingSlugs.has(slugifyAgentName(presetName))
+      );
+    });
+  });
+
   return (
-    <div class="flex min-w-0 items-center justify-between gap-2 px-2 max-md:hidden md:mb-1.5">
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <Show
-        when={props.clickable !== false}
+        when={props.entries.length > 0}
         fallback={
-          <h3 class="m-0 min-w-0 truncate text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase">
-            {props.title}
-          </h3>
+          <div class="mx-auto flex w-full max-w-2xl flex-col items-center gap-6 px-6 py-12 text-center">
+            <div class="grid gap-2">
+              <h2 class="m-0 font-display text-3xl font-normal leading-tight text-ink">
+                {t("desktop.agentsEmptyTitle")}
+              </h2>
+              <p class="m-0 mx-auto max-w-xl text-sm leading-relaxed text-ink-muted">
+                {t("desktop.agentsEmptyDescription")}
+              </p>
+            </div>
+
+            <Button variant="primary" size="md" class="px-5 text-xs" onClick={props.onOpenCreate}>
+              <Icon name="plus" />
+              <span>{t("desktop.agentsNewAgent")}</span>
+            </Button>
+
+            <div class="grid w-full divide-y divide-line-subtle border-y border-line-subtle text-left">
+              <For each={AGENT_STARTER_PRESETS}>
+                {(preset) => {
+                  const isCreatingThis = () => props.creating && activePresetSeed() === preset.seed;
+                  return (
+                    <button
+                      type="button"
+                      disabled={props.creating}
+                      aria-busy={isCreatingThis() ? "true" : undefined}
+                      class={`flex w-full cursor-pointer items-center justify-between gap-4 border-0 bg-transparent px-2 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] disabled:cursor-wait ${
+                        props.creating && !isCreatingThis() ? "opacity-55" : ""
+                      }`}
+                      onClick={() => triggerPreset(preset)}
+                    >
+                      <div class="flex min-w-0 items-center gap-3">
+                        <AgentOrb seed={preset.seed} size={24} />
+                        <div class="grid min-w-0 gap-0.5">
+                          <strong class="truncate text-sm font-medium text-ink">
+                            {t(preset.nameKey)}
+                          </strong>
+                          <span class="truncate text-xs text-ink-muted">{t(preset.descKey)}</span>
+                        </div>
+                      </div>
+                      <span class="flex-none text-xs font-medium text-river-deep">
+                        {isCreatingThis()
+                          ? t("desktop.agentsCreating")
+                          : t("desktop.agentsUseTemplate")}
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </div>
         }
       >
-        <button
-          type="button"
-          class="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase hover:text-ink"
-          onClick={props.onSelect}
-        >
-          {props.title}
-          <Show when={props.count > 0}>{` (${props.count})`}</Show>
-        </button>
+        <div class="hidden grid-cols-[minmax(0,2.2fr)_180px_140px_90px_96px] items-center gap-4 border-b border-line-subtle px-5 py-2 text-[10.5px] font-semibold tracking-wider text-ink-faint uppercase md:grid">
+          <span>{t("desktop.agentsColAgent")}</span>
+          <span>{t("desktop.agentsFieldModel")}</span>
+          <span>{t("desktop.agentsConfigTools")}</span>
+          <span>{t("desktop.agentsTabEvals")}</span>
+          <span class="text-right">{t("desktop.agentsColStatus")}</span>
+        </div>
+
+        <div class="divide-y divide-line-subtle border-b border-line-subtle">
+          <For each={props.entries}>
+            {(entry) => (
+              <button
+                type="button"
+                class="group grid w-full cursor-pointer grid-cols-1 items-center gap-2 border-0 bg-transparent px-5 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] md:grid-cols-[minmax(0,2.2fr)_180px_140px_90px_96px] md:gap-4"
+                onClick={() => props.onSelectAgent(entry.key)}
+              >
+                <div class="flex min-w-0 items-center gap-3">
+                  <AgentOrb seed={entry.slug} size={28} />
+                  <div class="grid min-w-0 gap-0.5">
+                    <div class="flex items-center gap-2">
+                      <h3 class="m-0 truncate font-sans text-sm font-semibold text-ink">
+                        {entry.name}
+                      </h3>
+                      <Show when={entry.mastraRoot && entry.mastraRoot !== "src/mastra"}>
+                        <span class="hidden truncate font-mono text-[10.5px] text-ink-faint lg:inline">
+                          {entry.mastraRoot}
+                        </span>
+                      </Show>
+                    </div>
+                    <p class="m-0 line-clamp-1 text-xs text-ink-muted">
+                      {entry.description ||
+                        entry.agent?.instructions.slice(0, 120) ||
+                        entry.repoAgent?.instructionsPreview.slice(0, 120)}
+                    </p>
+                  </div>
+                </div>
+
+                <div class="truncate font-mono text-[11.5px] text-ink-soft">
+                  {entry.model || t("desktop.agentsFieldModelFallback")}
+                </div>
+
+                <div class="text-xs text-ink-muted">
+                  {formatToolsSummary(entry.toolCount ?? 0, entry.mcpCount ?? 0)}
+                </div>
+
+                <div class="font-mono text-xs tabular-nums text-ink-muted">
+                  {formatTestsSummary(entry.evalCount)}
+                </div>
+
+                <div class="flex items-center justify-end gap-2">
+                  <span
+                    class={`rounded-pill px-2 py-0.5 text-[11px] font-medium ${
+                      entry.published
+                        ? "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-ink"
+                        : "bg-card-subtle text-ink-muted"
+                    }`}
+                  >
+                    {entry.published
+                      ? t("desktop.agentsStatusPublished")
+                      : t("desktop.agentsStatusDraft")}
+                  </span>
+                </div>
+              </button>
+            )}
+          </For>
+        </div>
+
+        <Show when={props.entries.length > 0 && props.entries.length < 4}>
+          <section class="grid gap-3.5 px-5 py-6">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="grid min-w-0 gap-0.5">
+                <h3 class="m-0 font-sans text-xs font-semibold text-ink">
+                  {t("desktop.agentsSparseTitle")}
+                </h3>
+                <p class="m-0 text-xs text-ink-muted">{t("desktop.agentsSparseSubtitle")}</p>
+              </div>
+              <Button variant="quiet" size="sm" onClick={props.onOpenCreate}>
+                <Icon name="plus" />
+                <span>{t("desktop.agentsNewAgent")}</span>
+              </Button>
+            </div>
+
+            <Show when={remainingPresets().length > 0}>
+              <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <For each={remainingPresets()}>
+                  {(preset) => {
+                    const isCreatingThis = () =>
+                      props.creating && activePresetSeed() === preset.seed;
+                    return (
+                      <button
+                        type="button"
+                        disabled={props.creating}
+                        aria-busy={isCreatingThis() ? "true" : undefined}
+                        class={`group flex min-w-0 cursor-pointer flex-col justify-between gap-3 rounded-lg border border-line-subtle bg-card/55 px-3.5 py-3 text-left transition-colors hover:border-line-accent hover:bg-card disabled:cursor-wait ${
+                          props.creating && !isCreatingThis() ? "opacity-55" : ""
+                        }`}
+                        onClick={() => triggerPreset(preset)}
+                      >
+                        <div class="flex min-w-0 items-start gap-2.5">
+                          <AgentOrb seed={preset.seed} size={22} />
+                          <div class="grid min-w-0 gap-0.5">
+                            <strong class="truncate text-xs font-semibold text-ink">
+                              {t(preset.nameKey)}
+                            </strong>
+                            <span class="line-clamp-2 text-[11.5px] leading-snug text-ink-muted">
+                              {t(preset.descKey)}
+                            </span>
+                          </div>
+                        </div>
+                        <span class="text-[11px] font-medium text-river-deep">
+                          {isCreatingThis()
+                            ? t("desktop.agentsCreating")
+                            : t("desktop.agentsUseTemplate")}
+                        </span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </section>
+        </Show>
       </Show>
-      <button
-        type="button"
-        class="inline-grid size-5 flex-none cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-faint hover:bg-code hover:text-ink"
-        title={props.addTitle}
-        aria-label={props.addTitle}
-        onClick={props.onAdd}
-      >
-        <Icon name="plus" />
-      </button>
     </div>
   );
 }
 
-export function AgentsWorkspaceSidebar(props: {
+export function AgentsStudioSkeleton() {
+  return (
+    <div class="flex h-full min-h-0 flex-col">
+      <div class="flex h-11 flex-none items-center justify-between border-b border-line-subtle px-5">
+        <div class="flex items-center gap-5">
+          <div class="h-3.5 w-16 animate-pulse rounded-xs bg-code" />
+          <div class="h-3.5 w-24 animate-pulse rounded-xs bg-code" />
+          <div class="h-3.5 w-20 animate-pulse rounded-xs bg-code" />
+        </div>
+        <div class="h-7 w-24 animate-pulse rounded-sm bg-code" />
+      </div>
+      <div class="divide-y divide-line-subtle border-b border-line-subtle">
+        <For each={[0, 1, 2]}>
+          {() => (
+            <div class="flex items-center justify-between gap-4 px-5 py-4">
+              <div class="flex min-w-0 items-center gap-3">
+                <div class="size-7 flex-none animate-pulse rounded-full bg-code" />
+                <div class="grid gap-1.5">
+                  <div class="h-3.5 w-40 animate-pulse rounded-xs bg-code" />
+                  <div class="h-3 w-72 animate-pulse rounded-xs bg-code/70" />
+                </div>
+              </div>
+              <div class="h-3 w-28 animate-pulse rounded-xs bg-code/70" />
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+export function AgentsStudioTopNav(props: {
   section: StudioSection;
-  unifiedAgents: readonly UnifiedAgentEntry[];
-  workflows: readonly RepoWorkflowSummary[];
-  selectedAgentKey: string | null;
-  selectedWorkflowId: string | undefined;
+  agentCount: number;
+  workflowCount: number;
   toolsAndMcpsCount: number;
   failedActivityCount: number;
   onSelectSection: (section: StudioSection) => void;
-  onSelectAgent: (key: string) => void;
-  onSelectWorkflow: (id: string) => void;
   onOpenCreateAgent: () => void;
-  onBuildNewWorkflow: () => void;
 }) {
+  const tabs = (): ReadonlyArray<{
+    id: StudioSection;
+    label: () => string;
+    count: () => number;
+    danger?: boolean;
+  }> => [
+    {
+      id: "agents",
+      label: () => t("desktop.agentsNavAgents"),
+      count: () => props.agentCount,
+    },
+    ...(props.workflowCount > 0 || props.section === "workflows"
+      ? [
+          {
+            id: "workflows" as const,
+            label: () => t("desktop.agentsNavWorkflows"),
+            count: () => props.workflowCount,
+          },
+        ]
+      : []),
+    {
+      id: "tools",
+      label: () => t("desktop.agentsNavToolsAndMcps"),
+      count: () => props.toolsAndMcpsCount,
+    },
+    {
+      id: "activity",
+      label: () => t("desktop.agentsNavActivity"),
+      count: () => props.failedActivityCount,
+      danger: true,
+    },
+  ];
+
   return (
-    <aside class="flex min-h-0 min-w-0 flex-col overflow-hidden border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_52%,transparent)] md:border-r md:border-b-0">
+    <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle bg-transparent px-5">
       <nav
-        class="flex min-h-0 min-w-0 flex-1 flex-row flex-wrap items-center gap-x-4 gap-y-2 overflow-x-hidden overflow-y-auto px-3 py-2.5 md:flex-col md:flex-nowrap md:items-stretch md:gap-0 md:py-4 [&_svg]:size-4 [&_svg]:shrink-0"
+        class="flex h-11 min-w-0 items-stretch gap-5 overflow-x-auto [scrollbar-width:none]"
         aria-label="Agents Studio"
       >
-        <section class={`${SECTION_CLASS} md:mb-5`}>
-          <SidebarSectionHeader
-            title={t("desktop.agentsNavAgents")}
-            count={props.unifiedAgents.length}
-            onSelect={() => props.onSelectSection("agents")}
-            addTitle={t("desktop.agentsNewAgent")}
-            onAdd={props.onOpenCreateAgent}
-          />
-
-          <Show
-            when={props.unifiedAgents.length > 0}
-            fallback={
+        <For each={tabs()}>
+          {(item) => {
+            const active = () => props.section === item.id;
+            return (
               <button
                 type="button"
-                aria-current={props.section === "agents" ? "page" : undefined}
-                class={NAV_ITEM_CLASS}
-                onClick={() => props.onSelectSection("agents")}
+                aria-current={active() ? "page" : undefined}
+                class="relative -mb-px inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink"
+                onClick={() => props.onSelectSection(item.id)}
               >
-                <Icon name="agent" />
-                <span class="min-w-0 flex-1 truncate">{t("desktop.agentsNewAgent")}</span>
-              </button>
-            }
-          >
-            <For each={props.unifiedAgents}>
-              {(entry) => (
-                <button
-                  type="button"
-                  aria-current={
-                    props.section === "agents" && props.selectedAgentKey === entry.key
-                      ? "page"
-                      : undefined
-                  }
-                  class={`${NAV_ITEM_CLASS} justify-between`}
-                  onClick={() => props.onSelectAgent(entry.key)}
-                >
-                  <span class="flex min-w-0 flex-1 items-center gap-2">
-                    <AgentOrb seed={entry.slug} size={18} />
-                    <span class="min-w-0 flex-1 truncate">{entry.name}</span>
-                  </span>
+                <span>{item.label()}</span>
+                <Show when={item.count() > 0}>
                   <span
-                    class={`size-1.5 flex-none rounded-full ${
-                      entry.published ? "bg-[var(--color-success)]" : "bg-ink-faint"
+                    class={`font-mono text-[10.5px] tabular-nums ${
+                      item.danger ? "font-semibold text-danger" : "text-ink-faint"
                     }`}
-                    title={
-                      entry.published
-                        ? t("desktop.agentsStatusPublished")
-                        : t("desktop.agentsStatusDraft")
-                    }
-                  />
-                </button>
-              )}
-            </For>
-          </Show>
-        </section>
-
-        <section class={`${SECTION_CLASS} md:mb-5`}>
-          <SidebarSectionHeader
-            title={t("desktop.agentsNavWorkflows")}
-            count={props.workflows.length}
-            clickable={props.workflows.length > 0}
-            onSelect={() => props.onSelectSection("workflows")}
-            addTitle={t("desktop.agentsWorkflowsBuildNew")}
-            onAdd={props.onBuildNewWorkflow}
-          />
-
-          <Show
-            when={props.workflows.length > 0}
-            fallback={
-              <button
-                type="button"
-                aria-current={props.section === "workflows" ? "page" : undefined}
-                class={NAV_ITEM_CLASS}
-                onClick={() => props.onSelectSection("workflows")}
-              >
-                <Icon name="epic" />
-                <span class="min-w-0 flex-1 truncate">{t("desktop.agentsNavWorkflows")}</span>
+                  >
+                    {item.count()}
+                  </span>
+                </Show>
+                <Show when={active()}>
+                  <span class="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink" />
+                </Show>
               </button>
-            }
-          >
-            <For each={props.workflows}>
-              {(wf) => (
-                <button
-                  type="button"
-                  aria-current={
-                    props.section === "workflows" &&
-                    (props.selectedWorkflowId === wf.id ||
-                      (!props.selectedWorkflowId && props.workflows[0]?.id === wf.id))
-                      ? "page"
-                      : undefined
-                  }
-                  class={NAV_ITEM_CLASS}
-                  onClick={() => props.onSelectWorkflow(wf.id)}
-                >
-                  <Icon name="epic" />
-                  <span class="min-w-0 flex-1 truncate">{wf.name}</span>
-                </button>
-              )}
-            </For>
-          </Show>
-        </section>
-
-        <section class={`${SECTION_CLASS} md:border-t md:border-line-subtle md:pt-4`}>
-          <h3 class="m-0 mb-1.5 px-2 text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase max-md:hidden">
-            {t("desktop.agentsNavResources")}
-          </h3>
-          <SidebarResourceItem
-            active={props.section === "tools"}
-            icon="ide"
-            label={t("desktop.agentsNavToolsAndMcps")}
-            count={props.toolsAndMcpsCount}
-            onClick={() => props.onSelectSection("tools")}
-          />
-          <SidebarResourceItem
-            active={props.section === "activity"}
-            icon="check"
-            label={t("desktop.agentsNavActivity")}
-            count={props.failedActivityCount}
-            countClass="font-semibold text-danger"
-            onClick={() => props.onSelectSection("activity")}
-          />
-        </section>
+            );
+          }}
+        </For>
       </nav>
-    </aside>
+
+      <Show when={props.section === "agents"}>
+        <Button variant="primary" size="sm" onClick={props.onOpenCreateAgent}>
+          <Icon name="plus" />
+          <span>{t("desktop.agentsNewAgent")}</span>
+        </Button>
+      </Show>
+    </header>
   );
 }

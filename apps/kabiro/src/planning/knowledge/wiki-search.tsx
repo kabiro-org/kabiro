@@ -1,5 +1,6 @@
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import {
   Dialog,
   DialogBackdrop,
@@ -42,7 +43,7 @@ export function WikiSearch(props: {
     );
   }
   let lastDispatchedQuery = untrack(() => props.query);
-  createEffect(
+  createChangeEffect(
     () => props.query,
     (query) => {
       // Only sync external resets (not echoes of our own debounced search) so active typing isn't clobbered.

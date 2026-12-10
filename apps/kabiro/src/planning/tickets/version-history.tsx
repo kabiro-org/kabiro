@@ -60,7 +60,7 @@ export function VersionHistory(props: {
         <h3 class="m-0 text-sm font-medium">{t("tickets.history")}</h3>
         <button
           type="button"
-          class="icon-button"
+          class="bare-icon"
           aria-label={t("tickets.closeHistoryAria")}
           title={t("tickets.closeHistoryAria")}
           onClick={close}

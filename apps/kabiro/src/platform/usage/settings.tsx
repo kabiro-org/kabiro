@@ -7,7 +7,11 @@ import {
   usageRate,
 } from "#domain/usage";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
+import {
+  createChangeEffect,
+  createLiveQuery,
+  SYSTEM_SCOPE_PROJECT_ID,
+} from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import {
   SettingsAuthorityBadge,
@@ -117,7 +121,7 @@ export function UsageSettings(props: {
   const [selectedScope, setSelectedScope] = createSignal<"project" | "system">(
     untrack(() => (effectiveProjectID() ? "project" : "system")),
   );
-  createEffect(
+  createChangeEffect(
     () => [effectiveProjectID(), props.systemManager] as const,
     ([projectID, systemManager]) => {
       const forced = resolveForcedScope(projectID, systemManager);
@@ -142,9 +146,11 @@ export function UsageSettings(props: {
 
   const scope = () => activeProjectID() ?? null;
   const activeScope = () => (props.active !== false ? scope() : undefined);
+  let syncedScope: string | null | undefined;
 
-  function syncDraft(value: UsageSettingsView) {
-    const baseline = initialUsagePolicyFor(value, activeProjectID());
+  function syncDraft(value: UsageSettingsView, target: string | null = scope()) {
+    const baseline = initialUsagePolicyFor(value, target ?? undefined);
+    syncedScope = target;
     setSavedPolicy(baseline);
     setPolicy(baseline);
     setTimezone(value.timezone);
@@ -158,7 +164,7 @@ export function UsageSettings(props: {
     fetch: (target, signal) =>
       serverCall(getUsage({ data: [target], ...(signal ? { signal } : {}) })),
     fallbackError: t("settingsCore.usageUnavailable"),
-    onSuccess: syncDraft,
+    staleCacheKey: (target) => `usage:${target ?? "system"}`,
   });
 
   const computeQuery = createLiveQuery<CurrentComputeSnapshot, string | null>({
@@ -171,11 +177,28 @@ export function UsageSettings(props: {
     fetch: (target, signal) =>
       serverCall(getCurrentCompute({ data: [target], ...(signal ? { signal } : {}) })),
     fallbackError: "",
+    staleCacheKey: (target) => `usage-compute:${target ?? "system"}`,
   });
 
   const view = usage.data;
   const compute = computeQuery.data;
   const error = () => saveError() || usage.error();
+
+  const isDirty = createMemo(() =>
+    isUsagePolicyDirty(view(), policy(), savedPolicy(), activeProjectID(), timezone(), samePolicy),
+  );
+
+  const initialUsage = untrack(view);
+  if (initialUsage) syncDraft(initialUsage, untrack(scope));
+
+  createChangeEffect(
+    () => [scope(), view()] as const,
+    ([currentScope, value]) => {
+      if (!value) return;
+      if (syncedScope === currentScope && untrack(isDirty)) return;
+      syncDraft(value, currentScope);
+    },
+  );
 
   createEffect(scope, () => {
     epoch++;
@@ -187,10 +210,6 @@ export function UsageSettings(props: {
     setHasRetry(false);
     setBusy(false);
   });
-
-  const isDirty = createMemo(() =>
-    isUsagePolicyDirty(view(), policy(), savedPolicy(), activeProjectID(), timezone(), samePolicy),
-  );
 
   function discardChanges() {
     const current = view();

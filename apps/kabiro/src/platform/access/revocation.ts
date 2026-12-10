@@ -139,6 +139,7 @@ export function createAccountRevocation(options: {
   sweepRuntime: () => Promise<void>;
   reconcileEditor: (userID: string) => Promise<void>;
   reconcileSources: (userID: string) => Promise<void>;
+  revokeRealtime?: (userID: string) => void | Promise<void>;
   stopRuntime: (attemptID: string) => Promise<unknown>;
   stopAgent: (changeID: string) => Promise<unknown>;
   reconcileForge: (userID: string) => Promise<unknown>;
@@ -149,6 +150,7 @@ export function createAccountRevocation(options: {
     // authority invalidates newly opened editing access on those retries.
     await options.reconcileEditor(userID);
     await options.reconcileSources(userID);
+    await options.revokeRealtime?.(userID);
     const db = drizzleTransaction(options.database.client);
     const administratorAccess = db
       .select({ userID: accountAccess.userId })

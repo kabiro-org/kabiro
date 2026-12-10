@@ -61,6 +61,16 @@ const PANELS = {
   people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
 };
 
+export function prefetchDefaultSettingsPanel(
+  category: "models" | "monitoring" | "security" | "people" = "models",
+) {
+  PANELS[category].preload();
+  if (category === "models") {
+    PANELS.security.preload();
+    PANELS.people.preload();
+  }
+}
+
 export function SettingsWorkspace(props: {
   active?: boolean;
   userID: string;
@@ -73,7 +83,10 @@ export function SettingsWorkspace(props: {
   onModelsChanged?: (() => Promise<void>) | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
   initialSelection?:
-    | { scope: Scope; category: "people" | "security" | "monitoring" | "deployTargets" }
+    | {
+        scope: Scope;
+        category: "people" | "security" | "monitoring" | "deployTargets" | "environment";
+      }
     | undefined;
 }) {
   let root: HTMLElement | undefined;

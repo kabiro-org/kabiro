@@ -1,6 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createSignal, onCleanup, onSettled } from "solid-js";
-import type { EpicProposal } from "#domain/conversation";
+import type { EpicProposal, NonTicketConversationSpace } from "#domain/conversation";
 import type { WriterView } from "../../agents/agent/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type { Change, PersonalTicketDraft, TicketDraft } from "../../coding/change/contracts";
@@ -27,9 +27,8 @@ import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createBoardProjection } from "./board-projection";
 import type { DesktopMutation, TicketDetail } from "./contracts";
 import type { createConversationState } from "./conversation-state";
-import type { SplitPaneSlot } from "./desktop-space-state";
+import type { ChatDock, ChatTarget } from "./desktop-space-state";
 import type { createKabiroAgentState, ImplementationPreparation } from "./kabiro-agent-state";
-import type { createKabiroStudioState } from "./kabiro-desktop-persistence";
 import { createKabiroUrlSync } from "./kabiro-url-sync";
 import type { createDesktopLifecycleGuard, createKabiroWindowState } from "./kabiro-window-state";
 import { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
@@ -39,11 +38,21 @@ import { createDesktopReads } from "./reads";
 export function createKabiroWorkspaceSignals() {
   const [selectedProjectID, setSelectedProjectID] = createSignal<string>();
   const [selectedTicketID, setSelectedTicketID] = createSignal<string>();
-  const [chatThreadTicketID, setChatThreadTicketID] = createSignal<string>();
+  const [chatTarget, setChatTarget] = createSignal<ChatTarget>({ kind: "orchestrator" });
+  const [chatHistory, setChatHistory] = createSignal<ChatTarget[]>([]);
   const [completedReceipts, setCompletedReceipts] = createSignal<PersistedReceipt[]>([]);
   const [epicProposals, setEpicProposals] = createSignal<Record<string, EpicProposal>>({});
   const clarificationOrigins = new Set<string>();
-  const assistantTicketID = () => chatThreadTicketID();
+  const assistantTicketID = () => {
+    const target = chatTarget();
+    return target.kind === "ticket" ? target.ticketID : undefined;
+  };
+  const assistantSpace = (): NonTicketConversationSpace => {
+    const target = chatTarget();
+    return target.kind === "coding" && (target.space === "system" || target.space === "agents")
+      ? target.space
+      : "project";
+  };
   const [ideNavigation, setIDENavigation] = createSignal<ActivityNavigationRequest>();
   const [codingWriter, setCodingWriter] = createSignal<{
     changeID: string;
@@ -71,14 +80,17 @@ export function createKabiroWorkspaceSignals() {
     setSelectedProjectID,
     selectedTicketID,
     setSelectedTicketID,
-    chatThreadTicketID,
-    setChatThreadTicketID,
+    chatTarget,
+    setChatTarget,
+    chatHistory,
+    setChatHistory,
     completedReceipts,
     setCompletedReceipts,
     epicProposals,
     setEpicProposals,
     clarificationOrigins,
     assistantTicketID,
+    assistantSpace,
     ideNavigation,
     setIDENavigation,
     codingWriter,
@@ -142,7 +154,9 @@ interface KabiroWorkspaceControllerSignals {
   selectedTicketID: SourceAccessor<string | undefined>;
   setSelectedTicketID: Setter<string | undefined>;
   assistantTicketID: () => string | undefined;
-  setChatThreadTicketID: Setter<string | undefined>;
+  assistantSpace: () => NonTicketConversationSpace;
+  setChatTarget: Setter<ChatTarget>;
+  setChatHistory: Setter<ChatTarget[]>;
   detail: Accessor<TicketDetail | undefined>;
   setDetail: Setter<TicketDetail | undefined>;
   setDelivery: Setter<DeliveryView | undefined>;
@@ -163,7 +177,6 @@ export interface KabiroWorkspaceControllersDependencies {
   workspaces: ReturnType<typeof createWorkspaceState>;
   board: ReturnType<typeof createBoardProjection>;
   windowState: ReturnType<typeof createKabiroWindowState>;
-  studio: ReturnType<typeof createKabiroStudioState>;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
   conversationSelection: ReturnType<typeof createConversationSelection>;
@@ -187,7 +200,6 @@ export function createKabiroWorkspaceControllers(
     workspaces,
     board,
     windowState,
-    studio,
     agentState,
     presentation,
     conversationSelection,
@@ -223,7 +235,7 @@ export function createKabiroWorkspaceControllers(
     setWorkspaceFocusTarget: windowState.setWorkspaceFocusTarget,
     setRuntimeSplit: windowState.setRuntimeSplit,
     setTicketArtifactMode: windowState.setTicketArtifactMode,
-    setTicketChatOpen: windowState.setTicketChatOpen,
+    dockChatIfExpanded: windowState.dockChatIfExpanded,
     setNarrowSplitPane: windowState.setNarrowSplitPane,
     captureWorkspaceOpener: windowState.captureWorkspaceOpener,
     captureReopenOpener: windowState.captureReopenOpener,
@@ -236,7 +248,8 @@ export function createKabiroWorkspaceControllers(
     selectedTicketID: signals.selectedTicketID,
     setSelectedTicketID: signals.setSelectedTicketID,
     assistantTicketID: signals.assistantTicketID,
-    setChatThreadTicketID: signals.setChatThreadTicketID,
+    setChatTarget: signals.setChatTarget,
+    setChatHistory: signals.setChatHistory,
     setDetail: signals.setDetail,
     setDelivery: signals.setDelivery,
     setConversation: conversationState.replace,
@@ -285,7 +298,7 @@ export function createKabiroWorkspaceControllers(
     resetAgentView: agentState.resetAgentView,
     setSyncError: signals.setSyncError,
     assistantTicketID: signals.assistantTicketID,
-    assistantSpace: studio.assistantSpace,
+    assistantSpace: signals.assistantSpace,
     workspaceTabs: workspaces.tabs,
     refreshKnowledge: knowledge.refresh,
     agentActivityRevision: agentState.agentActivityRevision,
@@ -316,13 +329,13 @@ export function createKabiroWorkspaceControllers(
   const inboxState = createKabiroInboxState({
     selectedProjectID: signals.selectedProjectID,
     narrowViewport: windowState.narrowViewport,
-    setAgentOpen: windowState.setAgentOpen,
-    setSecondaryPane: windowState.setSecondaryPane,
-    setChatThreadTicketID: signals.setChatThreadTicketID,
+    setChatDock: windowState.setChatDock,
+    setChatTarget: signals.setChatTarget,
     setConversationSelections: conversationSelection.setSelections,
     setWorkspaceFocusTarget: windowState.setWorkspaceFocusTarget,
     setError: signals.setError,
     openWorkspaceTab: workspaceActions.openWorkspaceTab,
+    openBoard: workspaceActions.openBoard,
     selectProject: workspaceActions.selectProject,
     selectTicket: workspaceActions.selectTicket,
     refreshConversation: reads.refreshConversation,
@@ -378,21 +391,15 @@ export function createKabiroWorkspaceControllers(
 export interface KabiroInboxStateDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;
   narrowViewport: Accessor<boolean>;
-  setAgentOpen: (value: boolean | ((previous: boolean) => boolean)) => boolean;
-  setSecondaryPane: Setter<SplitPaneSlot | null>;
-  setChatThreadTicketID: Setter<string | undefined>;
+  setChatDock: Setter<ChatDock>;
+  setChatTarget: Setter<ChatTarget>;
   setConversationSelections: Setter<Record<string, string>>;
   setWorkspaceFocusTarget: Setter<string | undefined>;
   setError: Setter<string>;
   openWorkspaceTab: (tab: WorkspaceTab, publish?: boolean) => void;
+  openBoard: () => void;
   selectProject: (projectID: string, fromInbox?: boolean, publish?: boolean) => void;
-  selectTicket: (
-    ticketID: string,
-    fromInbox?: boolean,
-    read?: boolean,
-    publish?: boolean,
-    initialArtifactMode?: "none" | "document",
-  ) => void;
+  selectTicket: (ticketID: string, fromInbox?: boolean, read?: boolean, publish?: boolean) => void;
   refreshConversation: (projectID?: string, ticketID?: string) => Promise<unknown>;
   refreshTicketDetail: (ticketID?: string) => Promise<unknown>;
 }
@@ -418,7 +425,7 @@ export function createKabiroInboxState(dependencies: KabiroInboxStateDependencie
   function returnToInbox(publish = true) {
     clearNavigation(true);
     setInboxRestoreKey((key) => key + 1);
-    if (dependencies.narrowViewport()) dependencies.setAgentOpen(false);
+    if (dependencies.narrowViewport()) dependencies.setChatDock("closed");
     dependencies.openWorkspaceTab(
       { id: "inbox", view: "inbox", label: t("common.inbox") },
       publish,
@@ -460,23 +467,22 @@ export function createKabiroInboxState(dependencies: KabiroInboxStateDependencie
         settingsSelection: { scope: "project", category: "monitoring" },
       });
     } else if (item.ticketId && !conversationTarget) {
-      dependencies.selectTicket(item.ticketId, true, true, true, "document");
+      dependencies.selectTicket(item.ticketId, true, true, true);
     } else if (!item.ticketId) {
-      dependencies.openWorkspaceTab(
-        { id: `chat:${item.projectId}`, view: "chat", label: t("desktop.chat") },
-        true,
-      );
+      dependencies.openBoard();
+      dependencies.setChatDock("docked");
     }
   }
 
   function openInboxConversationPane(item: InboxItem) {
-    dependencies.setChatThreadTicketID(item.ticketId ?? undefined);
+    dependencies.setChatTarget(
+      item.ticketId ? { kind: "ticket", ticketID: item.ticketId } : { kind: "orchestrator" },
+    );
     dependencies.setConversationSelections((previous) => ({
       ...previous,
       [`${item.projectId}:${item.ticketId ?? "none"}`]: item.contextId ?? "original",
     }));
-    dependencies.setSecondaryPane("chat");
-    dependencies.setAgentOpen(true);
+    dependencies.setChatDock("docked");
   }
 
   async function refreshAndRevealInboxSource(
@@ -508,7 +514,7 @@ export function createKabiroInboxState(dependencies: KabiroInboxStateDependencie
   async function openInboxItem(item: InboxItem) {
     inboxNavigation?.abort();
     const conversationTarget = item.target === "conversation" || item.target === "coding";
-    if (dependencies.narrowViewport() && !conversationTarget) dependencies.setAgentOpen(false);
+    if (dependencies.narrowViewport() && !conversationTarget) dependencies.setChatDock("closed");
     if (!(await ensureInboxProjectSelected(item))) return;
     openInboxTargetTab(item, conversationTarget);
     const navigation = new AbortController();

@@ -1,14 +1,15 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { appProcessCause, appResponseNotice, previewStatus } from "./runtime-workspace-state";
+import { Input } from "../../app/ui/input";
+import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { ReviewPanel } from "../review/panel";
 import { PreviewReview } from "../review/preview";
 import { type VncConnectionState, VncStage } from "../review/vnc-stage";
-import { appRuntimeOrigin } from "../../shared/runtime-origins";
-import { Input } from "../../app/ui/input";
-import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
+import { appProcessCause, appResponseNotice, previewStatus } from "./runtime-workspace-state";
 
 export interface RuntimeReviewContext {
   projectID?: string | undefined;
@@ -363,7 +364,7 @@ export function AttachedRuntimeFrame(props: {
   }
 
   createEffect(activePreviewID, notifyUse);
-  createEffect(
+  createChangeEffect(
     () => props.url,
     () => {
       attached = false;
@@ -412,7 +413,7 @@ export function AttachedRuntimeFrame(props: {
       }
     },
   );
-  createEffect(
+  createChangeEffect(
     () => ({
       retryable: isRetryable(),
       active: props.active !== false,
@@ -429,7 +430,7 @@ export function AttachedRuntimeFrame(props: {
       return () => clearTimeout(timer);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => ({ attemptID: props.attemptID, appChannel: props.appChannel }),
     (current) => {
       if (!current.attemptID) return;

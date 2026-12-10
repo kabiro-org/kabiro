@@ -32,7 +32,7 @@ export type PersonalCodingView = {
   sessionTitle: string;
   sessions: PersonalCodingSessionSummary[];
   available: boolean;
-  workspaceState: "ready" | "waking" | "stopped";
+  workspaceState: "ready" | "waking" | "stopped" | "failed";
   state: "idle" | "working" | "failed" | "unavailable";
   lastError: string | null;
   messages: PersonalCodingMessage[];

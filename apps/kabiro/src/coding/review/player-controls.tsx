@@ -1,6 +1,7 @@
-import { createEffect, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { adjacentScenario, reviewTime, timedScenarios } from "./panel-state";
 
@@ -242,7 +243,7 @@ export function RecordingScenarioSummary(props: {
 }) {
   let stripEl: HTMLFieldSetElement | undefined;
 
-  createEffect(
+  createChangeEffect(
     () => props.selectedScenario,
     (activeId) => {
       if (!activeId || !stripEl) return;

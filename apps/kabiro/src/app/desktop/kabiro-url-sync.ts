@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createEffect, flush, untrack } from "solid-js";
+import { flush, untrack } from "solid-js";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Change } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
@@ -17,6 +17,7 @@ import { t } from "../i18n/client";
 import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
 import { type KabiroLocation, kabiroPath } from "../navigation/location";
 import type { KabiroNavigation } from "../navigation/router";
+import { createChangeEffect } from "../realtime/reads";
 import type { ReadTicketDetail, TicketDetail } from "./contracts";
 
 export interface KabiroUrlSyncDependencies {
@@ -75,7 +76,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
   let securityReturnRestored = false;
   let restoredLocation = false;
 
-  createEffect(
+  createChangeEffect(
     () => ({
       list: dependencies.projects.data()?.map((project) => ({ ...project })),
       completeness: dependencies.projects.completeness(),

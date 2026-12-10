@@ -30,7 +30,7 @@ export function EpicEditor(props: {
     >
       <DialogBackdrop />
       <DialogContent
-        class="ticket-create-dialog epic-editor max-h-[calc(100dvh-var(--space-8))] max-w-[calc(100vw-var(--space-8))] overflow-auto border border-line-subtle p-4 text-ink"
+        class="ticket-create-dialog epic-editor max-h-[calc(100dvh-var(--space-8))] w-[min(30rem,calc(100vw-var(--space-8)))] max-w-[calc(100vw-var(--space-8))] overflow-auto border border-line-subtle p-0 text-ink"
         aria-labelledby="epic-editor-title"
         initialFocus='input[name="title"]'
       >
@@ -41,7 +41,7 @@ export function EpicEditor(props: {
           onClose={props.onClose}
         />
         <form
-          class="project-form"
+          class="grid gap-4 px-5 py-4 max-[760px]:px-4"
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
@@ -101,7 +101,7 @@ export function EpicEditor(props: {
               onChange={setParentId}
             />
           </div>
-          <button type="submit" class="primary-button" disabled={props.pending}>
+          <button type="submit" class="primary-button justify-self-end" disabled={props.pending}>
             {t("tickets.epicSaveButton")}
           </button>
         </form>

@@ -8,6 +8,7 @@ import {
   type SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
+import { AgentSessionAction } from "../../agents/studio/agent-session-action";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Button } from "../../app/ui/button";
@@ -42,6 +43,7 @@ export type SystemCanvasWorkspaceProps = {
   sharedDeployData?: SystemDeployData | null | undefined;
   sharedLoading?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
+  personalWorkspaceID?: string | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
   onRefresh?: (() => Promise<void> | void) | undefined;
@@ -75,6 +77,7 @@ type SystemCanvasToolbarProps = {
   planningTarget: boolean;
   onPlan: () => void;
   onReconcile: () => void;
+  sessionAction?: JSX.Element | undefined;
 };
 
 function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
@@ -302,8 +305,28 @@ function SystemCanvasToolbar(props: SystemCanvasToolbarProps) {
             </Button>
           </Show>
         </Show>
+
+        {props.sessionAction}
       </div>
     </header>
+  );
+}
+
+function SystemTopologySkeleton() {
+  return (
+    <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
+      <For each={[0, 1, 2]}>
+        {() => (
+          <div class="grid gap-3 rounded-xl border border-line-subtle bg-card/50 p-4">
+            <div class="h-3 w-32 animate-pulse rounded-xs bg-code" />
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div class="h-20 animate-pulse rounded-lg bg-code/70" />
+              <div class="h-20 animate-pulse rounded-lg bg-code/55" />
+            </div>
+          </div>
+        )}
+      </For>
+    </div>
   );
 }
 
@@ -336,6 +359,46 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         planningTarget={s.runners.planningTarget()}
         onPlan={s.runners.runPlan}
         onReconcile={s.runners.runReconcile}
+        sessionAction={
+          <Show when={props.personalWorkspaceID}>
+            <AgentSessionAction
+              projectID={props.projectID}
+              space="system"
+              personalWorkspaceID={props.personalWorkspaceID}
+              agentName={props.projectName}
+              agentSlug={props.projectSlug ?? props.projectID}
+              mastraRoot="infra"
+              hasMastraInRepo={true}
+              canPublishToRepo={false}
+              publishing={false}
+              capabilities={{
+                tools: [],
+                mcpServers: [],
+                voice: null,
+                channels: [],
+                guardrails: { pii: [], promptInjection: false, customProcessors: [] },
+                scorers: [],
+                schedules: [],
+                a2a: { enabled: false },
+              }}
+              installedMastraPackages={[]}
+              configuredEnvKeys={[]}
+              onPublishFastPath={async () => {}}
+              onOpenIntegrate={() => {}}
+              onViewOrchestrator={() =>
+                s.openSystemChat({
+                  focus: {
+                    studio: "system",
+                    kind: "topology",
+                    id: "system-topology",
+                    label: props.projectName,
+                  },
+                })
+              }
+              onOpenTicket={props.onOpenTicket}
+            />
+          </Show>
+        }
       />
 
       <Show when={s.error()}>
@@ -354,16 +417,13 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         }`}
       >
         <div class="min-h-0 overflow-y-auto">
-          <Show
-            when={!s.loading() || s.snapshot()}
-            fallback={
-              <div class="grid h-full place-items-center text-xs text-ink-muted">
-                {t("desktop.systemLoading")}
-              </div>
-            }
-          >
+          <Show when={!s.loading() || s.snapshot()} fallback={<SystemTopologySkeleton />}>
             <Show
-              when={s.view.architecturalTiers().length > 0 || s.activeTarget()}
+              when={
+                s.view.architecturalTiers().length > 0 ||
+                s.activeTarget() ||
+                s.pendingComponents().length > 0
+              }
               fallback={
                 <SystemCanvasEmptyState
                   canManageNav={canManageNav()}
@@ -376,6 +436,43 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               }
             >
               <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
+                <Show when={s.pendingComponents().length > 0}>
+                  <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    <For each={s.pendingComponents()}>
+                      {(item) => {
+                        const brand = detectInfraBrand(item.id, item.label);
+                        return (
+                          <div class="flex items-center justify-between gap-3 rounded-xl border border-dashed border-river-deep/75 bg-[color-mix(in_srgb,var(--color-river-deep)_8%,var(--material-panel))] px-3.5 py-3 shadow-[0_0_20px_color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]">
+                            <div class="flex min-w-0 items-center gap-2.5">
+                              <span class="inline-grid size-7 flex-none animate-pulse place-items-center rounded-lg bg-accent text-river-deep [&_svg]:size-3.5">
+                                <Show when={brand} fallback={<Icon name={kindIcon(item.kind)} />}>
+                                  {(b) => <InfraBrandIcon brand={b()} size={15} />}
+                                </Show>
+                              </span>
+                              <div class="grid min-w-0">
+                                <span class="truncate text-xs font-semibold text-ink">
+                                  {item.label}
+                                </span>
+                                <span class="inline-flex items-center gap-1.5 text-[11px] text-river-deep">
+                                  <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
+                                  <span>Building on session branch…</span>
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+                              aria-label={`Dismiss ${item.label}`}
+                              onClick={() => s.dismissPendingComponent(item.id)}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
                 <Show
                   when={
                     s.activeTarget() &&

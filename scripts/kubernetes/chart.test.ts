@@ -929,6 +929,16 @@ test.concurrent.each<[string, string[], string]>([
     tplArgs([...edgeVals, ...set("tls.mode=secret")]),
     "tls.secretName",
   ],
+  [
+    "offline upgrade missing actor edge TLS",
+    tplArgs([
+      "--is-upgrade",
+      ...set(
+        "development=false publicURL= forgejoPublicURL= domain=kabiro.localhost tls.mode=secret tls.secretName=mkcert-tls existingSecrets.credentials=ext-cred existingSecrets.objects=ext-obj existingSecrets.openbaoTLS=ext-bao",
+      ),
+    ]),
+    "retained actor edge TLS identity is missing",
+  ],
 ])("chart validation rejects %s", async (_label, args, expectedError) => {
   const res = await helm(args, false);
   expect(res.exitCode).not.toBe(0);
@@ -1545,7 +1555,114 @@ test("online upgrades retain renewed leaves and refuse lost or changed CA owners
     const meta = ca["metadata"] as Doc;
     meta["labels"] = { ...(meta["labels"] as Dict), "app.kubernetes.io/instance": "another-owner" };
     await expect(renderEdge(extra, false)).rejects.toThrow("owner or hostnames changed");
+    meta["labels"] = { ...(meta["labels"] as Dict), "app.kubernetes.io/instance": "portable" };
+
+    const actorExtra = [...extra, ...set("edge.internalActorTLS=true")];
+    const generatedActor = find(
+      (await renderEdge(set("edge.internalActorTLS=true"))).all,
+      "Secret",
+      "portable-actor-edge-tls",
+    );
+    if (!generatedActor) throw new Error("Missing test actor TLS secret");
+    await expect(renderEdge(actorExtra, false)).rejects.toThrow(
+      "retained actor edge TLS identity is missing",
+    );
+    saved.set("portable-actor-edge-tls", generatedActor);
+    const upgradedActor = find(
+      (await renderEdge(actorExtra, false)).all,
+      "Secret",
+      "portable-actor-edge-tls",
+    );
+    expect(upgradedActor?.["data"]).toEqual(generatedActor["data"]);
+    const actorMeta = generatedActor["metadata"] as Doc;
+    actorMeta["annotations"] = {
+      ...(actorMeta["annotations"] as Dict),
+      "kabiro.dev/tls-hosts": '["other.example"]',
+    };
+    await expect(renderEdge(actorExtra, false)).rejects.toThrow(
+      "retained actor edge TLS owner or hostnames changed",
+    );
   } finally {
     await api.stop(true);
   }
 }, 15_000);
+
+test.each([
+  {
+    label: "auto-enabled for *.localhost with secret TLS",
+    args: "domain=kabiro.localhost tls.mode=secret tls.secretName=mkcert-tls substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
+    expectDualBrowserCert: true,
+    expectAcme: false,
+  },
+  {
+    label: "auto-enabled for *.localhost with local managed TLS",
+    args: "domain=kabiro.localhost tls.mode=local substrate.workspaceConfigurationSecret=native-workspaces substrate.provisionerTokenSecret=native-provisioner",
+    expectDualBrowserCert: true,
+    expectAcme: false,
+  },
+  {
+    label: "explicitly opted in for prod ACME",
+    args: `${acmeSpec} edge.internalActorTLS=true`,
+    expectDualBrowserCert: false,
+    expectAcme: true,
+  },
+])(
+  "chart configures cluster-internal Actor TLS edge automatically ($label)",
+  async ({ args, expectDualBrowserCert, expectAcme }) => {
+    const all = (
+      await render([...setStr(`image=${appImage}`), ...set(args)], {
+        namespace: "default",
+        base: [],
+      })
+    ).all;
+    const actorSecret = find(all, "Secret", "portable-actor-edge-tls");
+    expect(actorSecret).toBeDefined();
+    expect(actorSecret?.["immutable"]).toBe(true);
+    expect(at(actorSecret, "metadata.annotations")).toMatchObject({
+      "helm.sh/resource-policy": "keep",
+      "kabiro.dev/tls-hosts": JSON.stringify([
+        "portable-edge.default.svc.cluster.local",
+        "portable-git-edge.default.svc.cluster.local",
+      ]),
+    });
+    const actorLeaf = new X509Certificate(b64(actorSecret, "tls.crt"));
+    const actorCA = new X509Certificate(b64(actorSecret, "ca.crt"));
+    expect(actorLeaf.verify(actorCA.publicKey)).toBe(true);
+    expect(actorLeaf.subjectAltName).toContain("DNS:portable-edge.default.svc.cluster.local");
+    expect(actorLeaf.subjectAltName).toContain("DNS:portable-git-edge.default.svc.cluster.local");
+
+    expect(find(all, "Service", "portable-git-edge")).toBeDefined();
+    const cfg = cfgOf(all);
+    expect(cfg["KABIRO_ACTOR_CONNECTOR_URL"]).toBe(
+      "wss://portable-edge.default.svc.cluster.local/internal/runtime-connect",
+    );
+    expect(cfg["KABIRO_FORGEJO_ACTOR_URL"]).toBe(
+      "https://portable-git-edge.default.svc.cluster.local",
+    );
+    expect(cfg["KABIRO_ACTOR_CA_FILE"]).toBe(
+      "/run/kabiro/substrate-configuration/kabiro-actor-ca.pem",
+    );
+
+    const dynamic = parse(cfgOf(all, "portable-edge-config")["routes.yaml"] ?? "") as Doc;
+    expect(at(dynamic, "http.routers.kabiro-actor.rule")).toBe(
+      "Host(`portable-edge.default.svc.cluster.local`)",
+    );
+    expect(at(dynamic, "http.routers.forgejo-actor.rule")).toBe(
+      "Host(`portable-git-edge.default.svc.cluster.local`)",
+    );
+    const certs = at<Array<{ certFile: string }>>(dynamic, "tls.certificates");
+    expect(certs.some((entry) => entry.certFile === "/run/traefik/actor-tls/tls.crt")).toBe(true);
+    expect(certs.some((entry) => entry.certFile === "/run/traefik/tls/tls.crt")).toBe(
+      expectDualBrowserCert,
+    );
+    if (expectAcme) {
+      expect(at(dynamic, "http.routers.kabiro.tls.certResolver")).toBe("letsencrypt");
+      expect(at(dynamic, "http.routers.kabiro-actor.tls")).toEqual({});
+    }
+    const sources = at<Array<{ secret?: { name?: string } }>>(
+      volOf(find(all, "Deployment", "portable"), "substrate-configuration"),
+      "projected.sources",
+    );
+    expect(sources.some((s) => s.secret?.name === "portable-actor-edge-tls")).toBe(true);
+  },
+);

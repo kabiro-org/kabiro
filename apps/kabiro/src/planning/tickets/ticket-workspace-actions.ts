@@ -32,7 +32,6 @@ type HeaderActionContext = {
   saving: boolean;
   technicalDirty: boolean;
   canInterview: boolean;
-  implementationBusy: boolean;
   canDeliver: boolean;
   requirementsIncomplete: boolean;
   canImplement: boolean;
@@ -43,14 +42,10 @@ type HeaderActionContext = {
 };
 
 const IDE_HIDDEN_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
-const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
 
 const PRIMARY_ACTION_PRIORITY = [
   "restore",
   "confirm",
-  "retry-promotion",
-  "resume-checks",
-  "retry-review",
   "revision",
   "deliver",
   "follow-up",
@@ -109,17 +104,6 @@ function buildIdeAction(ctx: HeaderActionContext): TicketHeaderAction | undefine
   };
 }
 
-function buildStopAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  if (ctx.ticket.trashedAt || !ctx.implementationBusy) return undefined;
-  return {
-    id: "stop",
-    label: "Stop implementation",
-    danger: true,
-    disabled: ctx.props.pending,
-    run: ctx.props.onStopImplementation,
-  };
-}
-
 function buildFeedbackAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (ctx.ticket.trashedAt || !ctx.review?.addFeedback) return undefined;
   return { id: "feedback", label: "Add feedback", run: ctx.review.addFeedback };
@@ -158,25 +142,6 @@ function buildDeliverAction(ctx: HeaderActionContext): TicketHeaderAction | unde
   };
 }
 
-function buildRetryPromotionAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  const delivery = ctx.props.delivery;
-  if (ctx.ticket.trashedAt || !ctx.props.canDevelop || !ctx.props.onRetryPromotion)
-    return undefined;
-  if (ctx.props.change?.state !== "delivering") return undefined;
-  if (
-    delivery?.mergeState !== "succeeded" ||
-    delivery.promotionState !== "failed" ||
-    !delivery.promotionId
-  )
-    return undefined;
-  return {
-    id: "retry-promotion",
-    label: "Retry Main Preview",
-    disabled: ctx.props.pending,
-    run: () => ctx.props.change && ctx.props.onRetryPromotion?.(ctx.props.change.id),
-  };
-}
-
 function buildIncompleteImplementAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (!ctx.requirementsIncomplete) return undefined;
   return {
@@ -198,39 +163,6 @@ function buildImplementAction(ctx: HeaderActionContext): TicketHeaderAction | un
     title: ctx.implementationDisabledReason,
     describedBy: ctx.visibleDisabledReason ? "ticket-action-reason" : undefined,
     run: () => ctx.props.latestRevision && ctx.props.onImplement(ctx.props.latestRevision.id),
-  };
-}
-
-function buildResumeChecksAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  const delivery = ctx.props.delivery;
-  if (ctx.ticket.trashedAt || !ctx.props.canDevelop || !ctx.props.onResumeChecks) return undefined;
-  if (!delivery?.checksStopId && !delivery?.checksRetryAttemptId) return undefined;
-  return {
-    id: "resume-checks",
-    label: delivery.checksStopId ? "Resume checks" : "Retry checks",
-    disabled: ctx.props.pending,
-    run: () => ctx.props.change && ctx.props.onResumeChecks?.(ctx.props.change.id),
-  };
-}
-
-function canRetryReviewChange(change: TicketWorkspaceProps["change"]): boolean {
-  if (!change) return false;
-  if (change.state === "active") return true;
-  const recoverableState = change.state === "starting" || change.state === "failed";
-  const stoppedRuntime = change.runtimeState === "stopped" || change.runtimeState === "failed";
-  return recoverableState && stoppedRuntime;
-}
-
-function buildRetryReviewAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  if (ctx.ticket.trashedAt || ctx.canDeliver || ctx.implementationBusy) return undefined;
-  if (!ctx.props.onRetryReview) return undefined;
-  if (!canRetryReviewChange(ctx.props.change)) return undefined;
-  if (!RETRY_REVIEW_STATES.has(ctx.props.delivery?.reviewState ?? "")) return undefined;
-  return {
-    id: "retry-review",
-    label: "Retry review",
-    disabled: ctx.props.pending,
-    run: () => ctx.props.change && ctx.props.onRetryReview?.(ctx.props.change.id),
   };
 }
 
@@ -267,16 +199,12 @@ const ACTION_BUILDERS: ReadonlyArray<(ctx: HeaderActionContext) => TicketHeaderA
     buildEpicAction,
     buildPreviewAction,
     buildIdeAction,
-    buildStopAction,
     buildFeedbackAction,
     buildRestoreAction,
     buildConfirmAction,
     buildDeliverAction,
-    buildRetryPromotionAction,
     buildIncompleteImplementAction,
     buildImplementAction,
-    buildResumeChecksAction,
-    buildRetryReviewAction,
     buildRevisionAction,
     buildFollowUpAction,
   ];
@@ -450,7 +378,6 @@ export function createTicketWorkspaceActions(options: {
       saving: options.saving(),
       technicalDirty: options.technicalDirty(),
       canInterview: canInterview(),
-      implementationBusy: implementationBusy(),
       canDeliver: canDeliver(),
       requirementsIncomplete: requirementsIncomplete(),
       canImplement: canImplement(),
@@ -472,11 +399,7 @@ export function createTicketWorkspaceActions(options: {
   const compactActions = createMemo(() => {
     const actions = headerActions();
     const primary = actions.find((action) => action.primary)?.id;
-    return primary
-      ? actions.filter(
-          (action) => action.id !== primary && !action.persistent && action.id !== "stop",
-        )
-      : [];
+    return primary ? actions.filter((action) => action.id !== primary && !action.persistent) : [];
   });
 
   return {

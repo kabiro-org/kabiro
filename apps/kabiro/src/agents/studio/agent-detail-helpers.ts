@@ -1,11 +1,17 @@
 import {
+  type AgentReasoningEffort,
+  MASTRA_CHANNEL_CATALOG,
+  MASTRA_VOICE_PROVIDERS,
+  type ProjectAgentCapabilities,
   type ProjectAgentChatMessage,
   type ProjectAgentEvalView,
   type ProjectAgentKnowledgeDoc,
   type ProjectAgentRunStep,
   type ProjectAgentRunView,
   type ProjectAgentSkill,
+  type RepoToolSummary,
   type RepoWorkflowNode,
+  type RepoWorkflowSummary,
   slugifyAgentName,
 } from "#domain/project-agents";
 import { t } from "../../app/i18n/client";
@@ -67,21 +73,110 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export function speakPreviewText(raw: string, language?: string | null): void {
-  if (typeof window === "undefined") return;
+export function speakPreviewText(raw: string, language?: string | null, onDone?: () => void): void {
+  if (typeof window === "undefined") {
+    onDone?.();
+    return;
+  }
   const synth = window.speechSynthesis;
-  if (!synth || !raw.trim()) return;
+  if (!synth || !raw.trim()) {
+    onDone?.();
+    return;
+  }
   const clean = raw
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[*_`#>]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 600);
-  if (!clean) return;
+  if (!clean) {
+    onDone?.();
+    return;
+  }
   synth.cancel();
   const utterance = new SpeechSynthesisUtterance(clean);
   if (language && language !== "auto") utterance.lang = language;
+  utterance.onend = () => onDone?.();
+  utterance.onerror = () => onDone?.();
   synth.speak(utterance);
+}
+
+export async function synthesizeAgentVoice(input: {
+  projectID: string;
+  agentID: string;
+  text: string;
+  speaker?: string | undefined;
+  signal?: AbortSignal | undefined;
+}): Promise<
+  { source: "mastra"; mediaType: string; audioBase64: string } | { source: "unavailable" }
+> {
+  const clean = input.text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_`#>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 1500);
+  if (!clean) return { source: "unavailable" };
+  try {
+    const response = await fetch(
+      `/api/project-agents/${encodeURIComponent(input.projectID)}/agents/${encodeURIComponent(input.agentID)}/voice/speak`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: clean,
+          ...(input.speaker ? { speaker: input.speaker } : {}),
+        }),
+        ...(input.signal ? { signal: input.signal } : {}),
+      },
+    );
+    if (!response.ok) return { source: "unavailable" };
+    const data = (await response.json().catch(() => null)) as {
+      source?: string;
+      mediaType?: string;
+      audioBase64?: string;
+    } | null;
+    if (
+      data?.source === "mastra" &&
+      typeof data.mediaType === "string" &&
+      typeof data.audioBase64 === "string" &&
+      data.audioBase64.length > 0
+    ) {
+      return { source: "mastra", mediaType: data.mediaType, audioBase64: data.audioBase64 };
+    }
+    return { source: "unavailable" };
+  } catch {
+    return { source: "unavailable" };
+  }
+}
+
+export function playBase64Audio(
+  audioBase64: string,
+  mediaType: string,
+  onDone: () => void,
+): () => void {
+  if (typeof window === "undefined" || typeof Audio === "undefined") {
+    onDone();
+    return () => {};
+  }
+  const binary = atob(audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType }));
+  const audio = new Audio(blobUrl);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    audio.pause();
+    audio.src = "";
+    URL.revokeObjectURL(blobUrl);
+    onDone();
+  };
+  audio.onended = cleanup;
+  audio.onerror = cleanup;
+  void audio.play().catch(cleanup);
+  return cleanup;
 }
 
 export type ChatThreadSummary = {
@@ -497,8 +592,8 @@ export function parseEvalImportText(raw: string): EvalImportParseResult {
 
 export const NODE_WIDTH = 248;
 export const NODE_HEIGHT = 84;
-const LAYER_GAP_X = 348;
-const ROW_GAP_Y = 116;
+const LAYER_GAP_X = 368;
+const ROW_GAP_Y = 122;
 const PAD_X = 48;
 const PAD_Y = 48;
 
@@ -630,4 +725,181 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
   );
 
   return { positioned, edges, width, height };
+}
+
+export type AgentFlowInput = {
+  agentName: string;
+  agentSlug: string;
+  modelLabel: string;
+  reasoningEffort: "" | AgentReasoningEffort;
+  capabilities: ProjectAgentCapabilities;
+  repoTools: readonly RepoToolSummary[];
+  subAgentNames: readonly string[];
+  knowledgeCount: number;
+  evalCount: number;
+  repoWorkflows: readonly RepoWorkflowSummary[];
+};
+
+export type UnifiedAgentFlow = {
+  nodes: RepoWorkflowNode[];
+  isRealWorkflow: boolean;
+  workflow?: RepoWorkflowSummary | undefined;
+};
+
+function summarizeFlowChannels(caps: ProjectAgentCapabilities): string {
+  const parts: string[] = ["Web Chat"];
+  if (caps.voice && caps.voice.mode !== "off") {
+    const provider =
+      caps.voice.mode === "realtime"
+        ? MASTRA_VOICE_PROVIDERS.find(
+            (p) => p.id === (caps.voice?.provider ?? "google-gemini-live"),
+          )?.label
+        : `${caps.voice.inputProvider ?? "STT"} ↔ ${caps.voice.outputProvider ?? "TTS"}`;
+    parts.push(`Voice (${provider ?? caps.voice.mode})`);
+  }
+  for (const ch of caps.channels) {
+    if (!ch.enabled || ch.kind === "web") continue;
+    const label = MASTRA_CHANNEL_CATALOG.find((c) => c.kind === ch.kind)?.label ?? ch.kind;
+    parts.push(label);
+  }
+  if (caps.a2a.enabled) parts.push("A2A");
+  if (caps.schedules.length > 0) parts.push(`${caps.schedules.length} schedule`);
+  return parts.join(" · ");
+}
+
+function summarizeFlowGuardrails(caps: ProjectAgentCapabilities): string | null {
+  const parts: string[] = [];
+  if (caps.guardrails.promptInjection) parts.push("Injection");
+  if (caps.guardrails.pii.length > 0) parts.push(`PII (${caps.guardrails.pii.length})`);
+  for (const proc of caps.guardrails.customProcessors) parts.push(proc);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function findLinkedWorkflowForAgent(
+  agentSlug: string,
+  repoWorkflows: readonly RepoWorkflowSummary[],
+): RepoWorkflowSummary | undefined {
+  const norm = slugifyAgentName(agentSlug);
+  return repoWorkflows.find((wf) =>
+    wf.nodes.some((n) => n.referencedAgentId && slugifyAgentName(n.referencedAgentId) === norm),
+  );
+}
+
+/**
+ * Produces one unified horizontal flow graph for an Agent:
+ * - If a real Mastra workflow in the repo references this agent, renders that real DAG
+ *   enriched with the agent's active channels & model metadata.
+ * - Otherwise synthesizes a clean, live horizontal flow from the agent's configuration
+ *   (Channels -> [Guardrails] -> Agent -> [Tools/MCPs] -> Output).
+ */
+export function buildUnifiedAgentFlow(input: AgentFlowInput): UnifiedAgentFlow {
+  const channelSummary = summarizeFlowChannels(input.capabilities);
+  const reasoningLabel = input.reasoningEffort || "auto";
+  const agentDesc = `${input.modelLabel} · reasoning: ${reasoningLabel}`;
+
+  const linked = findLinkedWorkflowForAgent(input.agentSlug, input.repoWorkflows);
+  if (linked) {
+    const normSlug = slugifyAgentName(input.agentSlug);
+    const enrichedNodes = linked.nodes.map((node): RepoWorkflowNode => {
+      if (node.kind === "start") {
+        return { ...node, label: "Channels", description: channelSummary };
+      }
+      if (
+        node.kind === "agent" &&
+        node.referencedAgentId &&
+        slugifyAgentName(node.referencedAgentId) === normSlug
+      ) {
+        return { ...node, description: agentDesc };
+      }
+      return node;
+    });
+    return { nodes: enrichedNodes, isRealWorkflow: true, workflow: linked };
+  }
+
+  const nodes: RepoWorkflowNode[] = [];
+  const guardrailsSummary = summarizeFlowGuardrails(input.capabilities);
+
+  const activeToolLabels: Array<{ id: string; label: string; desc: string }> = [
+    ...input.capabilities.tools.map((id) => {
+      const meta = input.repoTools.find((tool) => tool.id === id);
+      return { id: `__tool__:${id}`, label: meta?.name ?? id, desc: meta?.description || "Tool" };
+    }),
+    ...input.capabilities.mcpServers
+      .filter((srv) => srv.enabled)
+      .map((srv) => ({
+        id: `__mcp__:${srv.id}`,
+        label: srv.name,
+        desc: `MCP · ${srv.url.replace(/^https?:\/\//i, "")}`,
+      })),
+    ...input.subAgentNames.map((name, idx) => ({
+      id: `__sub__:${idx}`,
+      label: name,
+      desc: "Sub-agent",
+    })),
+  ];
+
+  const visibleTools = activeToolLabels.slice(0, 4);
+  if (activeToolLabels.length > 4) {
+    visibleTools.push({
+      id: "__tools_more__",
+      label: `+${activeToolLabels.length - 4} more`,
+      desc: "Tools & MCPs",
+    });
+  }
+
+  const afterChannels = guardrailsSummary ? "__guardrails__" : "__agent__";
+  nodes.push({
+    id: "__channels__",
+    label: "Channels",
+    description: channelSummary,
+    kind: "start",
+    nextIds: [afterChannels],
+  });
+
+  if (guardrailsSummary) {
+    nodes.push({
+      id: "__guardrails__",
+      label: "Guardrails",
+      description: guardrailsSummary,
+      kind: "step",
+      nextIds: ["__agent__"],
+    });
+  }
+
+  const afterAgent = visibleTools.length > 0 ? visibleTools.map((tool) => tool.id) : ["__output__"];
+  nodes.push({
+    id: "__agent__",
+    label: input.agentName || "Agent",
+    description: agentDesc,
+    kind: "agent",
+    referencedAgentId: input.agentSlug,
+    nextIds: afterAgent,
+  });
+
+  for (const tool of visibleTools) {
+    nodes.push({
+      id: tool.id,
+      label: tool.label,
+      description: tool.desc,
+      kind: "tool",
+      nextIds: ["__output__"],
+    });
+  }
+
+  const outputParts: string[] = [];
+  if (input.knowledgeCount > 0) outputParts.push(`${input.knowledgeCount} docs`);
+  if (input.capabilities.scorers.length > 0) {
+    outputParts.push(`${input.capabilities.scorers.length} scorers`);
+  }
+  if (input.evalCount > 0) outputParts.push(`${input.evalCount} tests`);
+
+  nodes.push({
+    id: "__output__",
+    label: "Output",
+    description: outputParts.join(" · ") || "Verified response",
+    kind: "end",
+    nextIds: [],
+  });
+
+  return { nodes, isRealWorkflow: false };
 }

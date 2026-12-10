@@ -1,7 +1,11 @@
 import { createHmac } from "node:crypto";
 import { and, count, desc, eq, inArray, isNotNull, ne, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
-import type { IdentityPolicy } from "#auth/policy";
+import {
+  emergencyAdministratorID,
+  type IdentityPolicy,
+  type IdentityPolicyStatus,
+} from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, authSession, installationSetting, operation } from "#db/schema";
@@ -14,6 +18,7 @@ import {
 } from "#domain/identity";
 import { CommandError } from "../../shared/command-error";
 import { createOpenBaoKV } from "../secrets/openbao";
+import { logFailure } from "../server/failure-log";
 import { requireActiveAccountIn } from "./authority";
 
 const IDENTITY_SETUP_KIND = "access.identity_setup";
@@ -79,11 +84,26 @@ export function createIdentityConfiguration(
   signingKey: string,
   secrets: SecretStore = createOpenBaoKV(),
   allowedOrigins: readonly string[] = [],
+  options: { onSessionsInvalidated?: () => void | Promise<void> } = {},
 ) {
+  const REFRESH_TTL_MS = 5_000;
   let active = createKabiroAuth(database);
   let activeVersion = 0;
   let recoveringActive = false;
+  let lastRefreshedAt = 0;
+  let inflightRefresh: Promise<void> | undefined;
   const candidates = new Map<string, ReturnType<typeof createKabiroAuth>>();
+  function invalidateRefreshCache() {
+    lastRefreshedAt = 0;
+  }
+  async function notifySessionsInvalidated() {
+    if (!options.onSessionsInvalidated) return;
+    try {
+      await options.onSessionsInvalidated();
+    } catch (cause) {
+      logFailure("Session invalidation listener failed", cause);
+    }
+  }
   const setupFields = {
     id: operation.id,
     baseVersion: typedSQL<number>`(${operation.payload}->>'baseVersion')::bigint::float8`,
@@ -120,35 +140,55 @@ export function createIdentityConfiguration(
       );
     return value.configuration;
   }
-  async function refresh() {
-    const [current] = await database.db
-      .select({
-        version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
-        setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'`,
-      })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
-    if (!current || (current.version === activeVersion && !recoveringActive)) return;
-    const row = await setup(current.setupID);
-    try {
-      const next = createKabiroAuth(database, policy(await stored(row)));
-      if (current.version >= activeVersion) {
-        active = next;
-        activeVersion = current.version;
-        recoveringActive = false;
+  async function refresh(force = false) {
+    if (
+      !force &&
+      !recoveringActive &&
+      lastRefreshedAt > 0 &&
+      Date.now() - lastRefreshedAt < REFRESH_TTL_MS
+    )
+      return;
+    if (!force && inflightRefresh) return inflightRefresh;
+    const run = (async () => {
+      const [current] = await database.db
+        .select({
+          version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
+          setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'`,
+        })
+        .from(installationSetting)
+        .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
+      if (!current || (current.version === activeVersion && !recoveringActive)) {
+        lastRefreshedAt = Date.now();
+        return;
       }
-    } catch {
-      // A protected-store outage must not become local password fallback or
-      // remove the emergency administrator's recovery access.
-      if (current.version >= activeVersion) {
-        active = createKabiroAuth(database, {
-          sessionDays: row.metadata.sessionDays,
-          emergencyOnly: true,
-        });
-        activeVersion = current.version;
-        recoveringActive = true;
+      const row = await setup(current.setupID);
+      try {
+        const next = createKabiroAuth(database, policy(await stored(row)));
+        if (current.version >= activeVersion) {
+          active = next;
+          activeVersion = current.version;
+          recoveringActive = false;
+        }
+        lastRefreshedAt = Date.now();
+      } catch {
+        // A protected-store outage must not become local password fallback or
+        // remove the emergency administrator's recovery access.
+        if (current.version >= activeVersion) {
+          active = createKabiroAuth(database, {
+            sessionDays: row.metadata.sessionDays,
+            emergencyOnly: true,
+          });
+          activeVersion = current.version;
+          recoveringActive = true;
+        }
+        lastRefreshedAt = 0;
       }
-    }
+    })();
+    const tracked = run.finally(() => {
+      if (inflightRefresh === tracked) inflightRefresh = undefined;
+    });
+    inflightRefresh = tracked;
+    return tracked;
   }
   async function resume(row: Setup) {
     const configuration = await stored(row);
@@ -216,7 +256,7 @@ export function createIdentityConfiguration(
   return {
     async bootstrap() {
       await active.bootstrap();
-      await refresh();
+      await refresh(true);
       await this.recover();
     },
     async recover() {
@@ -250,7 +290,16 @@ export function createIdentityConfiguration(
         if (setupCommandID) return handleCandidateSSOSignIn(request, setupCommandID);
       }
       if (path.startsWith("/api/auth/sso/callback/")) return handleSSOCallback(request);
-      return active.auth.handler(request);
+      const response = await active.auth.handler(request);
+      if (
+        path === "/api/auth/sign-out" &&
+        request.method === "POST" &&
+        response.status >= 200 &&
+        response.status < 300
+      ) {
+        await notifySessionsInvalidated();
+      }
+      return response;
     },
     async session(request: Request) {
       await refresh();
@@ -300,12 +349,16 @@ export function createIdentityConfiguration(
       await refresh();
       return active.changePassword(userID, sessionID, input);
     },
-    get policy() {
+    get policy(): IdentityPolicyStatus {
+      return active.policy;
+    },
+    async currentPolicy(): Promise<IdentityPolicyStatus> {
+      await refresh();
       return active.policy;
     },
     async view(userID: string) {
       await database.client.begin((sql) => manager(sql, userID));
-      await refresh();
+      await refresh(true);
       const [current] = await database.db
         .select({ setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'` })
         .from(installationSetting)
@@ -451,6 +504,7 @@ export function createIdentityConfiguration(
       const configuration = await stored(row);
       // Build the native configuration before publishing its exact identity.
       createKabiroAuth(database, policy(configuration));
+      let activated = false;
       await database.client.begin(async (sql) => {
         await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-identity-configuration',0))`;
         const db = drizzleTransaction(sql);
@@ -520,12 +574,15 @@ export function createIdentityConfiguration(
           .delete(authSession)
           .where(
             or(
-              ne(authSession.userId, "01994a7d-0000-7000-8000-000000000001"),
+              ne(authSession.userId, emergencyAdministratorID),
               eq(authSession.loginMethod, "identity-test"),
             ),
           );
+        activated = true;
       });
-      await refresh();
+      invalidateRefreshCache();
+      await refresh(true);
+      if (activated) await notifySessionsInvalidated();
       return this.view(userID);
     },
   };

@@ -2,7 +2,7 @@ import { type Accessor, createEffect, createMemo, createSignal, untrack } from "
 import type { z } from "zod";
 import { monitoringSave, monitoringSourceAvailable, type monitoringView } from "#domain/monitoring";
 import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { getMCPLibrary } from "../../platform/server-functions/mcp";
 import {
   disableProjectMonitoring,
@@ -36,12 +36,14 @@ function createInputReads(projectID: Accessor<string | undefined>, active: Acces
     fetch: (id, signal) =>
       serverCall(getProjectMonitoring({ data: [id], ...(signal ? { signal } : {}) })),
     fallbackError: "Inputs could not load.",
+    staleCacheKey: (id) => `monitoring:inputs:${id}`,
   });
   const sources = createLiveQuery<MCPLibraryView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
     fetch: (id, signal) => serverCall(getMCPLibrary({ data: [id], ...(signal ? { signal } : {}) })),
     fallbackError: "Sources could not load.",
+    staleCacheKey: (id) => `mcp:library:${id}`,
   });
 
   async function reload(id = untrack(scope)) {
@@ -196,7 +198,7 @@ export function createMonitoringSettingsState(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => ({
       request: props.sourceRequest,
       active: props.active,

@@ -29,6 +29,7 @@ export function createInboxClient() {
 
   const inbox = createLiveQuery<InboxView, "inbox">({
     scope: () => "inbox",
+    staleCacheKey: () => "inbox:main",
     readSource: () => "inbox",
     fetch: (_scope, signal) => serverCall(getInbox({ data: [], ...(signal ? { signal } : {}) })),
     fallbackError: "Your Inbox could not be refreshed. Check your connection, then refresh.",

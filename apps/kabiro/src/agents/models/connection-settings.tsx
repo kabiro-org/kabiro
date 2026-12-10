@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   codingReasoningInput,
   type ModelConnectionView,
@@ -11,9 +11,10 @@ import {
   planningReasoningInput,
 } from "#domain/models";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { SettingsCard } from "../../app/ui/settings-controls";
+import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import {
   adoptDeploymentModelConnection,
   getModelConnection,
@@ -299,18 +300,28 @@ function ModelConnectionCredentials(props: {
 
 export function ModelConnectionSettings(props: {
   active?: boolean;
-  settings: ModelSettingsView;
+  settings: ModelSettingsView | undefined;
+  settingsError?: string | undefined;
   disabled: boolean;
   onChange: () => Promise<void>;
   onBusy: (value: boolean) => void;
 }) {
-  const [data, setData] = createSignal<Catalogue>();
+  const connectionsQuery = createLiveQuery<Catalogue, "connections">({
+    scope: () => "connections",
+    readSource: () => null,
+    fetch: (_scope, signal) =>
+      serverCall(getModelConnections({ data: [], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.modelsLoadConnectionsFailed"),
+    staleCacheKey: () => "models:connections",
+  });
+  const data = connectionsQuery.data;
   const [form, setForm] = createSignal<ConnectionFormState>({ kind: "viewing", saved: false });
   const [probe, setProbe] = createSignal<ProbeActivity>({ kind: "idle" });
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [resetDrafts, setResetDrafts] = createSignal(0);
   let disposed = false;
 
+  const error = () => actionError() || connectionsQuery.error();
   const isBusy = () => form().kind === "saving" || probe().kind === "probing";
   const disabled = () => props.disabled || isBusy();
 
@@ -328,22 +339,27 @@ export function ModelConnectionSettings(props: {
     setForm((current) => (current.kind === "editing" ? { ...current, ...patch } : current));
   }
 
-  async function load() {
-    const value = await serverCall(getModelConnections({ data: [] }));
-    if (!disposed) setData(value);
-  }
+  let wasActive = untrack(() => props.active !== false);
+  createEffect(
+    () => props.active !== false,
+    (active) => {
+      const reopened = active && !wasActive;
+      wasActive = active;
+      if (
+        reopened &&
+        untrack(() => data() && form().kind === "viewing" && probe().kind === "idle")
+      ) {
+        void connectionsQuery.reload();
+      }
+    },
+  );
 
   createEffect(
-    () => true,
-    () => {
-      void load().catch((cause: unknown) => {
-        if (!disposed)
-          setError(
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("settingsCore.modelsLoadConnectionsFailed"),
-          );
-      });
+    () => Boolean(props.settings),
+    (hasSettings) => {
+      if (hasSettings && untrack(() => !data() && Boolean(connectionsQuery.error()))) {
+        void connectionsQuery.reload();
+      }
     },
   );
 
@@ -356,7 +372,7 @@ export function ModelConnectionSettings(props: {
 
   function beginEdit(target?: ModelConnectionView) {
     setForm(startEditingConnection(target));
-    setError("");
+    setActionError("");
   }
 
   async function saveConnection(event: SubmitEvent) {
@@ -371,7 +387,7 @@ export function ModelConnectionSettings(props: {
       endpoint: current.endpoint.trim() || null,
       apiKey: current.apiKey,
     };
-    setError("");
+    setActionError("");
     updateForm({
       kind: "saving",
       target: current.target,
@@ -383,14 +399,14 @@ export function ModelConnectionSettings(props: {
     try {
       await serverCall(saveModelConnection({ data: [write] }));
       if (disposed) return;
-      await load();
+      await connectionsQuery.reload();
       if (disposed) return;
       updateForm({ kind: "viewing", saved: true });
     } catch (cause) {
       if (disposed) return;
       const unlock = await shouldUnlockFailedSave(cause, write);
       if (disposed) return;
-      setError(
+      setActionError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
           : t("settingsCore.modelsSaveConnectionFailed"),
@@ -410,8 +426,9 @@ export function ModelConnectionSettings(props: {
     role: ModelRole,
     selection: RoleSelection,
   ): Promise<ModelProbeResult | undefined> {
-    if (disabled()) return undefined;
-    setError("");
+    const settings = props.settings;
+    if (disabled() || !settings) return undefined;
+    setActionError("");
     const abort = new AbortController();
     let pendingAdoption: PendingAdoption | undefined = probe().pendingAdoption;
     let pendingCheck: PendingCheck | undefined = probe().pendingCheck;
@@ -427,10 +444,10 @@ export function ModelConnectionSettings(props: {
         );
         pendingAdoption = undefined;
         const saved = selected;
-        if (!disposed) setData((previous) => upsertCatalogueConnection(previous, saved));
+        if (!disposed) connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), saved));
       }
       pendingCheck = nextPendingCheck(pendingCheck, {
-        settingsVersion: props.settings.version,
+        settingsVersion: settings.version,
         connectionID: selected.connectionID,
         version: selected.version,
         role,
@@ -443,16 +460,24 @@ export function ModelConnectionSettings(props: {
       );
       pendingCheck = undefined;
       if (!disposed) {
-        await Promise.all([load(), props.onChange()]);
+        await Promise.all([connectionsQuery.reload(), props.onChange()]);
         return result;
       }
     } catch (cause) {
-      if (!disposed) setError(formatProbeError(cause, abort.signal.aborted));
+      if (!disposed) setActionError(formatProbeError(cause, abort.signal.aborted));
     } finally {
       if (!disposed) updateProbe({ kind: "idle", pendingAdoption, pendingCheck });
     }
     return undefined;
   }
+
+  const ready = createMemo(() => {
+    const currentData = data();
+    const currentSettings = props.settings;
+    return currentData && currentSettings
+      ? { data: currentData, settings: currentSettings }
+      : undefined;
+  });
 
   return (
     <section
@@ -460,8 +485,20 @@ export function ModelConnectionSettings(props: {
       aria-label={t("settingsCore.modelsKabiroAria")}
     >
       <Show
-        when={data()}
-        fallback={<p role="status">{t("settingsCore.modelsLoadingConnections")}</p>}
+        when={ready()}
+        fallback={
+          <Show when={!error() && !props.settingsError}>
+            <SettingsCardSkeleton
+              rows={3}
+              hasFooter
+              label={
+                props.settings
+                  ? t("settingsCore.modelsLoadingConnections")
+                  : t("settingsCore.modelsLoading")
+              }
+            />
+          </Show>
+        }
       >
         {(current) => (
           <>
@@ -470,8 +507,8 @@ export function ModelConnectionSettings(props: {
                 {(role) => (
                   <ModelRoleSettingsCard
                     role={role}
-                    data={current()}
-                    settings={props.settings}
+                    data={current().data}
+                    settings={current().settings}
                     disabled={disabled()}
                     checking={isProbingRole(probe(), role)}
                     resetDrafts={resetDrafts()}
@@ -489,14 +526,14 @@ export function ModelConnectionSettings(props: {
             </p>
             <ModelConnectionCredentials
               active={props.active !== false}
-              data={current()}
+              data={current().data}
               form={form()}
               saveError={form().kind !== "viewing" ? error() : ""}
               disabled={disabled()}
               onAdd={() => beginEdit()}
               onEdit={(entry) => beginEdit(entry)}
               onCancel={() => {
-                setError("");
+                setActionError("");
                 setForm({ kind: "viewing", saved: false });
               }}
               onPatch={patchEditingForm}
@@ -505,7 +542,7 @@ export function ModelConnectionSettings(props: {
           </>
         )}
       </Show>
-      <Show when={error() && form().kind === "viewing"}>
+      <Show when={error() && form().kind === "viewing" && (props.settings || !props.settingsError)}>
         <div class="model-settings-error mt-4 text-sm text-danger">
           <p role="alert">{error()}</p>
           <button
@@ -513,14 +550,12 @@ export function ModelConnectionSettings(props: {
             class="quiet-button"
             disabled={disabled()}
             onClick={() => {
-              void Promise.all([load(), props.onChange()])
-                .then(() => {
-                  if (!disposed) {
-                    setResetDrafts((value) => value + 1);
-                    setError("");
-                  }
-                })
-                .catch(() => {});
+              setActionError("");
+              void Promise.all([connectionsQuery.reload(), props.onChange()]).then(() => {
+                if (!disposed && !connectionsQuery.error()) {
+                  setResetDrafts((value) => value + 1);
+                }
+              });
             }}
           >
             {t("settingsCore.reloadSettings")}
@@ -610,7 +645,7 @@ function ModelRoleSettingsCard(props: {
       provider: connection()?.provider,
     });
 
-  createEffect(
+  createChangeEffect(
     () => ({
       data: props.data,
       settings: props.settings,

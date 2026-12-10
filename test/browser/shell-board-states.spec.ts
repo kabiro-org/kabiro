@@ -45,9 +45,11 @@ test("Wiki opens as a single floating glass window without multi-tab chrome and 
 
   await page.goto(`/projects/${id}/tickets/${crypto.randomUUID()}`);
   await expect(
-    page.getByText("This link is unavailable. You may not have access, or the item was removed.", {
-      exact: true,
-    }),
+    page
+      .locator(".desktop-notices")
+      .getByText("This link is unavailable. You may not have access, or the item was removed.", {
+        exact: true,
+      }),
   ).toBeVisible();
   await expect(page.locator(".workspace-window-ticket")).toBeHidden();
 });
@@ -110,26 +112,26 @@ test("the sign-in failure stays inside a short phone viewport", async ({ page })
   await expect(page.getByRole("alert")).toBeInViewport();
 });
 
-test("a lasting notice moves the stage below it instead of covering window controls", async ({
+test("a lasting notice overlays cleanly without shifting the stage or covering window controls", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const id = await addProject("Notice project", "shell-notice");
   await page.goto(`/projects/${id}/wiki/${crypto.randomUUID()}`);
-  const notice = page.getByRole("alert").filter({ hasText: "This link is unavailable." });
+  const notice = page
+    .locator(".desktop-notices .sync-notice")
+    .filter({ hasText: "This link is unavailable." });
   await expect(notice).toBeVisible();
-  const window = page.locator(".workspace-window-knowledge");
-  await expect(window).toBeVisible();
-  const [noticeBox, windowBox] = [await notice.boundingBox(), await window.boundingBox()];
-  expect((windowBox?.y ?? 0) + 1).toBeGreaterThanOrEqual(
-    (noticeBox?.y ?? 0) + (noticeBox?.height ?? 0),
-  );
+  const header = page.locator(".workspace-window-knowledge .desktop-pane-header");
+  await expect(header).toBeVisible();
+  const [noticeBox, headerBox] = [await notice.boundingBox(), await header.boundingBox()];
+  expect(noticeBox?.y ?? 0).toBeGreaterThanOrEqual((headerBox?.y ?? 0) + (headerBox?.height ?? 0));
 });
 
 for (const touch of [false, true]) {
   test.describe(touch ? "touch" : "narrow", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: touch, isMobile: touch });
-    test("an error toast sits above the Trash window without covering its header", async ({
+    test("an error toast overlays cleanly without covering the Trash window header", async ({
       page,
     }) => {
       const id = await addProject("Toast project", "shell-toast");
@@ -147,19 +149,24 @@ for (const touch of [false, true]) {
       await page.keyboard.press("Control+k");
       await page.getByRole("option", { name: /Open Trash/ }).click();
       await expect(page.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
+      const header = page.locator(".workspace-window-trash .desktop-pane-header");
+      await expect(header).toBeVisible();
+      const headerBefore = await header.boundingBox();
       await page.route("**/_server/**", (route) =>
         route.request().method() === "POST" ? route.abort() : route.continue(),
       );
       await page.getByRole("button", { name: "Restore", exact: true }).click();
       const toast = page.locator(".error-toast, .desktop-notices .sync-notice").first();
       await expect(toast).toBeVisible();
-      const header = page.locator(".workspace-window-trash .desktop-pane-header");
-      await expect(header).toBeVisible();
       await expect
         .poll(async () => {
           const [toastBox, headerBox] = [await toast.boundingBox(), await header.boundingBox()];
-          const bottom = (toastBox?.y ?? 0) + (toastBox?.height ?? 0);
-          return bottom <= (headerBox?.y ?? 0) + 1;
+          if (!toastBox || !headerBox) return false;
+          const headerBottom = headerBox.y + headerBox.height;
+          const toastBottom = toastBox.y + toastBox.height;
+          const noOverlap = toastBox.y >= headerBottom - 1 || toastBottom <= headerBox.y + 1;
+          const noShift = Math.abs(headerBox.y - (headerBefore?.y ?? headerBox.y)) <= 1;
+          return noOverlap && noShift;
         })
         .toBe(true);
     });

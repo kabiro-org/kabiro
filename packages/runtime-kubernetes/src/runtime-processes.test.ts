@@ -580,7 +580,7 @@ describe("native Agent process and OpenCode model configuration", () => {
       settings: { reasoningEffort: "none" },
     });
     expect(openCodeModelConfiguration({ modelID: "historical-model" }).settings).toEqual({});
-    for (const provider of ["anthropic", "deepseek"] as const)
+    for (const provider of ["anthropic", "deepseek", "google"] as const)
       expect(
         openCodeModelConfiguration({ provider, modelID: "native", reasoningEffort: "high" }),
       ).toEqual({ package: `@opencode/ai/providers/${provider}`, settings: {} });

@@ -8,6 +8,7 @@ import {
   directoryProvisioning,
   emergencyAdministratorID,
   type IdentityPolicy,
+  type IdentityPolicyStatus,
   identityPolicy,
   passwordPolicy,
   requireAccountAccess,
@@ -217,12 +218,15 @@ export function createKabiroAuth(
     requireFresh: sessionAccess.requireFresh,
   });
 
+  const policyStatus: IdentityPolicyStatus = {
+    sessionDays: policy.sessionDays,
+    companySignIn: Boolean(policy.provider || policy.emergencyOnly),
+    emergencyOnly: Boolean(policy.emergencyOnly),
+  };
+
   return {
     auth,
-    policy: {
-      sessionDays: policy.sessionDays,
-      companySignIn: Boolean(policy.provider || policy.emergencyOnly),
-    },
+    policy: policyStatus,
     ...oidcMcp,
     ...sessionAccess,
   };

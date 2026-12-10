@@ -69,6 +69,8 @@ const installationConfiguration = z.strictObject({
     const url = new URL(value);
     return (
       url.protocol === "wss:" &&
+      url.hostname !== "localhost" &&
+      !url.hostname.endsWith(".localhost") &&
       !url.username &&
       !url.password &&
       !url.search &&
@@ -145,13 +147,37 @@ export function retainedSubstrateConfiguration(
   return retained;
 }
 
+export function applyActorEdgeConfiguration(
+  raw: Record<string, unknown>,
+  environment: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+  const actorConnectorURL = environment["KABIRO_ACTOR_CONNECTOR_URL"];
+  const actorForgeURL = environment["KABIRO_FORGEJO_ACTOR_URL"];
+  const actorCAFile = environment["KABIRO_ACTOR_CA_FILE"];
+  if (!actorConnectorURL && !actorForgeURL && !actorCAFile) return raw;
+  const existingEgress = Array.isArray(raw["egressHosts"])
+    ? raw["egressHosts"].filter((entry): entry is string => typeof entry === "string")
+    : [];
+  const addedHosts = [
+    ...(actorConnectorURL ? [new URL(actorConnectorURL).hostname] : []),
+    ...(actorForgeURL ? [new URL(actorForgeURL).hostname] : []),
+  ];
+  const egressHosts = [...new Set([...existingEgress, ...addedHosts])];
+  return {
+    ...raw,
+    ...(actorConnectorURL ? { connectorURL: actorConnectorURL } : {}),
+    ...(actorCAFile ? { kabiroCAFile: actorCAFile } : {}),
+    egressHosts,
+  };
+}
+
 export function configuredSubstrateInstallation() {
   const file = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
   if (!file) return undefined;
   const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   return substrateInstallationConfiguration({
     openRegistryEgress: true,
-    ...raw,
+    ...applyActorEdgeConfiguration(raw),
   });
 }
 

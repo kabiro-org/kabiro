@@ -162,8 +162,30 @@ tolerations:
 {{- if and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "local") -}}true{{- end -}}
 {{- end -}}
 
+{{- /*
+Cluster-internal Actor TLS edge (*.svc.cluster.local). Auto-enabled for *.localhost browser
+domains (where RFC 6761 forces libcurl/git and Bun fetch to 127.0.0.1) or when opted in via
+edge.internalActorTLS=true so Actor control and Git traffic stay inside the cluster.
+*/ -}}
+{{- define "kabiro.internalActorEdge" -}}
+{{- if include "kabiro.edgeEnabled" . -}}
+{{- $edge := default (dict) .Values.edge -}}
+{{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
+{{- if or (eq (toString (get $edge "internalActorTLS")) "true") (eq $kabiroHost "localhost") (hasSuffix ".localhost" $kabiroHost) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "kabiro.actorEdgeHost" -}}
+{{- printf "%s-edge.%s.svc.cluster.local" (include "kabiro.name" .) .Release.Namespace -}}
+{{- end -}}
+
+{{- define "kabiro.actorGitHost" -}}
+{{- printf "%s-git-edge.%s.svc.cluster.local" (include "kabiro.name" .) .Release.Namespace -}}
+{{- end -}}
+
 {{- /* All native-configuration consumers must use the same public trust projection. */ -}}
 {{- define "kabiro.substrateConfigurationVolume" -}}
+{{- $actorEdge := include "kabiro.internalActorEdge" . -}}
 {{- if include "kabiro.managedIngressTLS" . -}}
 projected:
   sources:
@@ -173,10 +195,26 @@ projected:
     - secret:
         name: {{ include "kabiro.name" . }}-ingress-ca
         items: [{key: ca.crt, path: kabiro-ca.pem}]
+    {{- if $actorEdge }}
+    - secret:
+        name: {{ include "kabiro.name" . }}-actor-edge-tls
+        items: [{key: ca.crt, path: kabiro-actor-ca.pem}]
+    {{- end }}
 {{- else if and (include "kabiro.edgeEnabled" .) (eq (include "kabiro.tlsMode" .) "acme") -}}
+{{- if $actorEdge -}}
+projected:
+  sources:
+    - secret:
+        name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
+        items: [{key: configuration.json, path: configuration.json}]
+    - secret:
+        name: {{ include "kabiro.name" . }}-actor-edge-tls
+        items: [{key: ca.crt, path: kabiro-actor-ca.pem}]
+{{- else -}}
 secret:
   secretName: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
   items: [{key: configuration.json, path: configuration.json}]
+{{- end -}}
 {{- else -}}
 projected:
   sources:
@@ -187,6 +225,11 @@ projected:
         name: {{ .Values.substrate.workspaceConfigurationSecret | quote }}
         items: [{key: kabiro-ca.pem, path: kabiro-ca.pem}]
         optional: true
+    {{- if $actorEdge }}
+    - secret:
+        name: {{ include "kabiro.name" . }}-actor-edge-tls
+        items: [{key: ca.crt, path: kabiro-actor-ca.pem}]
+    {{- end }}
 {{- end -}}
 {{- end -}}
 

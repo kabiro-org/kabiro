@@ -1,7 +1,7 @@
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import type { WriterView } from "../../agents/agent/contracts";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery, useKabiroReadStatus } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery, useKabiroReadStatus } from "../../app/realtime/reads";
 import { serverCall } from "../../platform/server-functions/result";
 import {
   getChangeWriterStatus,
@@ -40,29 +40,10 @@ export function ChangeWriterStatus(props: {
 
   const hasReadProvider = Boolean(useKabiroReadStatus());
 
-  createEffect(
-    () => [props.changeID, props.active] as const,
-    ([id, active]) => {
-      const scope = ++generation;
-      setConfirmation(undefined);
-      setError("");
-      setBusy(false);
-      if (id) props.onStatus?.(id, undefined);
-      const listenVisibility = Boolean(id && active && (!hasReadProvider || !props.projectID));
-      const onVisibilityChange = () => {
-        if (!document.hidden && !untrack(writerQuery.loading)) void writerQuery.reload();
-      };
-      if (listenVisibility) document.addEventListener("visibilitychange", onVisibilityChange);
-      return () => {
-        if (generation === scope) generation++;
-        if (listenVisibility) document.removeEventListener("visibilitychange", onVisibilityChange);
-      };
-    },
-  );
-
   // SSE reactivity: instant updates whenever change editing state or decisions change!
   const writerQuery = createLiveQuery<WriterView>({
     scope: () => (props.active && props.changeID ? props.changeID : undefined),
+    staleCacheKey: (id) => `change:writer:${id}`,
     readSource: (changeID) =>
       props.projectID
         ? { projectId: props.projectID, scope: "review", resourceId: changeID }
@@ -80,6 +61,26 @@ export function ChangeWriterStatus(props: {
     onSuccess: (current, changeID) => props.onStatus?.(changeID, current),
   });
   const view = writerQuery.data;
+
+  createChangeEffect(
+    () => [props.changeID, props.active] as const,
+    ([id, active]) => {
+      const scope = ++generation;
+      setConfirmation(undefined);
+      setError("");
+      setBusy(false);
+      if (id) props.onStatus?.(id, active ? untrack(writerQuery.data) : undefined);
+      const listenVisibility = Boolean(id && active && (!hasReadProvider || !props.projectID));
+      const onVisibilityChange = () => {
+        if (!document.hidden && !untrack(writerQuery.loading)) void writerQuery.reload();
+      };
+      if (listenVisibility) document.addEventListener("visibilitychange", onVisibilityChange);
+      return () => {
+        if (generation === scope) generation++;
+        if (listenVisibility) document.removeEventListener("visibilitychange", onVisibilityChange);
+      };
+    },
+  );
 
   function isCurrentScope(id: string, scope: number) {
     return props.changeID === id && scope === generation;

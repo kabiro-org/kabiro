@@ -1,8 +1,9 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { Show } from "solid-js";
 import type { ConversationMode, TurnObservation } from "#domain/conversation";
 import type { InheritedModelSettingsView } from "#domain/models";
 import { librarySkillsAvailable, type SkillLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
+import { createLiveQuery } from "../../app/realtime/reads";
 import { getProjectModels } from "../../platform/server-functions/models";
 import { serverCall } from "../../platform/server-functions/result";
 import { getSkillLibrary } from "../../platform/server-functions/skills";
@@ -15,49 +16,38 @@ export function AgentBlockers(props: {
   settingsOpen: boolean;
   onSettings: (opener: HTMLElement) => void;
 }) {
-  const [configuration, setConfiguration] = createSignal<{
-    models: InheritedModelSettingsView;
-    skills: SkillLibraryView;
-  }>();
-  const [loadFailed, setLoadFailed] = createSignal(false);
-  const [refresh, setRefresh] = createSignal(0);
-  let loadedScope: string | undefined;
-  let currentRequest: AbortController | undefined;
-  onCleanup(() => currentRequest?.abort());
-  createEffect(
-    () => [props.projectID, props.settingsOpen, props.turn?.id, refresh()] as const,
-    ([projectID, settingsOpen, turnID, revision]) => {
-      const scope = JSON.stringify([projectID, settingsOpen, turnID, revision]);
-      if (scope === loadedScope) return;
-      loadedScope = scope;
-      currentRequest?.abort();
-      setConfiguration(undefined);
-      setLoadFailed(false);
-      if (!projectID || settingsOpen) return;
-      const abort = new AbortController();
-      currentRequest = abort;
-      void Promise.all([
-        serverCall(getProjectModels({ ...{ signal: abort.signal }, data: [projectID] })),
-        serverCall(getSkillLibrary({ ...{ signal: abort.signal }, data: [projectID] })),
-      ])
-        .then(([models, skills]) => {
-          if (!abort.signal.aborted) setConfiguration({ models, skills });
-        })
-        .catch(() => {
-          if (!abort.signal.aborted) setLoadFailed(true);
-        });
-    },
-  );
-  const error = () => (loadFailed() ? t("workspace.agentConfigCheckError") : "");
+  const activeProjectID = () => (!props.settingsOpen ? props.projectID : undefined);
+
+  const modelsQuery = createLiveQuery<InheritedModelSettingsView, string>({
+    scope: activeProjectID,
+    readSource: () => null,
+    fetch: (projectID, signal) =>
+      serverCall(getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("workspace.agentConfigCheckError"),
+    staleCacheKey: (projectID) => `models:project:${projectID}`,
+  });
+
+  const skillsQuery = createLiveQuery<SkillLibraryView, string>({
+    scope: activeProjectID,
+    readSource: () => null,
+    fetch: (projectID, signal) =>
+      serverCall(getSkillLibrary({ data: [projectID], ...(signal ? { signal } : {}) })),
+    fallbackError: t("workspace.agentConfigCheckError"),
+    staleCacheKey: (projectID) => `skills:library:${projectID}`,
+  });
+
+  const error = () =>
+    modelsQuery.error() || skillsQuery.error() ? t("workspace.agentConfigCheckError") : "";
   const role = () => (props.mode === "build" ? "build" : "planning");
   const retainedBuild = () => props.mode === "build" && props.turn?.engine === "opencode";
   const defaults = () => {
-    const value = configuration();
-    if (!value) return undefined;
+    const models = modelsQuery.data();
+    const skills = skillsQuery.data();
+    if (!models || !skills) return undefined;
     return {
-      model: value.models.effective[role()],
-      skillsAvailable: librarySkillsAvailable(value.skills.entries, value.skills.choices, role()),
-      providerConfigured: value.models.system.connection.configured,
+      model: models.effective[role()],
+      skillsAvailable: librarySkillsAvailable(skills.entries, skills.choices, role()),
+      providerConfigured: models.system.connection.configured,
     };
   };
   const blocked = () => {
@@ -93,7 +83,10 @@ export function AgentBlockers(props: {
             <button
               type="button"
               class="quiet-button h-7 px-2.5 text-xs"
-              onClick={() => setRefresh((value) => value + 1)}
+              onClick={() => {
+                void modelsQuery.reload();
+                void skillsQuery.reload();
+              }}
             >
               {t("common.retry")}
             </button>

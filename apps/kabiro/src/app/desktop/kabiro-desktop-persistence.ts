@@ -1,12 +1,91 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
+import type { Setter, SourceAccessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation";
+import type { StudioFocus } from "#domain/conversation";
+import { retryPersonalWorkspaceStart } from "../../coding/workspace/ide-handshake";
 import { getDesktopState, saveDesktopState } from "../../platform/server-functions/desktop";
 import { serverCall } from "../../platform/server-functions/result";
 import { startPersonalWorkspace } from "../../platform/server-functions/runtime";
 import type { PersistedReceipt } from "../preferences/contracts";
+import { createChangeEffect } from "../realtime/reads";
+import type { ChatTarget } from "./desktop-space-state";
 import type { createDesktopLifecycleGuard, createKabiroWindowState } from "./kabiro-window-state";
 import type { createDesktopReads } from "./reads";
+
+const personalWorkspaceListeners = new Set<(projectID: string, workspaceID: string) => void>();
+const inFlightPersonalStarts = new Map<
+  string,
+  Promise<{ workspaceId?: string | null | undefined }>
+>();
+
+function notifyPersonalWorkspaceID(projectID: string, workspaceID: string) {
+  for (const listener of personalWorkspaceListeners) {
+    listener(projectID, workspaceID);
+  }
+}
+
+function requestPersonalWorkspaceStart(
+  projectID: string,
+  signal?: AbortSignal,
+): Promise<{ workspaceId?: string | null | undefined }> {
+  const existing = inFlightPersonalStarts.get(projectID);
+  if (existing) {
+    if (!signal) return existing;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason ?? new Error("Aborted"));
+        return;
+      }
+      const onAbort = () => reject(signal.reason ?? new Error("Aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      void existing.then(
+        (res) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(res);
+        },
+        (cause) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(cause);
+        },
+      );
+    });
+  }
+  const pending = serverCall(startPersonalWorkspace({ data: [projectID] })).finally(() => {
+    if (inFlightPersonalStarts.get(projectID) === pending) {
+      inFlightPersonalStarts.delete(projectID);
+    }
+  });
+  inFlightPersonalStarts.set(projectID, pending);
+  return requestPersonalWorkspaceStart(projectID, signal);
+}
+
+/**
+ * Starts or wakes a Personal Workspace silently with bounded exponential backoff
+ * so transient startup glitches heal without prompting the user to click Retry.
+ */
+export function startPersonalWorkspaceWithRetry(
+  projectID: string,
+  options?: {
+    signal?: AbortSignal | undefined;
+    delaysMS?: readonly number[] | undefined;
+    onWorkspaceID?: ((workspaceID: string) => void) | undefined;
+    start?:
+      | ((
+          projectID: string,
+          signal?: AbortSignal,
+        ) => Promise<{ workspaceId?: string | null | undefined }>)
+      | undefined;
+  },
+): Promise<string | undefined> {
+  const invoke = options?.start ?? requestPersonalWorkspaceStart;
+  return retryPersonalWorkspaceStart((signal) => invoke(projectID, signal), {
+    signal: options?.signal,
+    delaysMS: options?.delaysMS,
+    onWorkspaceID: (workspaceID) => {
+      options?.onWorkspaceID?.(workspaceID);
+      notifyPersonalWorkspaceID(projectID, workspaceID);
+    },
+  });
+}
 
 export interface StudioQueuedPromptState {
   text: string;
@@ -17,34 +96,27 @@ export interface StudioQueuedPromptState {
 export interface KabiroStudioStateDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;
   canDevelopProject: () => boolean;
-  windowState: ReturnType<typeof createKabiroWindowState>;
+  windowState: Pick<
+    ReturnType<typeof createKabiroWindowState>,
+    "workspaceVisible" | "workspaceView"
+  >;
 }
 
 export function createKabiroStudioState(dependencies: KabiroStudioStateDependencies) {
   const { selectedProjectID, canDevelopProject, windowState } = dependencies;
-  const [assistantSpace, setAssistantSpace] = createSignal<NonTicketConversationSpace>("project");
   const [activeStudioFocus, setActiveStudioFocus] = createSignal<StudioFocus | undefined>();
   const [studioWorkspaceID, setStudioWorkspaceID] = createSignal<string | undefined>();
   const [studioQueuedPrompt, setStudioQueuedPrompt] = createSignal<
     StudioQueuedPromptState | undefined
   >();
 
-  // Sync the Orchestrator's isolated space ("project" | "system" | "agents") with the active Studio.
-  createEffect(
-    () => [windowState.workspaceVisible(), windowState.workspaceView()] as const,
-    ([visible, view]) => {
-      const next: NonTicketConversationSpace =
-        visible && view === "system"
-          ? "system"
-          : visible && view === "agents"
-            ? "agents"
-            : "project";
-      if (assistantSpace() !== next) {
-        setAssistantSpace(next);
-        setActiveStudioFocus(undefined);
-      }
-    },
-  );
+  const onWorkspaceDiscovered = (projectID: string, workspaceID: string) => {
+    if (untrack(selectedProjectID) === projectID) {
+      setStudioWorkspaceID(workspaceID);
+    }
+  };
+  personalWorkspaceListeners.add(onWorkspaceDiscovered);
+  onCleanup(() => personalWorkspaceListeners.delete(onWorkspaceDiscovered));
 
   createEffect(
     () => selectedProjectID(),
@@ -67,24 +139,19 @@ export function createKabiroStudioState(dependencies: KabiroStudioStateDependenc
       if (!projectID || !canDev || !visible) return;
       if (view !== "system" && view !== "agents" && view !== "ide") return;
       const controller = new AbortController();
-      void serverCall(
-        startPersonalWorkspace({ ...{ signal: controller.signal }, data: [projectID] }),
-      )
-        .then((res) => {
-          if (!controller.signal.aborted && selectedProjectID() === projectID && res.workspaceId) {
-            setStudioWorkspaceID(res.workspaceId);
+      void startPersonalWorkspaceWithRetry(projectID, {
+        signal: controller.signal,
+        onWorkspaceID: (workspaceID) => {
+          if (!controller.signal.aborted && untrack(selectedProjectID) === projectID) {
+            setStudioWorkspaceID(workspaceID);
           }
-        })
-        .catch(() => {
-          /* Workspace pre-warm is best-effort; fallback stays smooth if runtime is unavailable */
-        });
+        },
+      });
       return () => controller.abort();
     },
   );
 
   return {
-    assistantSpace,
-    setAssistantSpace,
     activeStudioFocus,
     setActiveStudioFocus,
     studioWorkspaceID,
@@ -114,9 +181,8 @@ export function appendCompletedReceipt(
 
 export interface KabiroDesktopPersistenceDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;
-  chatOpen: Accessor<boolean>;
-  chatThreadTicketID: SourceAccessor<string | undefined>;
-  setChatThreadTicketID: Setter<string | undefined>;
+  chatTarget: SourceAccessor<ChatTarget>;
+  setChatTarget: Setter<ChatTarget>;
   completedReceipts: SourceAccessor<PersistedReceipt[]>;
   setCompletedReceipts: Setter<PersistedReceipt[]>;
   windowState: ReturnType<typeof createKabiroWindowState>;
@@ -124,27 +190,29 @@ export interface KabiroDesktopPersistenceDependencies {
   lifecycle: ReturnType<typeof createDesktopLifecycleGuard>;
 }
 
+function persistedTicketID(target: ChatTarget): string | null {
+  return target.kind === "ticket" ? target.ticketID : null;
+}
+
 function applyHydratedDesktopChatState(options: {
   projectID: string;
   saved: { chatOpen: boolean; activeThreadTicketId: string | null };
-  setChatThreadTicketID: Setter<string | undefined>;
+  setChatTarget: Setter<ChatTarget>;
   windowState: ReturnType<typeof createKabiroWindowState>;
   reads: ReturnType<typeof createDesktopReads>;
 }) {
-  const { projectID, saved, setChatThreadTicketID, windowState, reads } = options;
+  const { projectID, saved, setChatTarget, windowState, reads } = options;
   const nextThread = saved.activeThreadTicketId ?? undefined;
-  setChatThreadTicketID(nextThread);
+  setChatTarget(nextThread ? { kind: "ticket", ticketID: nextThread } : { kind: "orchestrator" });
   if (saved.chatOpen && !untrack(windowState.narrowViewport)) {
-    if (untrack(windowState.desktopSpace) === "ticket") {
-      windowState.setTicketChatOpen(true);
-    }
-    windowState.setSecondaryPane("chat");
+    windowState.setSecondaryPane(null);
+    windowState.setRuntimeSplit("none");
+    windowState.setChatDock("docked");
     void reads.refreshConversation(projectID, nextThread).catch(() => undefined);
     return;
   }
-  if (!saved.chatOpen && untrack(windowState.secondaryPane) === "chat") {
-    windowState.setSecondaryPane(null);
-    windowState.setTicketChatOpen(false);
+  if (!saved.chatOpen) {
+    windowState.setChatDock("closed");
   }
 }
 
@@ -154,9 +222,8 @@ function applyHydratedDesktopChatState(options: {
 export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersistenceDependencies) {
   const {
     selectedProjectID,
-    chatOpen,
-    chatThreadTicketID,
-    setChatThreadTicketID,
+    chatTarget,
+    setChatTarget,
     completedReceipts,
     setCompletedReceipts,
     windowState,
@@ -184,12 +251,12 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
       lastSavedDesktopSignature = "";
       if (!projectID) {
         setCompletedReceipts([]);
-        setChatThreadTicketID(undefined);
+        setChatTarget({ kind: "orchestrator" });
         return;
       }
       const generation = ++desktopHydrationGeneration;
-      const initialChatOpen = untrack(chatOpen);
-      const initialThread = untrack(chatThreadTicketID);
+      const initialChatDock = untrack(windowState.chatDock);
+      const initialTarget = untrack(chatTarget);
       void serverCall(getDesktopState({ data: [projectID] }))
         .then((saved) => {
           if (
@@ -200,12 +267,13 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
             return;
           setCompletedReceipts(saved.completedReceipts);
           const userAlreadyInteracted =
-            untrack(chatOpen) !== initialChatOpen || untrack(chatThreadTicketID) !== initialThread;
+            untrack(windowState.chatDock) !== initialChatDock ||
+            untrack(chatTarget) !== initialTarget;
           if (!userAlreadyInteracted) {
             applyHydratedDesktopChatState({
               projectID,
               saved,
-              setChatThreadTicketID,
+              setChatTarget,
               windowState,
               reads,
             });
@@ -230,12 +298,12 @@ export function bindKabiroDesktopPersistence(dependencies: KabiroDesktopPersiste
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () => ({
       projectID: selectedProjectID(),
       hydrated: hydratedDesktopProjectID(),
-      chatOpen: chatOpen(),
-      activeThreadTicketId: chatThreadTicketID() ?? null,
+      chatOpen: windowState.chatDock() !== "closed",
+      activeThreadTicketId: persistedTicketID(chatTarget()),
       receipts: completedReceipts(),
     }),
     ({ projectID, hydrated, chatOpen: nextChatOpen, activeThreadTicketId, receipts }) => {

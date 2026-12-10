@@ -413,7 +413,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect(environment).toEqual({ environment: "development", version: 0 });
     const template = objects.get("ActorTemplate") as { containers: { env: { value: string }[] }[] };
     const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
-    const kabiroCA = await Bun.file(configuration.kabiroCAFile).text();
+    const kabiroCA = await Bun.file(configuration.kabiroCAFile ?? "").text();
     expect(bootstrap).toMatchObject({
       kabiroCA: `${kabiroCA.trimEnd()}\n${registryCA}`,
       projectTemplate: { path: nativeProjectTemplate.path, sha256: nativeProjectTemplate.sha256 },

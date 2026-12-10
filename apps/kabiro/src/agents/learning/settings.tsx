@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { LearningView } from "#domain/learning";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import {
   SettingsAuthorityBadge,
   SettingsCardSkeleton,
@@ -20,6 +21,10 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { LearningDashboard } from "./dashboard";
 
 type InsightsScope = "project" | "personal" | "system";
+type LearningTarget = {
+  readonly scope: InsightsScope;
+  readonly projectId: string | null;
+};
 
 export function LearningSettings(props: {
   projectID?: string | undefined;
@@ -80,86 +85,71 @@ export function LearningSettings(props: {
   const [selectedScope, setSelectedScope] = createSignal<InsightsScope>(
     untrack(() => (effectiveProjectID() ? "project" : "system")),
   );
-  createEffect(
-    () => scopes(),
+  createChangeEffect(
+    () => scopes().map((item) => item.id),
     (available) => {
-      if (!available.some((item) => item.id === untrack(selectedScope))) {
-        setSelectedScope(available[0]?.id ?? "system");
+      if (!available.includes(untrack(selectedScope))) {
+        setSelectedScope(available[0] ?? "system");
       }
     },
   );
 
   const personal = () => selectedScope() === "personal";
   const activeProjectID = () => (selectedScope() === "system" ? undefined : effectiveProjectID());
+  const target = () => `${activeProjectID() ?? "kabiro"}:${personal()}`;
+  const queryTarget = createMemo<LearningTarget>(() => ({
+    scope: selectedScope(),
+    projectId: activeProjectID() ?? null,
+  }));
 
-  const [revision, setRevision] = createSignal(0);
-  const [view, setView] = createSignal<LearningView>();
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [actionError, setActionError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   let epoch = 0;
   let retry: { key: string; commandId: string } | undefined;
-  let focusAfterRead: string | undefined;
-  let waitingRead: { version: number; resolve: () => void } | undefined;
-  const target = () => `${activeProjectID() ?? "kabiro"}:${personal()}`;
-  const read = createMemo(() => {
-    const version = revision();
-    const scope = target();
-    return serverCall(getLearning({ data: [activeProjectID() ?? null, personal()] })).then(
-      (value) => ({ scope, version, value }),
-      (cause: unknown) => ({
-        scope,
-        version,
-        error:
-          cause instanceof APIRequestError
-            ? plainErrorMessage(cause.message)
-            : t("knowledge.learningLoadFailed"),
-      }),
-    );
-  });
-  createEffect(target, () => {
-    waitingRead?.resolve();
-    waitingRead = undefined;
+
+  onCleanup(() => {
     epoch++;
-    setView(undefined);
-    setError("");
-    setNotice("");
-    setBusy(false);
-    retry = undefined;
-    focusAfterRead = undefined;
-    return () => {
-      epoch++;
-      waitingRead?.resolve();
-      waitingRead = undefined;
-      focusAfterRead = undefined;
-    };
   });
-  createEffect(
-    () => [read(), target()] as const,
-    ([result, current]) => {
-      if (result.scope !== current) return;
-      if ("value" in result) {
-        setView(result.value);
-        setError("");
-        const focus = focusAfterRead;
-        focusAfterRead = undefined;
-        if (focus) {
-          const generation = epoch;
-          requestAnimationFrame(() => {
-            if (generation === epoch) {
-              const element = document.getElementById(focus);
-              element?.scrollIntoView({ block: "nearest", behavior: "instant" });
-              element?.focus({ preventScroll: true });
-            }
-          });
-        }
-      } else setError(result.error);
-      if (waitingRead?.version === result.version) {
-        waitingRead.resolve();
-        waitingRead = undefined;
-      }
+
+  const query = createLiveQuery<LearningView, LearningTarget>({
+    scope: queryTarget,
+    readSource: () => null,
+    staleCacheKey: (current) => `learning:${current.scope}:${current.projectId ?? "global"}`,
+    fetch: (current, signal) =>
+      serverCall(
+        getLearning({
+          data: [current.projectId, current.scope === "personal"],
+          ...(signal ? { signal } : {}),
+        }),
+      ),
+    fallbackError: t("knowledge.learningLoadFailed"),
+    formatError: (cause) =>
+      cause instanceof APIRequestError
+        ? plainErrorMessage(cause.message)
+        : t("knowledge.learningLoadFailed"),
+    onSuccess: () => setActionError(""),
+  });
+  const view = query.data;
+  const error = () => actionError() || query.error();
+
+  createChangeEffect(
+    target,
+    () => {
+      epoch++;
+      setActionError("");
+      setNotice("");
+      setBusy(false);
+      retry = undefined;
     },
+    { defer: true },
   );
+
+  function reload() {
+    setActionError("");
+    void query.reload();
+  }
+
   async function command(
     key: string,
     run: (id: string) => Promise<unknown>,
@@ -170,23 +160,28 @@ export function LearningSettings(props: {
     if (retry?.key !== key) retry = { key, commandId: crypto.randomUUID() };
     const generation = epoch;
     setBusy(true);
-    setError("");
+    setActionError("");
     setNotice("");
     try {
       const value = await run(retry.commandId);
       if (generation === epoch) {
         retry = undefined;
         setNotice(saved);
-        focusAfterRead = focus?.(value);
-        const fresh = Promise.withResolvers<void>();
-        const version = revision() + 1;
-        waitingRead = { version, resolve: fresh.resolve };
-        setRevision(version);
-        await fresh.promise;
+        const focusId = focus?.(value);
+        await query.reload();
+        if (generation === epoch && focusId) {
+          requestAnimationFrame(() => {
+            if (generation === epoch) {
+              const element = document.getElementById(focusId);
+              element?.scrollIntoView({ block: "nearest", behavior: "instant" });
+              element?.focus({ preventScroll: true });
+            }
+          });
+        }
       }
     } catch (cause) {
       if (generation === epoch)
-        setError(
+        setActionError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
             : t("knowledge.learningCommandUnconfirmed"),
@@ -217,11 +212,7 @@ export function LearningSettings(props: {
       <Show when={error()}>
         <p class="work-error leading-[var(--leading-body)] text-danger" role="alert">
           {error()}{" "}
-          <button
-            type="button"
-            class="text-button"
-            onClick={() => setRevision((value) => value + 1)}
-          >
+          <button type="button" class="text-button" onClick={reload}>
             {t("knowledge.learningRefreshObservations")}
           </button>
         </p>
@@ -249,8 +240,8 @@ export function LearningSettings(props: {
           <LearningDashboard
             view={current()}
             busy={busy() || Boolean(error())}
-            refreshBusy={busy()}
-            onRefresh={() => setRevision((value) => value + 1)}
+            refreshBusy={busy() || query.loading()}
+            onRefresh={reload}
             onOpenTicket={props.onOpenTicket}
             onToggle={() => {
               const projectId = activeProjectID();

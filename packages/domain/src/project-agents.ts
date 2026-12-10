@@ -21,8 +21,21 @@ const projectAgentPiiRuleSchema = z.enum(["iban", "email", "phone", "secrets"]);
 
 export type ProjectAgentPiiRule = z.infer<typeof projectAgentPiiRuleSchema>;
 
+const projectAgentMcpServerSchema = z.object({
+  id: trimmed(80),
+  name: trimmed(100),
+  url: trimmed(500).refine((v) => /^https?:\/\//i.test(v), "MCP URL must use http(s)"),
+  authEnvVar: trimmedOpt(80)
+    .refine((v) => !v || /^[A-Z][A-Z0-9_]{0,79}$/.test(v), "Auth env var must be UPPER_SNAKE_CASE")
+    .optional(),
+  enabled: z.boolean().default(true),
+});
+
+export type ProjectAgentMcpServer = z.infer<typeof projectAgentMcpServerSchema>;
+
 const projectAgentCapabilitiesSchema = z.object({
   tools: z.array(trimmed(100)).max(40).default([]),
+  mcpServers: z.array(projectAgentMcpServerSchema).max(16).default([]),
   voice: projectAgentVoiceConfigSchema.nullable().default(null),
   channels: z
     .array(z.object({ kind: projectAgentChannelKindSchema, enabled: z.boolean().default(true) }))
@@ -56,6 +69,7 @@ export type ProjectAgentCapabilitiesInput = z.input<typeof projectAgentCapabilit
 
 export const DEFAULT_AGENT_CAPABILITIES: ProjectAgentCapabilities = {
   tools: [],
+  mcpServers: [],
   voice: null,
   channels: [],
   guardrails: { pii: [], promptInjection: false, customProcessors: [] },
@@ -93,8 +107,20 @@ export function normalizeProjectAgentCapabilities(
     .filter((ch) => !seen.has(ch.kind) && Boolean(seen.add(ch.kind)))
     .map(({ kind, enabled }) => ({ kind, enabled }));
 
+  const seenMcp = new Set<string>();
+  const mcpServers = cap.mcpServers
+    .filter((srv) => !seenMcp.has(srv.id) && Boolean(seenMcp.add(srv.id)))
+    .map(({ id, name, url, authEnvVar, enabled }) => ({
+      id,
+      name,
+      url,
+      ...(authEnvVar ? { authEnvVar } : {}),
+      enabled,
+    }));
+
   return {
     tools: dedup(cap.tools),
+    mcpServers,
     voice,
     channels,
     guardrails: {
@@ -119,6 +145,7 @@ export function hasActiveCapabilities(
   const cap = normalizeProjectAgentCapabilities(raw);
   return (
     cap.tools.length > 0 ||
+    cap.mcpServers.some((s) => s.enabled) ||
     (cap.voice !== null && cap.voice.mode !== "off") ||
     cap.channels.some((c) => c.enabled) ||
     cap.guardrails.pii.length > 0 ||
@@ -330,7 +357,7 @@ export function requiredPackagesForVoice(voice: ProjectAgentVoiceConfig | null):
 }
 
 export function buildMastraWiringPrompt(input: {
-  kind: "voice" | "channel" | "guardrails" | "schedules" | "a2a";
+  kind: "voice" | "channel" | "guardrails" | "schedules" | "a2a" | "mcp";
   agentName: string;
   agentSlug: string;
   mastraRoot: string;
@@ -366,6 +393,13 @@ export function buildMastraWiringPrompt(input: {
     },
     a2a: () =>
       `${header} Expose **${input.agentName}** via **Agent-to-Agent (A2A)** using \`@mastra/core/a2a\` (agent card + authenticated task endpoint) with OTLP tracing to \`KABIRO_OTEL_ENDPOINT\`, and verify tests pass.`,
+    mcp: () => {
+      const servers = input.capabilities.mcpServers.filter((s) => s.enabled);
+      const summary = servers
+        .map((s) => `\`${s.id}\` (${s.url}${s.authEnvVar ? `, auth: \`${s.authEnvVar}\`` : ""})`)
+        .join(", ");
+      return `${header} Install \`@mastra/mcp\` and wire \`MCPClient\` in \`${input.mastraRoot}/mcp.ts\` for agent MCP server(s): ${summary || "configured MCP servers"}. Read auth tokens strictly from their env vars (never hardcode secrets in Git), add env hints to \`.env.example\`, attach \`await mcp.getTools()\` to **${input.agentName}**, and verify tests pass.`;
+    },
   };
   return builders[input.kind]();
 }
@@ -402,9 +436,13 @@ export type ProjectAgentRevision = {
   evalTotal?: number | undefined;
 };
 
+const agentReasoningEffortInput = z.enum(["low", "medium", "high"]);
+
+export type AgentReasoningEffort = z.infer<typeof agentReasoningEffortInput>;
+
 const agentOptionalFields = {
   modelId: trimmed(160).nullable().optional(),
-  temperature: z.number().min(0).max(2).nullable().optional(),
+  reasoningEffort: agentReasoningEffortInput.nullable().optional(),
 };
 
 const uuidList20 = () => z.array(z.uuid()).max(20);
@@ -449,7 +487,7 @@ export type ProjectAgentView = {
   description: string;
   instructions: string;
   modelId: string | null;
-  temperature: number | null;
+  reasoningEffort: AgentReasoningEffort | null;
   memoryEnabled: boolean;
   mcpConnectionIds: string[];
   subAgentIds: string[];
@@ -601,7 +639,7 @@ export type RepoAgentSummary = {
   path: string;
   mastraRoot: string;
   model: string | null;
-  temperature: number | null;
+  reasoningEffort: AgentReasoningEffort | null;
   instructionsPreview: string;
   instructions: string;
   skills: ProjectAgentSkill[];

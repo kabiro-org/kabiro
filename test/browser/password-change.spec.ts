@@ -39,7 +39,7 @@ async function open(
         companySignIn: false,
         email: "person@fixture.test",
       }),
-      policy: async () => ({ companySignIn: false, sessionDays: 7 }),
+      policy: async () => ({ companySignIn: false, emergencyOnly: false, sessionDays: 7 }),
       passwordChange: async () => ({ available: options.available ?? true }),
       changePassword: async (_actor, _session, input) => {
         calls.push(input);

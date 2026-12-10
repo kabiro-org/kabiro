@@ -1,8 +1,10 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n/client";
-import { Button } from "../ui/button";
+import { notify } from "../ui/toast";
 import type { PlanningQueryCompleteness, PlanningQueryError } from "./planning-state";
 import { useKabiroReadConnection, useKabiroReadStatus } from "./reads";
+
+const SYNC_TOAST_ID = "kabiro:sync-status";
 
 type QueryStatus = {
   completeness(): PlanningQueryCompleteness;
@@ -151,27 +153,66 @@ export function PlanningSyncStatus(props: {
     if (state === "needs-auth" || !online()) return false;
     return Boolean(props.readError) || (hasError() && errorWaited());
   };
-  return (
-    <Show when={message()}>
-      <div
-        class="sync-notice glass-menu flex flex-wrap items-center gap-3 rounded-sm px-3 py-2 text-sm text-ink data-[progress]:absolute data-[progress]:inset-x-0 data-[progress]:top-[calc(100dvh-var(--notices-top,0px)-var(--space-12)-var(--space-4))] [&>span]:min-w-0 [&>span]:flex-[1_1_var(--notice-text-min-width)] [&>button]:ml-auto [&>button]:shrink-0"
-        role="status"
-        aria-label={t("settingsOps.syncAriaLabel")}
-        data-transient={message() === progress() || undefined}
-        data-progress={message() === progress() || undefined}
-      >
-        <span>{message()}</span>
-        <Show when={connection.state()?.name === "needs-auth"}>
-          <Button class="quiet-button" onClick={() => location.reload()}>
-            {t("settingsOps.syncSignInAgainBtn")}
-          </Button>
-        </Show>
-        <Show when={showRetry()}>
-          <Button class="quiet-button" disabled={retrying()} onClick={() => void retry()}>
-            {t("common.retry")}
-          </Button>
-        </Show>
-      </div>
-    </Show>
+
+  const toastSnapshot = createMemo(
+    () => {
+      const text = message();
+      return {
+        text,
+        needsAuth: connection.state()?.name === "needs-auth",
+        isProgress: text !== "" && text === progress(),
+        canRetry: showRetry(),
+        busy: retrying(),
+      } as const;
+    },
+    {
+      equals: (prev, next) =>
+        prev.text === next.text &&
+        prev.needsAuth === next.needsAuth &&
+        prev.isProgress === next.isProgress &&
+        prev.canRetry === next.canRetry &&
+        prev.busy === next.busy,
+    },
   );
+
+  createEffect(toastSnapshot, (snapshot) => {
+    if (!snapshot.text) {
+      notify.dismiss(SYNC_TOAST_ID);
+      return;
+    }
+    const action = snapshot.needsAuth
+      ? {
+          label: t("settingsOps.syncSignInAgainBtn"),
+          onAction: () => location.reload(),
+          dismiss: false,
+        }
+      : snapshot.canRetry
+        ? {
+            label: t("common.retry"),
+            onAction: () => retry(),
+            dismiss: false,
+          }
+        : undefined;
+    const options = {
+      id: SYNC_TOAST_ID,
+      duration: Infinity,
+      dismissible: false,
+      action,
+      meta: {
+        role: "status" as const,
+        ariaLabel: t("settingsOps.syncAriaLabel"),
+        className: "sync-notice",
+        transient: snapshot.isProgress,
+      },
+    };
+    if (snapshot.isProgress) notify.loading(snapshot.text, options);
+    else if (snapshot.needsAuth) notify.error(snapshot.text, options);
+    else notify.warning(snapshot.text, options);
+  });
+
+  onCleanup(() => {
+    notify.dismiss(SYNC_TOAST_ID);
+  });
+
+  return null;
 }

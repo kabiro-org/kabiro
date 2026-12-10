@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, isNotNull, max, or } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray, isNotNull, max, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
@@ -277,71 +277,79 @@ export async function viewMCPLibraryIn(
       ),
     )
     .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
-  const result = [];
-  const covers = await libraryCoversIn(
-    sql,
-    "mcp",
-    entries.map((entry) => entry.id),
-  );
-  for (const entry of entries) {
-    const editable = canEditEntry(entry, userId, access);
-    const revisions = await db
-      .select(mcpRevisionFields)
-      .from(libraryRevision)
-      .where(and(eq(libraryRevision.kind, "mcp"), eq(libraryRevision.libraryId, entry.id)))
-      .orderBy(desc(libraryRevision.revision));
-    const connection =
-      entry.connectionState && entry.connectionRevisionId && entry.credentialEpoch
-        ? {
-            id: entry.id,
-            revisionId: entry.connectionRevisionId,
-            state: entry.connectionState,
-            version: entry.connectionVersion,
-            credentialEpoch: entry.credentialEpoch,
-            tools: entry.tools,
-            allowedTools: entry.allowedTools,
-            projectGrants: entry.projectGrants,
-          }
-        : null;
-    const rawGrants = (connection?.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>;
-    const grants = Object.entries(rawGrants)
-      .filter(
-        ([grantProjectId, grant]) =>
-          grant.credentialEpoch === (connection?.credentialEpoch ?? NIL_UUID) &&
-          (editable || (projectId !== undefined && grantProjectId === projectId)),
-      )
-      .map(([grantProjectId]) => grantProjectId)
-      .sort();
-    const visible =
-      editable ||
-      entry.projectId === projectId ||
-      (projectId !== undefined && grants.includes(projectId));
-    const resolvedTools =
-      connection && visible
-        ? await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
-        : null;
-    result.push({
-      id: entry.id,
-      scope: entry.scope,
-      ownerId: entry.ownerId,
-      projectId: entry.projectId,
-      cover: covers.get(entry.id) ?? null,
-      editable,
-      revisions: revisions.map((revision) => mcpRevision.parse(revision)),
-      connection:
-        connection && visible && resolvedTools
-          ? {
-              ...connection,
-              tools: resolvedTools,
-              allowedTools: (connection.allowedTools as MCPConnection["allowedTools"]).map(
-                (tool) => tool.name,
-              ),
-              projectGrants: grants,
-              editable,
-            }
-          : null,
-    });
+  const entryIds = entries.map((entry) => entry.id);
+  const covers = await libraryCoversIn(sql, "mcp", entryIds);
+  const revisionRows = entryIds.length
+    ? await db
+        .select({ libraryId: libraryRevision.libraryId, ...mcpRevisionFields })
+        .from(libraryRevision)
+        .where(and(eq(libraryRevision.kind, "mcp"), inArray(libraryRevision.libraryId, entryIds)))
+        .orderBy(desc(libraryRevision.revision))
+    : [];
+  const revisionsByLibrary = new Map<string, Array<ReturnType<typeof mcpRevision.parse>>>();
+  for (const row of revisionRows) {
+    if (!row.libraryId) continue;
+    const { libraryId, ...fields } = row;
+    const list = revisionsByLibrary.get(libraryId) ?? [];
+    list.push(mcpRevision.parse(fields));
+    revisionsByLibrary.set(libraryId, list);
   }
+  const result = await Promise.all(
+    entries.map(async (entry) => {
+      const editable = canEditEntry(entry, userId, access);
+      const connection =
+        entry.connectionState && entry.connectionRevisionId && entry.credentialEpoch
+          ? {
+              id: entry.id,
+              revisionId: entry.connectionRevisionId,
+              state: entry.connectionState,
+              version: entry.connectionVersion,
+              credentialEpoch: entry.credentialEpoch,
+              tools: entry.tools,
+              allowedTools: entry.allowedTools,
+              projectGrants: entry.projectGrants,
+            }
+          : null;
+      const rawGrants = (connection?.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>;
+      const grants = Object.entries(rawGrants)
+        .filter(
+          ([grantProjectId, grant]) =>
+            grant.credentialEpoch === (connection?.credentialEpoch ?? NIL_UUID) &&
+            (editable || (projectId !== undefined && grantProjectId === projectId)),
+        )
+        .map(([grantProjectId]) => grantProjectId)
+        .sort();
+      const visible =
+        editable ||
+        entry.projectId === projectId ||
+        (projectId !== undefined && grants.includes(projectId));
+      const resolvedTools =
+        connection && visible
+          ? await readJsonBlob<MCPTool[]>(connection.tools as BlobRef | MCPTool[])
+          : null;
+      return {
+        id: entry.id,
+        scope: entry.scope,
+        ownerId: entry.ownerId,
+        projectId: entry.projectId,
+        cover: covers.get(entry.id) ?? null,
+        editable,
+        revisions: revisionsByLibrary.get(entry.id) ?? [],
+        connection:
+          connection && visible && resolvedTools
+            ? {
+                ...connection,
+                tools: resolvedTools,
+                allowedTools: (connection.allowedTools as MCPConnection["allowedTools"]).map(
+                  (tool) => tool.name,
+                ),
+                projectGrants: grants,
+                editable,
+              }
+            : null,
+      };
+    }),
+  );
   const choices = await db
     .select({
       libraryId: libraryChoice.libraryId,
@@ -367,10 +375,11 @@ export async function viewMCPLibraryIn(
         ),
       ),
     );
+  const entryIdSet = new Set(entryIds);
   return mcpLibraryView.parse({
     ...access,
     entries: result,
-    choices: choices.filter((choice) => entries.some((entry) => entry.id === choice.libraryId)),
+    choices: choices.filter((choice) => entryIdSet.has(choice.libraryId)),
   });
 }
 

@@ -47,26 +47,20 @@ export const knowledgeEn = {
 
   // Wiki document & actions
   wikiSourcesLoadFailed: "Sources could not be loaded.",
-  wikiEditTitleAria: "{{ title }}, edit Wiki title",
-  wikiEditTitle: "Edit Wiki title",
   wikiPageTitle: "Wiki page title",
   wikiActions: "Wiki actions",
-  wikiDoneEditing: "Done editing",
   wikiCompareChanges: "Compare changes",
   wikiViewInGit: "View in Git",
   wikiOpenProjectIde: "Open Project IDE",
   wikiPageOptions: "Page options",
-  wikiEditPage: "Edit page",
   wikiHistory: "History",
   wikiUpdateTooltip:
     "Updates this Project's Wiki from its current source. Keeps saved pages and human edits.",
   wikiUpdateProject: "Update Project Wiki",
-  wikiReadPage: "Read page",
   wikiLoadingSources: "Loading sources…",
   wikiSources: "Sources",
   wikiNoLinkedSources: "No linked sources.",
   wikiArchivePage: "Archive page",
-  wikiEditing: "Editing",
   wikiConflictNotice:
     "This passage changed while you were editing. Choose a starting point; your draft has not been overwritten.",
   wikiYourDraft: "Your draft",
@@ -74,7 +68,6 @@ export const knowledgeEn = {
   wikiKeepDraft: "Keep my draft",
   wikiUseSavedPage: "Use saved page",
   wikiRepositoryDocument: "Repository document",
-  wikiEditBody: "Edit Wiki body",
 
   // Wiki generation & empty states
   wikiUpdating: "Updating Wiki…",

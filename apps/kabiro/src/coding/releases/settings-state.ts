@@ -1,7 +1,7 @@
-import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { createSignal, onCleanup, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import {
   createReleaseAccess,
   endProjectPublication,
@@ -92,6 +92,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
   const releases = createLiveQuery<ReleaseSettingsView>({
     scope: () => (props.active && props.projectID ? props.projectID : undefined),
     readSource: (projectId) => ({ projectId, scope: "releases", resourceId: projectId }),
+    staleCacheKey: (id) => `releases:project:${id}`,
     fetch: (projectID, signal) =>
       serverCall(getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) })),
     fallbackError: "Could not refresh releases. Refresh to try again.",
@@ -134,7 +135,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     }
   }
 
-  createEffect(
+  createChangeEffect(
     () => [props.projectID, props.active] as const,
     ([projectID]) => {
       generation++;

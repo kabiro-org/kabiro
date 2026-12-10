@@ -6,7 +6,7 @@ import {
   withAdvisoryLock,
 } from "#db/client";
 import { accountAccess, operation, projectMembership } from "#db/schema";
-import { developerIDEIdentity, type DeveloperIDEState } from "#domain/workspace";
+import { type DeveloperIDEState, developerIDEIdentity } from "#domain/workspace";
 import {
   createDeveloperIDEClient,
   type DeveloperIDEClient,
@@ -15,8 +15,8 @@ import {
 } from "#runtime-kubernetes/developer-ide";
 import type { DeveloperIDEResources } from "#runtime-kubernetes/developer-ide-manifest";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../../platform/server/failure-log";
+import { CommandError } from "../../shared/command-error";
 
 const DEVELOPER_IDE_KIND = "workspace.developer_ide";
 type Database = ReturnType<typeof createDatabase>;
@@ -30,6 +30,7 @@ interface IDERow {
   namespaceUID: string | null;
   podUID: string | null;
   failure: string | null;
+  autoRecycled: boolean;
 }
 export interface DeveloperIDEView {
   readonly serviceID: string;
@@ -96,6 +97,7 @@ export function createDeveloperIDEController(
         namespaceUID: expression<string | null>`${operation.payload}->>'namespaceUid'`,
         podUID: expression<string | null>`${operation.payload}->>'podUid'`,
         failure: operation.error,
+        autoRecycled: expression<boolean>`COALESCE((${operation.payload}->>'autoRecycled')::boolean, false)`,
       })
       .from(operation)
       .where(ideRowWhere(userID));
@@ -156,7 +158,7 @@ export function createDeveloperIDEController(
           'podUid',${observed.podUID}::text,
           'failure',${failure}::text,
           'createObservedAt',COALESCE(${operation.payload}->>'createObservedAt',now()::text)
-        )`,
+        ) || CASE WHEN ${observed.ready} THEN '{"autoRecycled":false}'::jsonb ELSE '{}'::jsonb END`,
         updatedAt: expression`now()`,
       })
       .where(
@@ -206,6 +208,95 @@ export function createDeveloperIDEController(
       return recovered;
     });
 
+  async function recycleFailedStartupPod(
+    current: IDERow,
+    observed: DeveloperIDEObservation,
+    input: DeveloperIDEResources,
+    sql: IDEQuery,
+  ) {
+    await client.stop({
+      ...input,
+      namespaceUID: observed.namespaceUID,
+      podUID: observed.podUID,
+    });
+    const recycled = await drizzleTransaction(sql)
+      .update(operation)
+      .set({
+        state: "create-intended",
+        error: null,
+        completedAt: null,
+        payload: expression`${operation.payload} || jsonb_build_object(
+          'serviceEpoch',(${operation.payload}->>'serviceEpoch')::bigint+1,
+          'namespaceUid',${observed.namespaceUID}::text,
+          'podUid',NULL,
+          'failure',NULL,
+          'autoRecycled',true,
+          'createIntendedAt',now()::text,
+          'createObservedAt',NULL,
+          'stopIntendedAt',NULL,
+          'stoppedAt',NULL,
+          'lastActiveAt',now()::text
+        )`,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        ideRowWhere(
+          current.userID,
+          ideEpochEquals(current.epoch),
+          inArray(operation.state, ["create-intended", "preparing"]),
+        ),
+      )
+      .returning({ userID: operation.scopeId });
+    return recycled.length > 0;
+  }
+
+  async function completeStop(current: IDERow, input: DeveloperIDEResources, sql: IDEQuery) {
+    await client.stop(input);
+    await drizzleTransaction(sql)
+      .update(operation)
+      .set({
+        state: "stopped",
+        error: null,
+        completedAt: expression`now()`,
+        payload: expression`${operation.payload} || jsonb_build_object('failure',NULL,'stoppedAt',now()::text)`,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        ideRowWhere(
+          current.userID,
+          ideEpochEquals(current.epoch),
+          eq(operation.state, "stop-intended"),
+        ),
+      );
+    return false;
+  }
+
+  async function reconcileActiveRow(current: IDERow, sql: IDEQuery) {
+    const input = resources(current);
+    if (current.state === "stop-intended") return completeStop(current, input, sql);
+    const observed = await observeOrPrepare(input);
+    if (!observed) {
+      await recordFailure(
+        sql,
+        current.userID,
+        "The recorded editor service is no longer available. Restart the editor to prepare a new service.",
+        "failed",
+        ideEpochEquals(current.epoch),
+        inArray(operation.state, ["create-intended", "preparing", "ready"]),
+      );
+      return false;
+    }
+    if (
+      observed.failed &&
+      !current.autoRecycled &&
+      (current.state === "create-intended" || current.state === "preparing")
+    ) {
+      return recycleFailedStartupPod(current, observed, input, sql);
+    }
+    await record(current, observed, sql);
+    return !observed.ready && !observed.failed;
+  }
+
   async function reconcile(userID: string) {
     return withAdvisoryLock(database, `developer-ide:${userID}`, async (sql) => {
       try {
@@ -219,42 +310,7 @@ export function createDeveloperIDEController(
           await markStopIntended(sql, userID, ne(operation.state, "stopped"));
           current = await row(userID, sql);
         }
-        if (!current) return false;
-        const input = resources(current);
-        if (current.state === "stop-intended") {
-          await client.stop(input);
-          await drizzleTransaction(sql)
-            .update(operation)
-            .set({
-              state: "stopped",
-              error: null,
-              completedAt: expression`now()`,
-              payload: expression`${operation.payload} || jsonb_build_object('failure',NULL,'stoppedAt',now()::text)`,
-              updatedAt: expression`now()`,
-            })
-            .where(
-              ideRowWhere(
-                userID,
-                ideEpochEquals(current.epoch),
-                eq(operation.state, "stop-intended"),
-              ),
-            );
-          return false;
-        }
-        const observed = await observeOrPrepare(input);
-        if (!observed) {
-          await recordFailure(
-            sql,
-            userID,
-            "The recorded editor service is no longer available. Restart the editor to prepare a new service.",
-            "failed",
-            ideEpochEquals(current.epoch),
-            inArray(operation.state, ["create-intended", "preparing", "ready"]),
-          );
-          return false;
-        }
-        await record(current, observed, sql);
-        return !observed.ready && !observed.failed;
+        return current ? await reconcileActiveRow(current, sql) : false;
       } catch (cause) {
         return handleReconcileError(userID, cause, sql);
       }
@@ -319,8 +375,10 @@ export function createDeveloperIDEController(
       const image = process.env["KABIRO_DEVELOPER_IDE_IMAGE"];
       if (!image || !/^[a-zA-Z0-9.:/-]+@sha256:[a-f0-9]{64}$/.test(image))
         throw new CommandError("unavailable", "Independent editor artifact is not configured");
+      await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
       const outdated = await row(userID);
       let restartEpoch = outdated?.state === "stopped" ? outdated.epoch : undefined;
+      let missingEpoch: string | undefined;
       if (
         outdated &&
         outdated.image !== image &&
@@ -337,6 +395,16 @@ export function createDeveloperIDEController(
         const deadline = now() + 60_000;
         while (now() < deadline && (await row(userID))?.state === "stop-intended")
           await Bun.sleep(300);
+      } else if (
+        outdated?.podUID &&
+        outdated.image === image &&
+        (outdated.state === "ready" || outdated.state === "failed")
+      ) {
+        // Explicit IDE open after a Pod eviction/kill confirms absence and boots a fresh epoch.
+        const observed = await client
+          .observe(resources(outdated))
+          .catch(() => "unavailable" as const);
+        if (observed === null) missingEpoch = outdated.epoch;
       }
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
@@ -372,7 +440,11 @@ export function createDeveloperIDEController(
               resourceId,
             },
           });
-        } else if (current.state === "stopped" && current.epoch === restartEpoch)
+        } else if (
+          (current.state === "stopped" && current.epoch === restartEpoch) ||
+          ((current.state === "ready" || current.state === "failed") &&
+            current.epoch === missingEpoch)
+        )
           await db
             .update(operation)
             .set({
@@ -384,6 +456,7 @@ export function createDeveloperIDEController(
                 'image',${image}::text,
                 'podUid',NULL,
                 'failure',NULL,
+                'autoRecycled',false,
                 'createIntendedAt',now()::text,
                 'createObservedAt',NULL,
                 'stopIntendedAt',NULL,

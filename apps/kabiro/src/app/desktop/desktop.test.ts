@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
+import type { NonTicketConversationSpace } from "#domain/conversation";
 import type { AgentView } from "../../agents/agent/contracts";
 import { splitInlineCode } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
+import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
+import { createWorkspaceState } from "../../coding/workspace/state";
+import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { createAssistantPresentation } from "./assistant-presentation";
 import {
   clearProvisionalUserMessage,
@@ -12,9 +16,17 @@ import {
   publishProvisionalUserMessage,
 } from "./conversation-state";
 import {
+  type ChatDock,
+  type ChatTarget,
   clampSplitRatio,
+  type DesktopSpaceKind,
+  desktopSpaceLabel,
+  isSplitSwappable,
   planSplitDrop,
+  popChatHistory,
+  pushChatHistory,
   resolveDesktopSpace,
+  resolvePersonalDraftOpen,
   resolveSplitLayout,
   resolveTimelineItemChapter,
   shouldSwapForLeftSlot,
@@ -22,6 +34,7 @@ import {
 import {
   DesktopWorkspaceProvider,
   type KabiroViewModels,
+  selectOpenTicketPills,
   useDesktopWorkspace,
 } from "./kabiro-view-models";
 import {
@@ -37,6 +50,7 @@ import {
   transitionDesktopChrome,
   updateBackgroundPickerExpanded,
 } from "./kabiro-window-state";
+import { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
 
 function withConversationState<T>(
   fn: (ctx: {
@@ -326,15 +340,62 @@ describe("conversation-state and selection", () => {
       }
     });
   });
+
+  test.each([
+    ["project", "system", false],
+    ["project", "agents", false],
+    ["system", "project", false],
+    ["system", "agents", false],
+    ["agents", "project", false],
+    ["agents", "system", false],
+    ["project", "project", true],
+    ["system", "system", true],
+    ["agents", "agents", true],
+  ] as const)(
+    "fences conversation-state current() by space (%s stored while %s active -> visible=%s)",
+    (storedSpace, activeSpace, visible) => {
+      createRoot((dispose) => {
+        try {
+          const [project] = createSignal<string | undefined>("project-one");
+          const [ticket] = createSignal<string | undefined>(undefined);
+          const [space, setSpace] = createSignal<NonTicketConversationSpace>(storedSpace);
+          const selection = createConversationSelection("user-1", project, ticket, space);
+          const state = createConversationState({
+            projectID: project,
+            ticketID: ticket,
+            space,
+            selection,
+            onEntry() {},
+          });
+          const view = {
+            projectId: "project-one",
+            ticketId: null,
+            space: storedSpace,
+            contextId: "original",
+            entries: [],
+          } as unknown as ConversationView;
+          state.publish(view);
+          flush();
+          expect(untrack(state.current)).toBe(view);
+
+          setSpace(activeSpace);
+          flush();
+          expect(untrack(state.current)).toBe(visible ? view : undefined);
+        } finally {
+          dispose();
+        }
+      });
+    },
+  );
 });
 
 describe("desktop-space-state and workspace provider", () => {
   const split = (overrides: Partial<Parameters<typeof resolveSplitLayout>[0]>) =>
     resolveSplitLayout({
       space: "ticket",
+      chatDock: "closed",
       runtimeSplit: "none",
       ticketArtifactMode: "document",
-      ticketChatOpen: false,
       ...overrides,
     });
 
@@ -369,7 +430,7 @@ describe("desktop-space-state and workspace provider", () => {
         },
         "live-app",
       ],
-      [true, { id: "chat:p1", view: "chat" as const, label: "Chat" }, "chat"],
+      [true, { id: "chat:p1", view: "chat" as const, label: "Chat" }, "board"],
       [true, { id: "ticket:t1", view: "ticket" as const, label: "T1", ticketID: "t1" }, "ticket"],
       [true, { id: "settings:p1", view: "settings" as const, label: "Settings" }, "settings"],
     ] as const) {
@@ -381,36 +442,33 @@ describe("desktop-space-state and workspace provider", () => {
         { space: "my-ide", runtimeSplit: "ide-preview" },
         { split: true, primary: "ide", secondary: "preview" },
       ],
+      [{ chatDock: "expanded" }, { split: false, primary: "chat", secondary: null }],
+      [{ chatDock: "docked" }, { split: true, primary: "chat", secondary: "document" }],
       [
-        { ticketArtifactMode: "none", ticketChatOpen: true },
-        { split: false, primary: "chat", secondary: null },
-      ],
-      [{ ticketChatOpen: true }, { split: true, primary: "chat", secondary: "document" }],
-      [
-        { ticketArtifactMode: "preview", ticketChatOpen: true },
+        { ticketArtifactMode: "preview", chatDock: "docked" },
         { split: true, primary: "chat", secondary: "preview" },
       ],
       [
-        { ticketArtifactMode: "split-ide-preview", ticketChatOpen: true },
+        { ticketArtifactMode: "split-ide-preview", chatDock: "closed" },
         { split: true, primary: "ide", secondary: "preview" },
       ],
       [{}, { split: false, primary: "document", secondary: null }],
       [
-        { space: "wiki", secondaryPane: "chat", panesSwapped: true },
-        { split: true, primary: "document", secondary: "chat" },
+        { space: "wiki", chatDock: "docked", panesSwapped: true },
+        { split: true, primary: "chat", secondary: "document" },
       ],
       [
         { space: "board", secondaryPane: "board" },
         { split: false, primary: "board", secondary: null },
       ],
       [
-        { space: "board", secondaryPane: "chat", panesSwapped: true },
+        { space: "board", chatDock: "docked", panesSwapped: true },
         {
           split: true,
-          primary: "board",
-          secondary: "chat",
-          primaryLabel: "Home",
-          secondaryLabel: "Assistant",
+          primary: "chat",
+          secondary: "board",
+          primaryLabel: "Assistant",
+          secondaryLabel: "Home",
         },
       ],
       [
@@ -426,7 +484,7 @@ describe("desktop-space-state and workspace provider", () => {
     ] as const) {
       expect(split(opts)).toMatchObject(expected);
     }
-    for (const space of ["board", "chat", "my-ide", "live-app"] as const)
+    for (const space of ["board", "my-ide", "live-app"] as const)
       expect(split({ space, secondaryPane: "document" })).toMatchObject({
         split: false,
         secondary: null,
@@ -452,7 +510,7 @@ describe("desktop-space-state and workspace provider", () => {
       ),
     ).toBe("Review & revisions");
 
-    const soloBoard = split({ space: "board", ticketArtifactMode: "none" });
+    const soloBoard = split({ space: "board" });
     expect(planSplitDrop(soloBoard, "document", "left")).toEqual({
       companion: "board",
       desiredLeft: "document",
@@ -463,7 +521,7 @@ describe("desktop-space-state and workspace provider", () => {
       desiredLeft: "board",
       desiredRight: "document",
     });
-    const chatBoard = split({ space: "board", ticketArtifactMode: "none", secondaryPane: "chat" });
+    const chatBoard = split({ space: "board", chatDock: "docked" });
     expect(planSplitDrop(chatBoard, "document", "left")).toEqual({
       companion: "board",
       desiredLeft: "document",
@@ -476,15 +534,23 @@ describe("desktop-space-state and workspace provider", () => {
     });
     expect(planSplitDrop(chatBoard, "chat", "right")).toEqual({
       companion: "board",
-      desiredLeft: "board",
-      desiredRight: "chat",
+      desiredLeft: "chat",
+      desiredRight: "board",
     });
+    expect(planSplitDrop(chatBoard, "board", "left")).toEqual({
+      companion: "chat",
+      desiredLeft: "chat",
+      desiredRight: "board",
+    });
+    expect(isSplitSwappable(soloBoard)).toBe(false);
+    expect(isSplitSwappable(chatBoard)).toBe(false);
     const wikiBoard = split({
       space: "wiki",
-      ticketArtifactMode: "none",
       secondaryPane: "board",
       panesSwapped: false,
     });
+    expect(isSplitSwappable(wikiBoard)).toBe(true);
+    expect(shouldSwapForLeftSlot(chatBoard, "board")).toBe(false);
     expect(shouldSwapForLeftSlot(wikiBoard, "document")).toBe(false);
     expect(shouldSwapForLeftSlot(wikiBoard, "board")).toBe(true);
 
@@ -517,6 +583,265 @@ describe("desktop-space-state and workspace provider", () => {
     });
     expect(observed).toBe(viewModels);
   });
+
+  test.each([
+    ["agents", "document", "Agents", "Alpha · Agents"],
+    ["system", "document", "System", "Alpha · System"],
+    ["ticket-draft", "document", "My Draft", "My Draft"],
+    ["ticket", "document", "TCK-111111", "TCK-111111"],
+    ["wiki", "document", "Wiki", "Wiki · Alpha"],
+    ["board", "board", "Home", "Home · Alpha"],
+    ["my-ide", "ide", "IDE", "IDE"],
+    ["live-app", "preview", "Preview", "Preview"],
+  ] as const)(
+    "chatDock (closed | docked | expanded) and desktopSpaceLabel stay orthogonal for %s stage",
+    (space, stageSlot, expectedStageLabel, expectedProjectTitle) => {
+      const closed = resolveSplitLayout({
+        space,
+        chatDock: "closed",
+        runtimeSplit: "none",
+        ticketArtifactMode: "document",
+      });
+      expect(closed).toMatchObject({ split: false, primary: stageSlot, secondary: null });
+
+      const docked = resolveSplitLayout({
+        space,
+        chatDock: "docked",
+        runtimeSplit: "none",
+        ticketArtifactMode: "document",
+      });
+      expect(docked).toMatchObject({ split: true, primary: "chat", secondary: stageSlot });
+
+      const expanded = resolveSplitLayout({
+        space,
+        chatDock: "expanded",
+        runtimeSplit: "none",
+        ticketArtifactMode: "document",
+      });
+      expect(expanded).toMatchObject({ split: false, primary: "chat", secondary: null });
+
+      expect(
+        desktopSpaceLabel(space, {
+          ticketRef: "TCK-111111",
+          draftTitle: "My Draft",
+        }),
+      ).toBe(expectedStageLabel);
+
+      expect(
+        desktopSpaceLabel(space, {
+          ticketRef: "TCK-111111",
+          draftTitle: "My Draft",
+          projectName: "Alpha",
+          includeProject: true,
+        }),
+      ).toBe(expectedProjectTitle);
+    },
+  );
+
+  test.each([
+    [
+      "draft tab stays visible alongside 3+ open tickets",
+      [
+        { id: "ticket-draft:p1", view: "ticket-draft", label: "Auth redesign" },
+        { id: "ticket:t1", view: "ticket", label: "One", ticketID: "t1" },
+        { id: "ticket:t2", view: "ticket", label: "Two", ticketID: "t2" },
+        { id: "ticket:t3", view: "ticket", label: "Three", ticketID: "t3" },
+        { id: "ticket:t4", view: "ticket", label: "Four", ticketID: "t4" },
+      ] satisfies WorkspaceTab[],
+      "ticket-draft" as DesktopSpaceKind,
+      { id: "ticket-draft:p1", view: "ticket-draft", label: "Auth redesign" } as WorkspaceTab,
+      ["ticket-draft:p1", "ticket:t2", "ticket:t3", "ticket:t4"],
+      "ticket-draft:p1",
+    ],
+    [
+      "ticket pill active while draft remains accessible",
+      [
+        { id: "ticket:t1", view: "ticket", label: "One", ticketID: "t1" },
+        { id: "ticket-draft:p1", view: "ticket-draft", label: "New ticket" },
+      ] satisfies WorkspaceTab[],
+      "ticket" as DesktopSpaceKind,
+      { id: "ticket:t1", view: "ticket", label: "One", ticketID: "t1" } as WorkspaceTab,
+      ["ticket:t1", "ticket-draft:p1"],
+      "ticket:t1",
+    ],
+  ])(
+    "selectOpenTicketPills: %s",
+    (_label, tabs, desktopSpace, activeTab, expectedIDs, expectedActiveID) => {
+      const pills = selectOpenTicketPills({
+        tabs,
+        desktopSpace,
+        activeTab,
+        selectedTicketID: activeTab.ticketID,
+      });
+      expect(pills.map((pill) => pill.id)).toEqual(expectedIDs);
+      expect(pills.find((pill) => pill.active)?.id).toBe(expectedActiveID);
+      const draftPill = pills.find((pill) => pill.kind === "draft");
+      expect(draftPill).toBeDefined();
+    },
+  );
+
+  test.each([
+    [
+      "dirty primary draft is preserved under its tab key when proposal opens",
+      { id: "draft-user", title: "User draft", description: "Work in progress" },
+      { id: "draft-ai", title: "AI proposal", description: "Generated spec" },
+      "ticket-draft:p1:draft-ai",
+      "ticket-draft:user-1:p1:draft-ai",
+      true,
+    ],
+    [
+      "empty primary draft is reused cleanly when proposal opens",
+      { id: "draft-empty", title: "", description: "" },
+      { id: "draft-ai", title: "AI proposal", description: "Generated spec" },
+      "ticket-draft:p1",
+      "ticket-draft:user-1:p1",
+      false,
+    ],
+  ] as const)(
+    "resolvePersonalDraftOpen: %s",
+    (_label, retained, proposed, expectedTabID, expectedStorageKey, expectedKeepPrimary) => {
+      const resolved = resolvePersonalDraftOpen({
+        projectID: "p1",
+        userID: "user-1",
+        primaryStorageKey: "ticket-draft:user-1:p1",
+        retained,
+        proposed,
+      });
+      expect(resolved.tabID).toBe(expectedTabID);
+      expect(resolved.storageKey).toBe(expectedStorageKey);
+      expect(resolved.keepPrimaryIntact).toBe(expectedKeepPrimary);
+      expect(resolved.draft.title).toBe(proposed.title);
+    },
+  );
+
+  test.each([
+    [
+      "closing active tab returns directly to Board instead of cascading into previous tabs",
+      [
+        { id: "agents:p1", view: "agents", label: "Agents" },
+        { id: "ticket:t1", view: "ticket", label: "T1", ticketID: "t1" },
+        { id: "ticket:t2", view: "ticket", label: "T2", ticketID: "t2" },
+      ] satisfies WorkspaceTab[],
+      "ticket:t2",
+      undefined,
+      false,
+      ["agents:p1", "ticket:t1"],
+    ],
+    [
+      "closing inactive tab keeps active window open",
+      [
+        { id: "agents:p1", view: "agents", label: "Agents" },
+        { id: "ticket:t1", view: "ticket", label: "T1", ticketID: "t1" },
+        { id: "ticket:t2", view: "ticket", label: "T2", ticketID: "t2" },
+      ] satisfies WorkspaceTab[],
+      "ticket:t1",
+      "ticket:t2",
+      true,
+      ["agents:p1", "ticket:t2"],
+    ],
+    [
+      "closing last remaining tab falls back to Board",
+      [{ id: "ticket:t1", view: "ticket", label: "T1", ticketID: "t1" }] satisfies WorkspaceTab[],
+      "ticket:t1",
+      undefined,
+      false,
+      [],
+    ],
+  ])(
+    "closeWorkspaceTab behavior: %s",
+    (_label, openOrder, closeID, expectedNextTabID, expectedVisible, expectedRemainingTabIDs) => {
+      createRoot((dispose) => {
+        try {
+          const [projectID, setProjectID] = createSignal<string | undefined>("p1");
+          const [selectedTicketID, setSelectedTicketID] = createSignal<string | undefined>();
+          const [workspaceVisible, setWorkspaceVisible] = createSignal(false);
+          const workspaces = createWorkspaceState(projectID);
+          const activeTab = () => {
+            if (!workspaceVisible()) return undefined;
+            const current = workspaces.current();
+            return current?.tabs.find((t) => t.id === current.activeTabID) ?? current?.tabs[0];
+          };
+          const [chatDock, setChatDock] = createSignal<ChatDock>("expanded");
+          const actions = createKabiroWorkspaceActions({
+            workspaces,
+            workspaceTabs: workspaces.tabs,
+            activeWorkspaceTab: activeTab,
+            workspaceVisible,
+            setWorkspaceVisible,
+            setWorkspaceFocusTarget: (() => {}) as never,
+            setRuntimeSplit: (() => {}) as never,
+            setTicketArtifactMode: (() => {}) as never,
+            dockChatIfExpanded: () => {
+              if (untrack(chatDock) === "expanded") setChatDock("docked");
+            },
+            setNarrowSplitPane: (() => {}) as never,
+            captureWorkspaceOpener: () => {},
+            captureReopenOpener: () => {},
+            closeMenus: () => {},
+            projectSetup: undefined,
+            setupVisible: () => false,
+            selectedProject: () => undefined,
+            selectedProjectID: projectID,
+            setSelectedProjectID: setProjectID,
+            selectedTicketID,
+            setSelectedTicketID,
+            assistantTicketID: () => undefined,
+            setChatTarget: (() => {}) as never,
+            setChatHistory: (() => {}) as never,
+            setDetail: (() => {}) as never,
+            setDelivery: (() => {}) as never,
+            setConversation: () => {},
+            resetAgentView: () => {},
+            resetKnowledge: () => {},
+            epicProposals: (() => ({})) as never,
+            ticketList: () => [],
+            setSyncError: (() => {}) as never,
+            bumpTicketReadGeneration: () => {},
+            clearInboxNavigation: () => {},
+            setInboxFeedbackID: () => {},
+            refreshTicketDetail: async () => undefined,
+            refreshConversation: async () => undefined,
+            publishWorkspaceLocation: () => {},
+            publishLocation: () => {},
+          });
+
+          for (const tab of openOrder) actions.openWorkspaceTab(tab, false);
+          flush();
+          // Central rule: opening a stage tab docks an expanded chat instead of closing it.
+          expect(untrack(chatDock)).toBe("docked");
+          actions.closeWorkspaceTab(closeID);
+          flush();
+
+          expect(untrack(workspaceVisible)).toBe(expectedVisible);
+          expect(untrack(activeTab)?.id).toBe(expectedNextTabID);
+          expect(untrack(workspaces.tabs).map((tab) => tab.id)).toEqual(expectedRemainingTabIDs);
+          expect(untrack(chatDock)).toBe("docked");
+        } finally {
+          dispose();
+        }
+      });
+    },
+  );
+
+  test.each([["ide" as const], ["system" as const], ["agents" as const]])(
+    "chatHistory stack pushes/pops %s coding space and tickets without cycles",
+    (codingSpace) => {
+      const codingTarget: ChatTarget = { kind: "coding", space: codingSpace };
+      const h1 = pushChatHistory([], { kind: "orchestrator" }, { kind: "ticket", ticketID: "t1" });
+      expect(h1).toEqual([{ kind: "orchestrator" }]);
+      const h2 = pushChatHistory(h1, { kind: "ticket", ticketID: "t1" }, codingTarget);
+      expect(h2).toEqual([{ kind: "orchestrator" }, { kind: "ticket", ticketID: "t1" }]);
+      // Jumping back to ticket t1 removes cycle
+      const h3 = pushChatHistory(h2, codingTarget, { kind: "ticket", ticketID: "t1" });
+      expect(h3).toEqual([{ kind: "orchestrator" }, codingTarget]);
+      const popped1 = popChatHistory(h3);
+      expect(popped1.target).toEqual(codingTarget);
+      const popped2 = popChatHistory(popped1.rest);
+      expect(popped2.target).toEqual({ kind: "orchestrator" });
+      const poppedEmpty = popChatHistory(popped2.rest);
+      expect(poppedEmpty.target).toEqual({ kind: "orchestrator" });
+    },
+  );
 });
 
 describe("assistant-presentation", () => {
@@ -886,5 +1211,241 @@ describe("first-conversation and promotion-retry command fixtures", () => {
       scenario,
       "promotion-retry",
     ),
+  );
+});
+
+describe("thread-switcher 2-level tree and coding composer mode", () => {
+  const mkSession = (
+    id: string,
+    title: string,
+    state: PersonalCodingSessionSummary["state"] = "idle",
+  ): PersonalCodingSessionSummary => ({
+    id,
+    space: "system",
+    title,
+    state,
+    updatedAt: "2026-12-09T10:00:00.000Z",
+  });
+  const s1 = mkSession("s1", "Wire OpenTelemetry");
+  const s2 = mkSession("s2", "Add Redis cache", "working");
+
+  const treeCases = [
+    [
+      "0 sessions stays flat",
+      { active: true, sessions: [], manualExpanded: undefined, query: "" },
+      { visible: true, isTree: false, expanded: false, sessionIDs: [], totalSessionCount: 0 },
+    ],
+    [
+      "1 session stays flat (progressive disclosure)",
+      { active: true, sessions: [s1], manualExpanded: undefined, query: "" },
+      { visible: true, isTree: false, expanded: false, sessionIDs: [], totalSessionCount: 1 },
+    ],
+    [
+      "2+ sessions auto-expands for active space",
+      { active: true, sessions: [s1, s2], manualExpanded: undefined, query: "" },
+      {
+        visible: true,
+        isTree: true,
+        expanded: true,
+        sessionIDs: ["s1", "s2"],
+        totalSessionCount: 2,
+      },
+    ],
+    [
+      "2+ sessions stays collapsed for inactive space",
+      { active: false, sessions: [s1, s2], manualExpanded: undefined, query: "" },
+      {
+        visible: true,
+        isTree: true,
+        expanded: false,
+        sessionIDs: ["s1", "s2"],
+        totalSessionCount: 2,
+      },
+    ],
+    [
+      "manual chevron expand overrides inactive default",
+      { active: false, sessions: [s1, s2], manualExpanded: true, query: "" },
+      {
+        visible: true,
+        isTree: true,
+        expanded: true,
+        sessionIDs: ["s1", "s2"],
+        totalSessionCount: 2,
+      },
+    ],
+    [
+      "manual chevron collapse overrides active default",
+      { active: true, sessions: [s1, s2], manualExpanded: false, query: "" },
+      {
+        visible: true,
+        isTree: true,
+        expanded: false,
+        sessionIDs: ["s1", "s2"],
+        totalSessionCount: 2,
+      },
+    ],
+    [
+      "search matching child session auto-expands collapsed parent and narrows children",
+      { active: false, sessions: [s1, s2], manualExpanded: false, query: "redis" },
+      {
+        visible: true,
+        isTree: true,
+        expanded: true,
+        sessionIDs: ["s2"],
+        totalSessionCount: 2,
+      },
+    ],
+    [
+      "search matching localized German parent keywords without subtitle keeps parent visible",
+      { active: false, sessions: [s1, s2], manualExpanded: undefined, query: "topologie" },
+      {
+        visible: true,
+        isTree: true,
+        expanded: false,
+        sessionIDs: ["s1", "s2"],
+        totalSessionCount: 2,
+      },
+    ],
+    [
+      "search matching single session reveals flat parent row",
+      { active: false, sessions: [s1], manualExpanded: undefined, query: "opentelemetry" },
+      { visible: true, isTree: false, expanded: false, sessionIDs: [], totalSessionCount: 1 },
+    ],
+    [
+      "search matching neither parent nor sessions hides row",
+      { active: false, sessions: [s1, s2], manualExpanded: undefined, query: "billing-invoice" },
+      {
+        visible: false,
+        isTree: true,
+        expanded: false,
+        sessionIDs: ["s1", "s2"],
+        totalSessionCount: 2,
+      },
+    ],
+  ] as const;
+
+  const switcherTextCases = [
+    ["", ["Orchestrator", "Projektassistent"], true],
+    ["assistent", ["Orchestrator", "Projektassistent"], true],
+    ["agenten", ["Agents", "agents agenten workflows"], true],
+    ["unmatched", ["System", "System-Topologie"], false],
+  ] as const;
+
+  const modeCases = [
+    ["build", "plan"],
+    ["plan", "build"],
+  ] as const;
+
+  const shortcutCases = [
+    [{ key: "Tab", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false }, true],
+    [{ key: "Tab", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false }, false],
+    [{ key: "Tab", shiftKey: true, altKey: false, ctrlKey: true, metaKey: false }, false],
+    [{ key: "Tab", shiftKey: true, altKey: false, ctrlKey: false, metaKey: true }, false],
+    [{ key: "Tab", shiftKey: true, altKey: true, ctrlKey: false, metaKey: false }, false],
+    [{ key: "Enter", shiftKey: true, altKey: false, ctrlKey: false, metaKey: false }, false],
+  ] as const;
+
+  type EvaluatedBundle = {
+    tree: Array<{
+      readonly visible: boolean;
+      readonly isTree: boolean;
+      readonly expanded: boolean;
+      readonly sessionIDs: readonly string[];
+      readonly totalSessionCount: number;
+    }>;
+    text: boolean[];
+    modes: string[];
+    shortcuts: boolean[];
+  };
+
+  let evaluated: Promise<EvaluatedBundle> | undefined;
+  function loadEvaluated(): Promise<EvaluatedBundle> {
+    if (!evaluated) {
+      const payload = JSON.stringify({
+        treeInputs: treeCases.map(([, input]) => ({
+          label: "System",
+          subtitle: "",
+          keywords: "system topologie infrastruktur deploy otel coding",
+          ...input,
+        })),
+        textInputs: switcherTextCases.map(([query, fields]) => ({ query, fields })),
+        modeInputs: modeCases.map(([current]) => current),
+        shortcutInputs: shortcutCases.map(([event]) => event),
+      });
+      const moduleURL = new URL("./window-header.tsx", import.meta.url).pathname;
+      evaluated = (async () => {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "--conditions=browser",
+            "--no-env-file",
+            "-e",
+            `
+            import { mock } from "bun:test";
+            const solidWeb = await import("@solidjs/web");
+            mock.module("@solidjs/web/jsx-dev-runtime", () => ({ ...solidWeb, jsxDEV: () => null, Fragment: () => null }));
+            const mod = await import(${JSON.stringify(moduleURL)});
+            const input = JSON.parse(process.env.TREE_TEST_INPUT);
+            const out = {
+              tree: input.treeInputs.map((item) => {
+                const res = mod.resolveCodingSpaceTreeRow(item);
+                return {
+                  visible: res.visible,
+                  isTree: res.isTree,
+                  expanded: res.expanded,
+                  sessionIDs: res.visibleSessions.map((s) => s.id),
+                  totalSessionCount: res.totalSessionCount,
+                };
+              }),
+              text: input.textInputs.map((item) => mod.matchesSwitcherText(item.query, ...item.fields)),
+              modes: input.modeInputs.map((mode) => mod.toggleCodingMode(mode)),
+              shortcuts: input.shortcutInputs.map((event) => mod.isCodingModeShortcut(event)),
+            };
+            process.stdout.write(JSON.stringify(out));
+            `,
+          ],
+          { stdout: "pipe", stderr: "pipe", env: { ...process.env, TREE_TEST_INPUT: payload } },
+        );
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+        return JSON.parse(stdout) as EvaluatedBundle;
+      })();
+    }
+    return evaluated;
+  }
+
+  test.each(treeCases.map(([label, _input, expected], index) => [label, index, expected] as const))(
+    "resolveCodingSpaceTreeRow: %s",
+    async (_label, index, expected) => {
+      const results = await loadEvaluated();
+      expect(results.tree[index]).toEqual(expected);
+    },
+  );
+
+  test.each(
+    switcherTextCases.map(([query, _fields, expected], index) => [query, index, expected] as const),
+  )("matchesSwitcherText(%j)", async (_query, index, expected) => {
+    const results = await loadEvaluated();
+    expect(results.text[index]).toBe(expected);
+  });
+
+  test.each(modeCases.map(([current, expected], index) => [current, expected, index] as const))(
+    "toggleCodingMode(%s) -> %s",
+    async (_current, expected, index) => {
+      const results = await loadEvaluated();
+      expect(results.modes[index]).toBe(expected);
+    },
+  );
+
+  test.each(shortcutCases.map(([event, expected], index) => [event, expected, index] as const))(
+    "isCodingModeShortcut(%o) -> %s",
+    async (_event, expected, index) => {
+      const results = await loadEvaluated();
+      expect(results.shortcuts[index]).toBe(expected);
+    },
   );
 });

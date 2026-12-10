@@ -1,31 +1,25 @@
-import { type Accessor, createSignal, For, Match, Show, Switch } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { ChangeGuide } from "../../coding/review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
 import { markdownHTML } from "../editor/client";
+import { DocumentEditor } from "../editor/markdown-editor";
+import { AcceptanceCriteriaList, OutOfScopeList } from "./requirement-criteria";
 import { TechnicalDesignSections } from "./ticket-planning";
 import { resolveTicketSaveError } from "./ticket-section-state";
 import type { TicketDraftController } from "./ticket-workspace-draft";
-import { RichTextSurface } from "./ticket-workspace-slash";
+import { getTicketSlashItems } from "./ticket-workspace-slash";
 import {
   parseRequirement,
   type RequirementRevisionView,
-  type RichTextHandlerOptions,
-  type RichTextHandlers,
   type TicketDependenciesProps,
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
 import { VersionHistory } from "./version-history";
-
-const SPEC_BLOCK_SECTION_CLASS =
-  "specification-block mt-3 grid gap-2 border-t border-line-subtle pt-3";
-const SPEC_BLOCK_COUNT_CLASS =
-  "specification-block-count inline-flex min-w-5 items-center justify-center rounded-pill bg-code px-1.5 py-0.5 font-mono text-xs font-medium leading-[1.2] tabular-nums text-ink-muted";
-const CANVAS_SUGGESTION_BUTTON_CLASS =
-  "workspace-action ticket-canvas-suggestion min-h-[28px] gap-1 rounded-pill border border-line-subtle px-2 py-1 text-xs font-normal text-ink-faint transition-[color,border-color,background] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-default hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink focus-visible:border-line-default focus-visible:bg-chrome-hover focus-visible:text-ink pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:px-3 [&_svg]:size-3 [&_svg]:flex-none [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:1.6] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
 
 function RequirementDocument(props: {
   title: string;
@@ -60,50 +54,20 @@ function RequirementDocument(props: {
             <Show when={content().summary !== props.description}>
               <div class="markdown-body" innerHTML={markdownHTML(content().summary)} />
             </Show>
-            <section class={SPEC_BLOCK_SECTION_CLASS}>
-              <div class="specification-block-heading flex items-center justify-between gap-2">
-                <h3 class="m-0 font-sans text-sm font-semibold leading-[var(--leading-label)] text-ink">
-                  {t("tickets.acceptanceCriteria")}
-                </h3>
-                <Show when={content().acceptanceCriteria.length > 0}>
-                  <span class={SPEC_BLOCK_COUNT_CLASS} aria-hidden="true">
-                    {content().acceptanceCriteria.length}
-                  </span>
-                </Show>
-              </div>
-              <ul class="requirement-checklist m-0 grid list-none gap-2 p-0 [&_.markdown-body>p]:m-0">
-                <For each={content().acceptanceCriteria}>
-                  {(value) => (
-                    <li class="flex items-baseline gap-3">
-                      <span
-                        class="requirement-marker pt-1 leading-[var(--leading-body)] text-ink-muted"
-                        aria-hidden="true"
-                      >
-                        ·
-                      </span>
-                      <div class="markdown-body" innerHTML={markdownHTML(value)} />
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </section>
-            <Show when={content().nonGoals.length}>
-              <section class={SPEC_BLOCK_SECTION_CLASS}>
-                <div class="specification-block-heading flex items-center justify-between gap-2">
-                  <h3 class="m-0 font-sans text-sm font-semibold leading-[var(--leading-label)] text-ink">
-                    {t("tickets.nonGoals")}
-                  </h3>
-                  <span class={SPEC_BLOCK_COUNT_CLASS} aria-hidden="true">
-                    {content().nonGoals.length}
-                  </span>
-                </div>
-                <ul class="m-0 grid gap-1.5 ps-5 [&_.markdown-body>p]:m-0">
-                  <For each={content().nonGoals}>
-                    {(value) => <li class="markdown-body" innerHTML={markdownHTML(value)} />}
-                  </For>
-                </ul>
-              </section>
-            </Show>
+            <AcceptanceCriteriaList
+              editable={false}
+              items={content().acceptanceCriteria.map((value, i) => ({
+                id: `rev-${props.ordinal}-ac-${i}`,
+                text: value,
+              }))}
+            />
+            <OutOfScopeList
+              editable={false}
+              items={content().nonGoals.map((value, i) => ({
+                id: `rev-${props.ordinal}-ng-${i}`,
+                text: value,
+              }))}
+            />
           </>
         )}
       </Show>
@@ -116,7 +80,7 @@ function TicketDependencies(props: TicketDependenciesProps) {
   return (
     <Show when={props.prerequisites.length}>
       <section
-        class="ticket-dependencies grid gap-1.5 border-b border-line-subtle py-2 text-sm"
+        class="ticket-dependencies mt-4 grid gap-1.5 border-t border-line-subtle py-3 text-sm"
         aria-label={t("tickets.blockedBy")}
       >
         <header class="flex flex-wrap justify-between gap-2">
@@ -207,32 +171,32 @@ export function TicketSaveErrorBanner(props: { draft: TicketDraftController }) {
           <div class="control-actions">
             <Switch>
               <Match when={state().kind === "conflict"}>
-                <button
-                  type="button"
-                  class="quiet-button"
+                <Button
+                  variant="quiet"
+                  size="sm"
                   disabled={props.draft.saving()}
                   onClick={props.draft.useSavedVersion}
                 >
                   {t("tickets.saveConflictDiscard")}
-                </button>
-                <button
-                  type="button"
-                  class="primary-button"
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
                   disabled={props.draft.saving()}
                   onClick={props.draft.keepMyDraft}
                 >
                   {t("tickets.saveConflictSaveNew")}
-                </button>
+                </Button>
               </Match>
               <Match when={state().kind === "retryable"}>
-                <button
-                  type="button"
-                  class="quiet-button"
+                <Button
+                  variant="quiet"
+                  size="sm"
                   disabled={props.draft.saving()}
                   onClick={() => void props.draft.saveChanges()}
                 >
                   {t("tickets.retrySave")}
-                </button>
+                </Button>
               </Match>
             </Switch>
           </div>
@@ -290,16 +254,11 @@ export function TicketSpecificationSection(props: {
   workspace: TicketWorkspaceProps;
   draft: TicketDraftController;
   canEditSpecification: boolean;
-  specificationVisible: boolean;
   showChapterHeading: boolean;
   clampedUnderReview?: boolean | undefined;
-  canClarify: boolean;
-  clarifyDisabled: boolean;
-  onInsertAcceptance: () => void;
-  onInsertNonGoal: () => void;
-  onClarify: () => void;
   onRegisterBody?: ((element: HTMLElement) => void) | undefined;
-  richTextHandlers: (options: RichTextHandlerOptions) => RichTextHandlers;
+  onEditBody: (value: string) => void;
+  onEditorKeyDown: (event: KeyboardEvent) => void;
 }) {
   const [expandedInReview, setExpandedInReview] = createSignal(false);
   const bodyText = () => props.draft.bodyMarkdown();
@@ -308,22 +267,26 @@ export function TicketSpecificationSection(props: {
     if (!text) return false;
     return text.length > 320 || text.split("\n").length > 6;
   };
-  const showClamped = () =>
-    Boolean(props.clampedUnderReview && !expandedInReview() && isLongBody());
-  const showCanvasSuggestions = () =>
-    props.canEditSpecification &&
-    !bodyText().trim() &&
-    !props.workspace.change &&
-    !props.workspace.delivery &&
-    !props.draft.proposal() &&
-    !props.workspace.current.technicalDesigns?.length;
+  const canClamp = () =>
+    Boolean(!props.canEditSpecification && props.clampedUnderReview && isLongBody());
+  const showClamped = () => Boolean(canClamp() && !expandedInReview());
   const isOpenCanvas = () => !props.showChapterHeading;
+
+  const reviewCriteriaItems = createMemo(() =>
+    props.draft.acceptance().map((block) => ({ id: block.id, text: block.value })),
+  );
+  const showReadOnlyReviewCriteria = () =>
+    Boolean(
+      !props.workspace.userID &&
+        (props.workspace.delivery?.reviewCriteria?.length ?? 0) > 0 &&
+        reviewCriteriaItems().length > 0,
+    );
 
   return (
     <section
       id="ticket-product"
       tabindex="-1"
-      class={`ticket-requirements ticket-chapter mt-0 min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5 [&_h3]:m-0 [&_h3]:font-sans [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:leading-[var(--leading-label)] [&_h3]:text-ink${props.workspace.change ? " is-review-context" : ""}${isOpenCanvas() ? " is-open-canvas pt-1" : ""}${showClamped() ? " is-clamped" : ""}`}
+      class={`ticket-requirements ticket-chapter mt-0 min-w-0 scroll-mt-6 outline-none max-[760px]:scroll-mt-[calc(var(--space-12)+var(--space-5))] [.ticket-chapter+&]:mt-6 [.ticket-chapter+&]:border-t [.ticket-chapter+&]:border-line-subtle [.ticket-chapter+&]:pt-5${props.workspace.change ? " is-review-context" : ""}${isOpenCanvas() ? " is-open-canvas pt-1" : ""}${showClamped() ? " is-clamped" : ""}`}
       aria-label={t("tickets.ticketRequirementsAria")}
     >
       <Show when={props.showChapterHeading}>
@@ -337,7 +300,7 @@ export function TicketSpecificationSection(props: {
         <div
           class={`ticket-body-clamp-wrap relative${showClamped() ? " is-clamped max-h-[9.25rem] overflow-hidden [-webkit-mask-image:linear-gradient(to_bottom,#000_58%,transparent_100%)] [mask-image:linear-gradient(to_bottom,#000_58%,transparent_100%)]" : ""}`}
         >
-          <RichTextSurface
+          <DocumentEditor
             attachmentScopeKey={`ticket:${props.workspace.current.ticket.id}:summary`}
             value={bodyText()}
             label={
@@ -348,59 +311,33 @@ export function TicketSpecificationSection(props: {
             field="summary"
             editable={props.canEditSpecification}
             placeholder={t("tickets.specBodyPlaceholder")}
-            class={`ticket-inline-description ticket-specification-summary markdown-body -mx-1.5 min-h-6 px-1.5 py-2 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0${isOpenCanvas() ? " min-h-10" : ""}`}
-            {...(props.onRegisterBody ? { onElement: props.onRegisterBody } : {})}
-            {...props.richTextHandlers({
-              slash: true,
-              update: (value) => props.draft.updateUnifiedMarkdown(value),
-            })}
+            surfaceClass={`ticket-inline-description ticket-specification-summary -mx-1.5 min-h-6 px-1.5 py-2${isOpenCanvas() ? " min-h-10" : ""}`}
+            extraSlashItems={getTicketSlashItems()}
+            slashMenuAriaLabel={t("tickets.specBlocksAria")}
+            onHandle={(handle) => props.onRegisterBody?.(handle.element)}
+            onChange={props.onEditBody}
+            onKeyDown={(event) => props.onEditorKeyDown(event)}
           />
-          <Show when={showClamped()}>
-            <div class="ticket-body-clamp-fade hidden" aria-hidden="true" />
-          </Show>
         </div>
-        <Show when={props.clampedUnderReview && isLongBody()}>
+        <Show when={canClamp()}>
           <button
             type="button"
-            class="ticket-body-clamp-toggle mt-1 inline-flex cursor-pointer items-center border-0 bg-transparent p-0 font-sans text-xs font-medium leading-[1.4] text-ink-muted hover:text-ink"
+            class="ticket-body-clamp-toggle mt-1 inline-flex w-fit cursor-pointer items-center border-0 bg-transparent p-0 font-sans text-xs font-medium leading-[1.4] text-ink-muted shadow-none hover:text-ink"
             aria-expanded={expandedInReview() ? "true" : "false"}
             onClick={() => setExpandedInReview((open) => !open)}
           >
             {expandedInReview() ? t("tickets.showLess") : t("tickets.showMore")}
           </button>
         </Show>
-        <Show when={showCanvasSuggestions()}>
-          <div class="ticket-canvas-suggestions mt-1 flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              class={CANVAS_SUGGESTION_BUTTON_CLASS}
-              onClick={props.onInsertAcceptance}
-            >
-              <Icon name="plus" />
-              <span>{t("tickets.acceptanceCriteria")}</span>
-            </button>
-            <button
-              type="button"
-              class={CANVAS_SUGGESTION_BUTTON_CLASS}
-              onClick={props.onInsertNonGoal}
-            >
-              <Icon name="plus" />
-              <span>{t("tickets.outOfScope")}</span>
-            </button>
-            <Show when={props.canClarify}>
-              <button
-                type="button"
-                class={CANVAS_SUGGESTION_BUTTON_CLASS}
-                disabled={props.clarifyDisabled}
-                onClick={props.onClarify}
-              >
-                <Icon name="agent" />
-                <span>{t("tickets.clarifyWithKabiro")}</span>
-              </button>
-            </Show>
-          </div>
-        </Show>
       </div>
+
+      <Show when={showReadOnlyReviewCriteria()}>
+        <AcceptanceCriteriaList
+          items={reviewCriteriaItems()}
+          editable={false}
+          reviewCriteria={props.workspace.delivery?.reviewCriteria}
+        />
+      </Show>
 
       <TicketDependencies
         prerequisites={props.workspace.dependencies.prerequisites}

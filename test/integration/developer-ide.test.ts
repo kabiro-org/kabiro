@@ -622,6 +622,20 @@ test("a confirmed missing editor requires explicit restart instead of recreating
         FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`;
       expect(row?.["pod_uid"]).toBe("pod-1");
       expect(Number(row?.["service_epoch"])).toBe(1);
+      // Explicit IDE reopen (ensure) after confirmed Pod eviction boots a fresh epoch automatically.
+      await editor.ensure(owned.projectID, owned.developerID);
+      await waitState(
+        editor,
+        owned.developerID,
+        "ready",
+        "Missing editor did not self-heal on ensure",
+      );
+      expect(preparations).toBe(2);
+      const [healed] = await owned.sql`
+        SELECT payload->>'podUid' AS pod_uid,(payload->>'serviceEpoch')::bigint AS service_epoch
+        FROM kabiro.operation WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${owned.developerID}`;
+      expect(healed?.["pod_uid"]).toBe("pod-2");
+      expect(Number(healed?.["service_epoch"])).toBe(2);
     },
   );
 }, 20_000);
@@ -855,3 +869,40 @@ test("opening the IDE after an upgrade replaces a running editor that has an old
     },
   );
 }, 30_000);
+
+test("unauthorized ensure rejects before observing or stopping an existing editor", async () => {
+  let observeCalls = 0;
+  let stopCalls = 0;
+  await withEditor(
+    {
+      prepare: async () => obs("namespace", "pod"),
+      async observe() {
+        observeCalls++;
+        return null;
+      },
+      async stop() {
+        stopCalls++;
+      },
+    },
+    async (owned, editor) => {
+      await editor.ensure(owned.projectID, owned.developerID);
+      await waitState(editor, owned.developerID, "ready", "Initial editor never became ready");
+      expect([observeCalls, stopCalls]).toEqual([0, 0]);
+
+      await owned.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.developerID}`;
+      await expect(editor.ensure(owned.projectID, owned.developerID)).rejects.toThrow(
+        "Developer access required",
+      );
+      expect([observeCalls, stopCalls]).toEqual([0, 0]);
+
+      process.env["KABIRO_DEVELOPER_IDE_IMAGE"] =
+        `registry.invalid/editor@sha256:${"4".repeat(64)}`;
+      await expect(editor.ensure(owned.projectID, owned.developerID)).rejects.toThrow(
+        "Developer access required",
+      );
+      await Bun.sleep(200);
+      expect([observeCalls, stopCalls]).toEqual([0, 0]);
+      expect((await editor.get(owned.developerID)).state).toBe("ready");
+    },
+  );
+}, 20_000);

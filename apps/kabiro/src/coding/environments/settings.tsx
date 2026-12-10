@@ -1,20 +1,21 @@
 import type { JSX } from "@solidjs/web";
-import { children, createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { children, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type {
   EnvironmentSettingsView,
   EnvironmentWrite,
   ProjectEnvironment,
 } from "#domain/project";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
+import { SettingsDialog } from "../../app/ui/settings-dialog";
 import {
   discardEnvironmentSave,
   getEnvironment,
   saveEnvironment,
 } from "../../platform/server-functions/environments";
 import { serverCall } from "../../platform/server-functions/result";
-import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   EnvironmentActionsMenu,
   type EnvironmentActionsMenuHandle,
@@ -43,30 +44,6 @@ import {
   type VariableFilters,
 } from "./settings-state";
 import { EnvironmentVariableList } from "./variable-row";
-
-async function runLoadEnvironment(
-  projectID: string,
-  scope: EnvironmentSettingsView["environment"],
-): Promise<
-  | { ok: true; value: EnvironmentSettingsView; phase: EnvironmentPhase }
-  | { ok: false; phase: EnvironmentPhase }
-> {
-  try {
-    const value = await serverCall(getEnvironment({ data: [projectID, scope] }));
-    return { ok: true, value, phase: { kind: "ready" } };
-  } catch (cause) {
-    return {
-      ok: false,
-      phase: {
-        kind: "load-error",
-        message:
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.envLoadError"),
-      },
-    };
-  }
-}
 
 async function runDiscardEnvironmentSave(
   projectID: string,
@@ -134,27 +111,25 @@ async function runSaveEnvironment(
   }
 }
 
+type EnvironmentScope = {
+  readonly projectID: string;
+  readonly environment: ProjectEnvironment;
+};
+
 type EnvironmentSettingsProps = { projectID: string; navigation?: JSX.Element };
 
 export function EnvironmentSettings(props: EnvironmentSettingsProps) {
   const [environment, setEnvironment] = createSignal<ProjectEnvironment>("development");
   const [sort, setSort] = createSignal("name-asc");
   return (
-    <For
-      each={[{ projectID: props.projectID, environment: environment() }]}
-      keyed={(scope) => `${scope.projectID}:${scope.environment}`}
-    >
-      {(scope) => (
-        <EnvironmentDocument
-          projectID={scope().projectID}
-          environment={scope().environment}
-          navigation={props.navigation}
-          onEnvironmentChange={setEnvironment}
-          sort={sort()}
-          onSortChange={setSort}
-        />
-      )}
-    </For>
+    <EnvironmentDocument
+      projectID={props.projectID}
+      environment={environment()}
+      navigation={props.navigation}
+      onEnvironmentChange={setEnvironment}
+      sort={sort()}
+      onSortChange={setSort}
+    />
   );
 }
 
@@ -168,10 +143,25 @@ function EnvironmentDocument(
 ) {
   const navigation = children(() => props.navigation);
   const environment = () => props.environment;
-  const [view, setView] = createSignal<EnvironmentSettingsView>();
-  const [variables, setVariables] = createSignal<EnvironmentVariable[]>([]);
-  const [phase, setPhase] = createSignal<EnvironmentPhase>({ kind: "loading" });
-  const [retryingLoadError, setRetryingLoadError] = createSignal("");
+  const queryScope = createMemo<EnvironmentScope | undefined>(() =>
+    props.projectID ? { projectID: props.projectID, environment: environment() } : undefined,
+  );
+  const query = createLiveQuery<EnvironmentSettingsView, EnvironmentScope>({
+    scope: queryScope,
+    readSource: () => null,
+    staleCacheKey: ({ projectID, environment }) => `env:${projectID}:${environment}`,
+    fetch: ({ projectID, environment }, signal) =>
+      serverCall(getEnvironment({ data: [projectID, environment], ...(signal ? { signal } : {}) })),
+    fallbackError: t("settingsCore.envLoadError"),
+    formatError: (cause) =>
+      cause instanceof Error ? plainErrorMessage(cause.message) : t("settingsCore.envLoadError"),
+  });
+  const view = query.data;
+  const initialView = untrack(view);
+  const [variables, setVariables] = createSignal<EnvironmentVariable[]>(
+    initialView ? initialView.variables.map((item) => ({ ...item })) : [],
+  );
+  const [phase, setPhase] = createSignal<EnvironmentPhase>({ kind: "ready" });
   const [importState, setImportState] = createSignal<EnvImportState>({ kind: "closed" });
   const [filters, setFilters] = createSignal<VariableFilters>(defaultVariableFilters());
   const [editor, setEditor] = createSignal<VariableEditorState>({ kind: "idle" });
@@ -189,12 +179,20 @@ function EnvironmentDocument(
   let addButton: HTMLButtonElement | undefined;
   let importButton: HTMLButtonElement | undefined;
   let generation = 0;
+  let lastSyncedScope = initialView
+    ? `${untrack(() => props.projectID)}:${untrack(environment)}`
+    : "";
+  let lastSyncedView: EnvironmentSettingsView | undefined = initialView;
 
-  const busy = () => isEnvironmentBusy(phase());
+  onCleanup(() => {
+    generation += 1;
+  });
+
+  const busy = () => isEnvironmentBusy(phase()) || query.loading();
   const saving = () => phase().kind === "saving";
   const retry = () => pendingEnvironmentRetry(phase());
   const unconfirmed = () => !saving() && (Boolean(retry()) || Boolean(view()?.pending));
-  const error = () => environmentError(phase()) || retryingLoadError();
+  const error = () => environmentError(phase()) || query.error();
   const notice = () => environmentNotice(phase());
   const editable = () =>
     view()?.canManage === true &&
@@ -290,19 +288,14 @@ function EnvironmentDocument(
   function publish(value: EnvironmentSettingsView) {
     menuHandle?.close();
     setEditor({ kind: "idle" });
-    setView(value);
+    lastSyncedScope = `${untrack(() => props.projectID)}:${untrack(environment)}`;
+    lastSyncedView = value;
+    query.mutate(value);
     setVariables(value.variables.map((item) => ({ ...item })));
   }
-  async function load(projectID = props.projectID, scope = environment()) {
-    const epoch = generation;
-    const current = untrack(phase);
-    setRetryingLoadError(current.kind === "load-error" ? current.message : "");
-    setPhase({ kind: "loading" });
-    const outcome = await runLoadEnvironment(projectID, scope);
-    if (epoch !== generation) return;
-    setRetryingLoadError("");
-    if (outcome.ok) publish(outcome.value);
-    setPhase(outcome.phase);
+  async function reload() {
+    setPhase({ kind: "ready" });
+    await query.reload();
   }
   async function discardPending() {
     const currentRetry = retry();
@@ -335,7 +328,7 @@ function EnvironmentDocument(
     const outcome = await runSaveEnvironment(props.projectID, environment(), input);
     if (epoch !== generation) return;
     if (outcome.ok) publish(outcome.value);
-    else if (outcome.latest) setView(outcome.latest);
+    else if (outcome.latest) query.mutate(outcome.latest);
     setPhase(outcome.phase);
   }
   function closeImport() {
@@ -348,22 +341,44 @@ function EnvironmentDocument(
     clearFilters();
     setDraftNotice(t("settingsCore.envVariablesAddedNotice"), true);
   }
-  createEffect(
+  createChangeEffect(
     () => [props.projectID, environment()] as const,
-    ([projectID, scope]) => {
+    () => {
       ++generation;
-      setView(undefined);
-      setVariables([]);
-      setRetryingLoadError("");
+      lastSyncedScope = "";
+      lastSyncedView = undefined;
+      setPhase({ kind: "ready" });
       setImportState({ kind: "closed" });
       setFilters(defaultVariableFilters(false));
       setEditor({ kind: "idle" });
       setPendingEnvironmentSwitch(undefined);
       menuHandle?.close();
-      void load(projectID, scope);
-      return () => {
-        generation += 1;
-      };
+    },
+    { defer: true },
+  );
+  createChangeEffect(
+    () => [props.projectID, environment(), view()] as const,
+    ([projectID, env, next]) => {
+      const scopeKey = `${projectID}:${env}`;
+      if (!next) {
+        if (lastSyncedScope !== scopeKey) {
+          setVariables([]);
+          lastSyncedView = undefined;
+        }
+        return;
+      }
+      const scopeChanged = lastSyncedScope !== scopeKey;
+      const currentPhase = untrack(phase);
+      const hasDraftEdits =
+        !scopeChanged &&
+        (currentPhase.kind !== "ready" ||
+          Boolean(pendingEnvironmentRetry(currentPhase)) ||
+          untrack(editor).kind === "editing" ||
+          isEnvironmentDirty(untrack(variables), lastSyncedView));
+      if (hasDraftEdits) return;
+      lastSyncedScope = scopeKey;
+      lastSyncedView = next;
+      setVariables(next.variables.map((item) => ({ ...item })));
     },
   );
   return (
@@ -402,7 +417,7 @@ function EnvironmentDocument(
         when={view()}
         fallback={
           <Show
-            when={busy()}
+            when={query.loading() || (!query.error() && Boolean(props.projectID))}
             fallback={
               <div class="grid gap-3">
                 <p role="status" class="m-0 text-sm text-ink-muted">
@@ -413,7 +428,7 @@ function EnvironmentDocument(
                     type="button"
                     class="quiet-button justify-self-start"
                     disabled={busy()}
-                    onClick={() => void load()}
+                    onClick={() => void reload()}
                   >
                     {t("settingsCore.envRetryLoading")}
                   </button>

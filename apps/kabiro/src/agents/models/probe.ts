@@ -3,6 +3,7 @@ import { createTool } from "@mastra/core/tools";
 import { ai, ToolChoice, tool } from "@opencode/ai";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
+import { model as googleModel } from "@opencode/ai/providers/google";
 import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
 import { z } from "zod";
 import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
@@ -44,7 +45,9 @@ export async function probeBuildModel(
         ? anthropicModel(input.modelId, settings)
         : input.connection.provider === "deepseek"
           ? deepseekModel(input.modelId, settings)
-          : openaiModel(input.modelId, settings);
+          : input.connection.provider === "google"
+            ? googleModel(input.modelId, settings)
+            : openaiModel(input.modelId, settings);
     const probeTool = tool({
       name: "kabiro_connection_probe",
       description: "Confirm native model access by returning this exact structured value.",

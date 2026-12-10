@@ -5,12 +5,11 @@ import { getSignOutDestination } from "../../platform/server-functions/access";
 import { serverCall } from "../../platform/server-functions/result";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
-import { isLocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { Icon } from "../ui/icon";
+import { Icon, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { ChoiceSelect } from "../ui/select";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import { desktopBackgrounds } from "./artworks";
@@ -191,10 +190,10 @@ export function DockProjectMenu(props: { model: TopDockModel }) {
   );
 }
 
-const THEME_OPTIONS: ReadonlyArray<{ id: ThemePreference; label: () => string }> = [
-  { id: "system", label: () => t("common.system") },
-  { id: "light", label: () => t("common.light") },
-  { id: "dark", label: () => t("common.dark") },
+const THEME_OPTIONS: ReadonlyArray<{ id: ThemePreference; icon: IconName; label: () => string }> = [
+  { id: "system", icon: "monitor", label: () => t("common.system") },
+  { id: "light", icon: "sun", label: () => t("common.light") },
+  { id: "dark", icon: "moon", label: () => t("common.dark") },
 ];
 
 const ACCOUNT_ITEM_CLASS =
@@ -219,8 +218,13 @@ function userAvatarUrl(user: KabiroDesktopProps["session"]["user"]): string | un
   return trimmed ? trimmed : undefined;
 }
 
-function prefetchSettingsChunk() {
-  void import("./settings-workspace").catch(() => {});
+function prefetchSettingsChunk(category: "models" | "monitoring" = "models") {
+  void import("./settings-workspace")
+    .then((mod) => mod.prefetchDefaultSettingsPanel(category))
+    .catch(() => {});
+  if (category === "models") {
+    void import("../../agents/models/settings").catch(() => {});
+  }
 }
 
 function DockWallpaperSection(props: { model: TopDockModel }) {
@@ -333,6 +337,14 @@ export function DockProfileMenu(props: {
     setAvatarFailed(false);
   });
   const avatarSrc = () => (avatarFailed() ? undefined : rawAvatarSrc());
+  const prefetchSettings = () =>
+    prefetchSettingsChunk(props.model.settingsAlertCount() > 0 ? "monitoring" : "models");
+  createEffect(
+    () => props.model.activeMenu() === "profile-menu",
+    (open) => {
+      if (open) prefetchSettings();
+    },
+  );
 
   async function copyMcpURL() {
     const value = mcpURL();
@@ -377,6 +389,8 @@ export function DockProfileMenu(props: {
               : "false"
           }
           data-tip={currentUser().name}
+          onPointerEnter={prefetchSettings}
+          onFocus={prefetchSettings}
         >
           <span
             class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong font-mono text-[10px] font-semibold leading-none text-river-deep max-[640px]:size-6"
@@ -409,7 +423,7 @@ export function DockProfileMenu(props: {
           sideOffset={8}
           aria-label={t("common.account")}
         >
-          <div class="settings-identity grid gap-1 border-b border-line-subtle px-1.5 pt-0.5 pb-2.5">
+          <div class="settings-identity grid gap-1 px-1.5 pt-0.5 pb-0.5">
             <small class="font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
               {t("desktop.signedInAs")}
             </small>
@@ -418,12 +432,28 @@ export function DockProfileMenu(props: {
               {currentUser().email}
             </span>
           </div>
-          <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-1.5">
+          <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2.5">
+            <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+              {t("workspace.localAgentMcpUrlLabel")}
+            </span>
+            <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-metadata/60 px-2 py-1">
+              <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
+                {mcpURL()}
+              </code>
+              <Button
+                class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
+                onClick={() => void copyMcpURL()}
+              >
+                {mcpCopied() ? t("workspace.localAgentCopied") : t("workspace.localAgentCopyUrl")}
+              </Button>
+            </div>
+          </div>
+          <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-2">
             <button
               type="button"
               class={ACCOUNT_ITEM_CLASS}
-              onPointerEnter={prefetchSettingsChunk}
-              onFocus={prefetchSettingsChunk}
+              onPointerEnter={prefetchSettings}
+              onFocus={prefetchSettings}
               onClick={() => {
                 props.model.closeMenus();
                 props.model.openSettings(
@@ -467,22 +497,6 @@ export function DockProfileMenu(props: {
               )}
             </Show>
           </div>
-          <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2">
-            <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-              {t("workspace.localAgentMcpUrlLabel")}
-            </span>
-            <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-metadata/60 px-2 py-1">
-              <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
-                {mcpURL()}
-              </code>
-              <Button
-                class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
-                onClick={() => void copyMcpURL()}
-              >
-                {mcpCopied() ? t("workspace.localAgentCopied") : t("workspace.localAgentCopyUrl")}
-              </Button>
-            </div>
-          </div>
           <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0">
             <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
               {t("common.appearance")}
@@ -500,35 +514,16 @@ export function DockProfileMenu(props: {
                 {(option) => (
                   <Toggle
                     value={option.id}
-                    class="dock-appearance-option inline-flex min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:font-semibold aria-pressed:text-ink aria-pressed:shadow-segment-active"
+                    aria-label={option.label()}
+                    data-tip={option.label()}
+                    data-tip-speed="quick"
+                    class="dock-appearance-option inline-flex h-7 min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
                   >
-                    {option.label()}
+                    <Icon name={option.icon} />
                   </Toggle>
                 )}
               </For>
             </ToggleGroup>
-          </div>
-          <div class="dock-language-section flex items-center justify-between gap-2 border-t border-line-subtle pt-2">
-            <span
-              id="dock-language-label"
-              class="text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase"
-            >
-              {t("common.languageLabel")}
-            </span>
-            <ChoiceSelect
-              id="dock-language-select"
-              aria-label={t("common.languageLabel")}
-              class="dock-language-select h-7! min-h-7! rounded-sm border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] py-0! pl-2! pr-2! text-xs font-medium text-ink shadow-none"
-              value={localePreference()}
-              options={[
-                { value: "system", label: t("common.languageSystem") },
-                { value: "en", label: t("common.languageEn") },
-                { value: "de", label: t("common.languageDe") },
-              ]}
-              onChange={(value) => {
-                if (isLocalePreference(value)) void setLocalePreference(value);
-              }}
-            />
           </div>
           <DockWallpaperSection model={props.model} />
           <button

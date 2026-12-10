@@ -1,9 +1,10 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { plainErrorMessage } from "../../shared/command-error";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { formatDateTime, formatNumber, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
+import { plainErrorMessage } from "../../shared/command-error";
 import {
   type InboxItem,
   type InboxPosition,
@@ -305,7 +306,7 @@ export function InboxWorkspace(props: {
     setOptionsOpen(false);
   }
   let restored: number | undefined;
-  createEffect(
+  createChangeEffect(
     () => ({ loaded: !!props.view, key: props.restoreKey }),
     ({ loaded, key }) => {
       if (!loaded || restored === key) return;

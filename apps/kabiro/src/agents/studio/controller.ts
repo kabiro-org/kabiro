@@ -1,4 +1,5 @@
 import { and, asc, desc, eq } from "drizzle-orm";
+import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import {
   monitoringHook,
@@ -25,9 +26,11 @@ import {
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
+import { isModernCatalogueModel, providerCatalogue } from "../models/native";
 import {
   createWorkspaceAgentExecutor,
   createWorkspaceStepExecutor,
+  createWorkspaceVoiceSynthesizer,
   findAwakeWorkspaceID,
 } from "./agent-workspace-exec";
 import {
@@ -52,9 +55,34 @@ import {
   toRunView,
   uniqueAgentSlug,
 } from "./controller-views";
-import { createProjectAgentRepoSync } from "./repo-sync";
+import { createProjectAgentRepoSync, type RepoInspectionResult } from "./repo-sync";
 
 export type { ProjectAgentsControllerDependencies } from "./controller-views";
+
+const snapshotOptionsSchema = z
+  .object({
+    includeRepo: z.boolean().optional(),
+    includeRuns: z.boolean().optional(),
+  })
+  .optional();
+
+type ProjectAgentsSnapshotOptions = {
+  includeRepo?: boolean | undefined;
+  includeRuns?: boolean | undefined;
+};
+
+function emptyRepoInfo(): RepoInspectionResult {
+  return {
+    mastraRoots: [],
+    repoTargetFolders: [],
+    installedMastraPackages: [],
+    repoAgents: [],
+    repoWorkflows: [],
+    repoTools: [],
+    repoProcessors: [],
+    repoScorers: [],
+  };
+}
 
 function computeNextRevisions(
   existing: AgentRow,
@@ -143,54 +171,29 @@ async function resolveProjectModelImpl(
 }
 
 async function listAvailableModelsImpl(
-  { database, modelSettings }: ProjectAgentsControllerDependencies,
+  { modelSettings }: ProjectAgentsControllerDependencies,
   projectID: string,
   userID: string,
 ) {
-  return database.client.begin(async (sql) => {
-    const defaultModelId =
-      (await modelSettings?.resolve("planning", sql, { projectID, userID }).catch(() => null)) ??
-      null;
-    const settings = await modelSettings?.get(sql).catch(() => null);
-    const available = [
-      ...new Set(
-        [
-          defaultModelId,
-          settings?.planningModelId,
-          settings?.buildModelId,
-          ...(settings?.models ?? []),
-        ].filter((m): m is string => Boolean(m)),
-      ),
-    ];
-    return { defaultModelId, availableModels: available.slice(0, 24) };
-  });
-}
-
-async function loadProjectMcpOptionsImpl(
-  mcpConnections: ProjectAgentsControllerDependencies["mcpConnections"],
-  userID: string,
-  projectID: string,
-): Promise<ProjectMcpOption[]> {
-  if (!mcpConnections) return [];
-  try {
-    const view = await mcpConnections.library.view(userID, projectID);
-    return view.entries.flatMap((entry) => {
-      const conn = entry.connection;
-      if (!conn) return [];
-      const rev = entry.revisions[0];
-      return [
-        {
-          id: entry.id,
-          name: rev?.content.name ?? entry.id,
-          description: rev?.content.description ?? "",
-          connected: conn.state === "ready",
-          toolNames: conn.allowedTools ?? [],
-        },
-      ];
-    });
-  } catch {
-    return [];
-  }
+  const [inherited, catalogue] = await Promise.all([
+    modelSettings?.getInherited(projectID, userID).catch(() => null) ?? Promise.resolve(null),
+    providerCatalogue().catch(() => []),
+  ]);
+  const effectivePlanning = inherited?.effective.planning;
+  const defaultModelId = effectivePlanning?.available ? effectivePlanning.modelId : null;
+  const settings = inherited?.system ?? null;
+  const pinned = [defaultModelId, settings?.planningModelId, settings?.buildModelId].filter(
+    (m): m is string => Boolean(m),
+  );
+  const installedModels = (settings?.models ?? []).filter(
+    (m) =>
+      Boolean(m) &&
+      isModernCatalogueModel(m) &&
+      !(pinned.length > 0 && /^kabiro-(?:planning|coding)-model$/.test(m)),
+  );
+  const multiProviderModels = catalogue.flatMap((entry) => entry.models);
+  const available = [...new Set([...pinned, ...installedModels, ...multiProviderModels])];
+  return { defaultModelId, availableModels: available.slice(0, 140) };
 }
 
 async function buildSnapshotImpl(
@@ -198,13 +201,17 @@ async function buildSnapshotImpl(
   ctx: ProjectAgentsContext,
   userID: string,
   projectID: string,
+  rawOptions?: ProjectAgentsSnapshotOptions,
 ): Promise<ProjectAgentsStudioSnapshot> {
-  const { database, forge, forgeOwner, mcpConnections, runtimeHub } = deps;
+  const options = snapshotOptionsSchema.parse(rawOptions);
+  const includeRepo = options?.includeRepo ?? true;
+  const includeRuns = options?.includeRuns ?? true;
+  const { database, forge, forgeOwner, runtimeHub } = deps;
   const authority = await ctx.requireMember(userID, projectID);
   const [
-    agentsRows,
+    hydratedAgents,
     evalRows,
-    runRows,
+    hydratedRuns,
     hookRows,
     modelInfo,
     mcpOptions,
@@ -216,33 +223,34 @@ async function buildSnapshotImpl(
       .select()
       .from(projectAgent)
       .where(eq(projectAgent.projectId, projectID))
-      .orderBy(desc(projectAgent.updatedAt)),
+      .orderBy(desc(projectAgent.updatedAt))
+      .then((rows) => Promise.all(rows.map(hydrateAgentRow))),
     database.db
       .select()
       .from(projectAgentEval)
       .where(eq(projectAgentEval.projectId, projectID))
       .orderBy(asc(projectAgentEval.createdAt)),
-    database.db
-      .select()
-      .from(projectAgentRun)
-      .where(eq(projectAgentRun.projectId, projectID))
-      .orderBy(desc(projectAgentRun.createdAt))
-      .limit(120),
+    includeRuns
+      ? database.db
+          .select()
+          .from(projectAgentRun)
+          .where(eq(projectAgentRun.projectId, projectID))
+          .orderBy(desc(projectAgentRun.createdAt))
+          .limit(120)
+          .then((rows) => Promise.all(rows.map(hydrateRunRow)))
+      : Promise.resolve([]),
     database.db
       .select({ id: monitoringHook.id })
       .from(monitoringHook)
       .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
       .limit(1),
     listAvailableModelsImpl(deps, projectID, userID),
-    loadProjectMcpOptionsImpl(mcpConnections, userID, projectID),
-    ctx.inspectProjectRepository(projectID, authority.develop ? userID : undefined),
+    Promise.resolve([] as ProjectMcpOption[]),
+    includeRepo
+      ? ctx.inspectProjectRepository(projectID, authority.develop ? userID : undefined)
+      : Promise.resolve(emptyRepoInfo()),
     listConfiguredEnvKeys(database, projectID),
     findAwakeWorkspaceID(database, runtimeHub, projectID, userID),
-  ]);
-
-  const [hydratedAgents, hydratedRuns] = await Promise.all([
-    Promise.all(agentsRows.map(hydrateAgentRow)),
-    Promise.all(runRows.map(hydrateRunRow)),
   ]);
 
   return {
@@ -287,6 +295,11 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
   const executeWorkspaceAgent =
     workspaceCommands && runtimeHub
       ? createWorkspaceAgentExecutor({ database, workspaceCommands, runtimeHub })
+      : undefined;
+
+  const synthesizeWorkspaceVoice =
+    workspaceCommands && runtimeHub
+      ? createWorkspaceVoiceSynthesizer({ database, workspaceCommands, runtimeHub })
       : undefined;
 
   const requireMember = (userID: string, projectID: string) =>
@@ -349,8 +362,8 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
   }
 
   return {
-    snapshot: (userID: string, projectID: string) =>
-      buildSnapshotImpl(dependencies, ctx, userID, projectID),
+    snapshot: (userID: string, projectID: string, options?: ProjectAgentsSnapshotOptions) =>
+      buildSnapshotImpl(dependencies, ctx, userID, projectID, options),
     async createAgent(
       userID: string,
       projectID: string,
@@ -384,7 +397,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             description: input.description,
             instructions: input.instructions,
             modelId: input.modelId ?? null,
-            temperature: input.temperature ?? null,
+            reasoningEffort: input.reasoningEffort ?? null,
             memoryEnabled: input.memoryEnabled,
             mcpConnectionIds: input.mcpConnectionIds,
             subAgentIds: input.subAgentIds,
@@ -521,6 +534,49 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     },
     ...createRunOperations(ctx),
     ...createEvalOperations(ctx),
+    async speak(
+      userID: string,
+      projectID: string,
+      agentID: string,
+      input: { text: string; speaker?: string | undefined },
+    ): Promise<
+      | {
+          source: "mastra";
+          mediaType: "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/webm";
+          audioBase64: string;
+        }
+      | { source: "unavailable" }
+    > {
+      await requireMember(userID, projectID);
+      const agentRow = await requireProjectAgent(database.db, projectID, agentID);
+      if (!synthesizeWorkspaceVoice) return { source: "unavailable" };
+      const text = input.text.trim().slice(0, 1500);
+      if (!text) return { source: "unavailable" };
+      const repoInfo = await repoSync.inspectProjectRepository(projectID);
+      const mastraRoot =
+        repoInfo.repoAgents.find((a) => slugifyAgentName(a.id || a.name) === agentRow.slug)
+          ?.mastraRoot ||
+        repoInfo.mastraRoots[0] ||
+        "src/mastra";
+      const speaker =
+        input.speaker?.trim() ||
+        normalizeProjectAgentCapabilities(agentRow.capabilities).voice?.speaker ||
+        undefined;
+      const result = await synthesizeWorkspaceVoice({
+        userID,
+        projectID,
+        mastraRoot,
+        agentSlug: agentRow.slug,
+        text,
+        speaker,
+      });
+      if (!result.executed) return { source: "unavailable" };
+      return {
+        source: "mastra",
+        mediaType: result.mediaType,
+        audioBase64: result.audioBase64,
+      };
+    },
     async importRepoAgent(
       userID: string,
       projectID: string,

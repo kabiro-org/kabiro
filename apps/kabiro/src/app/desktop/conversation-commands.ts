@@ -28,7 +28,7 @@ import {
   type ProvisionalUserMessage,
   publishProvisionalUserMessage as publishActiveProvisionalUserMessage,
 } from "./conversation-state";
-import type { SplitPaneSlot } from "./desktop-space-state";
+import type { ChatTarget } from "./desktop-space-state";
 import type { createAgentCommandIds } from "./kabiro-agent-state";
 
 function savedResponseNotice(turn: ConversationView["turn"], commandID: string) {
@@ -104,8 +104,7 @@ interface ConversationCommandsDependencies {
   assistantTicketID: () => string | undefined;
   assistantSpace?: () => NonTicketConversationSpace;
   activeStudioFocus?: () => StudioFocus | undefined;
-  setChatThreadTicketID?: Setter<string | undefined>;
-  setSecondaryPane?: Setter<SplitPaneSlot | null>;
+  setChatTarget?: Setter<ChatTarget>;
   detail: Accessor<TicketDetail | undefined>;
   setAgentOpen: (value: boolean | ((previous: boolean) => boolean)) => boolean;
   pendingInterview: () => boolean;
@@ -171,14 +170,12 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     const projectID = dependencies.selectedProjectID();
     const ticketID = dependencies.selectedTicketID() ?? dependencies.assistantTicketID();
     if (!projectID || !ticketID || dependencies.detail()?.ticket.id !== ticketID) return;
-    if (dependencies.assistantTicketID() !== ticketID && dependencies.setChatThreadTicketID) {
-      dependencies.setChatThreadTicketID(ticketID);
-      dependencies.setSecondaryPane?.("chat");
+    if (dependencies.assistantTicketID() !== ticketID && dependencies.setChatTarget) {
+      dependencies.setChatTarget({ kind: "ticket", ticketID });
       dependencies.setAgentOpen(true);
       await new Promise<void>((resolve) => onSettled(resolve));
       await dependencies.refreshConversation(projectID, ticketID).catch(() => {});
     } else {
-      dependencies.setSecondaryPane?.("chat");
       dependencies.setAgentOpen(true);
     }
     if (dependencies.assistantPending()) return;

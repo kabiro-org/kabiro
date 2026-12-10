@@ -2172,3 +2172,56 @@ test("HTTP streaming: response cookies bounds/rejections, SSE, cancel, slow cons
     });
   }
 });
+
+test.each([
+  {
+    name: "parent then child connect, ready, and close emits connected/ready/disconnected",
+    run: (f: ReturnType<typeof createHub>) => {
+      f.hub.open(f.parent);
+      f.helloP(true);
+      f.hub.open(f.child);
+      f.helloC();
+      f.hub.close(f.child);
+    },
+    expected: [
+      "attempt:source-ready",
+      "attempt:connected",
+      "attempt:ready",
+      "attempt:disconnected",
+    ],
+  },
+  {
+    name: "child then parent connect, ready, and revoke emits connected/ready/disconnected",
+    run: (f: ReturnType<typeof createHub>) => {
+      f.hub.open(f.child);
+      f.helloC();
+      f.hub.open(f.parent);
+      f.helloP(true);
+      f.hub.revoke("attempt");
+    },
+    expected: ["attempt:connected", "attempt:ready", "attempt:disconnected"],
+  },
+  {
+    name: "throwing listener never blocks sibling connectivity listeners",
+    run: (f: ReturnType<typeof createHub>) => {
+      f.hub.onConnectivityChange(() => {
+        throw new Error("advisory listener error");
+      });
+      f.hub.open(f.parent);
+      f.hub.open(f.child);
+    },
+    expected: ["attempt:connected"],
+  },
+])("Hub connectivity bridge: $name", ({ run, expected }) =>
+  withHub({}, (f) => {
+    const events: string[] = [];
+    const unsubscribe = f.hub.onConnectivityChange((attemptID, event) => {
+      events.push(`${attemptID}:${event}`);
+    });
+    run(f);
+    unsubscribe();
+    f.hub.open(connSock("parent"));
+    f.hub.open(connSock("child"));
+    expect(events).toEqual([...expected]);
+  }),
+);

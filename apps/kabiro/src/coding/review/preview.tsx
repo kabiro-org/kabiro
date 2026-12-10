@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { ReviewPanel } from "./panel";
 import {
@@ -177,13 +178,13 @@ export function PreviewReview(props: {
       return () => frame?.removeEventListener("load", reload);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => props.active,
     (active) => {
       if (!active) stop();
     },
   );
-  createEffect(
+  createChangeEffect(
     () => ({ doc: previewDoc(), items: reviewData().feedback, active: commenting() }),
     ({ doc, items, active }) => {
       if (doc.kind !== "loaded") return;

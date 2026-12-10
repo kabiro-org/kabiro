@@ -143,6 +143,7 @@ export type ServicesWiringInput = {
   platform: PlatformSubsystem;
   runtime: RuntimeSubsystem;
   product: ProductSubsystem;
+  hooks?: WiringHooks;
 };
 
 /**

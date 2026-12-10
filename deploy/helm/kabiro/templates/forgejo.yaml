@@ -61,6 +61,9 @@ spec:
             - {name: FORGEJO__oauth2_client__ACCOUNT_LINKING, value: disabled}
             - {name: FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION, value: "false"}
             - {name: FORGEJO__oauth2__DEFAULT_APPLICATIONS, value: "git-credential-oauth,git-credential-manager"}
+            - {name: FORGEJO__oauth2__ACCESS_TOKEN_EXPIRATION_TIME, value: "3600"}
+            - {name: FORGEJO__oauth2__REFRESH_TOKEN_EXPIRATION_TIME, value: "24"}
+            - {name: FORGEJO__session__SESSION_LIFE_TIME, value: "86400"}
             - {name: FORGEJO__server__DISABLE_SSH, value: "true"}
             - {name: FORGEJO__server__LFS_START_SERVER, value: "false"}
             - {name: FORGEJO__server__HTTP_PORT, value: "3000"}

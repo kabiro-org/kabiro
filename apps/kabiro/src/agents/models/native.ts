@@ -12,6 +12,7 @@ export const nativeEndpoints = {
   openai: "https://api.openai.com/v1",
   anthropic: "https://api.anthropic.com/v1",
   deepseek: "https://api.deepseek.com",
+  google: "https://generativelanguage.googleapis.com/v1beta",
 } as const satisfies Record<ModelProvider, string>;
 
 // Exact reviewed IDs only. The Sol snapshot is already qualified by
@@ -22,7 +23,27 @@ const openaiResponsesOptions = new Map<string, { store: false; reasoningEffort?:
   ["gpt-6.1-sol-2026-09-29", { store: false }],
 ]);
 
-export async function providerCatalogue() {
+const LEGACY_OR_DATED_MODEL_RE =
+  /^(?:gpt-3\.5|gpt-4$|gpt-4-turbo|o1(?:-|$))|-\d{4}-\d{2}-\d{2}$|-202\d{5}$/;
+
+export function isModernCatalogueModel(id: string): boolean {
+  return !LEGACY_OR_DATED_MODEL_RE.test(id);
+}
+
+function compareModelsNewestFirst(a: string, b: string): number {
+  const rank = (id: string) => {
+    const match = id.match(/(\d+(?:\.\d+)?)/);
+    return match ? Number.parseFloat(match[1] ?? "0") : 0;
+  };
+  const diff = rank(b) - rank(a);
+  if (diff !== 0) return diff;
+  return a.localeCompare(b);
+}
+
+type ProviderCatalogue = Awaited<ReturnType<typeof loadProviderCatalogue>>;
+let cachedProviderCatalogue: Promise<ProviderCatalogue> | undefined;
+
+async function loadProviderCatalogue() {
   const { getProviderConfig } = await import("@mastra/core/llm");
   return modelProvider.options.map((provider) => {
     const upstream = getProviderConfig(provider);
@@ -30,17 +51,34 @@ export async function providerCatalogue() {
     return {
       provider,
       label: upstream.name,
-      // The upstream catalogue includes image, embedding and Realtime models.
+      // The upstream catalogue includes image, embedding, Realtime, and legacy/dated models.
       // These are not candidates for Kabiro's text/tool conversation roles.
       // Explicit deployment/connection model IDs remain separately configurable.
-      models: upstream.models.filter(
-        (id) =>
-          modelIdInput.safeParse(id).success &&
-          (provider !== "openai" ||
-            !/^(?:chatgpt-image|gpt-image|gpt-realtime|text-embedding)(?:-|$)/.test(id)),
-      ),
+      models: upstream.models
+        .filter(
+          (id) =>
+            modelIdInput.safeParse(id).success &&
+            isModernCatalogueModel(id) &&
+            (provider !== "openai" ||
+              !/^(?:chatgpt-image|gpt-image|gpt-realtime|text-embedding)(?:-|$)/.test(id)) &&
+            (provider !== "google" ||
+              (!/^(?:lyria|deep-research)(?:-|$)/.test(id) &&
+                !/(?:-image|-tts|-live|-embedding|computer-use)(?:-|$)/.test(id))),
+        )
+        .sort(compareModelsNewestFirst),
     };
   });
+}
+
+export function providerCatalogue(): Promise<ProviderCatalogue> {
+  if (!cachedProviderCatalogue) {
+    const pending = loadProviderCatalogue().catch((error) => {
+      if (cachedProviderCatalogue === pending) cachedProviderCatalogue = undefined;
+      throw error;
+    });
+    cachedProviderCatalogue = pending;
+  }
+  return cachedProviderCatalogue;
 }
 
 export function validateModelEndpoint(
@@ -105,6 +143,10 @@ export async function nativeModel(
       case "deepseek": {
         const { createDeepSeek } = await import("@ai-sdk/deepseek");
         return createDeepSeek(options)(id);
+      }
+      case "google": {
+        const { createGoogleGenerativeAI } = await import("@ai-sdk/google");
+        return createGoogleGenerativeAI(options)(id);
       }
       case "openai": {
         const { createOpenAI } = await import("@ai-sdk/openai");

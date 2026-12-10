@@ -149,7 +149,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     userID,
     state.selectedProjectID,
     state.assistantTicketID,
-    studio.assistantSpace,
+    state.assistantSpace,
   );
   const assistantContextLoading = () =>
     Boolean(
@@ -159,6 +159,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   const conversationState = createConversationState({
     projectID: state.selectedProjectID,
     ticketID: state.assistantTicketID,
+    space: state.assistantSpace,
     selection: conversationSelection,
     onEntry(entry) {
       const parsed = epicProposalInput.safeParse(entry.payload["epicProposal"]);
@@ -240,7 +241,6 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     workspaces,
     board,
     windowState,
-    studio,
     agentState,
     presentation,
     conversationSelection,
@@ -303,8 +303,8 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     selectedProjectID: state.selectedProjectID,
     selectedTicketID: state.selectedTicketID,
     assistantTicketID: state.assistantTicketID,
+    chatTarget: state.chatTarget,
     studio,
-    setChatThreadTicketID: state.setChatThreadTicketID,
     assistantContextLoading,
     assistantPending,
     runtimeState: {
@@ -338,9 +338,8 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
 
   bindKabiroDesktopPersistence({
     selectedProjectID: state.selectedProjectID,
-    chatOpen: viewModels.projectBoardModel.chatOpen,
-    chatThreadTicketID: state.chatThreadTicketID,
-    setChatThreadTicketID: state.setChatThreadTicketID,
+    chatTarget: state.chatTarget,
+    setChatTarget: state.setChatTarget,
     completedReceipts: state.completedReceipts,
     setCompletedReceipts: state.setCompletedReceipts,
     windowState,

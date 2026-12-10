@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { identityConfiguration } from "#domain/identity";
 import { createIdentityConfiguration } from "../../apps/kabiro/src/platform/access/identity-configuration";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
@@ -286,6 +286,11 @@ test("native company sign-in check survives restart and unrelated state cookies 
       await database.client`SELECT user_id FROM kabiro.project_membership WHERE user_id=${testSession?.userID ?? admin.user.id}`,
     ).toHaveLength(0);
     expect((await control.activate(admin.user.id, secondID)).mode).toBe("oidc");
+    expect(await control.currentPolicy()).toEqual({
+      sessionDays: 7,
+      companySignIn: true,
+      emergencyOnly: false,
+    });
     expect(
       await database.client`SELECT id FROM auth.session WHERE login_method='identity-test'`,
     ).toHaveLength(0);
@@ -334,7 +339,16 @@ test("native company sign-in check survives restart and unrelated state cookies 
       [provider.issuer],
     );
     await unavailable.bootstrap();
-    expect(unavailable.policy.companySignIn).toBe(true);
+    expect(unavailable.policy).toEqual({
+      sessionDays: 7,
+      companySignIn: true,
+      emergencyOnly: true,
+    });
+    expect(await unavailable.currentPolicy()).toEqual({
+      sessionDays: 7,
+      companySignIn: true,
+      emergencyOnly: true,
+    });
     expect(
       await unavailable.session(new Request(fixture.base, { headers: { cookie: adminCookie } })),
     ).not.toBeNull();
@@ -359,3 +373,171 @@ test("native company sign-in check survives restart and unrelated state cookies 
     await fixture.dispose();
   }
 }, 60_000);
+
+describe("createIdentityConfiguration currentPolicy and onSessionsInvalidated", () => {
+  type StoreValue = {
+    commandID: string;
+    fingerprint: string;
+    configuration: ReturnType<typeof identityConfiguration.parse>;
+  };
+  let fixture: Awaited<ReturnType<typeof kabiroProcess>> | undefined;
+  let database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]> | undefined;
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let previousBase: string | undefined;
+  let control: ReturnType<typeof createIdentityConfiguration> | undefined;
+  let adminID = "";
+  let invalidations = 0;
+  let failInvalidation = false;
+  const vault = new Map<string, StoreValue>();
+
+  const extractCookies = (response: Response) =>
+    response.headers
+      .getSetCookie()
+      .map((value) => value.split(";")[0])
+      .join("; ");
+
+  beforeAll(async () => {
+    fixture = await kabiroProcess();
+    database = fixture.connect();
+    previousBase = process.env["KABIRO_BASE_URL"];
+    process.env["KABIRO_BASE_URL"] = fixture.base;
+    control = createIdentityConfiguration(
+      database,
+      "invalidation-hmac-key",
+      {
+        configured: true,
+        read: async (key) => vault.get(key),
+        create: async (key, value) => {
+          vault.set(key, value);
+        },
+      },
+      [],
+      {
+        onSessionsInvalidated: async () => {
+          invalidations++;
+          if (failInvalidation) throw new Error("Simulated listener error");
+        },
+      },
+    );
+    await control.bootstrap();
+    const [manager] = await database.client<{ id: string }[]>`
+      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
+    if (!manager) throw new Error("Emergency administrator missing");
+    adminID = manager.id;
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: Number(new URL(fixture.base).port),
+      fetch: (request) => {
+        if (!control) throw new Error("Control missing");
+        return control.handler(request);
+      },
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await server?.stop(true);
+    await database?.client.end();
+    await fixture?.dispose();
+    if (previousBase === undefined) delete process.env["KABIRO_BASE_URL"];
+    else process.env["KABIRO_BASE_URL"] = previousBase;
+  });
+
+  test.each([
+    {
+      name: "activate fires onSessionsInvalidated once and refreshes currentPolicy",
+      kind: "activate" as const,
+      shouldFailListener: false,
+      expectedDelta: 1,
+    },
+    {
+      name: "POST /api/auth/sign-out fires onSessionsInvalidated on 2xx",
+      kind: "sign-out" as const,
+      shouldFailListener: false,
+      expectedDelta: 1,
+    },
+    {
+      name: "POST /api/auth/sign-out swallows listener errors without breaking 200 response",
+      kind: "sign-out" as const,
+      shouldFailListener: true,
+      expectedDelta: 1,
+    },
+    {
+      name: "GET /api/auth/get-session does not fire onSessionsInvalidated",
+      kind: "get-session" as const,
+      shouldFailListener: false,
+      expectedDelta: 0,
+    },
+  ])("$name", async ({ kind, shouldFailListener, expectedDelta }) => {
+    if (!fixture || !database || !control) throw new Error("Fixture not initialized");
+    failInvalidation = shouldFailListener;
+    const before = invalidations;
+
+    if (kind === "activate") {
+      expect(await control.currentPolicy()).toEqual({
+        sessionDays: 7,
+        companySignIn: false,
+        emergencyOnly: false,
+      });
+      const commandID = crypto.randomUUID();
+      await control.save(adminID, {
+        commandID,
+        version: 0,
+        configuration: identityConfiguration.parse({ mode: "local", sessionDays: 14 }),
+      });
+      await control.activate(adminID, commandID);
+      expect(invalidations - before).toBe(expectedDelta);
+      // Idempotent replay of an already-active command must not fire again.
+      await control.activate(adminID, commandID);
+      expect(invalidations - before).toBe(expectedDelta);
+      expect(await control.currentPolicy()).toEqual({
+        sessionDays: 14,
+        companySignIn: false,
+        emergencyOnly: false,
+      });
+
+      const unavailable = createIdentityConfiguration(database, "invalidation-hmac-key", {
+        configured: true,
+        read: async () => {
+          throw new Error("Protected store unavailable");
+        },
+        create: async () => {
+          throw new Error("Protected store unavailable");
+        },
+      });
+      expect(await unavailable.currentPolicy()).toEqual({
+        sessionDays: 14,
+        companySignIn: true,
+        emergencyOnly: true,
+      });
+      return;
+    }
+
+    const login = await fetch(`${fixture.base}/api/auth/sign-in/email`, {
+      method: "POST",
+      headers: { origin: fixture.base, "content-type": "application/json" },
+      body: JSON.stringify({
+        email: process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local",
+        password: process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password",
+      }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = extractCookies(login);
+
+    if (kind === "sign-out") {
+      const signOut = await fetch(`${fixture.base}/api/auth/sign-out`, {
+        method: "POST",
+        headers: { origin: fixture.base, cookie, "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(signOut.status).toBe(200);
+      expect(invalidations - before).toBe(expectedDelta);
+      return;
+    }
+
+    const sessionRes = await fetch(`${fixture.base}/api/auth/get-session`, {
+      headers: { cookie },
+    });
+    expect(sessionRes.status).toBe(200);
+    expect(invalidations - before).toBe(expectedDelta);
+  });
+});

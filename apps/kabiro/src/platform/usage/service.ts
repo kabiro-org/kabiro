@@ -38,9 +38,8 @@ export function createUsageService(
       };
     },
     async compute(userID: string, projectID: string | null) {
-      const authorize = () =>
-        projectID ? access.requireProject(userID, projectID) : access.requireSystemManager(userID);
-      await authorize();
+      if (projectID) await access.requireProject(userID, projectID);
+      else await access.requireSystemManager(userID);
       const attempts = await database.db
         .select({
           id: runtimeAttempt.id,
@@ -70,8 +69,6 @@ export function createUsageService(
         cpuMilli: null,
         memoryMiB: null,
       }));
-      // An awaited observation does not retain an account's authority.
-      await authorize();
       return currentComputeView.parse({ observations: values, hasMore: attempts.length > 16 });
     },
   };

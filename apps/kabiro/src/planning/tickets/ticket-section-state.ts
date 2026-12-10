@@ -1,7 +1,10 @@
 import { ticketProgress } from "#domain/interface";
 import type { ProjectAgentEvalSummary } from "#domain/project-agents";
+import type { CandidateReviewResult } from "#domain/review";
+import type { AgentTodoItem } from "../../agents/agent/contracts";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import type { TechnicalDesignRevision } from "../../coding/change/contracts";
+import { plainFailureMessage } from "../../shared/command-error";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 export function isActiveTurnState(state: string | undefined): boolean {
@@ -427,4 +430,355 @@ export function formatAgentEvalGateLine(
       total: summary.total,
     }),
   };
+}
+
+type BuildPhaseId = "workspace" | "code" | "checks" | "review";
+type BuildPhaseState = "done" | "active" | "upcoming";
+
+export type BuildStatusView = {
+  phases: ReadonlyArray<{ id: BuildPhaseId; labelKey: TranslationKey; state: BuildPhaseState }>;
+  activePhase: BuildPhaseId;
+  activityKey: TranslationKey;
+  buildActivity: string | undefined;
+  todos: readonly AgentTodoItem[] | undefined;
+  verificationSummary: string | undefined;
+  reviewCriteria: CandidateReviewResult["criteria"] | undefined;
+  criteriaPassed: number;
+  criteriaTotal: number;
+};
+
+export type TicketRecoveryAction = {
+  kind: "retry-promotion" | "resume-checks" | "retry-review";
+  message: string;
+  actionLabel: string;
+  run: () => void;
+};
+
+const BUILD_PHASES: ReadonlyArray<{ id: BuildPhaseId; labelKey: TranslationKey }> = [
+  { id: "workspace", labelKey: "tickets.buildPhaseWorkspace" },
+  { id: "code", labelKey: "tickets.buildPhaseCode" },
+  { id: "checks", labelKey: "tickets.buildPhaseChecks" },
+  { id: "review", labelKey: "tickets.buildPhaseReview" },
+];
+
+const TERMINAL_CHANGE_STATES = new Set(["delivered", "delivering", "cancelled", "cancelling"]);
+const ACTIVE_CHANGE_STATES = new Set(["branch-pending", "starting", "working", "verifying"]);
+const STARTING_RUNTIME_STATES = new Set(["pending", "starting", "provisioning", "booting"]);
+const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
+
+function resolveActiveBuildPhase(options: {
+  change: TicketWorkspaceProps["change"];
+  implementationBusy: boolean;
+  computeWait: string | null | undefined;
+  correctionActive: boolean;
+  checksActive: boolean;
+  reviewActive: boolean;
+}): BuildPhaseId {
+  const { change, implementationBusy, computeWait, correctionActive, checksActive, reviewActive } =
+    options;
+  if (
+    correctionActive ||
+    (change?.buildTurnPurpose === "review" && isActiveTurnState(change.buildTurnState))
+  ) {
+    return "code";
+  }
+  if (reviewActive && !implementationBusy) return "review";
+  if (checksActive && (!implementationBusy || change?.implementationState === "committed")) {
+    return "checks";
+  }
+  const activelyCoding =
+    change?.implementationState === "working" ||
+    change?.buildTurnState === "running" ||
+    change?.state === "working";
+  const workspaceStarting =
+    Boolean(computeWait) ||
+    !change ||
+    change.state === "branch-pending" ||
+    change.state === "starting" ||
+    STARTING_RUNTIME_STATES.has(change.runtimeState ?? "") ||
+    (change.implementationState === "starting" && change.buildTurnState !== "running");
+  if (workspaceStarting && !activelyCoding) return "workspace";
+  return "code";
+}
+
+function resolveBuildActivityKey(options: {
+  activePhase: BuildPhaseId;
+  change: TicketWorkspaceProps["change"];
+  delivery: TicketWorkspaceProps["delivery"];
+  verificationState: string | undefined;
+  computeWait: string | null | undefined;
+  correctionActive: boolean;
+}): TranslationKey {
+  const { activePhase, change, delivery, verificationState, computeWait, correctionActive } =
+    options;
+  if (computeWait) return "tickets.buildActivityComputeWait";
+  if (correctionActive) return "tickets.buildActivityFixingChecks";
+  if (activePhase === "workspace") {
+    return change?.runtimeState === "starting" || change?.runtimeState === "provisioning"
+      ? "tickets.buildActivityStartingWorkspace"
+      : "tickets.buildActivityPreparingWorkspace";
+  }
+  if (activePhase === "code") {
+    if (change?.buildTurnPurpose === "review") return "tickets.buildActivityAddressingReview";
+    if (change?.buildTurnState === "pending" || change?.buildTurnState === "dispatching") {
+      return "tickets.buildActivityDispatchingAgent";
+    }
+    return "tickets.buildActivityWritingCode";
+  }
+  if (activePhase === "checks") {
+    if (delivery?.verificationComputeWait) return "tickets.buildActivityChecksCapacity";
+    if (verificationState === "pending" || verificationState === "runner-starting") {
+      return "tickets.buildActivityPreparingChecks";
+    }
+    return "tickets.buildActivityRunningChecks";
+  }
+  return delivery?.reviewState === "pending"
+    ? "tickets.buildActivityPreparingReview"
+    : "tickets.buildActivityRunningReview";
+}
+
+export function resolveBuildStatus(options: {
+  change?: TicketWorkspaceProps["change"];
+  delivery?: TicketWorkspaceProps["delivery"];
+  implementationBusy: boolean;
+  computeWait?: string | null | undefined;
+  trashed?: boolean | undefined;
+  buildTodos?: readonly AgentTodoItem[] | undefined;
+  buildActivity?: string | undefined;
+}): BuildStatusView | undefined {
+  if (options.trashed) return undefined;
+  const { change, delivery, implementationBusy, computeWait } = options;
+  if (change && TERMINAL_CHANGE_STATES.has(change.state)) return undefined;
+
+  const verificationState = delivery?.verificationState ?? change?.verificationState;
+  const reviewState = delivery?.reviewState;
+  const checksPaused = Boolean(delivery?.checksStopId);
+  const correctionActive = isActiveTurnState(delivery?.correctionState);
+  const checksActive =
+    !checksPaused &&
+    (["pending", "runner-starting", "running"].includes(verificationState ?? "") ||
+      change?.state === "verifying");
+  const reviewActive =
+    !checksPaused &&
+    (["pending", "running"].includes(reviewState ?? "") ||
+      (verificationState === "succeeded" &&
+        !reviewState &&
+        change?.implementationState === "committed" &&
+        !implementationBusy));
+
+  const isActive =
+    implementationBusy ||
+    ACTIVE_CHANGE_STATES.has(change?.state ?? "") ||
+    checksActive ||
+    reviewActive ||
+    correctionActive;
+  if (!isActive) return undefined;
+
+  const activePhase = resolveActiveBuildPhase({
+    change,
+    implementationBusy,
+    computeWait,
+    correctionActive,
+    checksActive,
+    reviewActive,
+  });
+  const activeIndex = BUILD_PHASES.findIndex((phase) => phase.id === activePhase);
+  const phases = BUILD_PHASES.map((phase, index) => ({
+    ...phase,
+    state: (index < activeIndex
+      ? "done"
+      : index === activeIndex
+        ? "active"
+        : "upcoming") as BuildPhaseState,
+  }));
+
+  const buildActivity = options.buildActivity?.trim() || undefined;
+  const todos = options.buildTodos?.length ? options.buildTodos : undefined;
+  const verificationSummary = delivery?.verificationSummary?.trim() || undefined;
+  const reviewCriteria = delivery?.reviewCriteria?.length ? delivery.reviewCriteria : undefined;
+  const criteriaTotal = reviewCriteria?.length ?? 0;
+  const criteriaPassed = reviewCriteria?.filter((item) => item.status === "passed").length ?? 0;
+
+  return {
+    phases,
+    activePhase,
+    activityKey: resolveBuildActivityKey({
+      activePhase,
+      change,
+      delivery,
+      verificationState,
+      computeWait,
+      correctionActive,
+    }),
+    buildActivity,
+    todos,
+    verificationSummary,
+    reviewCriteria,
+    criteriaPassed,
+    criteriaTotal,
+  };
+}
+
+function canRetryReviewChange(change: TicketWorkspaceProps["change"]): boolean {
+  if (!change) return false;
+  if (change.state === "active") return true;
+  const recoverableState = change.state === "starting" || change.state === "failed";
+  const stoppedRuntime = change.runtimeState === "stopped" || change.runtimeState === "failed";
+  return recoverableState && stoppedRuntime;
+}
+
+export function resolveTicketRecoveryAction(options: {
+  workspace: TicketWorkspaceProps;
+  implementationBusy: boolean;
+  canDeliver: boolean;
+}): TicketRecoveryAction | undefined {
+  const { workspace, implementationBusy, canDeliver } = options;
+  const ticket = workspace.current.ticket;
+  const change = workspace.change;
+  const delivery = workspace.delivery;
+  if (ticket.trashedAt || !change) return undefined;
+
+  if (
+    workspace.canDevelop &&
+    workspace.onRetryPromotion &&
+    change.state === "delivering" &&
+    delivery?.mergeState === "succeeded" &&
+    delivery.promotionState === "failed" &&
+    delivery.promotionId
+  ) {
+    return {
+      kind: "retry-promotion",
+      message: delivery.promotionFailure
+        ? plainFailureMessage(delivery.promotionFailure)
+        : t("tickets.checksMainPreviewNeedsAttention"),
+      actionLabel: t("tickets.actionRetryMainPreview"),
+      run: () => workspace.onRetryPromotion?.(change.id),
+    };
+  }
+
+  if (
+    workspace.canDevelop &&
+    workspace.onResumeChecks &&
+    !implementationBusy &&
+    (delivery?.checksStopId || delivery?.checksRetryAttemptId)
+  ) {
+    return {
+      kind: "resume-checks",
+      message: delivery.checksStopId
+        ? t("tickets.checksDetailPaused")
+        : delivery.verificationPreparationFailure
+          ? plainFailureMessage(delivery.verificationPreparationFailure)
+          : t("tickets.checksEnvFailed"),
+      actionLabel: delivery.checksStopId
+        ? t("tickets.actionResumeChecks")
+        : t("tickets.actionRetryChecks"),
+      run: () => workspace.onResumeChecks?.(change.id),
+    };
+  }
+
+  if (
+    !canDeliver &&
+    !implementationBusy &&
+    workspace.onRetryReview &&
+    canRetryReviewChange(change) &&
+    RETRY_REVIEW_STATES.has(delivery?.reviewState ?? "")
+  ) {
+    return {
+      kind: "retry-review",
+      message:
+        delivery?.reviewState === "incomplete"
+          ? t("tickets.checksAutoReviewIncomplete")
+          : t("tickets.checksAutoReviewInterrupted"),
+      actionLabel: t("tickets.actionRetryReview"),
+      run: () => workspace.onRetryReview?.(change.id),
+    };
+  }
+
+  return undefined;
+}
+
+type CheckDetailsInput = TicketWorkspaceProps["delivery"];
+
+export function resolveAlertOnlyLabel(
+  details: CheckDetailsInput,
+  hasPrepFailure: boolean,
+  waitingForCapacity: boolean,
+): string | undefined {
+  if (details?.checksStopId) return t("tickets.checksPaused");
+  if (details?.promotionFailure) return t("tickets.checksMainPreviewNeedsAttention");
+  if (details?.cleanupError) return t("tickets.checksCleanupAttention");
+  if (hasPrepFailure) return t("tickets.checksPrepNeedsAttention");
+  if (waitingForCapacity) return t("tickets.checksWaitingCapacity");
+  return undefined;
+}
+
+function resolveSucceededVerificationLabel(reviewState: string | undefined): string {
+  if (reviewState === "passed") return t("tickets.checksAndReviewPassed");
+  if (reviewState === "changes-requested") return t("tickets.checksReviewFoundDefects");
+  if (reviewState === "incomplete") return t("tickets.checksAutoReviewIncomplete");
+  if (["failed", "stopped", "uncertain"].includes(reviewState ?? ""))
+    return t("tickets.checksAutoReviewInterrupted");
+  return t("tickets.checksRunningAutoReview");
+}
+
+export function resolveVerificationStateLabel(
+  details: CheckDetailsInput,
+  waitingForCapacity: boolean,
+): string | undefined {
+  switch (details?.verificationState) {
+    case "succeeded":
+      return resolveSucceededVerificationLabel(details.reviewState);
+    case "failed":
+      return details.verificationFailureKind === "execution-failed"
+        ? t("tickets.checksEnvFailed")
+        : t("tickets.checksNeedAttention");
+    case "running":
+      return t("tickets.checksRunning");
+    case "runner-starting":
+    case "pending":
+      if (details.verificationPreparationFailure) return t("tickets.checksPrepNeedsAttention");
+      return waitingForCapacity ? t("tickets.checksWaitingCapacity") : t("tickets.checksPreparing");
+    case "cancelled":
+      return t("tickets.checksStopped");
+    default:
+      return undefined;
+  }
+}
+
+export function resolveCheckDetailSummary(
+  details: CheckDetailsInput,
+  unsubmitted: boolean,
+  passed: boolean,
+  waitingForCapacity: boolean,
+): string {
+  if (unsubmitted) return t("tickets.checksDetailUnsubmitted");
+  if (details?.checksStopId) return t("tickets.checksDetailPaused");
+  if (details?.promotionState) return t("tickets.checksDetailMerged");
+  if (details?.approvedAt) return t("tickets.checksDetailApproved");
+  if (passed) return t("tickets.checksDetailNeedsApproval");
+  if (waitingForCapacity) return t("tickets.checksCapacityMessage");
+  return t("tickets.checksDetailBlocked");
+}
+
+export function resolveBuildingDetailSummary(
+  verificationState: string | undefined,
+  preparing: boolean | undefined,
+): string {
+  if (verificationState) return t("tickets.checksDetailCorrectionsNotApproved");
+  return preparing ? t("tickets.checksDetailPreparing") : t("tickets.checksDetailImplementing");
+}
+
+export function isCheckBusy(
+  details: CheckDetailsInput,
+  building: boolean,
+  unsubmitted: boolean,
+): boolean {
+  if (isActiveTurnState(details?.correctionState) || building) return true;
+  if (unsubmitted) return false;
+  if (["pending", "runner-starting", "running"].includes(details?.verificationState ?? ""))
+    return true;
+  return (
+    details?.verificationState === "succeeded" &&
+    (!details.reviewState || ["pending", "running"].includes(details.reviewState))
+  );
 }

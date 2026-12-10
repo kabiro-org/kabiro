@@ -1,13 +1,16 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
+import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import { Textarea } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
-import { MarkdownEditor } from "../editor/markdown-editor";
+import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/client";
+import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
+import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { MarkdownReader } from "../editor/markdown-reader";
 import type {
   KnowledgeGeneration,
@@ -125,12 +128,14 @@ function ConflictCompareSection(props: {
           </pre>
         </article>
       </div>
-      <button type="button" class="quiet-button" onClick={props.onKeepDraft}>
-        {t("knowledge.wikiKeepDraft")}
-      </button>
-      <button type="button" class="quiet-button" onClick={props.onUseSavedPage}>
-        {t("knowledge.wikiUseSavedPage")}
-      </button>
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        <Button variant="quiet" size="sm" onClick={props.onKeepDraft}>
+          {t("knowledge.wikiKeepDraft")}
+        </Button>
+        <Button variant="quiet" size="sm" onClick={props.onUseSavedPage}>
+          {t("knowledge.wikiUseSavedPage")}
+        </Button>
+      </div>
     </section>
   );
 }
@@ -146,15 +151,12 @@ export function WorkspaceDocument(props: {
   pending: boolean;
   canDevelop: boolean;
   repositoryURL: string;
-  editing: boolean;
   draft?: KnowledgeDraft | undefined;
   dirty: boolean;
   saveState: "idle" | "saving" | "saved" | "failed";
   saveError: string;
   leading: JSX.Element;
   onPageMenuRef(element: HTMLDivElement): void;
-  onBeginEdit(): void;
-  onStopEdit(): void;
   onChangeDraft(field: "title" | "body", value: string): void;
   onSave(): void;
   onKeepDraft(): void;
@@ -176,11 +178,14 @@ export function WorkspaceDocument(props: {
   const [sourcesLoading, setSourcesLoading] = createSignal(false);
   let sourceRequest = 0;
   let documentRoot: HTMLDivElement | undefined;
+  let bodyEditor: DocumentEditorHandle | undefined;
+  let headerVoiceHandle: VoiceInputHandle | undefined;
 
   const draftTitle = () => props.draft?.title ?? props.selectedPage?.title ?? "";
   const draftBody = () => props.draft?.body ?? "";
+  const isEditableWikiPage = () => Boolean(!props.openDocument && props.selectedPage);
 
-  createEffect(
+  createChangeEffect(
     () => props.documentKey,
     () => {
       setCompareOpen(false);
@@ -191,7 +196,7 @@ export function WorkspaceDocument(props: {
       setSourcesLoading(false);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => props.canDevelop,
     (develop) => {
       if (develop) return;
@@ -237,58 +242,55 @@ export function WorkspaceDocument(props: {
             )}
           </Show>
           <Show
-            when={props.editing && !props.openDocument}
+            when={isEditableWikiPage()}
             fallback={
-              <h2
-                class="m-0 min-w-0 flex-1 p-0 font-display text-2xl leading-[1.15] font-normal tracking-[var(--tracking-tight)] italic [overflow-wrap:anywhere]"
-                aria-label={props.openDocument?.title ?? draftTitle()}
-              >
-                <Show when={!props.openDocument} fallback={props.openDocument?.title}>
-                  <button
-                    type="button"
-                    class="knowledge-title-button block min-h-0 w-full rounded-xs bg-transparent p-0 text-left [font:inherit] tracking-[inherit] whitespace-normal [overflow-wrap:anywhere] hover:bg-transparent"
-                    aria-label={t("knowledge.wikiEditTitleAria", { title: draftTitle() })}
-                    title={t("knowledge.wikiEditTitle")}
-                    onClick={props.onBeginEdit}
-                  >
-                    {draftTitle()}
-                  </button>
-                </Show>
-              </h2>
+              <DocumentTitle
+                label={props.openDocument?.title ?? draftTitle()}
+                value={props.openDocument?.title ?? draftTitle()}
+                editable={false}
+              />
             }
           >
-            <Textarea
-              class="m-0 min-h-0 w-full min-w-0 flex-1 resize-none rounded-xs border-0 bg-transparent p-0 font-display text-2xl leading-[1.15] font-normal tracking-[var(--tracking-tight)] text-ink italic shadow-none [field-sizing:content] [overflow-wrap:anywhere]"
-              aria-label={t("knowledge.wikiPageTitle")}
-              rows={1}
-              maxlength={200}
+            <DocumentTitle
+              class="flex-1"
+              label={t("knowledge.wikiPageTitle")}
               value={draftTitle()}
-              onValueChange={(value) => props.onChangeDraft("title", value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.preventDefault();
+              editable={true}
+              onChange={(value) => props.onChangeDraft("title", value)}
+              onEnter={() => {
+                const target =
+                  bodyEditor?.element ??
+                  documentRoot?.querySelector<HTMLElement>(
+                    ".markdown-editor .ProseMirror, .markdown-editor textarea",
+                  );
+                target?.focus();
               }}
             />
           </Show>
         </div>
         <WorkspaceActionBar label={t("knowledge.wikiActions")} leading={props.leading}>
-          <Show when={props.editing && !props.openDocument}>
-            <button
-              type="button"
-              class="workspace-action"
-              data-primary="true"
-              onClick={props.onStopEdit}
-            >
-              {t("knowledge.wikiDoneEditing")}
-            </button>
+          <Show when={isEditableWikiPage()}>
+            <span class="inline-flex items-center not-has-[.voice-input-control]:hidden">
+              <VoiceInputButton
+                compact
+                onHandle={(handle) => {
+                  headerVoiceHandle = handle;
+                }}
+                onTranscript={(transcript) => {
+                  bodyEditor?.insertText(transcript);
+                }}
+              />
+            </span>
           </Show>
           <Show when={props.draft?.conflict}>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               class="workspace-action"
               onClick={() => setCompareOpen((open) => !open)}
             >
               {t("knowledge.wikiCompareChanges")}
-            </button>
+            </Button>
           </Show>
           <Show
             when={
@@ -307,14 +309,9 @@ export function WorkspaceDocument(props: {
             )}
           </Show>
           <Show when={props.openDocument && props.canDevelop}>
-            <button
-              type="button"
-              class="workspace-action"
-              data-primary="true"
-              onClick={props.onOpenIDE}
-            >
+            <Button variant="primary" size="sm" onClick={props.onOpenIDE}>
               {t("knowledge.wikiOpenProjectIde")}
-            </button>
+            </Button>
           </Show>
           <div
             class="knowledge-page-actions relative"
@@ -322,7 +319,7 @@ export function WorkspaceDocument(props: {
               props.onPageMenuRef(element);
             }}
           >
-            <Show when={props.selectedPage && !props.openDocument}>
+            <Show when={isEditableWikiPage()}>
               <Menu open={pageMenuOpen()} onOpenChange={setPageMenuOpen}>
                 <MenuTrigger
                   class="workspace-action workspace-menu-trigger"
@@ -336,25 +333,6 @@ export function WorkspaceDocument(props: {
                   align="end"
                   aria-label={t("knowledge.wikiPageOptions")}
                 >
-                  <Show when={!props.editing}>
-                    <MenuItem
-                      value="edit"
-                      class={PAGE_MENU_ITEM_CLASS}
-                      onSelect={() => {
-                        props.onBeginEdit();
-                        requestAnimationFrame(() =>
-                          documentRoot
-                            ?.querySelector<HTMLTextAreaElement>(".knowledge-title-row textarea")
-                            ?.focus({ preventScroll: true }),
-                        );
-                      }}
-                    >
-                      <MenuItemIcon>
-                        <Icon name="file" />
-                      </MenuItemIcon>
-                      {t("knowledge.wikiEditPage")}
-                    </MenuItem>
-                  </Show>
                   <MenuItem
                     value="history"
                     class={PAGE_MENU_ITEM_CLASS}
@@ -380,14 +358,6 @@ export function WorkspaceDocument(props: {
                     </MenuItemIcon>
                     {t("knowledge.wikiUpdateProject")}
                   </MenuItem>
-                  <Show when={props.editing}>
-                    <MenuItem value="read" class={PAGE_MENU_ITEM_CLASS} onSelect={props.onStopEdit}>
-                      <MenuItemIcon>
-                        <Icon name="knowledge" />
-                      </MenuItemIcon>
-                      {t("knowledge.wikiReadPage")}
-                    </MenuItem>
-                  </Show>
                   <PageSourcesSection
                     canDevelop={props.canDevelop}
                     loading={sourcesLoading()}
@@ -414,11 +384,6 @@ export function WorkspaceDocument(props: {
         </WorkspaceActionBar>
         <Show when={!props.openDocument}>
           <div class="workspace-heading-meta knowledge-heading-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-            <Show when={props.editing}>
-              <span class="knowledge-editing-badge inline-flex items-center rounded-pill border border-line-accent bg-accent px-2 py-0.5 text-xs leading-[var(--leading-label)] font-medium text-river-deep">
-                {t("knowledge.wikiEditing")}
-              </span>
-            </Show>
             <SaveFeedback
               state={resolveSaveFeedbackState(props.saveState, props.saveError, props.dirty)}
             />
@@ -431,14 +396,14 @@ export function WorkspaceDocument(props: {
           role="alert"
         >
           <span>{sentence(props.saveError || t("knowledge.wikiSaveFailed"))}</span>
-          <button
-            type="button"
-            class="quiet-button"
+          <Button
+            variant="quiet"
+            size="sm"
             disabled={props.saveState === "saving"}
             onClick={props.onSave}
           >
             {t("common.retry")}
-          </button>
+          </Button>
         </div>
       </Show>
       <Show when={compareOpen() && props.draft?.conflict}>
@@ -456,21 +421,12 @@ export function WorkspaceDocument(props: {
         />
       </Show>
       <Show
-        when={props.editing}
+        when={isEditableWikiPage()}
         fallback={
           <MarkdownReader
             class="knowledge-article markdown-body w-full p-0 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0"
-            label={
-              props.openDocument
-                ? t("knowledge.wikiRepositoryDocument")
-                : t("knowledge.wikiEditBody")
-            }
+            label={t("knowledge.wikiRepositoryDocument")}
             scopeKey={`${props.projectID}:${props.openDocument?.path ?? props.selectedPage?.id}`}
-            onNavigate={props.openDocument ? undefined : props.onNavigate}
-            wikiPages={
-              props.openDocument ? undefined : props.pages.filter((page) => page.state === "active")
-            }
-            onEdit={props.openDocument ? undefined : props.onBeginEdit}
             value={
               props.openDocument
                 ? withoutRepeatedTitle(props.openDocument.body, props.openDocument.title)
@@ -479,14 +435,51 @@ export function WorkspaceDocument(props: {
           />
         }
       >
-        <MarkdownEditor
+        <DocumentEditor
+          editable={true}
+          field="knowledge"
           attachmentScopeKey={`wiki:${props.selectedPage?.id}`}
+          surfaceClass="knowledge-article min-h-48"
+          formattingAriaLabel={t("tickets.editorWikiFormattingAria")}
+          slashMenuAriaLabel={t("tickets.editorWikiBlocksAria")}
+          onHandle={(handle) => {
+            bodyEditor = handle;
+          }}
+          onTriggerVoice={() => {
+            headerVoiceHandle?.toggle();
+          }}
+          onNavigate={props.onNavigate}
           value={draftBody()}
           onChange={(value) => props.onChangeDraft("body", value)}
-          onCreateTicket={
+          toolbarExtraActions={
             props.onCreateTicketFromSelection
-              ? (selectedText) =>
-                  props.onCreateTicketFromSelection?.(selectedText, props.selectedPage?.title)
+              ? ({ selectedText, dismiss }) => (
+                  <>
+                    <span
+                      class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
+                      aria-hidden="true"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      class="h-[var(--editor-format-control-height)] min-h-0 px-2 text-xs font-semibold text-ink"
+                      aria-label={t("tickets.editorCreateTicketAria")}
+                      data-tip={t("tickets.editorCreateTicketTip")}
+                      data-tip-speed="quick"
+                      onClick={() => {
+                        dismiss();
+                        if (selectedText) {
+                          props.onCreateTicketFromSelection?.(
+                            selectedText,
+                            props.selectedPage?.title,
+                          );
+                        }
+                      }}
+                    >
+                      {t("tickets.editorCreateTicketButton")}
+                    </Button>
+                  </>
+                )
               : undefined
           }
         />

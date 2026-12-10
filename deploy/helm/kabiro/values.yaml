@@ -135,6 +135,9 @@ edge:
   serviceAnnotations: {}
   # Bind hostPorts 443 and 2222 on the node (useful for local Kind clusters without a LoadBalancer).
   hostPorts: false
+  # Route Substrate Actors through a chart-managed cluster-internal TLS edge (*.svc.cluster.local).
+  # Automatically enabled when domain ends with .localhost (RFC 6761) and optional for cloud clusters.
+  internalActorTLS: false
   # Optional ServiceAccount annotations (e.g. Azure/AWS/GCP Workload Identity for passwordless ACME DNS-01).
   serviceAccountAnnotations: {}
   resources:

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { resolvedLocale, t } from "../i18n/client";
 import { Icon } from "./icon";
 import { bindSurfaceLayer } from "./popover";
@@ -131,46 +131,49 @@ export function createWorkspaceNavigation(options: {
     },
   );
 
-  createEffect(
+  const layerState = createMemo(
     () => ({
       shown: compact() && open(),
       active: options.active?.() ?? true,
     }),
-    ({ shown, active }) => {
-      if (!active) {
-        close();
-        return;
-      }
-      if (!shown) return;
-      const panel = options.panel();
-      const root = options.root();
-      if (!panel || !root || !opener) return;
-      const position = () => positionNavigationPanel(panel, root, opener);
-      position();
-      const revealFocus = () => {
-        if (panel.contains(document.activeElement))
-          document.activeElement?.scrollIntoView({ block: "nearest" });
-      };
-      panel.addEventListener("focusin", revealFocus);
-      window.addEventListener("resize", position);
-      window.addEventListener("scroll", position, true);
-      const dispose = bindSurfaceLayer(panel, {
-        opener,
-        onDismiss: () => close(),
-      });
-      let disposed = false;
-      queueMicrotask(() => {
-        if (!disposed) revealFocus();
-      });
-      return () => {
-        disposed = true;
-        panel.removeEventListener("focusin", revealFocus);
-        window.removeEventListener("resize", position);
-        window.removeEventListener("scroll", position, true);
-        dispose();
-      };
+    {
+      equals: (prev, next) => prev.shown === next.shown && prev.active === next.active,
     },
   );
+  createEffect(layerState, ({ shown, active }) => {
+    if (!active) {
+      close();
+      return;
+    }
+    if (!shown) return;
+    const panel = options.panel();
+    const root = options.root();
+    if (!panel || !root || !opener) return;
+    const position = () => positionNavigationPanel(panel, root, opener);
+    position();
+    const revealFocus = () => {
+      if (panel.contains(document.activeElement))
+        document.activeElement?.scrollIntoView({ block: "nearest" });
+    };
+    panel.addEventListener("focusin", revealFocus);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    const dispose = bindSurfaceLayer(panel, {
+      opener,
+      onDismiss: () => close(),
+    });
+    let disposed = false;
+    queueMicrotask(() => {
+      if (!disposed) revealFocus();
+    });
+    return () => {
+      disposed = true;
+      panel.removeEventListener("focusin", revealFocus);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      dispose();
+    };
+  });
 
   return {
     id,

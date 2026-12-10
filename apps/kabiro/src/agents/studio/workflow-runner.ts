@@ -177,7 +177,7 @@ async function runAgentNode(
         skills: matchedAgent.skills ?? [],
         knowledgeDocs,
         modelId: resolved.modelId,
-        temperature: matchedAgent.temperature ?? null,
+        reasoningEffort: matchedAgent.reasoningEffort ?? null,
         memoryEnabled: false,
         connection: resolved.connection,
         message: `Workflow "${options.workflow.name}" step "${node.label}" input:\n${JSON.stringify(state.payload, null, 2)}`,

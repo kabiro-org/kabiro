@@ -55,7 +55,7 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
       resourceSpans: [
         resourceSpan(
           [
-            otlpAttr("service.name", "adac-assistant"),
+            otlpAttr("service.name", "demo-assistant"),
             otlpAttr("service.version", "v2.4"),
             otlpAttr("deployment.environment.name", "production"),
           ],
@@ -107,7 +107,7 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
     expect(withPayloads.signals).toHaveLength(1);
     expect(withPayloads.signals[0]?.title).toContain("Upstream payment gateway 503");
     expect(JSON.parse(withPayloads.signals[0]?.context ?? "{}")).toMatchObject({
-      service: "adac-assistant",
+      service: "demo-assistant",
       version: "v2.4",
       environment: "production",
     });

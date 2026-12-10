@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
+import { filterDocumentBlocks } from "../editor/document-model";
 import {
   activeTechnicalDesignState,
   appendEmptyDiagram,
@@ -25,9 +26,11 @@ import {
   hasSuppressedTicketCheckAlert,
   isActiveTurnState,
   localizePromotionState,
+  resolveBuildStatus,
   resolveHeaderPlanningBadges,
   resolveTicketActivityNotice,
   resolveTicketProgressBanner,
+  resolveTicketRecoveryAction,
   resolveTicketSaveError,
   resolveTicketSaveFeedback,
   resolveTicketTechnicalBadge,
@@ -38,10 +41,16 @@ import {
   selectPrimaryHeaderActionId,
 } from "./ticket-workspace-actions";
 import {
-  appendRequirementSectionMarkdown,
-  composeRequirementMarkdown,
+  createTicketDraft,
+  formatRequirementMarkdown,
+  insertStructuredItem,
+  migrateLegacyRequirement,
+  moveStructuredItem,
   parseRequirementMarkdown,
+  removeStructuredItem,
+  resolveTicketWorkflowSteps,
 } from "./ticket-workspace-draft";
+import { getTicketSlashItems } from "./ticket-workspace-slash";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const noop = () => {};
@@ -133,16 +142,7 @@ describe("ticket workspace actions", () => {
       continueTechnical: false,
       technicalPlanningPending: false,
     };
-    const priority = [
-      "restore",
-      "confirm",
-      "retry-promotion",
-      "resume-checks",
-      "retry-review",
-      "revision",
-      "deliver",
-      "follow-up",
-    ];
+    const priority = ["restore", "confirm", "revision", "deliver", "follow-up"];
     let pool = [
       "epic",
       "interview",
@@ -150,9 +150,6 @@ describe("ticket workspace actions", () => {
       "follow-up",
       "deliver",
       "revision",
-      "retry-review",
-      "resume-checks",
-      "retry-promotion",
       "confirm",
       "restore",
     ].map((id) => ({ id }));
@@ -190,7 +187,7 @@ describe("ticket workspace actions", () => {
     expect(selectPrimaryHeaderActionId([{ id: "epic" }], ctx)).toBe("epic");
   });
 
-  test("createTicketWorkspaceActions governs stop, IDE visibility, single primary, and non-blocking technical planning", () => {
+  test("createTicketWorkspaceActions keeps header bar clean of stop/retry buttons while preserving IDE visibility, single primary, and non-blocking technical planning", () => {
     createRoot((dispose) => {
       try {
         const busy = makeActions({
@@ -203,9 +200,7 @@ describe("ticket workspace actions", () => {
             buildTurnState: "running",
           },
         }).headerActions();
-        const stop = busy.find((a) => a.id === "stop");
-        expect(stop).toMatchObject({ label: "Stop implementation", danger: true });
-        expect(stop?.primary).toBeUndefined();
+        expect(busy.some((a) => a.id === "stop")).toBe(false);
         expect(busy.filter((a) => a.primary)).toHaveLength(0);
         expect(busy.some((a) => a.id === "ide")).toBe(true);
 
@@ -244,7 +239,9 @@ describe("ticket workspace actions", () => {
             }),
           },
         ).headerActions();
-        expect(multiRecovery.filter((a) => a.primary).map((a) => a.id)).toEqual(["resume-checks"]);
+        expect(multiRecovery.some((a) => a.id === "resume-checks")).toBe(false);
+        expect(multiRecovery.some((a) => a.id === "retry-review")).toBe(false);
+        expect(multiRecovery.filter((a) => a.primary).map((a) => a.id)).toEqual(["revision"]);
 
         const pendingTechCurrent = {
           ...makeWorkspaceProps().current,
@@ -274,6 +271,296 @@ describe("ticket workspace actions", () => {
       }
     });
   });
+
+  test.each([
+    ["hidden when idle without change", { implementationBusy: false }, undefined],
+    [
+      "hidden when trashed",
+      {
+        implementationBusy: true,
+        trashed: true,
+        change: {
+          id: "c-1",
+          state: "starting",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      undefined,
+    ],
+    [
+      "hidden for delivered change",
+      {
+        implementationBusy: false,
+        change: {
+          id: "c-1",
+          state: "delivered",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      undefined,
+    ],
+    [
+      "workspace phase with compute wait",
+      {
+        implementationBusy: true,
+        computeWait: "waiting-for-capacity",
+        change: {
+          id: "c-1",
+          state: "starting",
+          runtimeState: "starting",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      { activePhase: "workspace", activityKey: "tickets.buildActivityComputeWait" },
+    ],
+    [
+      "code phase during implementation",
+      {
+        implementationBusy: true,
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "working",
+          buildTurnState: "running",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      { activePhase: "code", activityKey: "tickets.buildActivityWritingCode" },
+    ],
+    [
+      "code phase addressing review feedback",
+      {
+        implementationBusy: true,
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "working",
+          buildTurnState: "running",
+          buildTurnPurpose: "review",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      { activePhase: "code", activityKey: "tickets.buildActivityAddressingReview" },
+    ],
+    [
+      "checks phase while verifying",
+      {
+        implementationBusy: false,
+        change: {
+          id: "c-1",
+          state: "verifying",
+          implementationState: "committed",
+          verificationState: "running",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: {
+          verificationState: "running",
+          verificationSummary: "Running unit tests (3/5)",
+        },
+      },
+      {
+        activePhase: "checks",
+        activityKey: "tickets.buildActivityRunningChecks",
+        verificationSummary: "Running unit tests (3/5)",
+      },
+    ],
+    [
+      "review phase with criteria progress",
+      {
+        implementationBusy: false,
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: {
+          verificationState: "succeeded",
+          reviewState: "running",
+          reviewCriteria: [
+            { criterion: 1, status: "passed" as const, evidence: "Verified" },
+            { criterion: 2, status: "unverified" as const, evidence: "Checking" },
+          ],
+        },
+      },
+      {
+        activePhase: "review",
+        activityKey: "tickets.buildActivityRunningReview",
+        criteriaPassed: 1,
+        criteriaTotal: 2,
+      },
+    ],
+    [
+      "code phase surfaces live tool activity and todo plan steps",
+      {
+        implementationBusy: true,
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "working",
+          buildTurnState: "running",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        buildActivity: "  Updated src/auth.ts  ",
+        buildTodos: [
+          { id: "1", content: "Update auth handler", status: "completed" as const },
+          { id: "2", content: "Run unit tests", status: "in_progress" as const },
+        ],
+      },
+      {
+        activePhase: "code",
+        activityKey: "tickets.buildActivityWritingCode",
+        buildActivity: "Updated src/auth.ts",
+        todos: [
+          { id: "1", content: "Update auth handler", status: "completed" },
+          { id: "2", content: "Run unit tests", status: "in_progress" },
+        ],
+      },
+    ],
+    [
+      "empty todos and blank activity normalize to undefined",
+      {
+        implementationBusy: true,
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "working",
+          buildTurnState: "running",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        buildActivity: "   ",
+        buildTodos: [],
+      },
+      {
+        activePhase: "code",
+        activityKey: "tickets.buildActivityWritingCode",
+        buildActivity: undefined,
+        todos: undefined,
+      },
+    ],
+  ])("resolveBuildStatus: %s", (_label, input, expected) => {
+    const result = resolveBuildStatus(input);
+    if (!expected) {
+      expect(result).toBeUndefined();
+      return;
+    }
+    expect(result).toMatchObject(expected);
+  });
+
+  test.each<
+    [
+      string,
+      Partial<TicketWorkspaceProps>,
+      boolean,
+      boolean,
+      "retry-promotion" | "resume-checks" | "retry-review" | undefined,
+    ]
+  >([
+    [
+      "none when healthy",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: { verificationState: "succeeded", reviewState: "passed" },
+      },
+      false,
+      false,
+      undefined,
+    ],
+    [
+      "promotion failure offers retry-promotion",
+      {
+        change: {
+          id: "c-1",
+          state: "delivering",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: {
+          mergeState: "succeeded",
+          promotionState: "failed",
+          promotionId: "promo-1",
+          promotionFailure: "Healthcheck timed out",
+        },
+      },
+      false,
+      false,
+      "retry-promotion",
+    ],
+    [
+      "paused checks offer resume-checks",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: { verificationState: "failed", checksStopId: "stop-1" },
+      },
+      false,
+      false,
+      "resume-checks",
+    ],
+    [
+      "interrupted review offers retry-review",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: { verificationState: "succeeded", reviewState: "failed" },
+      },
+      false,
+      false,
+      "retry-review",
+    ],
+    [
+      "suppressed during active build",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "working",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: { verificationState: "failed", checksStopId: "stop-1" },
+      },
+      true,
+      false,
+      undefined,
+    ],
+  ])(
+    "resolveTicketRecoveryAction: %s",
+    (_label, overrides, implementationBusy, canDeliver, expectedKind) => {
+      const recovery = resolveTicketRecoveryAction({
+        workspace: makeWorkspaceProps(overrides),
+        implementationBusy,
+        canDeliver,
+      });
+      expect(recovery?.kind).toBe(expectedKind);
+    },
+  );
 });
 
 describe("ticket section state, header planning badges, and check alerts", () => {
@@ -597,20 +884,25 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     expect(approvedDocument([unlinked, approved], impl)?.id).toBe("approved");
   });
 
-  test("requirement-markdown round-trip, checkbox extraction, and section appending", () => {
-    const initial = {
+  test("parseRequirementMarkdown parses structured headings and standalone checkboxes", () => {
+    const md = [
+      "Apply a warm palette across the header and cards.",
+      "",
+      "## Acceptance criteria",
+      "- [ ] All buttons meet WCAG AA contrast.",
+      "- [ ] Dark mode preserves muted warm borders.",
+      "",
+      "## Out of scope",
+      "- Do not redesign the settings drawer.",
+    ].join("\n");
+    expect(parseRequirementMarkdown(md)).toEqual({
       summary: "Apply a warm palette across the header and cards.",
       acceptanceCriteria: [
         "All buttons meet WCAG AA contrast.",
         "Dark mode preserves muted warm borders.",
       ],
       nonGoals: ["Do not redesign the settings drawer."],
-    };
-    const md = composeRequirementMarkdown(initial);
-    expect(md).toContain("## Acceptance criteria");
-    expect(md).toContain("- [ ] All buttons meet WCAG AA contrast.");
-    expect(md).toContain("## Out of scope");
-    expect(parseRequirementMarkdown(md)).toEqual(initial);
+    });
     expect(parseRequirementMarkdown("Just a plain ticket summary.")).toEqual({
       summary: "Just a plain ticket summary.",
       acceptanceCriteria: [],
@@ -624,21 +916,427 @@ describe("planning state, document notice, markdown, HTML citations, and state h
       "Footer shows version badge",
     ]);
     expect(standalone.summary).toContain("Add health endpoint.");
+  });
 
-    const first = appendRequirementSectionMarkdown("Build warm theme", "acceptance");
-    expect(first).toBe("Build warm theme\n\n## Acceptance criteria\n- [ ] ");
-    const second = appendRequirementSectionMarkdown(
-      `${first}Buttons have warm accent`,
-      "acceptance",
-    );
-    expect(second).toBe(
-      "Build warm theme\n\n## Acceptance criteria\n- [ ] Buttons have warm accent\n- [ ] ",
-    );
-    const withOut = `${second.replace(/- \[ \] $/, "").trimEnd()}\n\n## Out of scope\n- Legacy drawer`;
-    expect(appendRequirementSectionMarkdown(withOut, "acceptance")).toBe(
-      "Build warm theme\n\n## Acceptance criteria\n- [ ] Buttons have warm accent\n- [ ] \n\n## Out of scope\n- Legacy drawer",
+  test.each([
+    ["empty unchecked checkbox", "Summary\n\n## Acceptance criteria\n- [ ] \n- [ ]", []],
+    ["empty checked checkbox", "Summary\n\n## Acceptance criteria\n- [x]\n- [X] ", []],
+    ["bare brackets and bullets", "Summary\n\n## Acceptance criteria\n[ ]\n-\n*\n1.", []],
+    [
+      "mixed empty and valid items",
+      "Summary\n\n## Acceptance criteria\n- [ ] \n- [ ] Real criterion\n- [x]   \n- Second criterion",
+      ["Real criterion", "Second criterion"],
+    ],
+    ["standalone empty checkboxes in summary", "Summary\n\n- [ ] \n- [x]   ", []],
+  ])("parseRequirementMarkdown never turns %s into valid criteria", (_label, md, expected) => {
+    expect(parseRequirementMarkdown(md).acceptanceCriteria).toEqual(expected);
+  });
+
+  test.each([
+    [
+      "migrates legacy markdown headings once when structured arrays are empty",
+      {
+        summary:
+          "Export invoices.\n\n## Acceptance criteria\n- [ ] CSV includes tax\n- [ ] \n\n## Out of scope\n- PDF layout",
+        acceptanceCriteria: [],
+        nonGoals: [],
+      },
+      {
+        summary: "Export invoices.",
+        acceptanceCriteria: ["CSV includes tax"],
+        nonGoals: ["PDF layout"],
+      },
+    ],
+    [
+      "keeps structured arrays and body checkboxes intact when structured criteria already exist",
+      {
+        summary: "Personal notes:\n- [ ] Check staging logs",
+        acceptanceCriteria: ["CSV includes tax"],
+        nonGoals: [],
+      },
+      {
+        summary: "Personal notes:\n- [ ] Check staging logs",
+        acceptanceCriteria: ["CSV includes tax"],
+        nonGoals: [],
+      },
+    ],
+    [
+      "keeps body checkboxes untouched when no legacy requirement headings exist",
+      {
+        summary: "Notes:\n- [ ] Follow up with design",
+        acceptanceCriteria: [],
+        nonGoals: [],
+      },
+      {
+        summary: "Notes:\n- [ ] Follow up with design",
+        acceptanceCriteria: [],
+        nonGoals: [],
+      },
+    ],
+  ])("migrateLegacyRequirement: %s", (_label, input, expected) => {
+    expect(migrateLegacyRequirement(input)).toEqual(expected);
+  });
+
+  test("structured requirement list transitions and createTicketDraft hydration preserve body and criteria independently", () => {
+    const base = [
+      { id: "a", text: "First" },
+      { id: "b", text: "Second" },
+    ];
+    expect(insertStructuredItem(base, { id: "c", text: "Middle" }, 0).map((i) => i.id)).toEqual([
+      "a",
+      "c",
+      "b",
+    ]);
+    expect(insertStructuredItem(base, { id: "d", text: "End" }).map((i) => i.id)).toEqual([
+      "a",
+      "b",
+      "d",
+    ]);
+    expect(moveStructuredItem(base, "b", -1)?.map((i) => i.id)).toEqual(["b", "a"]);
+    expect(moveStructuredItem(base, "a", -1)).toBeUndefined();
+    expect(moveStructuredItem(base, "b", 1)).toBeUndefined();
+    expect(removeStructuredItem(base, "b")).toEqual({
+      next: [{ id: "a", text: "First" }],
+      focusId: "a",
+    });
+    expect(removeStructuredItem([{ id: "only", text: "Only" }], "only")).toEqual({
+      next: [],
+      focusId: undefined,
+    });
+
+    createRoot((dispose) => {
+      try {
+        const draft = createTicketDraft({
+          props: makeWorkspaceProps({
+            latestRequirement: {
+              summary: "Customers need CSV exports.\n\n- [ ] Personal checklist item",
+              acceptanceCriteria: ["CSV downloads in under 2s"],
+              nonGoals: ["PDF generation"],
+            },
+          }),
+        });
+
+        expect(draft.bodyMarkdown()).toBe(
+          [
+            "Customers need CSV exports.",
+            "",
+            "- [ ] Personal checklist item",
+            "",
+            "## Acceptance criteria",
+            "",
+            "- [ ] CSV downloads in under 2s",
+            "",
+            "## Out of scope",
+            "",
+            "- PDF generation",
+          ].join("\n"),
+        );
+        expect(draft.summary()).toBe(
+          "Customers need CSV exports.\n\n- [ ] Personal checklist item",
+        );
+        expect(draft.acceptance().map((b) => b.value())).toEqual(["CSV downloads in under 2s"]);
+        expect(draft.nonGoals().map((b) => b.value())).toEqual(["PDF generation"]);
+        expect(draft.hasChanges()).toBe(false);
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test.each([
+    ["summary only", { summary: "Add dark mode toggle.", acceptanceCriteria: [], nonGoals: [] }],
+    [
+      "summary with personal checklist and no acceptance criteria",
+      {
+        summary: "Notes:\n- [ ] Check design tokens",
+        acceptanceCriteria: [],
+        nonGoals: [],
+      },
+    ],
+    [
+      "summary with personal checklist plus structured acceptance criteria and out of scope",
+      {
+        summary: "Export invoices.\n\n- [ ] Confirm column order",
+        acceptanceCriteria: ["CSV includes tax", "Downloads under 2s"],
+        nonGoals: ["PDF layout"],
+      },
+    ],
+    [
+      "multi-line acceptance criterion",
+      {
+        summary: "Improve search.",
+        acceptanceCriteria: ["Matches title\nHighlights matching substring"],
+        nonGoals: ["Full-text PDF indexing"],
+      },
+    ],
+    [
+      "criteria without summary",
+      {
+        summary: "",
+        acceptanceCriteria: ["Returns HTTP 200"],
+        nonGoals: [],
+      },
+    ],
+  ])("unified requirement markdown round-trips %s without data loss", (_label, requirement) => {
+    const markdown = formatRequirementMarkdown(requirement);
+    expect(parseRequirementMarkdown(markdown, { includeStandaloneCheckboxes: false })).toEqual(
+      requirement,
     );
   });
+
+  test.each([
+    [
+      "prose after an acceptance criteria block stays in summary",
+      "Intro.\n\n## Acceptance criteria\n\n- [ ] Fast load\n- [ ] Keyboard accessible\n\nFollow-up notes.",
+      {
+        summary: "Intro.\n\nFollow-up notes.",
+        acceptanceCriteria: ["Fast load", "Keyboard accessible"],
+        nonGoals: [],
+      },
+    ],
+    [
+      "German spec headings map cleanly to structured fields",
+      "Beschreibung.\n\n## Akzeptanzkriterien\n\n- [ ] Läuft unter 200ms\n\n## Nicht im Umfang\n\n- Kein PDF-Export",
+      {
+        summary: "Beschreibung.",
+        acceptanceCriteria: ["Läuft unter 200ms"],
+        nonGoals: ["Kein PDF-Export"],
+      },
+    ],
+    [
+      "empty acceptance placeholder stays empty",
+      "Beschreibung.\n\n## Acceptance criteria\n\n- [ ] ",
+      {
+        summary: "Beschreibung.",
+        acceptanceCriteria: [],
+        nonGoals: [],
+      },
+    ],
+  ])("unified parser handles %s", (_label, markdown, expected) => {
+    expect(parseRequirementMarkdown(markdown, { includeStandaloneCheckboxes: false })).toEqual(
+      expected,
+    );
+  });
+
+  type WorkflowStepId = "ideas" | "requirements" | "implementation" | "review" | "delivered";
+  test.each<
+    [
+      string,
+      Partial<TicketWorkspaceProps>,
+      boolean,
+      (
+        | { currentId: WorkflowStepId; doneIds: readonly WorkflowStepId[]; complete?: boolean }
+        | undefined
+      ),
+    ]
+  >([
+    [
+      "inbox idea without revision maps to ideas",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "inbox" },
+        },
+        latestRevision: undefined,
+      },
+      false,
+      { currentId: "ideas", doneIds: [] },
+    ],
+    [
+      "backlog idea without revision maps to ideas",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "backlog" },
+        },
+        latestRevision: undefined,
+      },
+      false,
+      { currentId: "ideas", doneIds: [] },
+    ],
+    [
+      "inbox ticket with elaborated revision maps to requirements",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "inbox" },
+        },
+      },
+      false,
+      { currentId: "requirements", doneIds: ["ideas"] },
+    ],
+    [
+      "ready ticket maps to requirements",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "ready" },
+        },
+        latestRevision: undefined,
+      },
+      false,
+      { currentId: "requirements", doneIds: ["ideas"] },
+    ],
+    [
+      "in-progress ticket without change maps to implementation",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "in-progress" },
+        },
+      },
+      false,
+      { currentId: "implementation", doneIds: ["ideas", "requirements"] },
+    ],
+    [
+      "active change building maps to implementation",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "working",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      true,
+      { currentId: "implementation", doneIds: ["ideas", "requirements"] },
+    ],
+    [
+      "committed change maps to review",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      false,
+      { currentId: "review", doneIds: ["ideas", "requirements", "implementation"] },
+    ],
+    [
+      "committed change running correction maps back to implementation",
+      {
+        change: {
+          id: "c-1",
+          state: "active",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+        delivery: { correctionState: "running" },
+      },
+      false,
+      { currentId: "implementation", doneIds: ["ideas", "requirements"] },
+    ],
+    [
+      "delivering change maps to delivered",
+      {
+        change: {
+          id: "c-1",
+          state: "delivering",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      false,
+      {
+        currentId: "delivered",
+        doneIds: ["ideas", "requirements", "implementation", "review"],
+      },
+    ],
+    [
+      "delivered change marks delivered complete",
+      {
+        change: {
+          id: "c-1",
+          state: "delivered",
+          implementationState: "committed",
+          baseSha: "a".repeat(40),
+          branchName: "kabiro/t-1",
+        },
+      },
+      false,
+      {
+        currentId: "delivered",
+        doneIds: ["ideas", "requirements", "implementation", "review"],
+        complete: true,
+      },
+    ],
+    [
+      "done ticket marks delivered complete",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "done" },
+        },
+      },
+      false,
+      {
+        currentId: "delivered",
+        doneIds: ["ideas", "requirements", "implementation", "review"],
+        complete: true,
+      },
+    ],
+    [
+      "cancelled ticket hides stepper",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, state: "cancelled" },
+        },
+      },
+      false,
+      undefined,
+    ],
+    [
+      "trashed ticket hides stepper",
+      {
+        current: {
+          ...makeWorkspaceProps().current,
+          ticket: { ...makeWorkspaceProps().current.ticket, trashedAt: "2026-01-01T00:00:00Z" },
+        },
+      },
+      false,
+      undefined,
+    ],
+  ])(
+    "resolveTicketWorkflowSteps aligns with board columns: %s",
+    (_label, overrides, implementationBusy, expected) => {
+      const steps = resolveTicketWorkflowSteps({
+        workspace: makeWorkspaceProps(overrides),
+        implementationBusy,
+      });
+      if (!expected) {
+        expect(steps).toBeUndefined();
+        return;
+      }
+      expect(steps?.map((step) => step.id)).toEqual([
+        "ideas",
+        "requirements",
+        "implementation",
+        "review",
+        "delivered",
+      ]);
+      expect(steps?.map((step) => step.labelKey)).toEqual([
+        "tickets.workflowIdeas",
+        "tickets.workflowRequirements",
+        "tickets.workflowImplementation",
+        "tickets.workflowReview",
+        "tickets.workflowDelivered",
+      ]);
+      expect(steps?.find((step) => step.state === "current")?.id).toBe(expected.currentId);
+      expect(steps?.filter((step) => step.state === "done").map((step) => step.id)).toEqual([
+        ...expected.doneIds,
+      ]);
+      if (expected.complete) {
+        expect(steps?.every((step) => step.complete)).toBe(true);
+      }
+    },
+  );
 
   test("formatTechnicalDesignHTML renders citations, skips code spans, and escapes raw HTML", () => {
     const cited = formatTechnicalDesignHTML("Update the handler[^1] and keep the schema[^2].", [
@@ -695,5 +1393,17 @@ describe("planning state, document notice, markdown, HTML citations, and state h
     expect(technicalDesignStale({ requirementRevisionId: "rev-1" }, "rev-1")).toBe(false);
     expect(technicalDesignStale({ requirementRevisionId: "rev-1" }, undefined)).toBe(true);
     expect(technicalDesignStale(undefined, "rev-1")).toBe(false);
+  });
+
+  test.each([
+    ["acceptance", ["acceptance"]],
+    ["akzeptanz", ["acceptance"]],
+    ["out-of-scope", ["non-goal"]],
+    ["ausschluss", ["non-goal"]],
+    ["", ["acceptance", "non-goal"]],
+  ] as const)("ticket slash items match query %j", (query, expectedIds) => {
+    const items = getTicketSlashItems();
+    expect(items.every((item) => item.section === "ticket")).toBe(true);
+    expect(filterDocumentBlocks(items, query).map((item) => item.id)).toEqual([...expectedIds]);
   });
 });

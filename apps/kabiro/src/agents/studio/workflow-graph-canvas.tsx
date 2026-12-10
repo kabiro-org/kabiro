@@ -131,18 +131,19 @@ export function WorkflowGraphEdges(props: {
       <For each={props.edges}>
         {(edge) => {
           const { x1, y1, x2, y2, dx } = edgeGeometry(edge);
-          const plusT = edge.label ? 0.16 : 0.5;
+          const plusT = edge.label ? 0.84 : 0.5;
           const plusX = cubicPoint(plusT, x1, x1 + dx, x2 - dx, x2);
           const plusY = cubicPoint(plusT, y1, y1, y2, y2);
-          const badgeX = cubicPoint(0.56, x1, x1 + dx, x2 - dx, x2);
-          const badgeY = cubicPoint(0.56, y1, y1, y2, y2);
+          const badgeX = cubicPoint(0.46, x1, x1 + dx, x2 - dx, x2);
+          const badgeY = cubicPoint(0.46, y1, y1, y2, y2);
           return (
             <>
               <Show when={edge.label}>
                 {(lbl) => (
                   <span
-                    class="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-pill border border-line-subtle bg-card px-2 py-0.5 font-mono text-[10px] font-medium text-ink-soft shadow-control"
+                    class="pointer-events-none absolute max-w-[122px] -translate-x-1/2 -translate-y-1/2 truncate whitespace-nowrap rounded-pill border border-line-subtle bg-card px-2 py-0.5 font-mono text-[10px] font-medium text-ink-soft shadow-control"
                     style={{ left: `${badgeX}px`, top: `${badgeY}px` }}
+                    title={lbl()}
                   >
                     {lbl()}
                   </span>
@@ -151,7 +152,7 @@ export function WorkflowGraphEdges(props: {
               <button
                 type="button"
                 data-open={props.openMenuEdgeId === edge.id ? "true" : "false"}
-                class="absolute inline-grid size-5.5 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-subtle bg-card text-ink-faint opacity-80 shadow-control transition-all hover:scale-110 hover:border-line-accent hover:text-river-deep hover:opacity-100 data-[open=true]:scale-110 data-[open=true]:border-river-deep data-[open=true]:bg-accent data-[open=true]:text-river-deep data-[open=true]:opacity-100 [&_svg]:size-3"
+                class="absolute inline-grid size-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-subtle bg-card text-ink-faint opacity-25 shadow-control transition-all group-hover/canvas:opacity-75 hover:scale-110 hover:border-line-accent hover:text-river-deep hover:opacity-100 focus-visible:opacity-100 data-[open=true]:scale-110 data-[open=true]:border-river-deep data-[open=true]:bg-accent data-[open=true]:text-river-deep data-[open=true]:opacity-100 [&_svg]:size-3"
                 style={{ left: `${plusX}px`, top: `${plusY}px` }}
                 title={`${edge.from.node.label} → + → ${edge.to.node.label}`}
                 aria-label={`Insert step between ${edge.from.node.label} and ${edge.to.node.label}`}
@@ -194,22 +195,27 @@ export function WorkflowGraphNodes(props: {
     <For each={props.positioned}>
       {(item) => {
         const visual = nodeVisual(item.node.kind);
+        const isPending = () => item.node.id.startsWith("__pending__:");
         const isSelected = () => props.activeNodeId === item.node.id;
         const runStep = () => props.runStepByNodeId.get(item.node.id);
         const runStatus = () => runStep()?.status ?? "idle";
         const footerText = () =>
-          runStep()?.outputPreview
-            ? runStep()?.outputPreview
-            : item.node.referencedAgentId
-              ? `agent · ${item.node.referencedAgentId}`
-              : item.node.description || visual.footerFallback;
+          isPending()
+            ? "Building via Orchestrator · View →"
+            : runStep()?.outputPreview
+              ? runStep()?.outputPreview
+              : item.node.description ||
+                (item.node.referencedAgentId
+                  ? `agent · ${item.node.referencedAgentId}`
+                  : visual.footerFallback);
 
         return (
           <button
             type="button"
             data-selected={isSelected() ? "true" : "false"}
+            data-pending={isPending() ? "true" : "false"}
             data-run-status={runStatus()}
-            class="group absolute flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line-subtle bg-card p-0 text-left shadow-card transition-all hover:border-line-strong hover:shadow-float data-[run-status=error]:border-danger data-[run-status=ok]:border-[color-mix(in_srgb,var(--color-success)_65%,var(--line-subtle))] data-[run-status=skipped]:opacity-40 data-[run-status=suspended]:border-[var(--color-warning)] data-[run-status=suspended]:ring-2 data-[run-status=suspended]:ring-[color-mix(in_srgb,var(--color-warning)_28%,transparent)] data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_10px_28px_color-mix(in_srgb,var(--color-river-deep)_16%,transparent)] data-[selected=true]:ring-2 data-[selected=true]:ring-[color-mix(in_srgb,var(--color-river-deep)_20%,transparent)]"
+            class="group absolute flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line-subtle bg-card p-0 text-left shadow-card transition-all hover:border-line-strong hover:shadow-float data-[pending=true]:border-dashed data-[pending=true]:border-river-deep/80 data-[pending=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_8%,var(--material-panel))] data-[pending=true]:shadow-[0_0_24px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)] data-[pending=true]:ring-2 data-[pending=true]:ring-[color-mix(in_srgb,var(--color-river-deep)_22%,transparent)] data-[run-status=error]:border-danger data-[run-status=ok]:border-[color-mix(in_srgb,var(--color-success)_65%,var(--line-subtle))] data-[run-status=skipped]:opacity-40 data-[run-status=suspended]:border-[var(--color-warning)] data-[run-status=suspended]:ring-2 data-[run-status=suspended]:ring-[color-mix(in_srgb,var(--color-warning)_28%,transparent)] data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_10px_28px_color-mix(in_srgb,var(--color-river-deep)_16%,transparent)] data-[selected=true]:ring-2 data-[selected=true]:ring-[color-mix(in_srgb,var(--color-river-deep)_20%,transparent)]"
             style={{
               left: `${item.x}px`,
               top: `${item.y}px`,
@@ -223,7 +229,7 @@ export function WorkflowGraphNodes(props: {
                 when={item.node.kind === "agent"}
                 fallback={
                   <span
-                    class={`inline-grid size-7 flex-none place-items-center rounded-lg [&_svg]:size-3.5 ${visual.tile}`}
+                    class={`inline-grid size-7 flex-none place-items-center rounded-lg [&_svg]:size-3.5 ${visual.tile} ${isPending() ? "animate-pulse" : ""}`}
                   >
                     <Icon name={visual.icon} />
                   </span>
@@ -242,23 +248,39 @@ export function WorkflowGraphNodes(props: {
               </div>
 
               <Show
-                when={runStatus() !== "idle"}
+                when={isPending()}
                 fallback={
-                  <Show when={visual.dotColor}>
-                    {(dot) => <span class={`size-1.5 flex-none rounded-full ${dot()}`} />}
+                  <Show
+                    when={runStatus() !== "idle"}
+                    fallback={
+                      <Show when={visual.dotColor}>
+                        {(dot) => <span class={`size-1.5 flex-none rounded-full ${dot()}`} />}
+                      </Show>
+                    }
+                  >
+                    <span
+                      class={`flex-none rounded-pill px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${RUN_STATUS_PILL[runStatus()] ?? "bg-code text-ink-faint"}`}
+                    >
+                      {runStatusLabel(runStatus(), runStep()?.durationMs)}
+                    </span>
                   </Show>
                 }
               >
-                <span
-                  class={`flex-none rounded-pill px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${RUN_STATUS_PILL[runStatus()] ?? "bg-code text-ink-faint"}`}
-                >
-                  {runStatusLabel(runStatus(), runStep()?.durationMs)}
+                <span class="inline-flex flex-none items-center gap-1 rounded-pill bg-accent px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-river-deep">
+                  <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
+                  <span>Building</span>
                 </span>
               </Show>
             </div>
 
             <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-1.5">
-              <span class="truncate rounded-xs border border-line-subtle/70 bg-card/75 px-1.5 py-0.5 font-mono text-[10px] text-ink-soft">
+              <span
+                class={`truncate rounded-xs border px-1.5 py-0.5 font-mono text-[10px] ${
+                  isPending()
+                    ? "border-river-deep/35 bg-accent/60 text-river-deep"
+                    : "border-line-subtle/70 bg-card/75 text-ink-soft"
+                }`}
+              >
                 {footerText()}
               </span>
             </div>

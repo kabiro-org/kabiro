@@ -2,6 +2,7 @@ import type { DeveloperIDEState, WorkspaceSourceState } from "#domain/workspace"
 import { t } from "../../app/i18n/client";
 import { isUnreachable, plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
+import type { WaitTimers } from "./ide-handshake";
 
 export type DevelopmentPreviewMessage = {
   type: "kabiro:open-development-preview";
@@ -141,17 +142,17 @@ export function resumeEditorFromFailure(prev: EditorPhase): EditorPhase {
       kind: "ready",
       attachment: prev.attachment,
       selectedWorkspaceID: prev.selectedWorkspaceID,
-      state: prev.state,
+      state: undefined,
     };
   return prev.attachment
     ? {
         kind: "loading-frame",
         attachment: prev.attachment,
-        state: prev.state,
+        state: undefined,
         slow: false,
         reconnecting: false,
       }
-    : { kind: "preparing", state: prev.state, reconnecting: false };
+    : { kind: "preparing", state: undefined, reconnecting: false };
 }
 
 export function markEditorFailed(prev: EditorPhase, message: string): EditorPhase {
@@ -182,6 +183,17 @@ export function markEditorWorkspaceSelected(
   workspaceID: string | undefined,
 ): EditorPhase {
   return prev.kind === "ready" ? { ...prev, selectedWorkspaceID: workspaceID } : prev;
+}
+
+export function resetEditorToLoadingFrame(prev: EditorPhase): EditorPhase {
+  if (!prev.attachment) return prev;
+  return {
+    kind: "loading-frame",
+    attachment: prev.attachment,
+    state: prev.state,
+    slow: false,
+    reconnecting: false,
+  };
 }
 
 export function markEditorRestartFailed(prev: EditorPhase, message: string): EditorPhase {
@@ -537,77 +549,6 @@ export function sourceAccessMessage(message: string) {
 }
 
 type AbortSlot = "sourceRecovery" | "sourceObservation" | "frameReload";
-
-const POLL_BACKOFF_STEPS_MS = [250, 500, 1_000, 1_500] as const;
-
-export type WaitTimers = {
-  pause(signal: AbortSignal): Promise<void>;
-  outagePause(signal: AbortSignal): Promise<void>;
-  resetBackoff?(): void;
-};
-
-export type TimerAPI = {
-  setTimeout: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>;
-  clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
-};
-
-export function createWaitTimers(
-  timers: TimerAPI = {
-    setTimeout: (callback, milliseconds) => globalThis.setTimeout(callback, milliseconds),
-    clearTimeout: (id) => globalThis.clearTimeout(id),
-  },
-): WaitTimers {
-  const { setTimeout: schedule, clearTimeout: cancel } = timers;
-  const backoffBySignal = new WeakMap<AbortSignal, { epoch: number; step: number }>();
-  let backoffEpoch = 0;
-  return {
-    resetBackoff() {
-      backoffEpoch++;
-    },
-    pause(signal) {
-      const current = backoffBySignal.get(signal);
-      const stepIndex = current && current.epoch === backoffEpoch ? current.step : 0;
-      const delay =
-        POLL_BACKOFF_STEPS_MS[Math.min(stepIndex, POLL_BACKOFF_STEPS_MS.length - 1)] ?? 1_500;
-      backoffBySignal.set(signal, {
-        epoch: backoffEpoch,
-        step: Math.min(stepIndex + 1, POLL_BACKOFF_STEPS_MS.length - 1),
-      });
-      return new Promise<void>((resolve, reject) => {
-        const abort = () => {
-          cancel(timer);
-          reject(signal.reason);
-        };
-        const timer = schedule(() => {
-          signal.removeEventListener("abort", abort);
-          resolve();
-        }, delay);
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
-      });
-    },
-    // Waits for the browser to report a connection again, or two seconds, whichever comes first.
-    outagePause(signal) {
-      return new Promise<void>((resolve, reject) => {
-        const finish = () => {
-          cancel(timer);
-          window.removeEventListener("online", finish);
-          signal.removeEventListener("abort", abort);
-          resolve();
-        };
-        const abort = () => {
-          cancel(timer);
-          window.removeEventListener("online", finish);
-          reject(signal.reason);
-        };
-        const timer = schedule(finish, 2_000);
-        window.addEventListener("online", finish, { once: true });
-        if (signal.aborted) abort();
-        else signal.addEventListener("abort", abort, { once: true });
-      });
-    },
-  };
-}
 
 export type DeveloperIDESession = {
   start(slot: AbortSlot): AbortController;

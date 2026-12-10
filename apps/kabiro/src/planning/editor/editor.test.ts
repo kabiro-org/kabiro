@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { Editor } from "@tiptap/core";
+import { Editor, type Node as TipTapNode } from "@tiptap/core";
 import { undo, undoDepth } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
@@ -8,6 +8,7 @@ import {
   documentExtensions,
   insertDocumentText,
   preserveDocumentSelection,
+  readDocumentActiveMarks,
 } from "./document-editor";
 import {
   documentBlocks,
@@ -15,6 +16,7 @@ import {
   editorCommandHeight,
   editorPopoverPosition,
   filterDocumentBlocks,
+  localizedDocumentBlocks,
   supportsDocumentMarkdown,
   voiceSlashCommand,
 } from "./document-model";
@@ -136,6 +138,11 @@ describe("document editor, selection, and slash commands", () => {
       ["| Owner<br>Scope |\n| --- |\n| Developer |", true],
       ['<br onmouseover="alert(1)">', false],
       ["![Remote](https://example.invalid/pixel.png)", false],
+      ["<details>\n<summary>Details</summary>\n\nBody\n</details>", true],
+      ["<details open>\n<summary>Open</summary>\n\nBody\n</details>", true],
+      ['<details onclick="alert(1)"><summary>Bad</summary>Body</details>', false],
+      ['<details><summary onmouseover="x">Bad</summary>Body</details>', false],
+      ["> [!NOTE]\n> Keep this visible.", true],
     ] as const)
       expect(supportsDocumentMarkdown(md)).toBe(supported);
 
@@ -224,7 +231,11 @@ describe("document editor, selection, and slash commands", () => {
     expect(documentSlash("/voice")).toEqual({ query: "voice", length: 6 });
     for (const nonSlash of ["https://example.com/t", "a/b", "/table "])
       expect(documentSlash(nonSlash)).toBeUndefined();
-    expect(filterDocumentBlocks(documentBlocks, "ta").map((b) => b.id)).toEqual(["table"]);
+    expect(filterDocumentBlocks(documentBlocks, "ta").map((b) => b.id)).toEqual([
+      "table",
+      "acceptance",
+    ]);
+    expect(filterDocumentBlocks(documentBlocks, "tab").map((b) => b.id)).toEqual(["table"]);
     expect(filterDocumentBlocks(documentBlocks, "t").map((b) => b.id)).toContain("paragraph");
     expect(filterDocumentBlocks(documentBlocks, "unmatched")).toEqual([]);
     const withVoice = [...documentBlocks, voiceSlashCommand];
@@ -279,6 +290,391 @@ describe("document editor, selection, and slash commands", () => {
         height: 100,
       }),
     ).toEqual({ left: 20, top: 186 });
+  });
+
+  test.each([
+    ["heading level 1", "# Title", "heading-1"],
+    ["heading level 2", "## Section", "heading-2"],
+    ["heading level 3", "### Subsection", "heading-3"],
+    ["paragraph", "Plain text", "paragraph"],
+    ["blockquote", "> Quoted note", "quote"],
+    ["callout", "> [!NOTE]\n> Heads up", "callout"],
+    ["toggle", "<details>\n<summary>More</summary>\n\nInside\n</details>", "toggle"],
+    ["bullet list", "- First bullet", "bullet-list"],
+    ["ordered list", "1. First step", "numbered-list"],
+    ["task list", "- [ ] Open task", "checklist"],
+    ["acceptance spec block", "## Acceptance criteria\n\n- [ ] Works reliably", "acceptance"],
+    ["out-of-scope spec block", "## Out of scope\n\n- Legacy IE support", "non-goal"],
+  ] as const)("readDocumentActiveMarks detects %s", (_label, md, expectedBlock) => {
+    withEditor(md, (editor) => {
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      expect(readDocumentActiveMarks(editor).block).toBe(expectedBlock);
+    });
+  });
+
+  test.each([
+    [
+      "note callout",
+      "> [!NOTE]\n> Keep **markdown** intact.",
+      "callout",
+      { kind: "note" },
+      'data-callout="note"',
+    ],
+    [
+      "tip callout",
+      "> [!TIP]\n> Prefer keyboard shortcuts.",
+      "callout",
+      { kind: "tip" },
+      'data-callout="tip"',
+    ],
+    [
+      "warning callout",
+      "> [!WARNING]\n> First line.\n>\n> Second paragraph.",
+      "callout",
+      { kind: "warning" },
+      'data-callout="warning"',
+    ],
+    [
+      "closed toggle",
+      "<details>\n<summary>More details</summary>\n\nHidden body text.\n</details>",
+      "toggle",
+      { open: false },
+      '<details class="document-toggle">',
+    ],
+    [
+      "open toggle",
+      "<details open>\n<summary>Expanded section</summary>\n\nVisible body text.\n</details>",
+      "toggle",
+      { open: true },
+      '<details class="document-toggle" open>',
+    ],
+    [
+      "acceptance criteria spec block",
+      "## Acceptance criteria\n\n- [ ] Exports CSV cleanly\n- [x] Keeps headers",
+      "specBlock",
+      { kind: "acceptance" },
+      'data-spec-block="acceptance"',
+    ],
+    [
+      "out of scope spec block",
+      "## Out of scope\n\n- PDF layout redesign",
+      "specBlock",
+      { kind: "non-goal" },
+      'data-spec-block="non-goal"',
+    ],
+  ] as const)(
+    "round-trips %s in TipTap Markdown and renders safe HTML in markdownHTML",
+    (_label, source, expectedType, expectedAttrs, expectedHtmlFragment) => {
+      expect(supportsDocumentMarkdown(source)).toBe(true);
+      withEditor(source, (editor) => {
+        const firstNode = editor.getJSON().content?.[0];
+        expect(firstNode?.type).toBe(expectedType);
+        expect(firstNode?.attrs).toMatchObject(expectedAttrs);
+        const serialized = editor.getMarkdown();
+        expect(serialized).toBe(source);
+        editor.commands.setContent(serialized, { contentType: "markdown" });
+        expect(editor.getMarkdown()).toBe(source);
+      });
+      const html = markdownHTML(source);
+      expect(html).toContain(expectedHtmlFragment);
+      expect(html).not.toContain("<script>");
+    },
+  );
+
+  test("strike, heading levels 1-3, active marks, and grouped slash blocks round-trip cleanly", () => {
+    withEditor(
+      "# One\n\n## Two\n\n### Three\n\n**bold** *italic* ~~gone~~ `code` [site](https://example.com)",
+      (editor) => {
+        const md = editor.getMarkdown();
+        expect(md).toContain("# One");
+        expect(md).toContain("## Two");
+        expect(md).toContain("### Three");
+        expect(md).toContain("~~gone~~");
+
+        editor.commands.setContent("Hello world", { contentType: "markdown" });
+        editor.commands.setTextSelection({ from: 1, to: 6 });
+        editor.commands.toggleBold();
+        editor.commands.toggleStrike();
+        editor.commands.setLink({ href: "https://kabiro.dev" });
+        expect(readDocumentActiveMarks(editor)).toMatchObject({
+          block: "paragraph",
+          bold: true,
+          italic: false,
+          strike: true,
+          code: false,
+          linkHref: "https://kabiro.dev",
+        });
+        editor.commands.unsetLink();
+        expect(readDocumentActiveMarks(editor).linkHref).toBeNull();
+      },
+    );
+
+    const blocks = localizedDocumentBlocks();
+    expect(blocks.filter((b) => b.section === "basic").map((b) => b.id)).toEqual([
+      "paragraph",
+      "heading-1",
+      "heading-2",
+      "heading-3",
+      "bullet-list",
+      "numbered-list",
+      "checklist",
+      "quote",
+    ]);
+    expect(blocks.filter((b) => b.section === "structure").map((b) => b.id)).toEqual([
+      "callout",
+      "toggle",
+      "code-block",
+      "table",
+      "divider",
+      "image",
+      "file",
+    ]);
+    expect(blocks.filter((b) => b.section === "ticket").map((b) => b.id)).toEqual([
+      "acceptance",
+      "non-goal",
+    ]);
+    expect(filterDocumentBlocks(blocks, "h1").map((b) => b.id)).toEqual(["heading-1"]);
+    expect(filterDocumentBlocks(blocks, "h2").map((b) => b.id)).toEqual(["heading-2"]);
+    expect(filterDocumentBlocks(blocks, "h3").map((b) => b.id)).toEqual(["heading-3"]);
+    expect(filterDocumentBlocks(blocks, "callout").map((b) => b.id)).toEqual(["callout"]);
+    expect(filterDocumentBlocks(blocks, "toggle").map((b) => b.id)).toEqual(["toggle"]);
+    expect(filterDocumentBlocks(blocks, "akzeptanz").map((b) => b.id)).toEqual(["acceptance"]);
+    expect(filterDocumentBlocks(blocks, "out-of-scope").map((b) => b.id)).toEqual(["non-goal"]);
+  });
+
+  test.each([
+    [
+      "German acceptance criteria heading normalizes cleanly",
+      "## Akzeptanzkriterien\n\n- [ ] Schnelle Ladezeit",
+      ["specBlock"],
+      "## Acceptance criteria\n\n- [ ] Schnelle Ladezeit",
+    ],
+    [
+      "German out-of-scope heading normalizes cleanly",
+      "## Nicht im Umfang\n\n- Kein PDF-Export",
+      ["specBlock"],
+      "## Out of scope\n\n- Kein PDF-Export",
+    ],
+    [
+      "prose before and after a spec block stays outside the spec block",
+      "Intro prose.\n\n## Acceptance criteria\n\n- [ ] First check\n- [ ] Second check\n\nTrailing prose outside block.",
+      ["paragraph", "specBlock", "paragraph"],
+      "Intro prose.\n\n## Acceptance criteria\n\n- [ ] First check\n- [ ] Second check\n\nTrailing prose outside block.",
+    ],
+    [
+      "adjacent acceptance and out-of-scope blocks stay distinct",
+      "Summary.\n\n## Acceptance criteria\n\n- [ ] Fast\n\n## Out of scope\n\n- No redesign",
+      ["paragraph", "specBlock", "specBlock"],
+      "Summary.\n\n## Acceptance criteria\n\n- [ ] Fast\n\n## Out of scope\n\n- No redesign",
+    ],
+    [
+      "empty acceptance block creates a task list without literal brackets",
+      "## Acceptance criteria\n\n- [ ] ",
+      ["specBlock"],
+      "## Acceptance criteria\n\n- [ ] ",
+    ],
+  ] as const)(
+    "SpecBlockNode tokenizer handles %s",
+    (_label, source, expectedTypes, expectedMarkdown) => {
+      expect(supportsDocumentMarkdown(source)).toBe(true);
+      withEditor(source, (editor) => {
+        const nodes = editor.getJSON().content ?? [];
+        expect(nodes.map((node) => node.type)).toEqual([...expectedTypes]);
+        const md = editor.getMarkdown();
+        expect(md.trim()).toBe(expectedMarkdown.trim());
+        expect(editor.state.doc.textContent).not.toContain("[ ]");
+      });
+    },
+  );
+
+  test.each([
+    [
+      "nested details blocks",
+      "<details open>\n<summary>Outer</summary>\n\nOuter intro.\n\n<details>\n<summary>Inner</summary>\n\nInner body.\n</details>\n\nOuter outro.\n</details>",
+      1,
+    ],
+    [
+      "sibling details blocks",
+      "<details>\n<summary>First</summary>\n\nAlpha\n</details>\n\n<details open>\n<summary>Second</summary>\n\nBeta\n</details>",
+      2,
+    ],
+    [
+      "details containing fenced code block with literal details tag",
+      "<details>\n<summary>HTML snippet</summary>\n\n```html\n<details>\n```\n</details>",
+      1,
+    ],
+    [
+      "details containing fenced code block with literal closing details tag",
+      "<details>\n<summary>Closing tag</summary>\n\n```html\n</details>\n```\n\nStill inside.\n</details>",
+      1,
+    ],
+  ] as const)(
+    "ToggleNode tokenizer safely round-trips %s",
+    (_label, source, expectedTopLevelToggles) => {
+      withEditor(source, (editor) => {
+        const nodes = editor.getJSON().content ?? [];
+        expect(nodes.filter((n) => n.type === "toggle")).toHaveLength(expectedTopLevelToggles);
+        expect(editor.getMarkdown()).toBe(source);
+      });
+    },
+  );
+
+  test("SpecBlockNode schema restricts children to round-trippable list and paragraph blocks", () => {
+    withEditor("## Acceptance criteria\n\n- [ ] Ready", (editor) => {
+      const specType = editor.schema.nodes["specBlock"];
+      expect(specType).toBeDefined();
+      for (const allowed of ["taskList", "bulletList", "orderedList", "paragraph"]) {
+        const childType = editor.schema.nodes[allowed];
+        expect(childType && specType?.contentMatch.matchType(childType)).toBeTruthy();
+      }
+      for (const disallowed of ["codeBlock", "callout", "toggle", "table", "specBlock"]) {
+        const childType = editor.schema.nodes[disallowed];
+        expect(childType && specType?.contentMatch.matchType(childType)).toBeNull();
+      }
+    });
+  });
+
+  test.each([
+    {
+      name: "callout",
+      initialAttrs: { kind: "note", sentinel: "v1" },
+      updatedAttrs: { kind: "tip", sentinel: "v2" },
+      expectedDispatched: { kind: "warning", sentinel: "v2" },
+      expectedDomAttr: ["data-callout", "tip"] as const,
+    },
+    {
+      name: "toggle",
+      initialAttrs: { open: true, sentinel: "v1" },
+      updatedAttrs: { open: false, sentinel: "v2" },
+      expectedDispatched: { open: true, sentinel: "v2" },
+      expectedDomAttr: ["data-open", "false"] as const,
+    },
+  ] as const)(
+    "$name NodeView avoids stale node closure across updates and exposes accessible controls",
+    ({ name, initialAttrs, updatedAttrs, expectedDispatched, expectedDomAttr }) => {
+      type FakeEl = {
+        tagName: string;
+        className: string;
+        contentEditable: string;
+        type: string;
+        title: string;
+        textContent: string;
+        innerHTML: string;
+        attrs: Record<string, string>;
+        children: FakeEl[];
+        listeners: Record<string, Array<(event: { preventDefault(): void }) => void>>;
+        setAttribute(key: string, value: string): void;
+        getAttribute(key: string): string | null;
+        append(...nodes: FakeEl[]): void;
+        addEventListener(type: string, fn: (event: { preventDefault(): void }) => void): void;
+        contains(target: unknown): boolean;
+        click(): void;
+      };
+      const makeEl = (tagName: string): FakeEl => {
+        const el: FakeEl = {
+          tagName,
+          className: "",
+          contentEditable: "",
+          type: "",
+          title: "",
+          textContent: "",
+          innerHTML: "",
+          attrs: {},
+          children: [],
+          listeners: {},
+          setAttribute(key, value) {
+            this.attrs[key] = value;
+          },
+          getAttribute(key) {
+            return this.attrs[key] ?? null;
+          },
+          append(...nodes) {
+            this.children.push(...nodes);
+          },
+          addEventListener(type, fn) {
+            const list = this.listeners[type] ?? [];
+            list.push(fn);
+            this.listeners[type] = list;
+          },
+          contains(target) {
+            return target === this || this.children.some((child) => child.contains(target));
+          },
+          click() {
+            for (const fn of this.listeners["click"] ?? []) fn({ preventDefault() {} });
+          },
+        };
+        return el;
+      };
+
+      const prevDocument = globalThis.document;
+      globalThis.document = { createElement: makeEl } as unknown as Document;
+      try {
+        const ext = documentExtensions().find((item) => item.name === name) as TipTapNode;
+        expect(ext).toBeDefined();
+        const factory = ext.config.addNodeView?.call({} as never);
+        expect(factory).toBeDefined();
+
+        const nodeType = { name };
+        const dispatched: Array<{ pos: number; attrs: Record<string, unknown> }> = [];
+        const fakeEditor = {
+          isEditable: true,
+          state: {
+            tr: {
+              setNodeMarkup(pos: number, _type: unknown, attrs: Record<string, unknown>) {
+                return { pos, attrs };
+              },
+            },
+          },
+          view: {
+            dispatch(tr: { pos: number; attrs: Record<string, unknown> }) {
+              dispatched.push(tr);
+            },
+          },
+        };
+        const view = factory?.({
+          node: { type: nodeType, attrs: initialAttrs },
+          editor: fakeEditor,
+          getPos: () => 4,
+        } as never) as unknown as {
+          dom: FakeEl;
+          update(next: { type: unknown; attrs: Record<string, unknown> }): boolean;
+        };
+
+        const button = view.dom.children[0];
+        expect(button).toBeDefined();
+        if (!button) return;
+        expect(button.tagName).toBe("button");
+        if (name === "callout") {
+          expect(button.title).toContain("Click to change callout tone");
+          expect(button.getAttribute("aria-label")).toContain("Click to change callout tone");
+        } else {
+          expect(button.getAttribute("aria-expanded")).toBe("true");
+        }
+
+        expect(view.update({ type: nodeType, attrs: updatedAttrs })).toBe(true);
+        expect(view.dom.getAttribute(expectedDomAttr[0])).toBe(expectedDomAttr[1]);
+
+        button.click();
+        expect(dispatched).toEqual([{ pos: 4, attrs: expectedDispatched }]);
+
+        if (name === "callout") {
+          fakeEditor.isEditable = false;
+          button.click();
+          expect(dispatched).toHaveLength(1);
+        }
+      } finally {
+        globalThis.document = prevDocument;
+      }
+    },
+  );
+
+  test("editor model and extension exports stay aligned", () => {
+    const extensionNames = documentExtensions().map((ext) => ext.name);
+    expect(extensionNames).toContain("callout");
+    expect(extensionNames).toContain("toggle");
+    expect(extensionNames).toContain("toggleSummary");
+    expect(extensionNames).toContain("specBlock");
+    expect(documentBlocks.map((b) => b.id)).toEqual(localizedDocumentBlocks().map((b) => b.id));
   });
 });
 
@@ -418,6 +814,53 @@ describe("markdown rendering and code highlighting", () => {
     expect(docBlocks).toContain('<table tabindex="0">');
     expect(markdownHTML("`<table>` and &lt;table&gt;")).not.toContain("<table");
   });
+
+  test.each([
+    [
+      "nested details blocks",
+      "<details open>\n<summary>Outer</summary>\n\nOuter intro.\n\n<details>\n<summary>Inner</summary>\n\nInner body.\n</details>\n\nOuter outro.\n</details>",
+      2,
+      [
+        '<details class="document-toggle" open>',
+        '<details class="document-toggle"><summary class="document-toggle-summary">Inner</summary>',
+        "<p>Inner body.</p>",
+        "<p>Outer outro.</p>",
+      ],
+      ["&lt;/details&gt;"],
+    ],
+    [
+      "closing details tag inside backtick fenced code block",
+      "<details>\n<summary>HTML snippet</summary>\n\n```html\n<details>\n  <summary>Literal</summary>\n</details>\n```\n\nAfter code.\n</details>",
+      1,
+      ['class="language-html"', "<p>After code.</p>\n</div></details>"],
+      ["<p>&lt;/details&gt;</p>"],
+    ],
+    [
+      "closing details tag inside tilde fenced code block",
+      "<details>\n<summary>Tilde fence</summary>\n\n~~~html\n</details>\n~~~\n\nStill inside.\n</details>",
+      1,
+      [
+        '<summary class="document-toggle-summary">Tilde fence</summary>',
+        "<p>Still inside.</p>\n</div></details>",
+      ],
+      ["<p>&lt;/details&gt;</p>"],
+    ],
+    [
+      "sibling details blocks",
+      "<details>\n<summary>First</summary>\n\nAlpha\n</details>\n\n<details open>\n<summary>Second</summary>\n\nBeta\n</details>",
+      2,
+      ["<p>Alpha</p>", '<details class="document-toggle" open>', "<p>Beta</p>"],
+      ["&lt;/details&gt;"],
+    ],
+  ] as const)(
+    "markdownHTML parses balanced details toggles for %s",
+    (_label, source, expectedDetailsCount, expectedFragments, unexpectedFragments) => {
+      const html = markdownHTML(source);
+      expect(html.match(/<details class="document-toggle"/g)).toHaveLength(expectedDetailsCount);
+      for (const fragment of expectedFragments) expect(html).toContain(fragment);
+      for (const fragment of unexpectedFragments) expect(html).not.toContain(fragment);
+    },
+  );
 
   test("codeBlockHighlighter supports registered grammars, options, 80k limit, and oversized bypass", () => {
     for (const [lang, text] of [

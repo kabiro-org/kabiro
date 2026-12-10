@@ -228,8 +228,6 @@
   --motion-activity-opacity: 0.35;
 
   --menu-settings-width: 22rem;
-  --notice-max-width: 32rem;
-  --notice-text-min-width: 15rem;
   --window-control-size: 28px;
   --window-control-icon-size: 14px;
   --agent-composer-max-height: 160px;
@@ -240,7 +238,6 @@
   --history-panel-width: 13.5rem;
   --editor-format-control-height: 28px;
   --editor-link-width: 24rem;
-  --editor-command-min-width: 12rem;
   --auth-layout-gap: clamp(40px, 8vw, 140px);
   --auth-layout-padding: clamp(28px, 5vw, 72px);
 

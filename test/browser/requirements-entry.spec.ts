@@ -92,7 +92,7 @@ async function create(page: Page, title: string, idea = false) {
     .getByRole("textbox", { name: "Ticket description", exact: true })
     .fill("The intended result is already settled.");
   await page
-    .getByRole("button", { name: idea ? "Save as idea" : "Write spec", exact: true })
+    .getByRole("button", { name: idea ? "Park in Ideas" : "Create as spec", exact: true })
     .click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   const [ticket] = await database.client<
@@ -111,7 +111,9 @@ for (const idea of [false, true])
     const capture = `${captures}/manual-${idea ? "idea" : "new"}`;
     if (idea) {
       await page.screenshot({ path: `${capture}-captured-desktop.png` });
-      await expect(page.getByRole("button", { name: "Write spec", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Create as spec", exact: true })).toHaveCount(
+        0,
+      );
       await expect(
         page.getByRole("textbox", { name: "Acceptance criterion 1", exact: true }),
       ).toBeEditable();

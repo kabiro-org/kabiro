@@ -48,7 +48,32 @@ function isLastTreePage(
   return total !== undefined ? entriesSize === total : value.tree.length < 1000;
 }
 
+const IMMUTABLE_SHA_RE = /^[0-9a-f]{40}$/i;
+const OPTIONAL_FILE_CACHE_MAX = 512;
+const LIST_FILES_CACHE_MAX = 64;
+const DEFAULT_BRANCH_CACHE_MAX = 64;
+
+function lruGet<V>(cache: Map<string, V>, key: string): { hit: true; value: V } | { hit: false } {
+  if (!cache.has(key)) return { hit: false };
+  const value = cache.get(key) as V;
+  cache.delete(key);
+  cache.set(key, value);
+  return { hit: true, value };
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V, max: number): void {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
 export function createForgeFiles(transport: ForgeTransport) {
+  const optionalFileCache = new Map<string, string | null>();
+  const listFilesCache = new Map<string, readonly { path: string; sha: string; size: number }[]>();
+
   async function getFileInfo(repository: ForgeRepository, path: string, ref: string) {
     const value = await transport.parse(
       `${repositoryPath(repository)}/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(ref)}`,
@@ -107,16 +132,35 @@ export function createForgeFiles(transport: ForgeTransport) {
     getFileInfo,
     getFile: async (repository: ForgeRepository, path: string, ref: string) =>
       (await getFileInfo(repository, path, ref)).content,
-    getOptionalFile: (repository: ForgeRepository, path: string, ref: string) =>
-      nullOnNotFound(async () => (await getFileInfo(repository, path, ref)).content),
+    getOptionalFile: async (repository: ForgeRepository, path: string, ref: string) => {
+      const cacheable = IMMUTABLE_SHA_RE.test(ref);
+      const cacheKey = cacheable ? `${repository.owner}/${repository.name}@${ref}:${path}` : "";
+      if (cacheable) {
+        const cached = lruGet(optionalFileCache, cacheKey);
+        if (cached.hit) return cached.value;
+      }
+      const value = await nullOnNotFound(
+        async () => (await getFileInfo(repository, path, ref)).content,
+      );
+      if (cacheable) lruSet(optionalFileCache, cacheKey, value, OPTIONAL_FILE_CACHE_MAX);
+      return value;
+    },
     async listFiles(repository: ForgeRepository, commitSha: string) {
+      const cacheable = IMMUTABLE_SHA_RE.test(commitSha);
+      const cacheKey = cacheable ? `${repository.owner}/${repository.name}@${commitSha}` : "";
+      if (cacheable) {
+        const cached = lruGet(listFilesCache, cacheKey);
+        if (cached.hit) return cached.value.map((entry) => ({ ...entry }));
+      }
       const recursive = await readTreePage(repository, commitSha, true);
       const entries = recursive.truncated
         ? await walkSubtrees(repository, commitSha)
         : recursive.entries;
-      return entries
+      const result = entries
         .filter((entry) => entry.type === "blob")
         .map((entry) => ({ path: entry.path, sha: entry.sha, size: entry.size ?? 0 }));
+      if (cacheable) lruSet(listFilesCache, cacheKey, result, LIST_FILES_CACHE_MAX);
+      return result.map((entry) => ({ ...entry }));
     },
     async upsertFiles(input: {
       repository: ForgeRepository;
@@ -164,6 +208,9 @@ const splitProtectedPatterns = (patterns: string | undefined) =>
   (patterns ?? "").split(";").filter(Boolean);
 
 export function createForgeBranches(transport: ForgeTransport) {
+  const defaultBranchCache = new Map<string, { value: BranchState; expiresAt: number }>();
+  const defaultBranchInflight = new Map<string, Promise<BranchState>>();
+
   const getBranch = (repository: ForgeRepository, branch: string): Promise<BranchState | null> =>
     nullOnNotFound(async () => {
       const value = await transport.parse(
@@ -173,15 +220,43 @@ export function createForgeBranches(transport: ForgeTransport) {
       return { name: value.name, headSha: value.commit.id };
     });
 
+  async function getDefaultBranch(repository: ForgeRepository) {
+    const value = await transport.parse(repositoryPath(repository), repositoryResponse);
+    if (value.owner.login !== repository.owner || value.name !== repository.name)
+      throw new Error("Forge repository response does not match the request");
+    const branch = await getBranch(repository, value.default_branch);
+    if (!branch) throw new Error("Forge default branch does not exist");
+    return branch;
+  }
+
   return {
     getBranch,
-    async getDefaultBranch(repository: ForgeRepository) {
-      const value = await transport.parse(repositoryPath(repository), repositoryResponse);
-      if (value.owner.login !== repository.owner || value.name !== repository.name)
-        throw new Error("Forge repository response does not match the request");
-      const branch = await getBranch(repository, value.default_branch);
-      if (!branch) throw new Error("Forge default branch does not exist");
-      return branch;
+    getDefaultBranch,
+    async getDefaultBranchCached(
+      repository: ForgeRepository,
+      ttlMs = 15_000,
+    ): Promise<BranchState> {
+      const key = `${repository.owner}/${repository.name}`;
+      const now = Date.now();
+      const cached = defaultBranchCache.get(key);
+      if (cached && cached.expiresAt > now) return cached.value;
+      const inflight = defaultBranchInflight.get(key);
+      if (inflight) return inflight;
+      const promise = getDefaultBranch(repository)
+        .then((branch) => {
+          lruSet(
+            defaultBranchCache,
+            key,
+            { value: branch, expiresAt: Date.now() + ttlMs },
+            DEFAULT_BRANCH_CACHE_MAX,
+          );
+          return branch;
+        })
+        .finally(() => {
+          defaultBranchInflight.delete(key);
+        });
+      defaultBranchInflight.set(key, promise);
+      return promise;
     },
     async ensureBranch(repository: ForgeRepository, branch: string, startSha: string) {
       const existing = await getBranch(repository, branch);

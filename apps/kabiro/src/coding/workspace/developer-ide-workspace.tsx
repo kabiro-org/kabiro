@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { DeveloperIDEState } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { serverCall } from "../../platform/server-functions/result";
@@ -15,6 +16,11 @@ import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import {
+  createWaitTimers,
+  scheduleWorkspaceSelectionHandshake,
+  type WaitTimers,
+} from "./ide-handshake";
+import {
   type ActivityNavigationRequest,
   applyEditorObservedReady,
   applyEditorObservedState,
@@ -25,7 +31,6 @@ import {
   beginStartingSelection,
   bindEditorWindowMessages,
   createDeveloperIDESession,
-  createWaitTimers,
   type DeveloperIDESession,
   type DevelopmentPreviewMessage,
   developmentPreviewMessage,
@@ -49,15 +54,16 @@ import {
   postThemePreference,
   postWorkspaceSelection,
   resetEditorForScopeChange,
+  resetEditorToLoadingFrame,
   resetSourceToIdle,
   resumeEditorFromFailure,
+  type SourcePhase,
   scheduleFrameReload,
   selectedSourcePreparation,
   setEditorFrameReconnecting,
   setEditorReconnectingPhase,
   setEditorSlowPhase,
   setSourceReconnectingPhase,
-  type SourcePhase,
   sourceAccessMessage,
   sourceAvailableWorkspace,
   sourceErrorMessage,
@@ -65,7 +71,6 @@ import {
   sourceWaitDetailMessage,
   TERMINAL_STATES,
   tolerant,
-  type WaitTimers,
 } from "./ide-messages";
 
 type DeveloperIDEObserved = {
@@ -302,6 +307,8 @@ export function DeveloperIDEWorkspace(props: {
   const [sourcePhase, setSourcePhase] = createSignal<SourcePhase>(initialSourcePhase());
   const [editorRetry, setEditorRetry] = createSignal(0);
   const [sourceRetry, setSourceRetry] = createSignal(0);
+  const [editorAutoExhausted, setEditorAutoExhausted] = createSignal(false);
+  const [sourceAutoExhausted, setSourceAutoExhausted] = createSignal(false);
   const [surfaceVersion, setSurfaceVersion] = createSignal(0);
   const session = createDeveloperIDESession();
   const browserTimers = {
@@ -312,6 +319,8 @@ export function DeveloperIDEWorkspace(props: {
   const sourceTimers = createWaitTimers(browserTimers);
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
+  let frameReloadNonce = 0;
+  let selectionReloadedKey: string | undefined;
 
   const readSurfacePalette = (): IDEThemePalette => {
     if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
@@ -325,7 +334,16 @@ export function DeveloperIDEWorkspace(props: {
     };
   };
 
-  createEffect(
+  const buildFrameURL = (baseURL: string, reload?: number): string => {
+    const params = new URLSearchParams({ theme: untrack(resolvedTheme) });
+    const palette = readSurfacePalette();
+    if (palette.accent) params.set("accent", palette.accent);
+    if (palette.surfaceRGB) params.set("surface", palette.surfaceRGB);
+    if (reload) params.set("reload", String(reload));
+    return `${baseURL}&${params.toString()}`;
+  };
+
+  createChangeEffect(
     () => props.active,
     (active) => {
       if (!active || typeof document === "undefined" || typeof MutationObserver === "undefined")
@@ -372,7 +390,14 @@ export function DeveloperIDEWorkspace(props: {
       ensurePersonalSource({ ...{ signal: AbortSignal.timeout(15_000) }, data: [projectID] }),
     );
   });
-  createEffect(
+  const ensureEditor = (signal: AbortSignal, id: string) =>
+    serverCall(ensureDeveloperIDE({ ...{ signal }, data: [id] }));
+  const readEditor = (signal: AbortSignal) =>
+    serverCall(getDeveloperIDE({ ...{ signal }, data: [] }));
+  const readSource = (signal: AbortSignal, id: string) =>
+    serverCall(getWorkspaceSource({ ...{ signal }, data: [id] }));
+
+  createChangeEffect(
     () => [props.projectID, props.allowed, props.preparingSelection] as const,
     ([projectID, allowed, preparingSelection]) => {
       preparation.select(allowed && !preparingSelection ? projectID : undefined);
@@ -413,7 +438,7 @@ export function DeveloperIDEWorkspace(props: {
     sourceTimers.resetBackoff?.();
   });
 
-  createEffect(
+  createChangeEffect(
     () => [props.projectID, props.allowed, editorRetry()] as const,
     ([projectID, allowed, retry]) =>
       syncEditorObservation({
@@ -422,13 +447,13 @@ export function DeveloperIDEWorkspace(props: {
         retry,
         session,
         timers: editorTimers,
-        ensure: (signal, id) => serverCall(ensureDeveloperIDE({ ...{ signal }, data: [id] })),
-        read: (signal) => serverCall(getDeveloperIDE({ ...{ signal }, data: [] })),
+        ensure: ensureEditor,
+        read: readEditor,
         setEditorPhase,
       }),
   );
 
-  createEffect(
+  createChangeEffect(
     () => [props.workspaceID, props.allowed, sourceRetry()] as const,
     ([workspaceID, allowed]) =>
       syncSourceObservation({
@@ -436,12 +461,12 @@ export function DeveloperIDEWorkspace(props: {
         allowed,
         session,
         timers: sourceTimers,
-        read: (signal, id) => serverCall(getWorkspaceSource({ ...{ signal }, data: [id] })),
+        read: readSource,
         setSourcePhase,
       }),
   );
 
-  createEffect(
+  createChangeEffect(
     () =>
       [
         props.workspaceID,
@@ -453,20 +478,47 @@ export function DeveloperIDEWorkspace(props: {
         editorOrigin(),
       ] as const,
     ([workspaceID, allowed, sourceID, selectedID, editorReady, active, origin]) => {
-      postWorkspaceSelection(
-        frame,
-        origin,
-        active,
-        allowed,
-        editorReady,
-        workspaceID,
-        sourceID,
-        selectedID,
-      );
+      if (workspaceID && selectedID === workspaceID) {
+        selectionReloadedKey = undefined;
+        return;
+      }
+      if (
+        !active ||
+        !allowed ||
+        !editorReady ||
+        !workspaceID ||
+        sourceID !== workspaceID ||
+        !origin
+      ) {
+        return;
+      }
+      return scheduleWorkspaceSelectionHandshake({
+        timers: browserTimers,
+        send: () =>
+          postWorkspaceSelection(
+            frame,
+            origin,
+            active,
+            allowed,
+            editorReady,
+            workspaceID,
+            sourceID,
+            selected(),
+          ),
+        onStalled: () => {
+          const currentAttachment = attachment();
+          if (!currentAttachment || !frame || selected() === workspaceID) return;
+          const reloadKey = `${currentAttachment.epoch}:${workspaceID}`;
+          if (selectionReloadedKey === reloadKey) return;
+          selectionReloadedKey = reloadKey;
+          setEditorPhase(resetEditorToLoadingFrame);
+          frame.src = buildFrameURL(currentAttachment.url, ++frameReloadNonce);
+        },
+      });
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () =>
       [
         props.allowed,
@@ -477,15 +529,16 @@ export function DeveloperIDEWorkspace(props: {
         props.active,
       ] as const,
     ([allowed, editorReady, origin, theme]) => {
-      // Read on the next microtask so CSS variables for the new theme/artwork have settled.
-      queueMicrotask(() => {
-        postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette());
-      });
+      // Read on the next microtask so CSS variables for the new theme/artwork have settled;
+      // Theia's kabiro-chrome enforces the theme on workbench hydration via onDidColorThemeChange.
+      queueMicrotask(() =>
+        postThemePreference(frame, origin, allowed, editorReady, theme, readSurfacePalette()),
+      );
     },
   );
 
   let lastFocusedLogID: string | undefined;
-  createEffect(
+  createChangeEffect(
     () => [props.focusServiceLogs, props.allowed, props.active, ready(), editorOrigin()] as const,
     ([request, allowed, active, editorReady, origin]) => {
       if (!request || !allowed || !active || !editorReady || !origin) return;
@@ -496,7 +549,7 @@ export function DeveloperIDEWorkspace(props: {
     },
   );
 
-  createEffect(
+  createChangeEffect(
     () =>
       [
         props.navigation,
@@ -540,7 +593,9 @@ export function DeveloperIDEWorkspace(props: {
 
   const reloadFrame = () => {
     const currentAttachment = attachment();
-    if (!ready() && frame && currentAttachment) frame.src = currentAttachment.url;
+    if (!ready() && frame && currentAttachment) {
+      frame.src = buildFrameURL(currentAttachment.url, ++frameReloadNonce);
+    }
   };
 
   const isEditorSlow = () => {
@@ -567,6 +622,7 @@ export function DeveloperIDEWorkspace(props: {
   const retryEditorManually = () => {
     editorBackoffMS = 1_000;
     editorAutoAttempts = 0;
+    setEditorAutoExhausted(false);
     reloadFrame();
     setEditorRetry((value) => value + 1);
   };
@@ -574,6 +630,7 @@ export function DeveloperIDEWorkspace(props: {
   const retrySourceManually = () => {
     sourceBackoffMS = 1_000;
     sourceAutoAttempts = 0;
+    setSourceAutoExhausted(false);
     if (!props.workspaceID && props.onRetrySelection) props.onRetrySelection();
     else if (!props.workspaceID && props.onStartSelection) void startSelection();
     else void retrySource();
@@ -582,7 +639,15 @@ export function DeveloperIDEWorkspace(props: {
   // Automatically recover transient editor failures with bounded backoff while visible.
   let editorBackoffMS = 1_000;
   let editorAutoAttempts = 0;
-  createEffect(
+  createChangeEffect(
+    () => [props.projectID, props.allowed] as const,
+    () => {
+      editorBackoffMS = 1_000;
+      editorAutoAttempts = 0;
+      setEditorAutoExhausted(false);
+    },
+  );
+  createChangeEffect(
     () =>
       [
         ready(),
@@ -596,21 +661,22 @@ export function DeveloperIDEWorkspace(props: {
       if (isReady) {
         editorBackoffMS = 1_000;
         editorAutoAttempts = 0;
+        setEditorAutoExhausted(false);
         return;
       }
-      if (!active || !allowed || !projectID || editorAutoAttempts >= 4) return;
+      if (!active || !allowed || !projectID) return;
       const terminal = TERMINAL_STATES.has(state ?? "");
       if (!err && !terminal) return;
+      if (editorAutoAttempts >= 4) {
+        setEditorAutoExhausted(true);
+        return;
+      }
       const delay = editorBackoffMS;
       editorBackoffMS = Math.min(editorBackoffMS * 2, 15_000);
       editorAutoAttempts++;
       const timer = setTimeout(() => {
-        // Never trigger a blocking window.confirm() automatically for terminal editors;
-        // transient connection/load errors retry non-destructively.
-        if (!terminal) {
-          reloadFrame();
-          setEditorRetry((value) => value + 1);
-        }
+        reloadFrame();
+        setEditorRetry((value) => value + 1);
       }, delay);
       return () => clearTimeout(timer);
     },
@@ -619,7 +685,15 @@ export function DeveloperIDEWorkspace(props: {
   // Automatically recover transient file access failures with bounded backoff while visible.
   let sourceBackoffMS = 1_000;
   let sourceAutoAttempts = 0;
-  createEffect(
+  createChangeEffect(
+    () => [props.workspaceID, props.allowed] as const,
+    () => {
+      sourceBackoffMS = 1_000;
+      sourceAutoAttempts = 0;
+      setSourceAutoExhausted(false);
+    },
+  );
+  createChangeEffect(
     () =>
       [
         availableSource(),
@@ -634,9 +708,14 @@ export function DeveloperIDEWorkspace(props: {
       if (workspaceID && available === workspaceID) {
         sourceBackoffMS = 1_000;
         sourceAutoAttempts = 0;
+        setSourceAutoExhausted(false);
         return;
       }
-      if (!active || !allowed || !err || recovering || starting || sourceAutoAttempts >= 4) return;
+      if (!active || !allowed || !err || recovering || starting) return;
+      if (sourceAutoAttempts >= 4) {
+        setSourceAutoExhausted(true);
+        return;
+      }
       const delay = sourceBackoffMS;
       sourceBackoffMS = Math.min(sourceBackoffMS * 2, 15_000);
       sourceAutoAttempts++;
@@ -661,8 +740,12 @@ export function DeveloperIDEWorkspace(props: {
           when={attachment()}
           fallback={
             <div class="empty-workspace" role="status">
-              <p>{editorPlaceholderMessage(editorPhase())}</p>
-              <Show when={editorError() || TERMINAL_STATES.has(editorState() ?? "")}>
+              <p>
+                {editorAutoExhausted()
+                  ? editorPlaceholderMessage(editorPhase())
+                  : t("workspace.idePreparingEditor")}
+              </p>
+              <Show when={editorAutoExhausted()}>
                 <button type="button" class="quiet-button" onClick={retryEditorManually}>
                   {t("common.retry")}
                 </button>
@@ -683,13 +766,7 @@ export function DeveloperIDEWorkspace(props: {
                 class="w-full min-w-0 h-full min-h-0 flex-1 border-0 bg-transparent [&[inert]]:invisible"
                 title={t("workspace.ideTitle")}
                 ref={frame}
-                src={(() => {
-                  const params = new URLSearchParams({ theme: untrack(resolvedTheme) });
-                  const palette = readSurfacePalette();
-                  if (palette.accent) params.set("accent", palette.accent);
-                  if (palette.surfaceRGB) params.set("surface", palette.surfaceRGB);
-                  return `${current().url}&${params.toString()}`;
-                })()}
+                src={buildFrameURL(current().url)}
                 data-editor-epoch={current().epoch}
                 data-workspace-id={selected()}
                 onLoad={(event) => {
@@ -717,14 +794,12 @@ export function DeveloperIDEWorkspace(props: {
                 >
                   <p>
                     {!ready() || editorError()
-                      ? editorFrameOverlayMessage(editorPhase())
+                      ? editorAutoExhausted() || !editorError()
+                        ? editorFrameOverlayMessage(editorPhase())
+                        : t("workspace.ideOpeningEditor")
                       : t("workspace.ideOpeningYourWorkspace")}
                   </p>
-                  <Show
-                    when={
-                      editorError() || TERMINAL_STATES.has(editorState() ?? "") || isEditorSlow()
-                    }
-                  >
+                  <Show when={editorAutoExhausted() || isEditorSlow()}>
                     <button type="button" class="quiet-button" onClick={retryEditorManually}>
                       {t("common.retry")}
                     </button>
@@ -759,31 +834,13 @@ export function DeveloperIDEWorkspace(props: {
             {t("workspace.idePausedNotice")}
           </div>
         </Show>
-        <Show
-          when={
-            fileError() || sourcePhase().checkMessage || startingSelection() || sourceRecovering()
-          }
-        >
+        <Show when={sourceAutoExhausted() && fileError()}>
           <div
             class="editor-recovery absolute start-3 bottom-3 max-w-[calc(100%-var(--space-6))] p-3 rounded-xs bg-document-popover text-ink-muted text-sm [&_p]:m-0 [&_p]:mb-2 [&_p]:[overflow-wrap:anywhere]"
             role="status"
           >
-            <Show when={fileError()}>
-              <p>{fileError()}</p>
-            </Show>
-            <Show when={sourcePhase().checkMessage}>
-              <p role="status" aria-label={t("workspace.ideFileAccessCheck")}>
-                {sourcePhase().checkMessage}
-              </p>
-            </Show>
-            <Show when={startingSelection() || sourceRecovering()}>
-              <p>
-                {startingSelection()
-                  ? t("workspace.ideStartingWorkspace")
-                  : t("workspace.ideReconnectingFiles")}
-              </p>
-            </Show>
-            <Show when={fileError() && !startingSelection() && !sourceRecovering()}>
+            <p>{fileError()}</p>
+            <Show when={!startingSelection() && !sourceRecovering()}>
               <button type="button" class="quiet-button" onClick={retrySourceManually}>
                 {t("common.retry")}
               </button>

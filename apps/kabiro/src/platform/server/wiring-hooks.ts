@@ -1,7 +1,7 @@
 import type { DatabaseTransaction } from "#db/client";
 import type { PendingWriterHandoff } from "../../agents/agent/api";
-import { CommandError } from "../../shared/command-error";
 import type { createChangeWriterController } from "../../coding/writer/writer-controller";
+import { CommandError } from "../../shared/command-error";
 
 export type WriterAccess = Pick<
   ReturnType<typeof createChangeWriterController>,
@@ -89,6 +89,8 @@ export function createWiringHooks() {
     createLateBinding<(projectID: string, userID: string, recovering: boolean) => Promise<void>>(
       "onProjectRegistered",
     );
+  const voiceRevocation = createLateBinding<(userID: string) => void>("revokeVoiceUser");
+  const sessionInvalidationListeners: Array<() => Promise<void>> = [];
 
   const writerAccess: WriterAccess = {
     view: (changeID, userID) => writerAccessSlot.get().view(changeID, userID),
@@ -151,6 +153,14 @@ export function createWiringHooks() {
       projectRegistered.bind(handler);
     },
 
+    registerVoiceRevocation(handler: (userID: string) => void) {
+      voiceRevocation.bind(handler);
+    },
+
+    registerSessionInvalidation(listener: () => Promise<void>) {
+      sessionInvalidationListeners.push(listener);
+    },
+
     runtimeStatus(attemptID: string, phase: string, error?: string) {
       return runtimeStatus.get()(attemptID, phase, error);
     },
@@ -208,6 +218,14 @@ export function createWiringHooks() {
 
     onProjectRegistered(projectID: string, userID: string, recovering: boolean) {
       return projectRegistered.get()(projectID, userID, recovering);
+    },
+
+    revokeVoiceUser(userID: string) {
+      voiceRevocation.peek()?.(userID);
+    },
+
+    async onSessionsInvalidated() {
+      await Promise.allSettled(sessionInvalidationListeners.map((listener) => listener()));
     },
   };
 }

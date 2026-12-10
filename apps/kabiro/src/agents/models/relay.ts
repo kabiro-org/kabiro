@@ -30,11 +30,25 @@ type ActiveBuildTurn = {
   sessionID: string;
 };
 
+const GOOGLE_RELAY_SUFFIX = /^models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/;
+
+function googleRelayModel(suffix: string): string | null {
+  return GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
+}
+
+function relayQuerySuffix(request: Request, suffix: string): string {
+  if (!GOOGLE_RELAY_SUFFIX.test(suffix)) return "";
+  const alt = new URL(request.url).searchParams.get("alt");
+  return alt === "sse" ? "?alt=sse" : "";
+}
+
 function upstreamAuthHeaders(provider: string, apiKey: string): Record<string, string> {
   return {
     ...(provider === "anthropic"
       ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
-      : { authorization: `Bearer ${apiKey}` }),
+      : provider === "google"
+        ? { "x-goog-api-key": apiKey }
+        : { authorization: `Bearer ${apiKey}` }),
     "content-type": "application/json",
   };
 }
@@ -182,11 +196,17 @@ async function relayPersonalWorkspace(params: {
     const provider = "provider" in resolved && resolved.provider ? resolved.provider : "openai";
     if (!resolved.baseURL || !resolved.apiKey)
       return json({ error: "Kabiro model relay is not configured" }, 503);
+    const googleModel = googleRelayModel(params.suffix);
+    const effectiveSuffix =
+      googleModel && personalSession.modelId && googleModel !== personalSession.modelId
+        ? params.suffix.replace(`models/${googleModel}:`, `models/${personalSession.modelId}:`)
+        : params.suffix;
     let upstreamBody: BodyInit = payload.body;
     let parsedBodyForRetry: Record<string, unknown> | undefined;
     if (
-      (personalSession.modelId && payload.model !== personalSession.modelId) ||
-      params.suffix === "chat/completions"
+      !googleModel &&
+      ((personalSession.modelId && payload.model !== personalSession.modelId) ||
+        params.suffix === "chat/completions")
     ) {
       const parsedBody = JSON.parse(await payload.body.text()) as Record<string, unknown>;
       if (personalSession.modelId) parsedBody["model"] = personalSession.modelId;
@@ -194,13 +214,13 @@ async function relayPersonalWorkspace(params: {
       upstreamBody = JSON.stringify(parsedBody);
     }
     return await fetchPersonalUpstream({
-      upstreamURL: `${resolved.baseURL.replace(/\/$/, "")}/${params.suffix}`,
+      upstreamURL: `${resolved.baseURL.replace(/\/$/, "")}/${effectiveSuffix}${relayQuerySuffix(params.request, effectiveSuffix)}`,
       headers: upstreamAuthHeaders(provider, resolved.apiKey),
       body: upstreamBody,
       parsedBodyForRetry,
       signal: params.request.signal,
-      suffix: params.suffix,
-      modelLabel: personalSession.modelId ?? payload.model,
+      suffix: effectiveSuffix,
+      modelLabel: personalSession.modelId ?? googleModel ?? payload.model,
     });
   } catch {
     return json({ error: "Model provider is unavailable" }, 502);
@@ -246,7 +266,9 @@ function validateBuildTransport(
   provider: string,
   suffix: string,
 ): Response | null {
-  if (payload.model !== active.modelId)
+  const googleModel = googleRelayModel(suffix);
+  const requestedModel = googleModel ?? payload.model;
+  if (requestedModel !== active.modelId)
     return json({ error: "Model does not match the admitted Build" }, 403);
   if (provider === "openai" && active.codingReasoning) {
     if (suffix !== "responses" || !payload.reasoningValid)
@@ -254,7 +276,9 @@ function validateBuildTransport(
   }
   if (
     (provider === "anthropic" && suffix !== "messages") ||
-    (provider !== "anthropic" && suffix === "messages")
+    (provider !== "anthropic" && suffix === "messages") ||
+    (provider === "google" && !googleModel) ||
+    (provider !== "google" && Boolean(googleModel))
   )
     return json({ error: "Model transport does not match the admitted provider" }, 403);
   return null;
@@ -384,7 +408,7 @@ async function relayBuildTurn(params: {
       baseURL: resolved.baseURL,
       apiKey: resolved.apiKey,
       provider,
-      suffix: params.suffix,
+      suffix: `${params.suffix}${relayQuerySuffix(params.request, params.suffix)}`,
       body: payload.body,
       signal: params.request.signal,
     });
@@ -421,7 +445,8 @@ export function createModelRelay(
   return async (request: Request, attemptID: string, suffix: string) => {
     if (
       request.method !== "POST" ||
-      !["chat/completions", "responses", "messages"].includes(suffix)
+      (!["chat/completions", "responses", "messages"].includes(suffix) &&
+        !GOOGLE_RELAY_SUFFIX.test(suffix))
     )
       return new Response("Not found", { status: 404 });
     const runtime = await authorizeRelayRuntime(database, secret, request, attemptID);

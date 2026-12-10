@@ -307,7 +307,7 @@ async function ingestProductionTraces(
       .filter((v): v is string => Boolean(v)),
   );
 
-  let tracesAccepted = 0;
+  const rowsToInsert: Array<typeof projectAgentRun.$inferInsert> = [];
   for (const trace of agentTraces) {
     if (existingTraceIds.has(trace.traceId)) continue;
     const targetSlug = slugifyAgentName(trace.entityName);
@@ -317,7 +317,7 @@ async function ingestProductionTraces(
     const prepared = storedTraces.get(trace.traceId);
     const storedOutputText = prepared?.outputText ?? trace.outputText;
     const storedSteps = prepared?.steps ?? trace.steps;
-    await db.insert(projectAgentRun).values({
+    rowsToInsert.push({
       id: crypto.randomUUID(),
       projectId,
       agentId: matchedAgent?.id ?? null,
@@ -341,7 +341,11 @@ async function ingestProductionTraces(
       createdBy: null,
     });
     existingTraceIds.add(trace.traceId);
-    tracesAccepted++;
+  }
+
+  const tracesAccepted = rowsToInsert.length;
+  if (tracesAccepted > 0) {
+    await db.insert(projectAgentRun).values(rowsToInsert);
   }
 
   // Bound retained production traces per project to the latest 500 entries.

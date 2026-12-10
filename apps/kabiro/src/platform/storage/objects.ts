@@ -67,20 +67,131 @@ function isAcceptableObjectResponse(method: "GET" | "PUT" | "DELETE", response: 
   return response.ok || response.status === 404 || (method === "PUT" && response.status === 412);
 }
 
+type S3ClientConfig = {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+};
+
+const S3_CLIENT_CACHE_MAX = 16;
+const s3ClientCache = new Map<string, InstanceType<typeof Bun.S3Client>>();
+
+export function resolveS3Client(config: S3ClientConfig): InstanceType<typeof Bun.S3Client> {
+  const signature = JSON.stringify([
+    config.endpoint,
+    config.bucket,
+    config.accessKeyId ?? "",
+    config.secretAccessKey ?? "",
+    config.region,
+  ]);
+  const cached = s3ClientCache.get(signature);
+  if (cached) {
+    s3ClientCache.delete(signature);
+    s3ClientCache.set(signature, cached);
+    return cached;
+  }
+  const client = new Bun.S3Client({
+    bucket: config.bucket,
+    endpoint: config.endpoint,
+    region: config.region,
+    ...(config.accessKeyId ? { accessKeyId: config.accessKeyId } : {}),
+    ...(config.secretAccessKey ? { secretAccessKey: config.secretAccessKey } : {}),
+  });
+  if (s3ClientCache.size >= S3_CLIENT_CACHE_MAX) {
+    const oldestKey = s3ClientCache.keys().next().value;
+    if (oldestKey !== undefined) s3ClientCache.delete(oldestKey);
+  }
+  s3ClientCache.set(signature, client);
+  return client;
+}
+
+type CachedBlobEntry =
+  | { kind: "text"; value: string; bytes: number }
+  | { kind: "binary"; value: Uint8Array; bytes: number };
+
+export type BlobLruCache = {
+  get(key: string): CachedBlobEntry | undefined;
+  set(key: string, entry: CachedBlobEntry): void;
+  readonly size: number;
+  readonly bytes: number;
+};
+
+const DEFAULT_BLOB_CACHE_MAX_ENTRIES = 256;
+const DEFAULT_BLOB_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+export function createBlobLruCache(
+  limits: { maxEntries?: number; maxBytes?: number } = {},
+): BlobLruCache {
+  const maxEntries = limits.maxEntries ?? DEFAULT_BLOB_CACHE_MAX_ENTRIES;
+  const maxBytes = limits.maxBytes ?? DEFAULT_BLOB_CACHE_MAX_BYTES;
+  const entries = new Map<string, CachedBlobEntry>();
+  let totalBytes = 0;
+
+  function remove(key: string) {
+    const existing = entries.get(key);
+    if (!existing) return;
+    entries.delete(key);
+    totalBytes -= existing.bytes;
+  }
+
+  return {
+    get(key) {
+      const existing = entries.get(key);
+      if (!existing) return undefined;
+      entries.delete(key);
+      entries.set(key, existing);
+      return existing;
+    },
+    set(key, entry) {
+      if (maxEntries <= 0 || maxBytes <= 0 || entry.bytes > maxBytes) return;
+      if (entries.has(key)) remove(key);
+      while (
+        entries.size > 0 &&
+        (entries.size >= maxEntries || totalBytes + entry.bytes > maxBytes)
+      ) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        remove(oldestKey);
+      }
+      entries.set(key, entry);
+      totalBytes += entry.bytes;
+    },
+    get size() {
+      return entries.size;
+    },
+    get bytes() {
+      return totalBytes;
+    },
+  };
+}
+
+const defaultBlobCache = createBlobLruCache();
+const objectScopeKeys = new WeakMap<PrivateObjects, string>();
+let customObjectScopeCounter = 0;
+
+function resolveBlobScopeKey(objects: PrivateObjects): string {
+  const existing = objectScopeKeys.get(objects);
+  if (existing !== undefined) return existing;
+  const created = `custom:${++customObjectScopeCounter}`;
+  objectScopeKeys.set(objects, created);
+  return created;
+}
+
 export function createPrivateObjects(): PrivateObjects {
   const env = process.env;
   const bucket = env["KABIRO_OBJECT_S3_BUCKET"];
   const endpoint = env["KABIRO_OBJECT_S3_ENDPOINT"];
-  let client: InstanceType<typeof Bun.S3Client> | undefined;
   function storage() {
     if (!bucket || !endpoint)
       throw new CommandError(
         "unavailable",
         "Kabiro file storage is unavailable. Check the installation's object storage service.",
       );
-    client ??= new Bun.S3Client({
-      bucket,
+    return resolveS3Client({
       endpoint,
+      bucket,
       region: env["KABIRO_OBJECT_S3_REGION"] ?? "garage",
       ...(env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"]
         ? { accessKeyId: env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"] }
@@ -89,7 +200,6 @@ export function createPrivateObjects(): PrivateObjects {
         ? { secretAccessKey: env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"] }
         : {}),
     });
-    return client;
   }
   async function request(
     key: string,
@@ -170,7 +280,7 @@ export function createPrivateObjects(): PrivateObjects {
       reader.releaseLock();
     }
   }
-  return {
+  const instance: PrivateObjects = {
     open(key, range) {
       return request(key, "GET", undefined, undefined, range, true);
     },
@@ -234,6 +344,8 @@ export function createPrivateObjects(): PrivateObjects {
       return results;
     },
   };
+  objectScopeKeys.set(instance, `${endpoint ?? ""}|${bucket ?? ""}`);
+  return instance;
 }
 
 export type BlobRef = {
@@ -302,6 +414,33 @@ async function readCompressedBlob(ref: BlobRef, objects: PrivateObjects): Promis
   return Bun.gunzipSync(compressed);
 }
 
+async function readDecodedTextBlob(
+  ref: BlobRef,
+  objects: PrivateObjects,
+  cache: BlobLruCache = defaultBlobCache,
+): Promise<string> {
+  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}`;
+  const cached = cache.get(key);
+  if (cached?.kind === "text") return cached.value;
+  const raw = await readCompressedBlob(ref, objects);
+  const text = new TextDecoder().decode(raw);
+  cache.set(key, { kind: "text", value: text, bytes: raw.byteLength });
+  return text;
+}
+
+async function readCachedBinaryBlob(
+  ref: BlobRef,
+  objects: PrivateObjects,
+  cache: BlobLruCache = defaultBlobCache,
+): Promise<Uint8Array> {
+  const key = `${resolveBlobScopeKey(objects)}|${ref.key}|${ref.sha256}|binary`;
+  const cached = cache.get(key);
+  if (cached?.kind === "binary") return cached.value.slice();
+  const raw = await readCompressedBlob(ref, objects);
+  cache.set(key, { kind: "binary", value: raw.slice(), bytes: raw.byteLength });
+  return raw;
+}
+
 export async function storeTextBlob(
   namespace: string,
   text: string,
@@ -319,7 +458,7 @@ export async function storeTextBlob(
 
 export async function readTextBlob(
   stored: string,
-  options?: { objects?: PrivateObjects },
+  options?: { objects?: PrivateObjects; cache?: BlobLruCache },
 ): Promise<string> {
   if (stored.startsWith(TEXT_BLOB_ESCAPE)) return stored.slice(TEXT_BLOB_ESCAPE.length);
   if (!stored.startsWith(TEXT_BLOB_PREFIX)) return stored;
@@ -332,7 +471,7 @@ export async function readTextBlob(
   if (!isBlobRef(parsed))
     throw new CommandError("unavailable", "The stored blob reference is invalid.");
   const objects = options?.objects ?? createPrivateObjects();
-  return new TextDecoder().decode(await readCompressedBlob(parsed, objects));
+  return readDecodedTextBlob(parsed, objects, options?.cache);
 }
 
 export async function storeJsonBlob<T>(
@@ -351,11 +490,11 @@ export async function storeJsonBlob<T>(
 
 export async function readJsonBlob<T>(
   stored: BlobRef | T,
-  options?: { objects?: PrivateObjects },
+  options?: { objects?: PrivateObjects; cache?: BlobLruCache },
 ): Promise<T> {
   if (!isBlobRef(stored)) return stored;
   const objects = options?.objects ?? createPrivateObjects();
-  return JSON.parse(new TextDecoder().decode(await readCompressedBlob(stored, objects))) as T;
+  return JSON.parse(await readDecodedTextBlob(stored, objects, options?.cache)) as T;
 }
 
 export async function storeBinaryBlob(
@@ -379,7 +518,7 @@ export async function storeBinaryBlob(
 
 export async function readBinaryBlob(
   stored: Uint8Array,
-  options?: { objects?: PrivateObjects },
+  options?: { objects?: PrivateObjects; cache?: BlobLruCache },
 ): Promise<Uint8Array> {
   if (!hasBinaryBlobMagic(stored)) return stored;
   let parsed: unknown;
@@ -391,5 +530,5 @@ export async function readBinaryBlob(
   if (!isBlobRef(parsed))
     throw new CommandError("unavailable", "The stored blob reference is invalid.");
   const objects = options?.objects ?? createPrivateObjects();
-  return readCompressedBlob(parsed, objects);
+  return readCachedBinaryBlob(parsed, objects, options?.cache);
 }

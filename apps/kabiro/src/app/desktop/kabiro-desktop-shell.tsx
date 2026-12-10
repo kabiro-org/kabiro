@@ -308,9 +308,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         />
 
         <DesktopNotices
-          onNoticesRef={(element) => {
-            windowState.refs.noticesElement = element;
-          }}
+          selectedProjectID={shell.selectedProjectID}
           pendingNavigation={() => urlSync.desktopNavigation.pending()}
           navigationFailure={navigationFailure}
           onRetryNavigation={() => urlSync.desktopNavigation.retry()}
@@ -319,6 +317,10 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           syncQueries={syncQueries}
           syncError={shell.syncError}
           onRetrySync={shell.refreshServerState}
+          needsYouItems={projectBoardModel.needsYouItems}
+          chatOpen={projectBoardModel.chatOpen}
+          assistantTicketID={shell.assistantTicketID}
+          onOpenInboxItem={(item) => projectBoardModel.openInboxItem(item)}
         />
 
         <TopDock onOpenShortcuts={() => setShortcutsOpen(true)} />
@@ -336,9 +338,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           canManage={topDockModel.canManageProject}
           hasLiveApp={topDockModel.hasLiveApp}
           boardHistoryOpen={projectBoardModel.boardHistoryOpen}
-          onSelectTicket={(ticketID) =>
-            projectBoardModel.selectTicket(ticketID, false, true, true, "document")
-          }
+          onSelectTicket={(ticketID) => projectBoardModel.selectTicket(ticketID, false, true, true)}
           onSelectProject={(projectID) => shell.selectProject(projectID)}
           onOpenBoard={topDockModel.openHome}
           onOpenAgents={() => topDockModel.openAgents(false)}

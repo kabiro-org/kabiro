@@ -5,6 +5,7 @@ import {
   findAdvisoryLock32BitViolations,
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
+  findCssLayerDisplayOverrideViolations,
   findDeprecatedZodV3Violations,
   findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
@@ -13,13 +14,17 @@ import {
   findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
+  findMissingStaleCacheKeyViolations,
   findNonApiAuthorizeViolations,
+  findObjectKeyedShowViolations,
   findOversizedClassAttributeViolations,
+  findRawServerCallReadInEffectViolations,
   findSignalPropBagViolations,
   findSolidErroredAccessorViolations,
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
+  findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
@@ -39,6 +44,7 @@ export {
   findAdvisoryLock32BitViolations,
   findBlobStoreInTransactionViolations,
   findBrowserGatewayRootExecViolations,
+  findCssLayerDisplayOverrideViolations,
   findDeprecatedZodV3Violations,
   findDuplicateBoundedCommandViolations,
   findEmptyCatchViolations,
@@ -47,13 +53,17 @@ export {
   findLegacyTooltipViolations,
   findLifecycleTimerSprawlViolations,
   findMissingMetaJsonbCheckViolations,
+  findMissingStaleCacheKeyViolations,
   findNonApiAuthorizeViolations,
+  findObjectKeyedShowViolations,
   findOversizedClassAttributeViolations,
+  findRawServerCallReadInEffectViolations,
   findSignalPropBagViolations,
   findSolidErroredAccessorViolations,
   findSuppressionViolations,
   findTestContractViolations,
   findUnboundedFormDataViolations,
+  findUnmemoizedSolidEffectViolations,
   findUnpinnedDockerfileFromViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
@@ -372,6 +382,10 @@ async function checkTSProductHygiene(violations: string[]) {
         violations.push(...findBlobStoreInTransactionViolations(file, source));
         violations.push(...findLegacyTooltipViolations(file, source));
         violations.push(...findSolidErroredAccessorViolations(file, source));
+        violations.push(...findUnmemoizedSolidEffectViolations(file, source));
+        violations.push(...findMissingStaleCacheKeyViolations(file, source));
+        violations.push(...findObjectKeyedShowViolations(file, source));
+        violations.push(...findRawServerCallReadInEffectViolations(file, source));
         violations.push(...findUnboundedFormDataViolations(file, source));
         violations.push(...findUnsafeTokenCompareViolations(file, source));
         violations.push(...findOversizedClassAttributeViolations(file, source));
@@ -453,6 +467,9 @@ async function checkTSProductHygiene(violations: string[]) {
   for await (const file of new Bun.Glob("apps/kabiro/src/**/*.css").scan({ cwd: root })) {
     const source = await readFile(resolve(root, file), "utf8");
     violations.push(...findLegacyTooltipViolations(file, source));
+    if (file.startsWith("apps/kabiro/src/app/styles/")) {
+      violations.push(...findCssLayerDisplayOverrideViolations(file, source));
+    }
   }
 
   for (const { file, name } of declaredTransitions) {

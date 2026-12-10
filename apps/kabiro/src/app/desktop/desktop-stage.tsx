@@ -15,6 +15,8 @@ import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../
 import { AssistantPanel } from "./assistant-panel";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
+  desktopSpaceLabel,
+  isSplitSwappable,
   planSplitDrop,
   resolveSplitLayout,
   type SplitPaneSlot,
@@ -85,15 +87,14 @@ export function DesktopStage() {
   });
 
   // When a workspace window closes back to Home (e.g., closing a Ticket pill in Top Dock),
-  // clear any stale document/ticket split state while preserving an explicitly docked Chat Side Panel.
+  // clear any stale non-chat split state while preserving an explicitly docked Chat Side Panel.
   let wasWorkspaceVisible = untrack(() => doc.workspaceVisible());
   createEffect(
     () => doc.workspaceVisible(),
     (visible) => {
       if (wasWorkspaceVisible && !visible) {
-        if (doc.secondaryPane() !== "chat") doc.setSecondaryPane(null);
+        doc.setSecondaryPane(null);
         doc.setPanesSwapped(false);
-        doc.setTicketChatOpen(false);
       }
       wasWorkspaceVisible = visible;
     },
@@ -108,9 +109,9 @@ export function DesktopStage() {
   const layout = createMemo(() =>
     resolveSplitLayout({
       space: space(),
+      chatDock: doc.chatDock(),
       runtimeSplit: doc.runtimeSplit(),
       ticketArtifactMode: doc.ticketArtifactMode(),
-      ticketChatOpen: doc.ticketChatOpen(),
       secondaryPane: doc.secondaryPane(),
       panesSwapped: doc.panesSwapped(),
       ticketLabel: ticketRef(),
@@ -137,17 +138,11 @@ export function DesktopStage() {
   const projectName = () => doc.selectedProject()?.name ?? t("desktop.project");
 
   function expandChatPane() {
-    if (space() === "ticket") {
-      doc.closeTicketArtifact();
-    } else if (space() === "chat") {
-      doc.setSecondaryPane(null);
-      doc.setRuntimeSplit("none");
-    } else {
-      doc.openOrchestrator(false, { full: true });
-    }
+    doc.openOrchestrator(false, { full: true });
   }
 
   function expandRuntimePane(slot: "ide" | "preview") {
+    doc.setChatDock("closed");
     const isCurrent = slot === "ide" ? space() === "my-ide" : space() === "live-app";
     if (isCurrent) {
       doc.setSecondaryPane(null);
@@ -166,6 +161,7 @@ export function DesktopStage() {
   function expandPane(slot: SplitPaneSlot) {
     doc.setPanesSwapped(false);
     if (slot === "board") {
+      doc.setChatDock("closed");
       doc.openBoard();
       return;
     }
@@ -173,12 +169,12 @@ export function DesktopStage() {
       expandChatPane();
       return;
     }
+    doc.setChatDock("closed");
     if (slot === "ide" || slot === "preview") {
       expandRuntimePane(slot);
       return;
     }
     doc.setSecondaryPane(null);
-    doc.setTicketChatOpen(false);
     doc.setRuntimeSplit("none");
     if (space() === "ticket") {
       doc.setTicketArtifactMode("document");
@@ -186,13 +182,7 @@ export function DesktopStage() {
   }
 
   function closeChatPane() {
-    doc.setSecondaryPane(null);
-    doc.setTicketChatOpen(false);
-    if (space() === "chat") {
-      doc.openBoard();
-    } else if (space() === "ticket" && doc.ticketArtifactMode() === "none") {
-      doc.setTicketArtifactMode("document");
-    }
+    doc.setChatDock("closed");
   }
 
   function closePane(slot: SplitPaneSlot) {
@@ -216,6 +206,11 @@ export function DesktopStage() {
           ? current.primary
           : null;
     if (closableTab) doc.closeWorkspaceTab(closableTab.id);
+    if (slot === "document" && remaining === "chat") {
+      // Keep the Assistant docked beside Home/Board rather than expanding full-width.
+      doc.setChatDock("docked");
+      return;
+    }
     if (remaining) {
       expandPane(remaining);
       return;
@@ -296,9 +291,9 @@ export function DesktopStage() {
   function applyDesiredLeft(desiredLeft: SplitPaneSlot) {
     const unswapped = resolveSplitLayout({
       space: space(),
+      chatDock: doc.chatDock(),
       runtimeSplit: doc.runtimeSplit(),
       ticketArtifactMode: doc.ticketArtifactMode(),
-      ticketChatOpen: doc.ticketChatOpen(),
       secondaryPane: doc.secondaryPane(),
       panesSwapped: false,
       ticketLabel: ticketRef(),
@@ -310,7 +305,7 @@ export function DesktopStage() {
     const current = layout();
     const currentSlot = slotFor(slot);
     if (!currentSlot) return false;
-    if (!current.split) return true;
+    if (!isSplitSwappable(current)) return true;
     const plan = planSplitDrop(current, slot, side);
     applyDesiredLeft(plan.desiredLeft);
     return true;
@@ -377,6 +372,15 @@ export function DesktopStage() {
           (companion) => doc.openTicketBeside(payload.ticketID, companion),
         );
         return;
+      case "draft":
+        await dropIntoSplit(
+          before,
+          "document",
+          side,
+          space() === "ticket-draft" && doc.activeWorkspaceTab()?.id === payload.tabID,
+          (companion) => doc.openDraftBeside(payload.tabID, companion),
+        );
+        return;
     }
   }
 
@@ -394,28 +398,12 @@ export function DesktopStage() {
     await applyDockDropPayload(payload, before, side);
   }
 
-  const documentTitle = () => {
-    switch (space()) {
-      case "ticket":
-        return ticketRef();
-      case "agents":
-        return t("desktop.agentsProjectTitle", { project: projectName() });
-      case "system":
-        return t("desktop.systemProjectTitle", { project: projectName() });
-      case "wiki":
-        return t("desktop.wikiProjectTitle", { project: projectName() });
-      case "settings":
-        return t("common.settings");
-      case "trash":
-        return t("common.trash");
-      case "ticket-draft":
-        return t("desktop.newTicket");
-      case "epic-proposal":
-        return t("desktop.epicProposal");
-      default:
-        return t("desktop.workspace");
-    }
-  };
+  const documentTitle = () =>
+    desktopSpaceLabel(space(), {
+      ticketRef: ticketRef(),
+      projectName: projectName(),
+      includeProject: true,
+    });
 
   const documentIcon = () => {
     switch (space()) {
@@ -439,7 +427,7 @@ export function DesktopStage() {
   const isBoardTransparent = () =>
     (layout().primary === "board" && (!layout().split || layout().secondary === "chat")) ||
     (layout().primary === "chat" && layout().secondary === "board");
-  const canSwapSplit = () => layout().split;
+  const canSwapSplit = () => isSplitSwappable(layout()) && !doc.narrowViewport();
 
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Desktop stage acts as a drop target for drag-to-split tiles; keyboard users split via actions and shortcuts. */
@@ -504,8 +492,9 @@ export function DesktopStage() {
               slot="board"
               icon="home"
               title={t("desktop.homeProjectTitle", { project: projectName() })}
-              split={layout().split}
-              onSwap={doc.swapPanes}
+              split={canSwapSplit()}
+              draggable={canSwapSplit()}
+              onSwap={canSwapSplit() ? doc.swapPanes : undefined}
               onClose={() => closePane("board")}
               closeLabel={t("desktop.closeHomePane")}
               onContextMenu={(event) => openHeaderContextMenu(event, "board")}
@@ -527,31 +516,40 @@ export function DesktopStage() {
           hidden={!paneVisible("document")}
           inert={!paneVisible("document")}
         >
-          <WindowHeader
-            slot="document"
-            icon={documentIcon()}
-            title={documentTitle()}
-            subtitle={undefined}
-            actions={
-              <Show when={space() !== "ticket" ? doc.shareableURL() : undefined}>
-                {(url) => (
-                  <CopyButton
-                    value={url()}
-                    label={t("desktop.copyLink")}
-                    class="workspace-action"
-                    iconOnly
-                    errorMessage={t("desktop.copyLinkError")}
-                  />
-                )}
-              </Show>
+          <Show
+            when={
+              layout().split ||
+              (doc.workspaceView() !== "agents" && doc.workspaceView() !== "system")
             }
-            split={layout().split && !doc.narrowViewport()}
-            draggable={canSwapSplit()}
-            onSwap={canSwapSplit() ? doc.swapPanes : undefined}
-            onClose={() => closePane("document")}
-            closeLabel={space() === "ticket" ? t("desktop.closeTicket") : t("desktop.closeWindow")}
-            onContextMenu={(event) => openHeaderContextMenu(event, "document")}
-          />
+          >
+            <WindowHeader
+              slot="document"
+              icon={documentIcon()}
+              title={documentTitle()}
+              subtitle={undefined}
+              actions={
+                <Show when={space() !== "ticket" ? doc.shareableURL() : undefined}>
+                  {(url) => (
+                    <CopyButton
+                      value={url()}
+                      label={t("desktop.copyLink")}
+                      class="workspace-action"
+                      iconOnly
+                      errorMessage={t("desktop.copyLinkError")}
+                    />
+                  )}
+                </Show>
+              }
+              split={layout().split && !doc.narrowViewport()}
+              draggable={canSwapSplit()}
+              onSwap={canSwapSplit() ? doc.swapPanes : undefined}
+              onClose={() => closePane("document")}
+              closeLabel={
+                space() === "ticket" ? t("desktop.closeTicket") : t("desktop.closeWindow")
+              }
+              onContextMenu={(event) => openHeaderContextMenu(event, "document")}
+            />
+          </Show>
 
           <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
             <DocumentWindowPanels />
@@ -621,21 +619,19 @@ export function DesktopStage() {
           hidden={!paneVisible("chat")}
           inert={!paneVisible("chat")}
         >
-          <Show when={paneVisible("chat") || space() === "chat" || space() === "ticket"}>
+          <Show
+            when={
+              paneVisible("chat") ||
+              doc.chatDock() !== "closed" ||
+              space() === "ticket" ||
+              doc.hasBackgroundStudioWork()
+            }
+          >
             <PaneBoundary>
               <AssistantPanel
                 split={layout().split && !doc.narrowViewport()}
-                onToggleExpand={() => {
-                  if (layout().split) {
-                    expandPane("chat");
-                  } else if (space() === "ticket") {
-                    doc.setTicketArtifactMode("document");
-                    doc.setTicketChatOpen(true);
-                    doc.setSecondaryPane("chat");
-                  } else {
-                    doc.openOrchestrator(true);
-                  }
-                }}
+                onExpand={() => expandPane("chat")}
+                onReturnToStage={() => doc.openOrchestrator(true)}
                 onCloseWindow={() => closePane("chat")}
                 onHeaderContextMenu={(event) => openHeaderContextMenu(event, "chat")}
               />

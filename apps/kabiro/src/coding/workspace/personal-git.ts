@@ -510,32 +510,43 @@ export async function readPersonalWorkspaceOverlay(
       candidatePaths.add("infra/index.ts");
     }
 
+    const pathsToRead = [...candidatePaths].slice(0, 30);
     const files: Array<{ path: string; content: string }> = [];
-    for (const relPath of [...candidatePaths].slice(0, 30)) {
-      try {
-        const raw = await hub.childRequest(
-          ws.attemptID,
-          {
-            operationId: crypto.randomUUID(),
-            action: "file-read",
-            data: JSON.stringify({
-              workspaceID: ws.workspaceID,
-              path: `project/${relPath}`,
-              offset: 0,
-              limit: 16_384,
-            }),
-          },
-          async (send) => {
-            send();
-          },
-        );
-        const parsed = JSON.parse(raw ?? "null") as { content?: string } | null;
-        if (typeof parsed?.content === "string") {
-          const decoded = Buffer.from(parsed.content, "base64").toString("utf8");
-          if (decoded.length > 0) files.push({ path: relPath, content: decoded });
-        }
-      } catch {
-        /* Skip unreadable or binary workspace files */
+    const READ_CONCURRENCY = 8;
+    for (let i = 0; i < pathsToRead.length; i += READ_CONCURRENCY) {
+      const batch = pathsToRead.slice(i, i + READ_CONCURRENCY);
+      const results = await Promise.all(
+        batch.map(async (relPath) => {
+          try {
+            const raw = await hub.childRequest(
+              ws.attemptID,
+              {
+                operationId: crypto.randomUUID(),
+                action: "file-read",
+                data: JSON.stringify({
+                  workspaceID: ws.workspaceID,
+                  path: `project/${relPath}`,
+                  offset: 0,
+                  limit: 16_384,
+                }),
+              },
+              async (send) => {
+                send();
+              },
+            );
+            const parsed = JSON.parse(raw ?? "null") as { content?: string } | null;
+            if (typeof parsed?.content === "string") {
+              const decoded = Buffer.from(parsed.content, "base64").toString("utf8");
+              if (decoded.length > 0) return { path: relPath, content: decoded };
+            }
+          } catch {
+            /* Skip unreadable or binary workspace files */
+          }
+          return null;
+        }),
+      );
+      for (const item of results) {
+        if (item) files.push(item);
       }
     }
 

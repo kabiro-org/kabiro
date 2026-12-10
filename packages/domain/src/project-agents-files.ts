@@ -1,4 +1,5 @@
 import {
+  type AgentReasoningEffort,
   hasActiveCapabilities,
   normalizeProjectAgentCapabilities,
   type ProjectAgentCapabilitiesInput,
@@ -111,7 +112,7 @@ export function generateMastraAgentFiles(input: {
   instructions: string;
   modelId: string | null;
   defaultModelId: string | null;
-  temperature: number | null;
+  reasoningEffort: AgentReasoningEffort | null;
   memoryEnabled: boolean;
   skills: readonly ProjectAgentSkill[];
   knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
@@ -148,8 +149,12 @@ export function generateMastraAgentFiles(input: {
       ? [`  description: ${JSON.stringify(input.description.trim())},`]
       : []),
     `  model: ${JSON.stringify(normalizedModel)},`,
-    ...(input.temperature !== null
-      ? [`  defaultOptions: { modelSettings: { temperature: ${input.temperature} } },`]
+    ...(input.reasoningEffort !== null
+      ? [
+          normalizedModel.startsWith("google/")
+            ? `  defaultOptions: { providerOptions: { google: { thinkingConfig: { thinkingLevel: ${JSON.stringify(input.reasoningEffort)} } } } },`
+            : `  defaultOptions: { providerOptions: { openai: { reasoningEffort: ${JSON.stringify(input.reasoningEffort)} } } },`,
+        ]
       : []),
     "});",
     "",
@@ -168,6 +173,23 @@ export function generateMastraAgentFiles(input: {
     files.push({
       path: `${root}/capabilities.json`,
       content: `${JSON.stringify({ memory: input.memoryEnabled, ...normalizedCapabilities }, null, 2)}\n`,
+    });
+  }
+
+  const enabledMcpServers = normalizedCapabilities.mcpServers.filter((srv) => srv.enabled);
+  if (enabledMcpServers.length > 0) {
+    const serverEntries = enabledMcpServers
+      .map((srv) => {
+        const key = JSON.stringify(srv.id);
+        const authLine = srv.authEnvVar
+          ? `\n      requestInit: process.env[${JSON.stringify(srv.authEnvVar)}] ? { headers: { Authorization: \`Bearer \${process.env[${JSON.stringify(srv.authEnvVar)}]}\` } } : undefined,`
+          : "";
+        return `    ${key}: {\n      url: new URL(${JSON.stringify(srv.url)}),${authLine}\n    },`;
+      })
+      .join("\n");
+    files.push({
+      path: `${cleanRoot}/mcp.ts`,
+      content: `import { MCPClient } from "@mastra/mcp";\n\nexport const agentMcpClient = new MCPClient({\n  servers: {\n${serverEntries}\n  },\n});\n`,
     });
   }
 

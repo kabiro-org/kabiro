@@ -55,26 +55,20 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
 
   // Wiki document & actions
   wikiSourcesLoadFailed: "Quellen konnten nicht geladen werden.",
-  wikiEditTitleAria: "{{ title }}, Wiki-Titel bearbeiten",
-  wikiEditTitle: "Wiki-Titel bearbeiten",
   wikiPageTitle: "Titel der Wiki-Seite",
   wikiActions: "Wiki-Aktionen",
-  wikiDoneEditing: "Bearbeitung beenden",
   wikiCompareChanges: "Änderungen vergleichen",
   wikiViewInGit: "In Git ansehen",
   wikiOpenProjectIde: "Projekt-IDE öffnen",
   wikiPageOptions: "Seitenoptionen",
-  wikiEditPage: "Seite bearbeiten",
   wikiHistory: "Verlauf",
   wikiUpdateTooltip:
     "Aktualisiert das Projekt-Wiki aus dem aktuellen Quellstand. Gespeicherte Seiten und manuelle Bearbeitungen bleiben erhalten.",
   wikiUpdateProject: "Projekt-Wiki aktualisieren",
-  wikiReadPage: "Seite lesen",
   wikiLoadingSources: "Quellen werden geladen…",
   wikiSources: "Quellen",
   wikiNoLinkedSources: "Keine verknüpften Quellen.",
   wikiArchivePage: "Seite archivieren",
-  wikiEditing: "In Bearbeitung",
   wikiConflictNotice:
     "Dieser Abschnitt wurde geändert, während du bearbeitet hast. Wähle eine Ausgangsversion; dein Entwurf wurde nicht überschrieben.",
   wikiYourDraft: "Dein Entwurf",
@@ -82,7 +76,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiKeepDraft: "Meinen Entwurf behalten",
   wikiUseSavedPage: "Gespeicherte Seite verwenden",
   wikiRepositoryDocument: "Repository-Dokument",
-  wikiEditBody: "Wiki-Inhalt bearbeiten",
 
   // Wiki generation & empty states
   wikiUpdating: "Wiki wird aktualisiert…",

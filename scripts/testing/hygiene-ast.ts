@@ -582,3 +582,426 @@ export function findUnpinnedDockerfileFromViolations(file: string, source: strin
   }
   return found;
 }
+
+function parseTS(file: string, source: string): ts.SourceFile {
+  return ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+}
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function collectDirectReturnExpressions(fn: ts.ArrowFunction | ts.FunctionExpression): {
+  expressions: ts.Expression[];
+  singleExpression: ts.Expression | undefined;
+} {
+  if (!ts.isBlock(fn.body)) {
+    const expr = unwrapExpression(fn.body);
+    return { expressions: [expr], singleExpression: expr };
+  }
+  const expressions: ts.Expression[] = [];
+  function walk(node: ts.Node) {
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node) ||
+      ts.isClassExpression(node) ||
+      ts.isClassDeclaration(node)
+    ) {
+      return;
+    }
+    if (ts.isReturnStatement(node) && node.expression) {
+      expressions.push(unwrapExpression(node.expression));
+      return;
+    }
+    ts.forEachChild(node, walk);
+  }
+  for (const stmt of fn.body.statements) walk(stmt);
+  const firstStmt = fn.body.statements[0];
+  const singleExpression =
+    fn.body.statements.length === 1 &&
+    expressions.length === 1 &&
+    firstStmt !== undefined &&
+    ts.isReturnStatement(firstStmt)
+      ? expressions[0]
+      : undefined;
+  return { expressions, singleExpression };
+}
+
+function isPropsPropertyChain(expr: ts.Expression): boolean {
+  if (!ts.isPropertyAccessExpression(expr)) return false;
+  let current: ts.Expression = expr;
+  while (ts.isPropertyAccessExpression(current)) {
+    current = unwrapExpression(current.expression);
+  }
+  return ts.isIdentifier(current) && current.text === "props";
+}
+
+export function findUnmemoizedSolidEffectViolations(file: string, source: string): string[] {
+  if (!source.includes("createEffect")) return [];
+  const syntax = parseTS(file, source);
+  const found: string[] = [];
+
+  function visit(node: ts.Node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "createEffect" &&
+      node.arguments.length >= 2
+    ) {
+      const [compute, effect] = node.arguments;
+      if (compute && (ts.isArrowFunction(compute) || ts.isFunctionExpression(compute))) {
+        const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+        const { expressions, singleExpression } = collectDirectReturnExpressions(compute);
+        if (
+          expressions.some(
+            (expr) => ts.isArrayLiteralExpression(expr) || ts.isObjectLiteralExpression(expr),
+          )
+        ) {
+          found.push(
+            `use createChangeEffect from apps/kabiro/src/app/realtime/reads or a memoized createMemo with custom equals instead of inline array/object tuple in createEffect: ${file}:${line}`,
+          );
+        } else if (singleExpression && isPropsPropertyChain(singleExpression)) {
+          const readsPrevious =
+            effect !== undefined &&
+            (ts.isArrowFunction(effect) || ts.isFunctionExpression(effect)) &&
+            effect.parameters.length >= 2;
+          if (!readsPrevious) {
+            const propExpr = singleExpression.getText(syntax);
+            found.push(
+              `use createChangeEffect(() => ${propExpr}, ...) from apps/kabiro/src/app/realtime/reads instead of unmemoized props.* property access in createEffect: ${file}:${line}`,
+            );
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(syntax);
+  return found;
+}
+
+function hasObjectPropertyNamed(obj: ts.ObjectLiteralExpression, name: string): boolean {
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) return true;
+    if (
+      (ts.isPropertyAssignment(prop) ||
+        ts.isShorthandPropertyAssignment(prop) ||
+        ts.isMethodDeclaration(prop) ||
+        ts.isGetAccessorDeclaration(prop)) &&
+      prop.name &&
+      ((ts.isIdentifier(prop.name) && prop.name.text === name) ||
+        (ts.isStringLiteral(prop.name) && prop.name.text === name))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findMissingStaleCacheKeyViolations(file: string, source: string): string[] {
+  if (!source.includes("createLiveQuery")) return [];
+  const syntax = parseTS(file, source);
+  const found: string[] = [];
+
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node)) {
+      const isCreateLiveQuery =
+        (ts.isIdentifier(node.expression) && node.expression.text === "createLiveQuery") ||
+        (ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === "createLiveQuery");
+      const firstArg = node.arguments[0];
+      if (isCreateLiveQuery && firstArg) {
+        const optionsArg = unwrapExpression(firstArg);
+        if (
+          ts.isObjectLiteralExpression(optionsArg) &&
+          !hasObjectPropertyNamed(optionsArg, "staleCacheKey")
+        ) {
+          const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+          found.push(
+            `createLiveQuery() options must specify staleCacheKey (use staleCacheKey: (scope) => ... or explicitly opt out with staleCacheKey: () => undefined): ${file}:${line}`,
+          );
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(syntax);
+  return found;
+}
+
+const OBJECT_KEYED_SHOW_EXACT_CALLS = new Set([
+  "draft",
+  "entry",
+  "item",
+  "proposal",
+  "detail",
+  "view",
+  "snapshot",
+  "selected",
+]);
+const OBJECT_KEYED_SHOW_SUFFIX_RE = /[a-z](?:Draft|Entry|Item|Proposal|Detail|Snapshot)$/;
+const SCALAR_KEY_SUFFIX_RE =
+  /(?:ID|Id|Key|Slug|Name|Kind|Mode|Type|Status|Count|Index|Path|Url|URL)$/;
+
+function isSuspiciousKeyedShowExpression(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isElementAccessExpression(unwrapped)) return true;
+  if (ts.isCallExpression(unwrapped)) {
+    const callee = ts.isIdentifier(unwrapped.expression)
+      ? unwrapped.expression.text
+      : ts.isPropertyAccessExpression(unwrapped.expression)
+        ? unwrapped.expression.name.text
+        : "";
+    if (!callee || SCALAR_KEY_SUFFIX_RE.test(callee)) return false;
+    return OBJECT_KEYED_SHOW_EXACT_CALLS.has(callee) || OBJECT_KEYED_SHOW_SUFFIX_RE.test(callee);
+  }
+  return false;
+}
+
+export function findObjectKeyedShowViolations(file: string, source: string): string[] {
+  if (!file.endsWith(".tsx") || !source.includes("<Show") || !source.includes("keyed")) return [];
+  const syntax = parseTS(file, source);
+  const found: string[] = [];
+
+  function visit(node: ts.Node) {
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      ts.isIdentifier(node.tagName) &&
+      node.tagName.text === "Show"
+    ) {
+      let hasKeyed = false;
+      let whenExpr: ts.Expression | undefined;
+      for (const attr of node.attributes.properties) {
+        if (!ts.isJsxAttribute(attr) || !ts.isIdentifier(attr.name)) continue;
+        if (attr.name.text === "keyed") {
+          if (!attr.initializer) {
+            hasKeyed = true;
+          } else if (ts.isJsxExpression(attr.initializer) && attr.initializer.expression) {
+            const val = unwrapExpression(attr.initializer.expression);
+            if (val.kind !== ts.SyntaxKind.FalseKeyword) hasKeyed = true;
+          }
+        } else if (
+          attr.name.text === "when" &&
+          attr.initializer &&
+          ts.isJsxExpression(attr.initializer) &&
+          attr.initializer.expression
+        ) {
+          whenExpr = attr.initializer.expression;
+        }
+      }
+      if (hasKeyed && whenExpr && isSuspiciousKeyedShowExpression(whenExpr)) {
+        const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+        const text = whenExpr.getText(syntax);
+        found.push(
+          `avoid object-keyed <Show when={${text}} keyed> (key on a scalar ID/key accessor instead so object reference updates do not remount the subtree): ${file}:${line}`,
+        );
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(syntax);
+  return found;
+}
+
+export function findRawServerCallReadInEffectViolations(file: string, source: string): string[] {
+  if (
+    !file.endsWith(".tsx") ||
+    !source.includes("createEffect") ||
+    !source.includes("serverCall")
+  ) {
+    return [];
+  }
+  const syntax = parseTS(file, source);
+  const found: string[] = [];
+
+  function visit(node: ts.Node, inEffect: boolean) {
+    if (ts.isCallExpression(node)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === "createEffect") {
+        visit(node.expression, inEffect);
+        for (const arg of node.arguments) visit(arg, true);
+        return;
+      }
+      if (ts.isIdentifier(node.expression) && node.expression.text === "createLiveQuery") {
+        visit(node.expression, inEffect);
+        for (const arg of node.arguments) visit(arg, false);
+        return;
+      }
+      if (
+        inEffect &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "serverCall" &&
+        node.arguments[0]
+      ) {
+        const inner = unwrapExpression(node.arguments[0]);
+        if (ts.isCallExpression(inner)) {
+          const callee = ts.isIdentifier(inner.expression)
+            ? inner.expression.text
+            : ts.isPropertyAccessExpression(inner.expression)
+              ? inner.expression.name.text
+              : "";
+          if (/^(?:get|list)[A-Z]/.test(callee)) {
+            const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+            found.push(
+              `raw serverCall(${callee}(...)) read inside createEffect() forbidden (use createLiveQuery with staleCacheKey from apps/kabiro/src/app/realtime/reads instead): ${file}:${line}`,
+            );
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, inEffect));
+  }
+
+  visit(syntax, false);
+  return found;
+}
+
+type CssBlock =
+  | { kind: "layer"; name: string }
+  | { kind: "media" }
+  | { kind: "other" }
+  | { kind: "rule"; selector: string; startLine: number; declarations: string };
+
+function activeCssLayer(stack: readonly CssBlock[]): string | null {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const entry = stack[i];
+    if (entry?.kind === "layer") return entry.name;
+  }
+  return null;
+}
+
+export function findCssLayerDisplayOverrideViolations(file: string, source: string): string[] {
+  if (!source.includes(".workspace-navigation-trigger") && !source.includes(".settings-content")) {
+    return [];
+  }
+  const found: string[] = [];
+  const stack: CssBlock[] = [];
+  let line = 1;
+  let prelude = "";
+  let preludeStartLine = 0;
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i] ?? "";
+    const next = source[i + 1] ?? "";
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") line += 1;
+        i += 1;
+      }
+      i += 1;
+      prelude += " ";
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      if (preludeStartLine === 0) preludeStartLine = line;
+      prelude += ch;
+      i += 1;
+      while (i < source.length) {
+        const qch = source[i] ?? "";
+        if (qch === "\n") line += 1;
+        prelude += qch;
+        if (qch === "\\" && i + 1 < source.length) {
+          i += 1;
+          const esc = source[i] ?? "";
+          if (esc === "\n") line += 1;
+          prelude += esc;
+        } else if (qch === quote) {
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "\n") {
+      line += 1;
+      prelude += ch;
+      continue;
+    }
+
+    if (ch === "{") {
+      const header = prelude.replace(/\s+/g, " ").trim();
+      const startLine = preludeStartLine || line;
+      prelude = "";
+      preludeStartLine = 0;
+      const layerMatch = /^@layer\s+([a-zA-Z0-9_-]+)/i.exec(header);
+      if (layerMatch?.[1]) {
+        stack.push({ kind: "layer", name: layerMatch[1].toLowerCase() });
+      } else if (/^@media\b/i.test(header)) {
+        stack.push({ kind: "media" });
+      } else if (header.startsWith("@")) {
+        stack.push({ kind: "other" });
+      } else {
+        stack.push({ kind: "rule", selector: header, startLine, declarations: "" });
+      }
+      continue;
+    }
+
+    if (ch === ";") {
+      const top = stack[stack.length - 1];
+      if (top?.kind === "rule") top.declarations += `${prelude};`;
+      prelude = "";
+      preludeStartLine = 0;
+      continue;
+    }
+
+    if (ch === "}") {
+      const top = stack[stack.length - 1];
+      if (top?.kind === "rule" && prelude.trim().length > 0) {
+        top.declarations += `${prelude};`;
+      }
+      prelude = "";
+      preludeStartLine = 0;
+      const popped = stack.pop();
+      if (popped?.kind === "rule" && /(?:^|;)\s*display\s*:/i.test(popped.declarations)) {
+        const layer = activeCssLayer(stack);
+        const inMedia = stack.some((b) => b.kind === "media");
+        const layerLabel = layer ? `@layer ${layer}` : "unlayered CSS";
+        if (/\.workspace-navigation-trigger\b/.test(popped.selector) && layer !== "utilities") {
+          found.push(
+            `responsive display override for .workspace-navigation-trigger must live inside @layer utilities (found in ${layerLabel}) so Tailwind's hidden utility does not beat it: ${file}:${popped.startLine}`,
+          );
+        } else if (
+          inMedia &&
+          /\.settings-content\b/.test(popped.selector) &&
+          layer !== "utilities"
+        ) {
+          found.push(
+            `media-query display override inside .settings-content must live inside @layer utilities (found in ${layerLabel}) so Tailwind's hidden utility does not beat it: ${file}:${popped.startLine}`,
+          );
+        }
+      }
+      continue;
+    }
+
+    if (preludeStartLine === 0 && !/\s/.test(ch)) preludeStartLine = line;
+    prelude += ch;
+  }
+
+  return found;
+}

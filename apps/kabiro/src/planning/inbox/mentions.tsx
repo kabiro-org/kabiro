@@ -1,10 +1,11 @@
 import { Portal } from "@solidjs/web";
 import { bindLayer } from "@ui-sdk/core";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { getAttentionPeople } from "../../platform/server-functions/inbox";
 import { serverCall } from "../../platform/server-functions/result";
+import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import type { AttentionPerson } from "./contracts";
 
 function isMentionTarget(target: HTMLTextAreaElement, sharedTicket: boolean): boolean {
@@ -151,7 +152,7 @@ export function MentionSupport(props: {
       if (person) choose(person);
     }
   }
-  createEffect(
+  createChangeEffect(
     () => props.projectID,
     () => {
       people = [];

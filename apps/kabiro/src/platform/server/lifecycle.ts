@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { substrateKabiroURL } from "#domain/runtime";
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
-import { pruneCompletedOperations } from "../installation/retention";
 import { pruneMastraStorage, shutdownMastraRuntime } from "../../agents/mastra/api";
 import { drainNativeOperations } from "../../coding/runtime/native-lock";
+import { pruneCompletedOperations } from "../installation/retention";
 import { sweepOrphanedBlobs } from "../storage/blob-gc";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -46,6 +46,8 @@ type LifecycleServices = Pick<
       | "developerEditors"
       | "deployTargetsController"
       | "readInvalidationHub"
+      | "sweepDesktopVnc"
+      | "sweepVoiceStreams"
     >
   >;
 
@@ -159,6 +161,16 @@ export function startKabiroLifecycle(
       {
         failure: "Runtime access refresh failed",
         run: () => runtimeAccess.sweep(),
+        everyMs: 60_000,
+      },
+      {
+        failure: "Desktop VNC access refresh failed",
+        run: async () => application.sweepDesktopVnc?.(),
+        everyMs: 60_000,
+      },
+      {
+        failure: "Voice stream access refresh failed",
+        run: async () => application.sweepVoiceStreams?.(),
         everyMs: 60_000,
       },
       {

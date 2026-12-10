@@ -1,24 +1,25 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { DeployPromotionView, DeployTargetView } from "#domain/deploy-targets";
 import type {
   SystemTopologyIncidentRef,
   SystemTopologyReleaseSummary,
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
-import { plainErrorMessage } from "../../shared/command-error";
-import { ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { MonitoringSettings } from "../../integrations/monitoring/settings";
-import { ReleaseSettings } from "../releases/settings";
 import {
   listProjectDeployTargets,
   planProjectDeployPromotion,
 } from "../../platform/server-functions/deploy-targets";
 import { serverCall } from "../../platform/server-functions/result";
 import { getProjectSystemTopology } from "../../platform/server-functions/system-topology";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
+import { plainErrorMessage } from "../../shared/command-error";
+import { ProviderIcon } from "../deploy-targets/provider-icon";
+import { ReleaseSettings } from "../releases/settings";
 import type { StudioOrchestratorHandoff, SystemDeployData } from "./system-studio-workspace";
 
 export function SystemReleasesPanel(props: {
@@ -67,7 +68,7 @@ export function SystemReleasesPanel(props: {
     }
   }
 
-  createEffect(
+  createChangeEffect(
     () => [props.projectID, props.active] as const,
     ([id, active]) => {
       if (!id || !active || isControlled()) return;
@@ -362,7 +363,7 @@ export function SystemSignalsPanel(props: {
     }
   }
 
-  createEffect(
+  createChangeEffect(
     () => [props.projectID, props.active] as const,
     ([id, active]) => {
       if (!id || !active || props.sharedIncidents !== undefined) return;

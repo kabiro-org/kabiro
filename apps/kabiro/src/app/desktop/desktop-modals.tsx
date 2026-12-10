@@ -1,14 +1,19 @@
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { For, Show } from "solid-js";
+import { createEffect, For, onCleanup, Show, untrack } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
+import type { InboxItem } from "../../planning/inbox/contracts";
+import { ticketReference } from "../../planning/projects/contracts";
 import { type createProjectSetupInteraction, ProjectSetupPanel } from "../../platform/setup/panel";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
+import { createChangeEffect } from "../realtime/reads";
 import { PlanningSyncStatus } from "../realtime/sync-status";
+import { selectNewInboxNotifications } from "../ui/client";
 import { SettingsDialog } from "../ui/settings-dialog";
+import { KabiroToastHost, notify } from "../ui/toast";
 
 type SyncQueries = Parameters<typeof PlanningSyncStatus>[0]["queries"];
 
@@ -119,8 +124,43 @@ export function DesktopMenuBackdrop(props: { open: () => boolean; onClose: () =>
   );
 }
 
+const NAV_PENDING_TOAST_ID = "kabiro:nav-pending";
+const NAV_FAILURE_TOAST_ID = "kabiro:nav-failure";
+const DESKTOP_ERROR_TOAST_ID = "kabiro:desktop-error";
+
+function showInboxNotificationToast(
+  item: InboxItem,
+  onOpenInboxItem?: ((item: InboxItem) => void | Promise<void>) | undefined,
+) {
+  const isReview = item.target === "review";
+  const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
+  const title = item.title.trim() || item.ticketTitle.trim();
+  const description =
+    item.preview.trim() ||
+    (isReview ? t("desktop.notificationReadyForReview") : t("desktop.notificationNeedsInput"));
+  const options = {
+    id: `kabiro:inbox:${item.id}`,
+    description,
+    duration: 8_000,
+    dismissible: true,
+    action: onOpenInboxItem
+      ? {
+          label: t("desktop.openNotificationAction"),
+          onAction: () => onOpenInboxItem(item),
+        }
+      : undefined,
+    meta: {
+      icon: isReview ? ("check" as const) : ("agent" as const),
+      badge: ref,
+      role: "status" as const,
+    },
+  };
+  if (isReview) notify.success(title, options);
+  else notify.info(title, options);
+}
+
 export function DesktopNotices(props: {
-  onNoticesRef: (element: HTMLDivElement) => void;
+  selectedProjectID?: (() => string | undefined) | undefined;
   pendingNavigation: () => boolean;
   navigationFailure: () => string | undefined;
   onRetryNavigation: () => void;
@@ -129,60 +169,126 @@ export function DesktopNotices(props: {
   syncQueries: () => SyncQueries;
   syncError: () => string;
   onRetrySync: () => Promise<void>;
+  needsYouItems?: (() => readonly InboxItem[]) | undefined;
+  chatOpen?: (() => boolean) | undefined;
+  assistantTicketID?: (() => string | undefined) | undefined;
+  onOpenInboxItem?: ((item: InboxItem) => void | Promise<void>) | undefined;
 }) {
+  createEffect(
+    () => props.pendingNavigation(),
+    (pending) => {
+      if (!pending) {
+        notify.dismiss(NAV_PENDING_TOAST_ID);
+        return;
+      }
+      notify.loading(t("desktop.openingLinkedView"), {
+        id: NAV_PENDING_TOAST_ID,
+        duration: Infinity,
+        dismissible: false,
+        meta: {
+          role: "status",
+          className: "sync-notice",
+          transient: true,
+        },
+      });
+    },
+  );
+
+  createEffect(
+    () => props.navigationFailure(),
+    (failure) => {
+      if (!failure) {
+        notify.dismiss(NAV_FAILURE_TOAST_ID);
+        return;
+      }
+      notify.error(failure || unavailableLink, {
+        id: NAV_FAILURE_TOAST_ID,
+        duration: Infinity,
+        dismissible: true,
+        action: {
+          label: t("desktop.retryLink"),
+          onAction: () => props.onRetryNavigation(),
+        },
+        meta: {
+          role: "alert",
+          className: "sync-notice",
+        },
+      });
+    },
+  );
+
+  createEffect(
+    () => props.error(),
+    (rawError) => {
+      const cleaned = rawError ? plainErrorMessage(rawError) : "";
+      if (!cleaned) {
+        notify.dismiss(DESKTOP_ERROR_TOAST_ID);
+        return;
+      }
+      notify.error(cleaned, {
+        id: DESKTOP_ERROR_TOAST_ID,
+        duration: 7_500,
+        dismissible: true,
+        onDismiss: () => props.onDismissError?.(),
+        meta: {
+          role: "alert",
+          className: "error-toast",
+        },
+      });
+    },
+  );
+
+  // Surface live agent changes / orchestrator input requests as non-intrusive toasts
+  // without replaying already-present items on initial project load or project switch.
+  let baselineProjectID: string | undefined;
+  let baselinePrimed = false;
+  const seenInboxKeys = new Set<string>();
+
+  const emptyInboxItems: readonly InboxItem[] = [];
+
+  createChangeEffect(
+    () =>
+      ({
+        projectID: props.selectedProjectID?.(),
+        items: props.needsYouItems?.() ?? emptyInboxItems,
+      }) as const,
+    ({ projectID, items }) => {
+      if (projectID !== baselineProjectID) {
+        baselineProjectID = projectID;
+        baselinePrimed = false;
+        seenInboxKeys.clear();
+      }
+      if (!baselinePrimed) {
+        for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
+        baselinePrimed = true;
+        return;
+      }
+      const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
+        chatOpen: untrack(() => props.chatOpen?.() ?? false),
+        assistantTicketID: untrack(() => props.assistantTicketID?.()),
+      });
+      for (const item of items) seenInboxKeys.add(`${item.id}:${item.eventId}`);
+      for (const item of fresh.slice(0, 3)) {
+        showInboxNotificationToast(item, props.onOpenInboxItem);
+      }
+    },
+  );
+
+  onCleanup(() => {
+    notify.dismiss(NAV_PENDING_TOAST_ID);
+    notify.dismiss(NAV_FAILURE_TOAST_ID);
+    notify.dismiss(DESKTOP_ERROR_TOAST_ID);
+  });
+
   return (
-    <div
-      class="desktop-notices pointer-events-none absolute top-[var(--notices-top)] left-1/2 z-[var(--layer-toast)] flex w-[min(var(--notice-max-width),calc(100%-var(--space-8)))] -translate-x-1/2 flex-col gap-2 [--notices-top:calc(var(--desktop-gutter,10px)+env(safe-area-inset-top,0px))] in-[.kabiro-desktop[data-space]]:[--notices-top:calc(var(--desktop-gutter,10px)+var(--top-dock-height,44px)+var(--desktop-gutter,10px)+env(safe-area-inset-top,0px))] [&_.sync-notice_button]:pointer-events-auto"
-      ref={(element) => props.onNoticesRef(element)}
-    >
-      <Show when={props.pendingNavigation()}>
-        <div
-          class="sync-notice glass-menu flex flex-wrap items-center gap-3 rounded-sm px-3 py-2 text-sm text-ink [&>span]:min-w-0 [&>span]:flex-[1_1_var(--notice-text-min-width)]"
-          role="status"
-          data-transient
-        >
-          <span>{t("desktop.openingLinkedView")}</span>
-        </div>
-      </Show>
-      <Show when={props.navigationFailure()}>
-        <div
-          class="sync-notice glass-menu flex flex-wrap items-center gap-3 rounded-sm px-3 py-2 text-sm text-ink [&>span]:min-w-0 [&>span]:flex-[1_1_var(--notice-text-min-width)] [&>button]:ml-auto [&>button]:shrink-0"
-          role="alert"
-        >
-          <span>{props.navigationFailure() || unavailableLink}</span>
-          <button type="button" class="quiet-button" onClick={() => props.onRetryNavigation()}>
-            {t("desktop.retryLink")}
-          </button>
-        </div>
-      </Show>
-      <Show when={props.error()}>
-        <div
-          class="error-toast pointer-events-auto flex items-start justify-between gap-2 m-0 rounded-sm border border-line-danger bg-danger-surface px-3 py-2 text-sm leading-[1.6] text-danger shadow-float"
-          role="alert"
-        >
-          <p class="m-0 min-w-0 flex-1 [overflow-wrap:anywhere]">
-            {plainErrorMessage(props.error())}
-          </p>
-          <Show when={props.onDismissError}>
-            {(dismiss) => (
-              <button
-                type="button"
-                class="bare-icon -my-0.5 -mr-1 inline-grid size-6 flex-none place-items-center rounded-xs border-0 bg-transparent p-0 text-danger/80 shadow-none hover:bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] hover:text-danger"
-                aria-label={t("common.dismiss")}
-                onClick={() => dismiss()()}
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            )}
-          </Show>
-        </div>
-      </Show>
+    <>
       <PlanningSyncStatus
         queries={props.syncQueries()}
         readError={props.syncError()}
         onRetry={props.onRetrySync}
       />
-    </div>
+      <KabiroToastHost />
+    </>
   );
 }
 

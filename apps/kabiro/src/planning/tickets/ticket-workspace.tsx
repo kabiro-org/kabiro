@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import type { ReviewActions } from "../../coding/review/panel";
-import type { DocumentEditor } from "../editor/client";
 import { TicketDocumentHeader } from "./ticket-document-header";
 import { TicketChapterNavigation } from "./ticket-planning";
 import { documentChangedSinceImplementation } from "./ticket-section-state";
@@ -16,13 +16,7 @@ import {
   TicketTechnicalSection,
   TicketVersionHistoryDrawer,
 } from "./ticket-workspace-sections";
-import { createTicketEditorPopovers, TicketEditorPopovers } from "./ticket-workspace-slash";
-import {
-  canEditTicketSpecification,
-  type RichTextHandlerOptions,
-  type RichTextHandlers,
-  type TicketWorkspaceProps,
-} from "./ticket-workspace-types";
+import { canEditTicketSpecification, type TicketWorkspaceProps } from "./ticket-workspace-types";
 
 export function TicketWorkspace(props: TicketWorkspaceProps) {
   // A Ticket owns its editor and draft lifetime. Keying the item preserves the
@@ -48,7 +42,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
     createSignal<() => ReviewActions | undefined>();
   const reviewActions = () => reviewActionSource()?.();
   const hasReviewView = () => Boolean(props.change && props.userID);
-  createEffect(
+  createChangeEffect(
     () => [props.current.ticket.id, props.change?.id] as const,
     () => {
       setOpenReviewThreads(undefined);
@@ -62,18 +56,11 @@ function TicketDocument(props: TicketWorkspaceProps) {
   let bodyEditorElement: HTMLElement | undefined;
 
   const canEditSpecification = () => canEditTicketSpecification(props.current.ticket);
-  let resetPopovers = () => {};
-  const draft = createTicketDraft({
-    props,
-    onResetPopovers: () => resetPopovers(),
-  });
+  const draft = createTicketDraft({ props });
 
-  const specificationVisible = () =>
-    Boolean(canEditSpecification() || props.latestRevision || draft.proposal());
   const hasMultipleChapters = () => Boolean(showTechnical() || props.change || props.delivery);
 
-  function insertRequirementSection(section: "acceptance" | "non-goal") {
-    draft.insertSectionMarkdown(section);
+  function focusBodyEditor() {
     queueMicrotask(() => {
       if (!bodyEditorElement?.isConnected) return;
       bodyEditorElement.focus();
@@ -82,21 +69,34 @@ function TicketDocument(props: TicketWorkspaceProps) {
 
   function cancelEditing() {
     draft.retainDraft();
-    popovers.clearPopovers();
     queueMicrotask(() => documentElement?.focus());
   }
 
-  const popovers = createTicketEditorPopovers({
-    documentElement: () => documentElement,
-    specificationVisible,
-    canEdit: () => canEditSpecification() && !historicalRevision(),
-    hasChanges: draft.hasChanges,
-    onSaveChanges: () => void draft.saveChanges(),
-    onCancelEditing: cancelEditing,
-    onAppendAcceptance: () => insertRequirementSection("acceptance"),
-    onAppendNonGoal: () => insertRequirementSection("non-goal"),
-  });
-  resetPopovers = popovers.resetTicketPopovers;
+  function handleFieldEdit(update: (value: string) => void, value: string) {
+    if (!draft.ownsEditor()) return;
+    // Autosave can acknowledge the previous draft while the field stays focused.
+    // Every new edit must regain draft protection before a server revision arrives.
+    draft.beginEditing();
+    update(value);
+    // Solid 2 commits signal writes at the microtask boundary. Persist the new
+    // draft after that commit rather than reading the previous keystroke.
+    onSettled(() => {
+      if (!draft.ownsEditor()) return;
+      draft.scheduleAutosave();
+    });
+  }
+
+  function handleEditorKeyDown(event: KeyboardEvent) {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && draft.hasChanges()) {
+      event.preventDefault();
+      void draft.saveChanges();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEditing();
+    }
+  }
 
   const actions = createTicketWorkspaceActions({
     props,
@@ -160,50 +160,16 @@ function TicketDocument(props: TicketWorkspaceProps) {
     },
   );
 
-  const canClarify = () => actions.canInterview() && !props.clarificationAction.status;
-  const clarifyDisabled = () =>
-    draft.hasChanges() || technicalDirty() || Boolean(props.planningBusy) || props.pending;
-  function handleClarify() {
-    if (props.canDevelop && props.onFullPlanning) props.onFullPlanning();
-    else props.onInterview();
-  }
-
   function closeHistory() {
     setHistoryOpen(false);
     setHistoryRevisionID(undefined);
-  }
-
-  function richTextHandlers(options: RichTextHandlerOptions): RichTextHandlers {
-    return {
-      onInput: (value: string, element: HTMLElement) => {
-        if (!draft.ownsEditor()) return;
-        // Autosave can acknowledge the previous draft while the field stays focused.
-        // Every new edit must regain draft protection before a server revision arrives.
-        draft.beginEditing();
-        options.update(value);
-        // Solid 2 commits signal writes at the microtask boundary. Persist the new
-        // draft after that commit rather than reading the previous keystroke.
-        onSettled(() => {
-          if (!draft.ownsEditor()) return;
-          draft.scheduleAutosave();
-          if (options.slash) popovers.updateSlashMenu(element);
-        });
-      },
-      onKeyDown: popovers.editorKeyDown,
-      onSelection: popovers.updateSelectionToolbar,
-      onEditor: (element: HTMLElement, handle: DocumentEditor) =>
-        popovers.registerEditor(element, handle),
-    };
   }
 
   return (
     <div
       class={`ticket-layout col-span-full grid min-h-0 min-w-0 ${historyOpen() || technicalOpen() ? "has-inspector grid-cols-[minmax(0,1fr)_var(--history-panel-width)] max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(0,1fr)_minmax(0,var(--history-narrow-height))] max-[760px]:[&>.version-history]:max-h-none" : "grid-cols-[minmax(0,1fr)]"}`}
     >
-      <div
-        class="ticket-editor-frame relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-transparent"
-        onFocusIn={(event) => popovers.trackFocusedElement(event.target)}
-      >
+      <div class="ticket-editor-frame relative flex min-h-0 min-w-0 flex-col overflow-visible bg-transparent">
         <div class="ticket-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
           <TicketHistoricalDocument
             revision={historicalRevision()}
@@ -232,11 +198,15 @@ function TicketDocument(props: TicketWorkspaceProps) {
               openReviewThreads={openReviewThreads()}
               technical={technical()}
               technicalDirty={technicalDirty()}
+              historyAvailable={versions().length > 1}
               historyOpen={historyOpen()}
               technicalOpen={technicalOpen()}
               documentNotice={documentNotice()}
               implementationRevision={implementationRevision()}
-              richTextHandlers={richTextHandlers}
+              onEditTitle={(value) => handleFieldEdit(draft.setTitle, value)}
+              onEditDescription={(value) => handleFieldEdit(draft.updateDescription, value)}
+              onFocusBody={focusBodyEditor}
+              onEditorKeyDown={handleEditorKeyDown}
               onToggleHistory={() => {
                 if (historyOpen()) closeHistory();
                 else {
@@ -276,18 +246,13 @@ function TicketDocument(props: TicketWorkspaceProps) {
                   workspace={props}
                   draft={draft}
                   canEditSpecification={canEditSpecification()}
-                  specificationVisible={specificationVisible()}
                   showChapterHeading={!hasReviewView() && hasMultipleChapters()}
                   clampedUnderReview={hasReviewView()}
-                  canClarify={canClarify()}
-                  clarifyDisabled={clarifyDisabled()}
-                  onInsertAcceptance={() => insertRequirementSection("acceptance")}
-                  onInsertNonGoal={() => insertRequirementSection("non-goal")}
-                  onClarify={handleClarify}
                   onRegisterBody={(el) => {
                     bodyEditorElement = el;
                   }}
-                  richTextHandlers={richTextHandlers}
+                  onEditBody={(value) => handleFieldEdit(draft.updateBody, value)}
+                  onEditorKeyDown={handleEditorKeyDown}
                 />
                 <TicketReviewSection
                   workspace={props}
@@ -306,8 +271,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
             </div>
           </article>
         </div>
-
-        <TicketEditorPopovers controller={popovers} />
       </div>
       <TicketVersionHistoryDrawer
         open={historyOpen()}

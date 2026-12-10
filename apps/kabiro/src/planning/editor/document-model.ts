@@ -2,25 +2,54 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 
 export const documentBlocks = [
   { id: "paragraph", label: "Text" },
-  { id: "heading", label: "Heading" },
+  { id: "heading-1", label: "Heading 1" },
+  { id: "heading-2", label: "Heading 2" },
+  { id: "heading-3", label: "Heading 3" },
   { id: "bullet-list", label: "Bullet list" },
   { id: "numbered-list", label: "Numbered list" },
   { id: "checklist", label: "Checklist" },
   { id: "quote", label: "Quote" },
+  { id: "callout", label: "Callout" },
+  { id: "toggle", label: "Toggle" },
   { id: "code-block", label: "Code block" },
   { id: "table", label: "Table" },
   { id: "divider", label: "Divider" },
   { id: "image", label: "Image" },
   { id: "file", label: "File" },
+  { id: "acceptance", label: "Acceptance criteria" },
+  { id: "non-goal", label: "Out of scope" },
 ] as const;
 export type DocumentBlock = (typeof documentBlocks)[number]["id"];
-export type DocumentFormat = DocumentBlock | "bold" | "italic" | "code";
+export type DocumentFormat = DocumentBlock | "heading" | "bold" | "italic" | "strike" | "code";
+
+export type DocumentActiveMarks = {
+  block:
+    | "paragraph"
+    | "heading-1"
+    | "heading-2"
+    | "heading-3"
+    | "bullet-list"
+    | "numbered-list"
+    | "checklist"
+    | "quote"
+    | "callout"
+    | "toggle"
+    | "code-block"
+    | "acceptance"
+    | "non-goal";
+  bold: boolean;
+  italic: boolean;
+  strike: boolean;
+  code: boolean;
+  linkHref: string | null;
+};
 
 // Unsupported authored constructs stay in source instead of being dropped on save.
 export function supportsDocumentMarkdown(value: string) {
   return !/(!\[|^\s*\[[^\]]+\]:|<\/?[a-z][^>]*>|^---\s*\n[\s\S]+?\n---\s*$)/im.test(
     value
       .replace(/<br\s*\/?>/gi, "")
+      .replace(/<\/?(?:details(?:\s+open)?|summary)\s*>/gi, "")
       .replace(/!\[[^\]]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi, ""),
   );
 }
@@ -30,10 +59,12 @@ export type DocumentEditor = {
   focused(): boolean;
   value(value: string): void;
   editable(value: boolean): void;
+  activeMarks(): DocumentActiveMarks;
   format(command: DocumentFormat, selection?: Range): void;
   link(url: string, selection?: Range): void;
+  unlink(selection?: Range): void;
   insertText(text: string, selection?: Range): void;
-  removeSlash(): void;
+  removeSlash(fallbackLength?: number): void;
   slash(): { query: string; length: number } | undefined;
   prepareAttachment(): (markdown: string) => void;
   table(command: TableCommand): void;
@@ -55,37 +86,128 @@ export type DocumentBlockState =
 
 const DOCUMENT_BLOCK_KEYS: Record<DocumentBlock, TranslationKey> = {
   paragraph: "tickets.blockParagraph",
-  heading: "tickets.blockHeading",
+  "heading-1": "tickets.blockHeading1",
+  "heading-2": "tickets.blockHeading2",
+  "heading-3": "tickets.blockHeading3",
   "bullet-list": "tickets.blockBulletList",
   "numbered-list": "tickets.blockNumberedList",
   checklist: "tickets.blockChecklist",
   quote: "tickets.blockQuote",
+  callout: "tickets.blockCallout",
+  toggle: "tickets.blockToggle",
   "code-block": "tickets.blockCodeBlock",
   table: "tickets.blockTable",
   divider: "tickets.blockDivider",
   image: "tickets.blockImage",
   file: "tickets.blockFile",
+  acceptance: "tickets.acceptanceCriteria",
+  "non-goal": "tickets.outOfScope",
+};
+
+const DOCUMENT_BLOCK_SHORTCUTS: Partial<Record<DocumentBlock, string>> = {
+  "heading-1": "#",
+  "heading-2": "##",
+  "heading-3": "###",
+  "bullet-list": "-",
+  "numbered-list": "1.",
+  checklist: "[]",
+  quote: ">",
+  callout: "[!]",
+  toggle: "▸",
+  "code-block": "```",
+  divider: "---",
+  acceptance: "/acceptance",
+  "non-goal": "/out-of-scope",
+};
+
+const DOCUMENT_BLOCK_SECTIONS: Record<DocumentBlock, "basic" | "structure" | "ticket"> = {
+  paragraph: "basic",
+  "heading-1": "basic",
+  "heading-2": "basic",
+  "heading-3": "basic",
+  "bullet-list": "basic",
+  "numbered-list": "basic",
+  checklist: "basic",
+  quote: "basic",
+  callout: "structure",
+  toggle: "structure",
+  "code-block": "structure",
+  table: "structure",
+  divider: "structure",
+  image: "structure",
+  file: "structure",
+  acceptance: "ticket",
+  "non-goal": "ticket",
 };
 
 const DOCUMENT_BLOCK_KEYWORDS: Record<DocumentBlock, readonly string[]> = {
   paragraph: ["text", "paragraph", "absatz"],
-  heading: ["heading", "title", "überschrift", "titel"],
+  "heading-1": ["h1", "heading", "heading 1", "title", "überschrift", "überschrift 1", "titel"],
+  "heading-2": ["h2", "heading", "heading 2", "section", "überschrift", "überschrift 2"],
+  "heading-3": ["h3", "heading", "heading 3", "subheading", "überschrift", "überschrift 3"],
   "bullet-list": ["bullet", "list", "aufzählung", "liste", "stichpunkte"],
   "numbered-list": ["numbered", "ordered", "list", "nummeriert", "liste"],
   checklist: ["checklist", "todo", "tasks", "checkliste", "aufgaben"],
   quote: ["quote", "blockquote", "zitat"],
+  callout: [
+    "callout",
+    "note",
+    "tip",
+    "warning",
+    "alert",
+    "info",
+    "hinweis",
+    "hinweisbox",
+    "tipp",
+    "warnung",
+  ],
+  toggle: [
+    "toggle",
+    "collapse",
+    "collapsible",
+    "details",
+    "accordion",
+    "klappbereich",
+    "aufklappen",
+    "ausklappbar",
+  ],
   "code-block": ["code", "code block", "codeblock", "snippet"],
   table: ["table", "tabelle"],
   divider: ["divider", "separator", "hr", "line", "trennlinie", "linie"],
   image: ["image", "picture", "photo", "bild", "foto"],
   file: ["file", "attachment", "datei", "anhang"],
+  acceptance: [
+    "acceptance",
+    "acceptance criteria",
+    "acceptance criterion",
+    "criteria",
+    "criterion",
+    "akzeptanz",
+    "akzeptanzkriterien",
+    "kriterien",
+    "kriterium",
+  ],
+  "non-goal": [
+    "out-of-scope",
+    "out of scope",
+    "non-goal",
+    "non goal",
+    "exclusion",
+    "scope",
+    "nicht im umfang",
+    "ausschluss",
+    "nicht-ziel",
+    "abgrenzung",
+  ],
 };
 
 export function localizedDocumentBlocks() {
   return documentBlocks.map((block) => ({
     id: block.id,
     label: t(DOCUMENT_BLOCK_KEYS[block.id]),
+    command: DOCUMENT_BLOCK_SHORTCUTS[block.id],
     keywords: DOCUMENT_BLOCK_KEYWORDS[block.id],
+    section: DOCUMENT_BLOCK_SECTIONS[block.id],
   }));
 }
 
@@ -95,6 +217,7 @@ export const voiceSlashCommand = {
     return t("voice.slashLabel");
   },
   command: "/voice" as const,
+  section: "structure" as const,
   keywords: [
     "voice",
     "dictate",
@@ -119,7 +242,12 @@ export function documentSlash(textBeforeCaret: string) {
 }
 
 export function filterDocumentBlocks<
-  T extends { id: string; label: string; command?: string; keywords?: readonly string[] },
+  T extends {
+    id: string;
+    label: string;
+    command?: string | undefined;
+    keywords?: readonly string[] | undefined;
+  },
 >(blocks: readonly T[], query: string): T[] {
   const search = query.trim().toLocaleLowerCase();
   if (!search) return [...blocks];
@@ -127,7 +255,9 @@ export function filterDocumentBlocks<
     (block) =>
       block.label.toLocaleLowerCase().includes(search) ||
       block.id.toLocaleLowerCase().includes(search) ||
-      block.command?.slice(1).toLocaleLowerCase().includes(search) ||
+      (block.command?.startsWith("/")
+        ? block.command.slice(1).toLocaleLowerCase().includes(search)
+        : block.command?.toLocaleLowerCase().includes(search)) ||
       block.keywords?.some((keyword) => keyword.toLocaleLowerCase().includes(search)),
   );
 }

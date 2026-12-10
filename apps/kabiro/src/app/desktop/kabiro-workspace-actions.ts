@@ -1,6 +1,7 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, onSettled } from "solid-js";
 import type { EpicProposal } from "#domain/conversation";
+import type { AgentView } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
@@ -12,7 +13,52 @@ import { selectedWorkspaceTab, type WorkspaceTab } from "../../shared/workspace-
 import { t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
 import type { DesktopProject, ReadTicketDetail, TicketDetail } from "./contracts";
-import type { RuntimeSplitMode, TicketArtifactMode } from "./desktop-space-state";
+import type { ChatTarget, RuntimeSplitMode, TicketArtifactMode } from "./desktop-space-state";
+
+interface CachedTicketContext {
+  detail?: TicketDetail | undefined;
+  conversation?: ConversationView | undefined;
+  delivery?: DeliveryView | undefined;
+  agent?: { changeID: string; view: AgentView } | undefined;
+}
+
+const TICKET_CONTEXT_CACHE_MAX = 24;
+const ticketContextCache = new Map<string, CachedTicketContext>();
+
+function ticketContextCacheKey(projectID: string, ticketID: string): string {
+  return `${projectID}:${ticketID}`;
+}
+
+export function getCachedTicketContext(
+  projectID: string,
+  ticketID: string,
+): CachedTicketContext | undefined {
+  const key = ticketContextCacheKey(projectID, ticketID);
+  const entry = ticketContextCache.get(key);
+  if (!entry) return undefined;
+  ticketContextCache.delete(key);
+  ticketContextCache.set(key, entry);
+  return entry;
+}
+
+export function updateCachedTicketContext(
+  projectID: string,
+  ticketID: string,
+  patch: Partial<CachedTicketContext>,
+): void {
+  const key = ticketContextCacheKey(projectID, ticketID);
+  const existing = ticketContextCache.get(key);
+  if (existing) ticketContextCache.delete(key);
+  else if (ticketContextCache.size >= TICKET_CONTEXT_CACHE_MAX) {
+    const oldest = ticketContextCache.keys().next().value;
+    if (oldest !== undefined) ticketContextCache.delete(oldest);
+  }
+  ticketContextCache.set(key, { ...existing, ...patch });
+}
+
+function evictCachedTicketContext(projectID: string, ticketID: string): void {
+  ticketContextCache.delete(ticketContextCacheKey(projectID, ticketID));
+}
 
 export interface KabiroWorkspaceActionsDependencies {
   workspaces: ReturnType<typeof createWorkspaceState>;
@@ -23,7 +69,7 @@ export interface KabiroWorkspaceActionsDependencies {
   setWorkspaceFocusTarget: Setter<string | undefined>;
   setRuntimeSplit: Setter<RuntimeSplitMode>;
   setTicketArtifactMode: Setter<TicketArtifactMode>;
-  setTicketChatOpen: Setter<boolean>;
+  dockChatIfExpanded: () => void;
   setNarrowSplitPane: Setter<"primary" | "secondary">;
   captureWorkspaceOpener: () => void;
   captureReopenOpener: () => void;
@@ -36,10 +82,12 @@ export interface KabiroWorkspaceActionsDependencies {
   selectedTicketID: SourceAccessor<string | undefined>;
   setSelectedTicketID: Setter<string | undefined>;
   assistantTicketID: () => string | undefined;
-  setChatThreadTicketID: Setter<string | undefined>;
+  setChatTarget: Setter<ChatTarget>;
+  setChatHistory: Setter<ChatTarget[]>;
   setDetail: Setter<TicketDetail | undefined>;
   setDelivery: Setter<DeliveryView | undefined>;
   setConversation: (value: ConversationView | undefined) => void;
+  setAgent?: Setter<AgentView>;
   resetAgentView: () => void;
   resetKnowledge: () => void;
   epicProposals: SourceAccessor<Record<string, EpicProposal>>;
@@ -68,6 +116,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
 
   function openWorkspaceTab(tab: WorkspaceTab, publish = true) {
     dependencies.captureWorkspaceOpener();
+    dependencies.dockChatIfExpanded();
     dependencies.workspaces.open(tab);
     dependencies.setWorkspaceVisible(true);
     dependencies.setWorkspaceFocusTarget(tab.id);
@@ -87,31 +136,16 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
 
   function openBoard() {
     dependencies.closeMenus();
+    dependencies.dockChatIfExpanded();
     dependencies.setRuntimeSplit("none");
     dependencies.setWorkspaceVisible(false);
     const projectID = dependencies.selectedProjectID();
     dependencies.publishLocation(projectID ? { view: "project", projectID } : { view: "home" });
   }
 
-  function openChat(projectID = dependencies.selectedProjectID()) {
-    if (!projectID) return;
-    dependencies.closeMenus();
-    dependencies.setSelectedTicketID(undefined);
-    dependencies.setDetail(undefined);
-    dependencies.resetAgentView();
-    openWorkspaceTab(
-      {
-        id: `chat:${projectID}`,
-        view: "chat",
-        label: t("desktop.chat"),
-      },
-      true,
-    );
-  }
-
   function openSettings(selection?: {
     scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring" | "deployTargets";
+    category: "people" | "security" | "monitoring" | "deployTargets" | "environment";
   }) {
     dependencies.closeMenus();
     const setupProject = dependencies.projectSetup?.draft();
@@ -144,13 +178,30 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
   function loadTicketContext(ticketID: string, read = true) {
     const projectID = dependencies.selectedProjectID();
     const matchesActiveChatThread = dependencies.assistantTicketID() === ticketID;
+    const cached = projectID ? getCachedTicketContext(projectID, ticketID) : undefined;
     dependencies.bumpTicketReadGeneration();
     dependencies.setSelectedTicketID(ticketID);
-    dependencies.setDetail(undefined);
-    dependencies.resetAgentView();
-    dependencies.setDelivery(undefined);
+    if (cached?.detail) {
+      dependencies.setDetail(cached.detail);
+    } else {
+      dependencies.setDetail(undefined);
+    }
+    if (cached?.agent && dependencies.setAgent) {
+      dependencies.setAgent(cached.agent.view);
+    } else if (!cached?.agent) {
+      dependencies.resetAgentView();
+    }
+    if (cached?.delivery !== undefined) {
+      dependencies.setDelivery(cached.delivery);
+    } else {
+      dependencies.setDelivery(undefined);
+    }
     if (matchesActiveChatThread) {
-      dependencies.setConversation(undefined);
+      if (cached?.conversation !== undefined) {
+        dependencies.setConversation(cached.conversation);
+      } else {
+        dependencies.setConversation(undefined);
+      }
     }
     if (!read) return;
     onSettled(() => {
@@ -161,6 +212,11 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
         return;
       void dependencies
         .refreshTicketDetail(ticketID)
+        .then((fresh) => {
+          if (fresh && projectID) {
+            updateCachedTicketContext(projectID, ticketID, { detail: fresh });
+          }
+        })
         .catch((cause) =>
           dependencies.setSyncError(
             cause instanceof Error
@@ -186,6 +242,7 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     const reopening = !dependencies.workspaceVisible();
     if (reopening) dependencies.captureReopenOpener();
     dependencies.clearInboxNavigation(true);
+    dependencies.dockChatIfExpanded();
     dependencies.workspaces.activate(tab);
     dependencies.setWorkspaceVisible(true);
     if (reopening) dependencies.setWorkspaceFocusTarget(tab.id);
@@ -197,6 +254,8 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
 
   // An unavailable link keeps its URL and notice, but leaves no blank Ticket window or stray tab.
   function discardUnavailableTicket(ticketID: string) {
+    const projectID = dependencies.selectedProjectID();
+    if (projectID) evictCachedTicketContext(projectID, ticketID);
     const wasActive = Boolean(
       dependencies.workspaceVisible() &&
         dependencies.activeWorkspaceTab()?.id === `ticket:${ticketID}`,
@@ -207,7 +266,6 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
       dependencies.setDetail(undefined);
       dependencies.setDelivery(undefined);
       dependencies.resetAgentView();
-      dependencies.setTicketChatOpen(false);
     }
     if (!result?.closed) return;
     if (wasActive || !result.state.tabs.length) {
@@ -232,23 +290,16 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
       dependencies.setDetail(undefined);
       dependencies.setDelivery(undefined);
       dependencies.resetAgentView();
-      dependencies.setTicketChatOpen(false);
       dependencies.setTicketArtifactMode("document");
     }
     if (!wasActive) return;
     openBoard();
   }
 
-  function selectTicket(
-    ticketID: string,
-    fromInbox = false,
-    read = true,
-    publish = true,
-    initialArtifactMode: "none" | "document" = "document",
-  ) {
+  function selectTicket(ticketID: string, fromInbox = false, read = true, publish = true) {
     dependencies.clearInboxNavigation(!fromInbox);
     dependencies.setInboxFeedbackID(undefined);
-    dependencies.setTicketArtifactMode(initialArtifactMode);
+    dependencies.setTicketArtifactMode("document");
     dependencies.setNarrowSplitPane("primary");
     const ticket = dependencies.ticketList().find((candidate) => candidate.id === ticketID);
     const retained = dependencies
@@ -272,10 +323,11 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     dependencies.clearInboxNavigation(!fromInbox);
     if (publish || fromInbox) dependencies.projectSetup?.show(false);
     dependencies.resetAgentView();
+    dependencies.dockChatIfExpanded();
     dependencies.setRuntimeSplit("none");
     dependencies.setTicketArtifactMode("document");
-    dependencies.setTicketChatOpen(false);
-    dependencies.setChatThreadTicketID(undefined);
+    dependencies.setChatTarget({ kind: "orchestrator" });
+    dependencies.setChatHistory([]);
     dependencies.setNarrowSplitPane("primary");
     dependencies.setSelectedProjectID(projectID);
     dependencies.setSelectedTicketID(undefined);
@@ -303,7 +355,6 @@ export function createKabiroWorkspaceActions(dependencies: KabiroWorkspaceAction
     openWorkspaceTab,
     upsertBackgroundTab,
     openBoard,
-    openChat,
     openSettings,
     loadTicketContext,
     activateWorkspaceTab,

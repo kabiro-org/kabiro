@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { RuntimeChannelState } from "./hub-channels";
+import { RuntimeChannelState, type RuntimeConnectivityEvent } from "./hub-channels";
 import {
   appRuntimeHeaders,
   type BrowserAppIdentity,
@@ -16,6 +16,7 @@ import {
 } from "./hub-frames";
 import { RuntimeStreamManager } from "./hub-streams";
 
+export type { RuntimeConnectivityEvent } from "./hub-channels";
 export {
   appRuntimeHeaders,
   appRuntimeSocketContext,
@@ -253,6 +254,9 @@ export class RuntimeHub {
 
   onAppRunning(listener: (attemptID: string, app: string) => void) {
     return this.#channels.onAppRunning(listener);
+  }
+  onConnectivityChange(listener: (attemptID: string, event: RuntimeConnectivityEvent) => void) {
+    return this.#channels.onConnectivityChange(listener);
   }
   waitForUpdate(attemptID: string, timeoutMS: number, signal?: AbortSignal) {
     return this.#channels.waitForUpdate(attemptID, timeoutMS, signal);

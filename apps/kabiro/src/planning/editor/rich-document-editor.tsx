@@ -1,4 +1,5 @@
-import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { AttachmentPicker, type AttachmentPickerHandle } from "../attachments/ui";
 import { DocumentBlockControls } from "./document-block-controls";
 import { createDocumentEditor } from "./document-editor";
@@ -9,7 +10,8 @@ export type RichDocumentSurfaceProps = {
   label: string;
   field: string;
   editable: boolean;
-  placeholder?: string;
+  placeholder?: string | undefined;
+  emptyLineHint?: (() => string) | undefined;
   class: string;
   onElement?(element: HTMLElement): void;
   onEditor?(element: HTMLElement, handle: DocumentEditor): void;
@@ -27,19 +29,19 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
   let host: HTMLDivElement | undefined;
   let attachments: AttachmentPickerHandle | undefined;
   const [block, setBlock] = createSignal<DocumentBlockState>();
-  createEffect(
+  createChangeEffect(
     () => ({ instance: editor(), value: props.value }),
     ({ instance, value }) => {
       instance?.value(value);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => ({ instance: editor(), editable: props.editable }),
     ({ instance, editable }) => {
       instance?.editable(editable);
     },
   );
-  createEffect(
+  createChangeEffect(
     () => ({
       instance: editor(),
       label: props.label,
@@ -74,6 +76,7 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
     const instance = createDocumentEditor({
       host,
       ...initial,
+      emptyLineHint: props.emptyLineHint,
       onFocus: (element) => props.onFocus(element),
       onInput: (value, element) => props.onInput(value, element),
       onKeyDown: (event, element) => props.onKeyDown(event, element),
@@ -90,10 +93,7 @@ export default function RichDocumentEditor(props: RichDocumentSurfaceProps) {
     };
   });
   return (
-    <div
-      class="rich-editor-host relative [&_.tiptap_table]:table! [&_.tiptap_table]:max-w-none! [&_.tiptap_table]:overflow-visible!"
-      ref={root}
-    >
+    <div class="rich-editor-host relative" ref={root}>
       <div ref={host} />
       <DocumentBlockControls
         state={block()}
