@@ -13,7 +13,7 @@ import {
   or,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import {
   agentTurn,
   change,
@@ -48,7 +48,7 @@ export function executionIdleMS(environment: Readonly<Record<string, string | un
 /** Grace for a Workspace with no open IDE or Preview connection and nothing in flight. */
 export function executionQuietMS(environment: Readonly<Record<string, string | undefined>>) {
   return Math.min(
-    minutes(environment, "KABIRO_EXECUTION_QUIET_MINUTES", "2"),
+    minutes(environment, "KABIRO_EXECUTION_QUIET_MINUTES", "10"),
     executionIdleMS(environment),
   );
 }
@@ -64,6 +64,7 @@ export function createIdleCompute(
   hub: Pick<RuntimeHub, "claimIdle" | "releaseIdle"> & Partial<Pick<RuntimeHub, "connected">>,
   runtimes: {
     pause(attemptID: string): Promise<unknown>;
+    recoverAttempt?(attemptID: string): Promise<unknown>;
   },
   idleMS = executionIdleMS(process.env),
   quietMS = Math.min(executionQuietMS(process.env), idleMS),
@@ -71,6 +72,7 @@ export function createIdleCompute(
   onSweep?: () => Promise<void>,
 ) {
   const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
+  const stalledPauseBackoff = new Map<string, { attempts: number; retryAt: number }>();
   let running: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
@@ -275,26 +277,56 @@ export function createIdleCompute(
   }
 
   async function reconcileStalledPauses(recordError: (label: string, cause: unknown) => void) {
-    // Finish any interrupted workspace pauses (e.g. control-plane restart mid-checkpoint)
-    // that rollbackUnconfirmedPause intentionally left in 'pausing'.
+    // Finish interrupted workspace pauses (e.g. control-plane restart mid-checkpoint)
+    // that rollbackUnconfirmedPause intentionally left in 'pausing'. Use a 3-minute
+    // grace window (above legitimate ~50s gVisor checkpoints), non-blocking try-lock
+    // probing, and per-attempt exponential backoff so in-flight checkpoints are never
+    // collided with and wedged attempts never storm the coordination pool.
     const stalled = await database.db
-      .select({ id: runtimeAttempt.id })
+      .select({
+        id: runtimeAttempt.id,
+        workspaceID: expression<string>`${runtimeAttempt.workspaceId}`,
+      })
       .from(runtimeAttempt)
       .where(
         and(
           isNotNull(runtimeAttempt.workspaceId),
           eq(runtimeAttempt.state, "pausing"),
           isNull(runtimeAttempt.stopIntendedAt),
-          lt(runtimeAttempt.updatedAt, expression`now() - interval '30 seconds'`),
+          lt(runtimeAttempt.updatedAt, expression`now() - interval '180 seconds'`),
         ),
       )
       .orderBy(asc(runtimeAttempt.updatedAt))
       .limit(16);
+    const activeIDs = new Set(stalled.map((item) => item.id));
+    for (const id of stalledPauseBackoff.keys()) {
+      if (!activeIDs.has(id)) stalledPauseBackoff.delete(id);
+    }
+    const now = Date.now();
     for (const attempt of stalled) {
       if (closed) return;
+      const prior = stalledPauseBackoff.get(attempt.id);
+      if (prior && now < prior.retryAt) continue;
+      const probe = await withTryAdvisoryLock(
+        database,
+        `runtime:${attempt.workspaceID}`,
+        async (sql) => {
+          const [current] = await drizzleTransaction(sql)
+            .select({ state: runtimeAttempt.state, stopIntendedAt: runtimeAttempt.stopIntendedAt })
+            .from(runtimeAttempt)
+            .where(eq(runtimeAttempt.id, attempt.id));
+          return current?.state === "pausing" && current.stopIntendedAt === null;
+        },
+      );
+      if (!probe.acquired || !probe.value) continue;
       try {
-        await runtimes.pause(attempt.id);
+        if (runtimes.recoverAttempt) await runtimes.recoverAttempt(attempt.id);
+        else await runtimes.pause(attempt.id);
+        stalledPauseBackoff.delete(attempt.id);
       } catch (cause) {
+        const attempts = (prior?.attempts ?? 0) + 1;
+        const delayMS = Math.min(30_000 * 2 ** Math.min(attempts - 1, 5), 600_000);
+        stalledPauseBackoff.set(attempt.id, { attempts, retryAt: Date.now() + delayMS });
         recordError("Interrupted pause reconciliation failed", cause);
       }
     }

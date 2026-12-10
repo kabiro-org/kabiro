@@ -644,6 +644,16 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageOvercommitHigh: "Hohe Dichte",
   usageOvercommitHighSpec: "2× Dichte",
   usageOvercommitHighDesc: "Doppelt so viele ruhende Desktops mit vollem Burst.",
+  usageEgressHostsLabel: "Ausgehende Netzwerk-Allowlist",
+  usageEgressHostsHint:
+    "Sandboxes blockieren ausgehenden Internetzugriff standardmäßig. Füge öffentliche HTTPS-Hostnames hinzu, die dieses Projekt braucht (z. B. cdn.contentful.com). Änderungen greifen für neue oder neu gestartete Sandboxes.",
+  usageEgressHostsPlaceholder: "cdn.contentful.com",
+  usageEgressHostsAdd: "Host hinzufügen",
+  usageEgressHostsInheritedTag: "Kabiro-Standard",
+  usageEgressHostsRemoveAria: "{{ host }} entfernen",
+  usageEgressHostsInvalid:
+    "Gib einen öffentlichen Hostnamen wie cdn.contentful.com an (keine Wildcards, IPs oder lokale/Cluster-Hosts).",
+  usageEgressHostsEmpty: "Keine zusätzlichen ausgehenden Hosts konfiguriert.",
   usageSpendingCapLabel: "Monatliches Ausgabenlimit",
   usageSpendingCapDesc:
     "Pausiert neue Coding-Läufe ab diesem Betrag. Laufende Schritte enden sauber.",

@@ -21,12 +21,14 @@ import {
 } from "./substrate-browser-state";
 import {
   absentBoundNativeResource,
+  applyProjectExecutionPolicy,
   type BoundNativeProvisioningFacts,
   boundNativeCreateRejected,
   boundNativeProvisioningChecks,
   boundNativeProvisioningKinds,
   boundNativeProvisioningResource,
   provisionBoundNativeResources,
+  type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import { substrateResourceReservation } from "./substrate-resources";
 import { renderSubstrateTemplate } from "./substrate-template";
@@ -758,5 +760,68 @@ describe("Browser state, Substrate config, Actor/ROOTFS invariants, lock & lifec
       selectRuntimeOwner(owners, "verification"),
       selectRuntimeOwner(owners, null),
     ]).toEqual(["isolated-owner", "isolated-owner", "verification-owner", "workspaces-owner"]);
+  });
+
+  test.each([
+    {
+      name: "merges project egressHosts while preserving small tier base resources",
+      tier: "small" as const,
+      projectHosts: ["cdn.contentful.com", "aiplatform.googleapis.com"],
+      oomStepFrom: null,
+      expectedMemoryMiB: 2048,
+      expectedHosts: ["registry.npmjs.org", "cdn.contentful.com", "aiplatform.googleapis.com"],
+    },
+    {
+      name: "applies medium tier resources when selected",
+      tier: "medium" as const,
+      projectHosts: ["cdn.contentful.com"],
+      oomStepFrom: null,
+      expectedMemoryMiB: 6144,
+      expectedHosts: ["registry.npmjs.org", "cdn.contentful.com"],
+    },
+    {
+      name: "steps up memory after OOM crash up to small tier ceiling",
+      tier: "small" as const,
+      projectHosts: [],
+      oomStepFrom: { cpuMilli: 1000, memoryMiB: 2048 },
+      expectedMemoryMiB: 3072,
+      expectedHosts: ["registry.npmjs.org"],
+    },
+    {
+      name: "steps up memory after 4GiB OOM crash on medium tier to 6GiB",
+      tier: "medium" as const,
+      projectHosts: [],
+      oomStepFrom: { cpuMilli: 3000, memoryMiB: 4096 },
+      expectedMemoryMiB: 6144,
+      expectedHosts: ["registry.npmjs.org"],
+    },
+  ])(
+    "applyProjectExecutionPolicy: $name",
+    ({ tier, projectHosts, oomStepFrom, expectedMemoryMiB, expectedHosts }) => {
+      const base = {
+        egressHosts: ["registry.npmjs.org"],
+        resources: { cpuMilli: 1000, memoryMiB: 2048 },
+      } as unknown as SubstrateWorkspaceConfiguration;
+      const result = applyProjectExecutionPolicy(
+        base,
+        { computeTier: tier, egressHosts: [...projectHosts], cpuMilli: null, memoryMiB: null },
+        { applyTier: true, oomStepFrom },
+      );
+      expect(result.resources?.memoryMiB).toBe(expectedMemoryMiB);
+      expect(result.egressHosts).toEqual([...expectedHosts]);
+    },
+  );
+
+  test("applyProjectExecutionPolicy clamps OOM step-up to policy memoryMiB cap", () => {
+    const base = {
+      egressHosts: ["registry.npmjs.org"],
+      resources: { cpuMilli: 1000, memoryMiB: 2048 },
+    } as unknown as SubstrateWorkspaceConfiguration;
+    const clamped = applyProjectExecutionPolicy(
+      base,
+      { computeTier: "small", egressHosts: [], cpuMilli: null, memoryMiB: 2560 },
+      { applyTier: true, oomStepFrom: { cpuMilli: 1000, memoryMiB: 2048 } },
+    );
+    expect(clamped.resources?.memoryMiB).toBe(2560);
   });
 });

@@ -134,6 +134,37 @@ async function listConfiguredEnvKeys(
   return [...keys].sort();
 }
 
+function modelMatchesProvider(modelId: string, provider: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (lower.includes("/")) return lower.startsWith(`${provider}/`);
+  if (lower.startsWith("gemini-")) return provider === "google";
+  if (lower.startsWith("claude-")) return provider === "anthropic";
+  if (lower.startsWith("deepseek-")) return provider === "deepseek";
+  if (/^(gpt-|o1|o3|o4)/.test(lower)) return provider === "openai";
+  return true;
+}
+
+function resolveCompatibleModelId(
+  preferredModelId: string | null | undefined,
+  provider: string,
+  fallbackModelId: string | null | undefined,
+): string | null {
+  const normalize = (id: string) => {
+    const trimmed = id.trim();
+    const prefix = `${provider}/`;
+    return trimmed.toLowerCase().startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+  };
+  const preferred = preferredModelId?.trim() || null;
+  if (preferred && modelMatchesProvider(preferred, provider)) {
+    return normalize(preferred);
+  }
+  const fallback = fallbackModelId?.trim() || null;
+  if (fallback && modelMatchesProvider(fallback, provider)) {
+    return normalize(fallback);
+  }
+  return null;
+}
+
 async function resolveProjectModelImpl(
   deps: ProjectAgentsControllerDependencies,
   projectID: string,
@@ -149,7 +180,8 @@ async function resolveProjectModelImpl(
       ? await modelConnections.reference("planning", sql).catch(() => null)
       : null;
     return {
-      modelId: preferredModelId?.trim() || defaultModel,
+      defaultModel,
+      preferredModel: preferredModelId?.trim() || null,
       connectionID: reference?.connectionID ?? null,
       connectionVersion: reference?.version ?? null,
     };
@@ -160,14 +192,21 @@ async function resolveProjectModelImpl(
       ? await modelConnections.resolve(resolved.connectionID, resolved.connectionVersion)
       : fallbackModelConnection?.();
 
-  if (!connection || !resolved.modelId) {
+  const provider = connection?.provider ?? "openai";
+  const modelId = resolveCompatibleModelId(
+    resolved.preferredModel,
+    provider,
+    resolved.defaultModel,
+  );
+
+  if (!connection || !modelId) {
     throw new CommandError(
       "conflict",
-      "No AI model is configured yet. Configure a model in Settings → Models first.",
+      "No compatible AI model is configured for this provider. Configure a model in Settings → Models first.",
     );
   }
 
-  return { modelId: resolved.modelId, connection };
+  return { modelId, connection };
 }
 
 async function listAvailableModelsImpl(

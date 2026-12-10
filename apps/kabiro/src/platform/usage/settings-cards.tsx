@@ -1,5 +1,10 @@
-import { For, Show } from "solid-js";
-import type { ComputeTier, ExecutionPolicy, UsageSettingsView } from "#domain/usage";
+import { createSignal, For, Show } from "solid-js";
+import {
+  type ComputeTier,
+  type ExecutionPolicy,
+  isAllowedEgressHostname,
+  type UsageSettingsView,
+} from "#domain/usage";
 import { formatDate, formatDateTime, formatPlural, formatTime, t } from "../../app/i18n/client";
 import { Input } from "../../app/ui/input";
 import { SettingsCard } from "../../app/ui/settings-controls";
@@ -554,6 +559,13 @@ export function UsageComputeCard(props: {
           </div>
         </div>
 
+        <UsageEgressAllowlist
+          hosts={props.policy.egressHosts}
+          inheritedHosts={props.activeProjectID ? props.value.kabiro.egressHosts : []}
+          disabled={props.disabled}
+          onChange={(egressHosts) => props.onPatchPolicy({ egressHosts })}
+        />
+
         <Show when={props.advancedOpen && props.value.canEdit}>
           <UsageAdvancedQuotas
             policy={props.policy}
@@ -568,6 +580,127 @@ export function UsageComputeCard(props: {
         <UsageComputeObservations compute={props.compute} />
       </div>
     </SettingsCard>
+  );
+}
+
+function normalizeEgressEntry(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return "";
+  if (trimmed.includes("://")) {
+    try {
+      return new URL(trimmed).hostname.toLowerCase();
+    } catch {
+      return trimmed;
+    }
+  }
+  return (trimmed.split("/")[0] ?? "").split(":")[0] ?? "";
+}
+
+function UsageEgressAllowlist(props: {
+  hosts: readonly string[];
+  inheritedHosts: readonly string[];
+  disabled: boolean;
+  onChange: (hosts: string[]) => void;
+}) {
+  const [draft, setDraft] = createSignal("");
+  const [inputError, setInputError] = createSignal("");
+
+  const addDraftHosts = () => {
+    const tokens = draft()
+      .split(/[\s,]+/)
+      .map(normalizeEgressEntry)
+      .filter(Boolean);
+    if (!tokens.length) return;
+    const invalid = tokens.find((host) => !isAllowedEgressHostname(host));
+    if (invalid) {
+      setInputError(t("settingsCore.usageEgressHostsInvalid"));
+      return;
+    }
+    const merged = [...new Set([...props.hosts, ...tokens])];
+    if (merged.length > 64) {
+      setInputError(t("settingsCore.usageEgressHostsInvalid"));
+      return;
+    }
+    setInputError("");
+    setDraft("");
+    props.onChange(merged);
+  };
+
+  const inheritedOnly = () => props.inheritedHosts.filter((host) => !props.hosts.includes(host));
+
+  return (
+    <div class="grid gap-2">
+      <span class="text-sm font-medium text-ink">{t("settingsCore.usageEgressHostsLabel")}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <Input
+          aria-label={t("settingsCore.usageEgressHostsLabel")}
+          class="flex-1 min-w-[220px] font-mono text-xs"
+          placeholder={t("settingsCore.usageEgressHostsPlaceholder")}
+          value={draft()}
+          disabled={props.disabled}
+          onValueChange={(value) => {
+            setDraft(value);
+            if (inputError()) setInputError("");
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              addDraftHosts();
+            }
+          }}
+        />
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={props.disabled || !draft().trim()}
+          onClick={addDraftHosts}
+        >
+          {t("settingsCore.usageEgressHostsAdd")}
+        </button>
+      </div>
+      <Show when={inputError()}>
+        <small role="alert" class="text-xs text-danger">
+          {inputError()}
+        </small>
+      </Show>
+      <Show
+        when={props.hosts.length > 0 || inheritedOnly().length > 0}
+        fallback={
+          <small class="text-xs text-ink-muted">{t("settingsCore.usageEgressHostsEmpty")}</small>
+        }
+      >
+        <div class="flex flex-wrap gap-1.5">
+          <For each={inheritedOnly()}>
+            {(host) => (
+              <span class="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_50%,transparent)] font-mono text-xs text-ink-muted">
+                <span>{host}</span>
+                <span class="font-sans text-[10px] opacity-75">
+                  · {t("settingsCore.usageEgressHostsInheritedTag")}
+                </span>
+              </span>
+            )}
+          </For>
+          <For each={props.hosts}>
+            {(host) => (
+              <span class="inline-flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-pill border border-line-accent bg-[color-mix(in_srgb,var(--material-accent)_40%,var(--material-card))] font-mono text-xs text-ink">
+                <span>{host}</span>
+                <Show when={!props.disabled}>
+                  <button
+                    type="button"
+                    aria-label={t("settingsCore.usageEgressHostsRemoveAria", { host })}
+                    class="inline-grid size-4 place-items-center rounded-full text-ink-muted hover:text-ink hover:bg-[color-mix(in_srgb,var(--ink)_10%,transparent)] cursor-pointer border-0 bg-transparent p-0"
+                    onClick={() => props.onChange(props.hosts.filter((item) => item !== host))}
+                  >
+                    ×
+                  </button>
+                </Show>
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
+      <small class="text-xs text-ink-muted">{t("settingsCore.usageEgressHostsHint")}</small>
+    </div>
   );
 }
 

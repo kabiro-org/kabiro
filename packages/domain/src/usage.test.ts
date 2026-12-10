@@ -221,3 +221,63 @@ test("execution policy, model settings, role inheritance, and usage pricing", ()
     ok(U.usageRate, { ...tiered, tiers: tiered.tiers.toReversed() }),
   ]).toEqual(["729000", null, null, true, "0", "929000", "669000", null, false]);
 });
+
+test.each([
+  { host: "cdn.contentful.com", valid: true },
+  { host: "API.ADAC.DE", valid: true },
+  { host: "aiplatform.googleapis.com", valid: true },
+  { host: "*.contentful.com", valid: false },
+  { host: "127.0.0.1", valid: false },
+  { host: "199.232.191.18", valid: false },
+  { host: "0xa9.0xfe.0xa9.0xfe", valid: false },
+  { host: "0x7f.0.0.1", valid: false },
+  { host: "169.254.169.0xfe", valid: false },
+  { host: "169-254-169-254.nip.io", valid: false },
+  { host: "127.0.0.1.sslip.io", valid: false },
+  { host: "localhost", valid: false },
+  { host: "kabiro.localhost", valid: false },
+  { host: "kabiro-edge.kabiro-local.svc.cluster.local", valid: false },
+  { host: "api.ate-system.svc", valid: false },
+  { host: "api.ate-system.svc.prod", valid: false },
+  { host: "metadata.google.internal", valid: false },
+  { host: "router.home.arpa", valid: false },
+])("egressHost validation ($host -> $valid)", ({ host, valid }) => {
+  expect(EP.isAllowedEgressHostname(host)).toBe(valid);
+  expect(ok(EP.egressHost, host)).toBe(valid);
+});
+
+test("effectiveExecutionPolicy merges global and project egressHosts and tierOomCeiling bounds step-ups", () => {
+  const kabiro = EP.executionPolicy.parse({
+    egressHosts: ["CDN.CONTENTFUL.COM", "cdn.contentful.com"],
+  });
+  const project = EP.executionPolicy.parse({
+    computeTier: "medium",
+    egressHosts: ["aiplatform.googleapis.com", "cdn.contentful.com"],
+  });
+  expect(kabiro.egressHosts).toEqual(["cdn.contentful.com"]);
+  expect(EP.effectiveExecutionPolicy(kabiro, project).egressHosts).toEqual([
+    "cdn.contentful.com",
+    "aiplatform.googleapis.com",
+  ]);
+  expect(EP.nextOomStepUp({ cpuMilli: 2000, memoryMiB: 2048 }, EP.tierOomCeiling("small"))).toEqual(
+    {
+      cpuMilli: 2500,
+      memoryMiB: 3072,
+    },
+  );
+  expect(
+    EP.nextOomStepUp({ cpuMilli: 3000, memoryMiB: 4096 }, EP.tierOomCeiling("small")),
+  ).toBeNull();
+  expect(
+    EP.nextOomStepUp({ cpuMilli: 3000, memoryMiB: 4096 }, EP.tierOomCeiling("medium")),
+  ).toEqual({
+    cpuMilli: 3000,
+    memoryMiB: 6144,
+  });
+  expect(EP.nextOomStepUp({ cpuMilli: 3000, memoryMiB: 6144 }, EP.tierOomCeiling("large"))).toEqual(
+    {
+      cpuMilli: 4000,
+      memoryMiB: 8192,
+    },
+  );
+});

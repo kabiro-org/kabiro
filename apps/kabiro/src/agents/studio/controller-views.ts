@@ -691,6 +691,10 @@ export async function executeProjectAgentChat(
       }
     }
     outputText = outputText.trim();
+    const streamError = await Promise.resolve((stream as { error?: unknown }).error).catch(
+      () => undefined,
+    );
+    if (streamError) throw streamError;
     usage = (await Promise.resolve(stream.usage).catch(() => undefined)) as typeof usage;
   } else {
     const response = await mastra.getAgent("target").generate(messages, runOptions);

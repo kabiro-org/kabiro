@@ -123,7 +123,9 @@ export function samePolicy(left: ExecutionPolicy, right: ExecutionPolicy) {
     left.cpuMilli === right.cpuMilli &&
     left.memoryMiB === right.memoryMiB &&
     left.computeTier === right.computeTier &&
-    left.overcommitPercent === right.overcommitPercent
+    left.overcommitPercent === right.overcommitPercent &&
+    left.egressHosts.length === right.egressHosts.length &&
+    left.egressHosts.every((host, index) => host === right.egressHosts[index])
   );
 }
 

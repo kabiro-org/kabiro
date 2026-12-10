@@ -40,6 +40,33 @@ import {
 } from "./controller-views";
 import { executeProjectWorkflowRun } from "./workflow-runner";
 
+function resolveSubAgentModelId(
+  preferredModelId: string | null | undefined,
+  provider: string,
+  fallbackModelId: string,
+): string {
+  const strip = (id: string) => {
+    const trimmed = id.trim();
+    const prefix = `${provider}/`;
+    return trimmed.toLowerCase().startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+  };
+  const preferred = preferredModelId?.trim() ?? "";
+  if (!preferred) return strip(fallbackModelId);
+  const lower = preferred.toLowerCase();
+  const compatible = lower.includes("/")
+    ? lower.startsWith(`${provider}/`)
+    : lower.startsWith("gemini-")
+      ? provider === "google"
+      : lower.startsWith("claude-")
+        ? provider === "anthropic"
+        : lower.startsWith("deepseek-")
+          ? provider === "deepseek"
+          : /^(gpt-|o1|o3|o4)/.test(lower)
+            ? provider === "openai"
+            : true;
+  return compatible ? strip(preferred) : strip(fallbackModelId);
+}
+
 type ChatStreamOptions = {
   signal?: AbortSignal | undefined;
   onDelta?: ((text: string) => void) | undefined;
@@ -146,7 +173,11 @@ async function buildSubAgentToolBindings(
           instructions: sub.instructions,
           skills: sub.skills ?? [],
           knowledgeDocs,
-          modelId: sub.modelId || defaultModelId,
+          modelId: resolveSubAgentModelId(
+            sub.modelId,
+            connection.provider ?? "openai",
+            defaultModelId,
+          ),
           reasoningEffort: sub.reasoningEffort,
           memoryEnabled: false,
           connection,

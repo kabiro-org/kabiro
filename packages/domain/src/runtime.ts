@@ -29,31 +29,33 @@ export function resolveActorEgressRules(options: {
   openRegistryEgress?: boolean | undefined;
   isolated?: boolean | undefined;
 }): Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }> {
-  const baseHosts = [...new Set([options.connectorHost, ...(options.egressHosts ?? [])])];
-  if (options.openRegistryEgress !== true || options.isolated) {
-    return [
-      { tlsPassthrough: { hostnames: baseHosts, ports: { numbers: [options.connectorPort] } } },
-    ];
-  }
+  const extraHosts = (options.egressHosts ?? []).filter((host) => host !== options.connectorHost);
+  const httpsHosts =
+    options.openRegistryEgress === true && !options.isolated
+      ? [...new Set([...extraHosts, ...DEV_PACKAGE_REGISTRY_EGRESS_HOSTS])]
+      : [...new Set(extraHosts)];
   if (options.connectorPort === 443) {
     return [
       {
         tlsPassthrough: {
-          hostnames: [...new Set([...baseHosts, ...DEV_PACKAGE_REGISTRY_EGRESS_HOSTS])],
+          hostnames: [...new Set([options.connectorHost, ...httpsHosts])],
           ports: { numbers: [443] },
         },
       },
     ];
   }
-  return [
-    { tlsPassthrough: { hostnames: baseHosts, ports: { numbers: [options.connectorPort] } } },
+  const rules: Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }> = [
     {
       tlsPassthrough: {
-        hostnames: [...DEV_PACKAGE_REGISTRY_EGRESS_HOSTS],
-        ports: { numbers: [443] },
+        hostnames: [options.connectorHost],
+        ports: { numbers: [options.connectorPort] },
       },
     },
   ];
+  if (httpsHosts.length > 0) {
+    rules.push({ tlsPassthrough: { hostnames: httpsHosts, ports: { numbers: [443] } } });
+  }
+  return rules;
 }
 
 const isPlainUrl = (url: URL, protocol: string | readonly string[], expectedPath?: string) =>

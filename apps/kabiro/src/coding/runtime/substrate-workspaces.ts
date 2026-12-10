@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, asc, desc, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import {
@@ -26,21 +25,15 @@ import {
   substrateKabiroURL,
 } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import { computeTierResources } from "#domain/usage";
 import { runtimeAgentProcess } from "#runtime-kubernetes/agent-process";
 import {
   createPersistentSubstrateControl,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
-import {
-  parseSubstrateProjectTemplate,
-  type SubstrateProjectTemplate,
-  SubstrateProjectTemplateError,
-} from "#runtime-kubernetes/substrate-project-template";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { modelEnvironment } from "../../agents/models/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { policyIn } from "../../platform/usage/api";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
@@ -60,11 +53,14 @@ import {
   configuredSubstrateInstallation,
   declaredAppName,
   type FrozenProjectTemplate,
+  loadValidatedStartupConfiguration,
+  previousCrashedOomResources,
   type ProjectConfigurationReader,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   readProvisionResources,
   renderBoundSubstrateTemplate,
+  resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   runtimeAppOrigins,
   type SubstrateAssignmentChannel,
@@ -80,6 +76,7 @@ import {
 import { createSubstrateExecContext } from "./substrate-exec-actor";
 import { stopIn } from "./substrate-exec-lifecycle";
 import {
+  advanceUnstartedPersonalWorkspaceRevision,
   resolveWorkspaceTarget,
   retireCrashedBootstrapAttempt,
   substrateBootstrapContinuationBlocked,
@@ -101,6 +98,7 @@ export {
 
 type WorkspaceProvision = BoundNativeProvisioningFacts & {
   generation: number;
+  retained: SubstrateWorkspaceConfiguration;
   intent: {
     configuration: SubstrateWorkspaceConfiguration;
     revision: string;
@@ -288,9 +286,12 @@ export async function classifyWorkspaceProvisionPhase(options: {
     )
     .orderBy(desc(substrateProvision.generation))
     .limit(1);
+  const resolvedDesired = await resolveProjectSubstrateConfig(sql, desiredConfiguration);
   const originalConfiguration = latest
-    ? retainedSubstrateConfiguration(desiredConfiguration, latest.intent.configuration)
-    : desiredConfiguration;
+    ? retainedSubstrateConfiguration(resolvedDesired, latest.intent.configuration, {
+        allowRevokedEgress: true,
+      })
+    : resolvedDesired;
   await assertCurrentSubstrateDatabase(
     sql,
     originalConfiguration.database,
@@ -332,16 +333,12 @@ export async function classifyWorkspaceProvisionPhase(options: {
     prior = undefined;
   }
   const config = prior
-    ? retainedSubstrateConfiguration(desiredConfiguration, prior.intent.configuration)
-    : await (async () => {
-        const projectPolicy = await policyIn(sql, desiredConfiguration.projectID);
-        return projectPolicy.effective.computeTier === "small"
-          ? desiredConfiguration
-          : {
-              ...desiredConfiguration,
-              resources: computeTierResources(projectPolicy.effective.computeTier, "workspace"),
-            };
-      })();
+    ? retainedSubstrateConfiguration(resolvedDesired, prior.intent.configuration)
+    : await resolveProjectSubstrateConfig(sql, desiredConfiguration, {
+        applyTier: true,
+        oomStepFrom:
+          generation > 1 ? await previousCrashedOomResources(sql, workspaceID, "workspace") : null,
+      });
   const atespace = substrateAtespaceName(attemptID, config.atespace);
   const [workspace] = await db
     .select({
@@ -440,43 +437,6 @@ async function loadApprovedTicketBranch(
   return ticket;
 }
 
-async function loadValidatedStartupConfiguration(options: {
-  prior: WorkspaceProvision | undefined;
-  readConfiguration: ProjectConfigurationReader | undefined;
-  repository: string;
-  revision: string;
-  actorTemplatePath: string;
-}) {
-  const { prior, readConfiguration, repository, revision, actorTemplatePath } = options;
-  const startup = prior
-    ? {
-        systemContract: prior.intent.systemContract,
-        actorTemplate: prior.intent.projectTemplate,
-      }
-    : await (() => {
-        if (!readConfiguration)
-          throw new Error("Native Workspace requires the normal Project configuration reader");
-        return readConfiguration(repository, revision, actorTemplatePath);
-      })();
-  const { systemContract, actorTemplate: projectTemplate } = startup;
-  if (!projectTemplate)
-    throw new CommandError("invalid", `Saved ${actorTemplatePath} is required for Workspace Start`);
-  if (
-    projectTemplate.path !== actorTemplatePath ||
-    createHash("sha256").update(projectTemplate.content).digest("hex") !== projectTemplate.sha256
-  )
-    throw new CommandError("unavailable", "Project ActorTemplate version is unconfirmed");
-  let nativeProject: SubstrateProjectTemplate;
-  try {
-    nativeProject = parseSubstrateProjectTemplate(projectTemplate.content);
-  } catch (cause) {
-    if (cause instanceof SubstrateProjectTemplateError)
-      throw new CommandError("invalid", cause.message);
-    throw cause;
-  }
-  return { systemContract, projectTemplate, nativeProject };
-}
-
 async function prepareWorkspaceProvisionPlan(options: {
   database: SubstrateDatabase;
   sql: SubstrateDatabase["client"];
@@ -508,7 +468,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     .from(projectModel)
     .where(eq(projectModel.id, config.projectID));
   if (!project) throw new CommandError("not-found", "Project not found");
-  const revision = workspace
+  const initialRevision = workspace
     ? await sql.begin(async (tx) => {
         await substrateWorkspaceGrantIn(
           database,
@@ -523,6 +483,17 @@ async function prepareWorkspaceProvisionPlan(options: {
     : (ticket?.revision ?? (await resolveRepositoryRevision(project.repository, project.branch)));
   const branch = workspace?.branch ?? ticket?.branch ?? project.branch;
   const actorTemplatePath = prior?.intent.actorTemplatePath ?? project.actorTemplatePath;
+  const { revision, startup: preloaded } = await advanceUnstartedPersonalWorkspaceRevision({
+    sql,
+    workspace,
+    hasPriorProvision: Boolean(prior),
+    workspaceID,
+    repository: project.repository,
+    branch,
+    revision: initialRevision,
+    actorTemplatePath,
+    readConfiguration: options.readConfiguration,
+  });
   if (!workspace && !changeID && recordStart) {
     await sql.begin(async (tx) => {
       await drizzleTransaction(tx).insert(developmentWorkspace).values({
@@ -543,6 +514,7 @@ async function prepareWorkspaceProvisionPlan(options: {
     await loadValidatedStartupConfiguration({
       prior,
       readConfiguration: options.readConfiguration,
+      preloaded,
       repository: project.repository,
       revision,
       actorTemplatePath,
@@ -701,9 +673,13 @@ export function createSubstrateWorkspaces(
         ),
       );
     if (!row) throw new Error("Native provisioning configuration differs from immutable intent");
-    retainedSubstrateConfiguration(config, row.intent.configuration);
+    const desired = await resolveProjectSubstrateConfig(sql, config);
+    const retained = retainedSubstrateConfiguration(desired, row.intent.configuration, {
+      allowRevokedEgress: true,
+    });
     return {
       generation: row.generation,
+      retained,
       intent: row.intent,
       ...readProvisionResources(row.resources),
     };
@@ -713,7 +689,7 @@ export function createSubstrateWorkspaces(
     workspaceID: string,
     row: WorkspaceProvision,
   ): SubstrateConfiguration => {
-    const retained = retainedSubstrateConfiguration(config, row.intent.configuration);
+    const retained = row.retained;
     const systemContract = row.intent.systemContract;
     return {
       ...buildBoundSubstrateBase(
@@ -756,15 +732,10 @@ export function createSubstrateWorkspaces(
               bound.database,
               "Native adapter is limited to its explicitly owned database",
             );
-            const ctx = createSubstrateExecContext(
-              database,
-              hub,
-              secret,
-              bound,
-              shutdownCoding,
-              editor,
+            await stopIn(
+              createSubstrateExecContext(database, hub, secret, bound, shutdownCoding, editor),
+              sql,
             );
-            await stopIn(ctx, sql);
           })(),
         ),
     });
@@ -913,7 +884,8 @@ export function createSubstrateWorkspaces(
         try {
           await (await this.forAttempt(attempt.id))?.recover();
         } catch (cause) {
-          if (!(cause instanceof CommandError)) throw cause;
+          if (!(cause instanceof CommandError))
+            reportFailure("Workspace recovery skipped an attempt")(cause);
         }
       }
     },

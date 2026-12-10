@@ -19,6 +19,7 @@ import {
 import { runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import { createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import { reportFailure } from "../../platform/server/failure-log";
 import { resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import {
@@ -35,11 +36,13 @@ import {
   declaredAppName,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
+  previousCrashedOomResources,
   type ProjectConfigurationReader,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   readProvisionResources,
   renderBoundSubstrateTemplate,
+  resolveProjectSubstrateConfig,
   retainedSubstrateConfiguration,
   runtimeAppOrigins,
   type SubstrateDatabase,
@@ -88,6 +91,7 @@ type IsolatedProvision = BoundNativeProvisioningFacts & {
   projectId: string;
   generation: number;
   runtimeAttemptId: string;
+  retained: SubstrateWorkspaceConfiguration;
   intent: {
     configuration: SubstrateWorkspaceConfiguration;
     createdBy: string;
@@ -167,18 +171,26 @@ async function classifyIsolatedProvisionPhase(
       : [];
   if (!previous || retired) {
     const generation = retired ? (previous?.generation ?? 0) + 1 : 1;
+    const oomStepFrom = retired
+      ? await previousCrashedOomResources(sql, purpose.isolatedID, purpose.isolatedKind)
+      : null;
+    const desired = await resolveProjectSubstrateConfig(sql, config, {
+      applyTier: purpose.isolatedKind === "staging",
+      oomStepFrom,
+    });
     return {
       phase: "fresh-generation",
       generation,
       attemptID: runtimeIdentity(purpose.isolatedID, generation).attemptID,
-      config,
+      config: desired,
     };
   }
+  const desired = await resolveProjectSubstrateConfig(sql, config);
   return {
     phase: "continue-existing",
     generation: previous.generation,
     attemptID: runtimeIdentity(purpose.isolatedID, previous.generation).attemptID,
-    config: retainedSubstrateConfiguration(config, previous.intent.configuration),
+    config: retainedSubstrateConfiguration(desired, previous.intent.configuration),
     prior: previous,
   };
 }
@@ -189,7 +201,11 @@ async function ensureStagingPreviewDecision(options: {
   userID: string;
   promotionID: string | undefined;
   readContract: (repository: string, revision: string) => Promise<SystemContract>;
-}): Promise<{ action: "reuse-active"; attemptID: string } | { action: "provision" }> {
+}): Promise<
+  | { action: "reuse-active"; attemptID: string }
+  | { action: "retire-failed"; attemptID: string }
+  | { action: "provision" }
+> {
   const { sql, projectID, userID, promotionID, readContract } = options;
   await sql.begin((tx) => projectAuthorityIn(tx, userID, projectID));
   if (promotionID) return { action: "provision" };
@@ -211,6 +227,8 @@ async function ensureStagingPreviewDecision(options: {
         and(eq(runtimeAttempt.id, preview.runtimeAttemptId), isNotNull(runtimeAttempt.atespace)),
       );
     if (!current) throw new Error("Staging must use its original native execution identity");
+    if (current.state === "failed")
+      return { action: "retire-failed", attemptID: preview.runtimeAttemptId };
     if (!["stopped", "create-intended"].includes(current.state))
       return { action: "reuse-active", attemptID: preview.runtimeAttemptId };
   }
@@ -522,20 +540,24 @@ export function createSubstrateIsolated(
       runtimeIdentity(selected.ownerId, selected.generation).attemptID !== selected.runtimeAttemptId
     )
       throw new Error("Native isolated identity differs from its immutable provisioning intent");
-    retainedSubstrateConfiguration(config, selected.intent.configuration);
+    const desired = await resolveProjectSubstrateConfig(sql, config);
+    const retained = retainedSubstrateConfiguration(desired, selected.intent.configuration, {
+      allowRevokedEgress: true,
+    });
     return {
       ownerId: selected.ownerId,
       kind: selected.kind,
       projectId: selected.projectId,
       generation: selected.generation,
       runtimeAttemptId: selected.runtimeAttemptId,
+      retained,
       intent: selected.intent,
       ...readProvisionResources(selected.resources),
     };
   }
 
   function execution(row: IsolatedProvision) {
-    const selected = retainedSubstrateConfiguration(config, row.intent.configuration);
+    const selected = row.retained;
     const declaration = row.intent.declaration;
     const bound: SubstrateIsolatedConfiguration = {
       ...buildBoundSubstrateBase(
@@ -644,6 +666,9 @@ export function createSubstrateIsolated(
           readContract,
         });
         if (decision.action === "reuse-active") return decision;
+        if (decision.action === "retire-failed") {
+          await execution(await saved(decision.attemptID, sql)).stop();
+        }
         const row = await provision(
           {
             isolatedID: promotionID ?? substrateStagingOwner(config.projectID),
@@ -693,11 +718,15 @@ export function createSubstrateIsolated(
           ),
         );
       for (const row of rows) {
-        const runtime = await this.forAttempt(row.id);
-        const action = classifyIsolatedRecoveryAction(row.state);
-        if (action === "stop") await runtime?.stop();
-        else if (action === "start") await runtime?.start((await saved(row.id)).intent.createdBy);
-        else await runtime?.recover();
+        try {
+          const runtime = await this.forAttempt(row.id);
+          const action = classifyIsolatedRecoveryAction(row.state);
+          if (action === "stop") await runtime?.stop();
+          else if (action === "start") await runtime?.start((await saved(row.id)).intent.createdBy);
+          else await runtime?.recover();
+        } catch (cause) {
+          reportFailure("Isolated runtime recovery skipped an attempt")(cause);
+        }
       }
     },
   };

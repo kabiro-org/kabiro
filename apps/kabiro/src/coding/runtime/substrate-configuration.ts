@@ -1,16 +1,24 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, sql as query, type SQL } from "drizzle-orm";
+import { and, desc, eq, sql as query, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   projectEnvironment,
+  runtimeAttempt,
   type SubstrateProvisionResources,
   substrateProvision,
 } from "#db/schema";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
+import {
+  type ComputeSize,
+  computeTierResources,
+  type ExecutionPolicy,
+  nextOomStepUp,
+  tierOomCeiling,
+} from "#domain/usage";
 import {
   nativeMetadata,
   nativeRuntime,
@@ -21,7 +29,10 @@ import {
 import {
   parseSubstrateProjectTemplate,
   type SubstrateProjectTemplate,
+  SubstrateProjectTemplateError,
 } from "#runtime-kubernetes/substrate-project-template";
+import { policyIn } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { prepareRuntimeRepository, runtimeSourceCapability } from "./git-http";
 import { substrateTemplateSHA256 } from "./substrate";
@@ -111,6 +122,7 @@ export function substrateWorkspaceConfiguration(input: unknown) {
 export function retainedSubstrateConfiguration(
   desired: SubstrateWorkspaceConfiguration,
   value: unknown,
+  options: { allowRevokedEgress?: boolean } = {},
 ) {
   const retained = workspaceConfiguration.parse(value);
   // Allow installation-level upgrades of workloadImage, profile, runtime, and
@@ -125,13 +137,22 @@ export function retainedSubstrateConfiguration(
   };
   // An operator may admit another download host for fresh generations. Keep
   // this owner's exact original policy; never add hosts to a retained Actor.
-  // A removed admission still invalidates continuation rather than ignoring it.
-  if (retained.egressHosts.every((host) => desired.egressHosts.includes(host)))
+  // Observation/teardown paths pass allowRevokedEgress so removing an egress host
+  // never bricks stop(), pause(), get(), or recover(); active start/resume paths
+  // keep strict revocation enforcement.
+  if (
+    options.allowRevokedEgress ||
+    retained.egressHosts.every((host) => desired.egressHosts.includes(host))
+  )
     selected.egressHosts = retained.egressHosts;
   // An operator may broaden openRegistryEgress (false/undefined -> true) for fresh
   // generations without bricking retained Actors, but revoking it (true -> false/undefined)
   // must invalidate continuation so the retained Actor cannot keep broader egress.
-  if (retained.openRegistryEgress !== true || desired.openRegistryEgress === true) {
+  if (
+    options.allowRevokedEgress ||
+    retained.openRegistryEgress !== true ||
+    desired.openRegistryEgress === true
+  ) {
     if (retained.openRegistryEgress !== undefined)
       selected.openRegistryEgress = retained.openRegistryEgress;
     else delete selected.openRegistryEgress;
@@ -145,6 +166,132 @@ export function retainedSubstrateConfiguration(
   if (!isDeepStrictEqual(retained, selected))
     throw new Error("Native provisioning configuration differs from immutable intent");
   return retained;
+}
+
+const OOM_CRASH_PATTERN =
+  /oom|out of memory|cannot allocate memory|memory limit|exit code 137|sigkill|gvisor sandbox exited|actor_state_crashed/i;
+
+export function applyProjectExecutionPolicy(
+  base: SubstrateWorkspaceConfiguration,
+  policy: Pick<ExecutionPolicy, "computeTier" | "egressHosts" | "cpuMilli" | "memoryMiB">,
+  options: { applyTier?: boolean; oomStepFrom?: ComputeSize | null } = {},
+): SubstrateWorkspaceConfiguration {
+  const egressHosts = [...new Set([...base.egressHosts, ...policy.egressHosts])];
+  let resources = base.resources;
+  if (options.applyTier) {
+    const tierBase =
+      policy.computeTier === "small"
+        ? (base.resources ?? computeTierResources("small", "workspace"))
+        : computeTierResources(policy.computeTier, "workspace");
+    resources = tierBase;
+    if (options.oomStepFrom) {
+      const tierCeiling = tierOomCeiling(policy.computeTier);
+      const ceiling = {
+        cpuMilli:
+          policy.cpuMilli !== null
+            ? Math.min(tierCeiling.cpuMilli, policy.cpuMilli)
+            : tierCeiling.cpuMilli,
+        memoryMiB:
+          policy.memoryMiB !== null
+            ? Math.min(tierCeiling.memoryMiB, policy.memoryMiB)
+            : tierCeiling.memoryMiB,
+      };
+      const stepped = nextOomStepUp(options.oomStepFrom, ceiling);
+      if (stepped && stepped.memoryMiB > tierBase.memoryMiB) {
+        resources = {
+          cpuMilli: Math.max(tierBase.cpuMilli, stepped.cpuMilli),
+          memoryMiB: stepped.memoryMiB,
+        };
+      }
+    }
+  }
+  return {
+    ...base,
+    egressHosts,
+    ...(resources ? { resources } : {}),
+  };
+}
+
+export async function previousCrashedOomResources(
+  sql: ProvisionSQL,
+  ownerID: string,
+  kind: "workspace" | "staging" | "publication" | "verification",
+): Promise<ComputeSize | null> {
+  const db = drizzleTransaction(sql);
+  const [row] = await db
+    .select({
+      failure: runtimeAttempt.failure,
+      observation: runtimeAttempt.observation,
+      resources: query<ComputeSize | null>`${substrateProvision.intent}->'configuration'->'resources'`,
+    })
+    .from(substrateProvision)
+    .innerJoin(
+      runtimeAttempt,
+      kind === "workspace"
+        ? and(
+            eq(runtimeAttempt.workspaceId, substrateProvision.ownerId),
+            eq(runtimeAttempt.generation, substrateProvision.generation),
+          )
+        : eq(runtimeAttempt.id, substrateProvision.runtimeAttemptId),
+    )
+    .where(and(eq(substrateProvision.ownerId, ownerID), eq(substrateProvision.kind, kind)))
+    .orderBy(desc(substrateProvision.generation))
+    .limit(1);
+  if (!row?.resources?.memoryMiB || !row.resources.cpuMilli) return null;
+  const obsText = row.observation ? JSON.stringify(row.observation) : "";
+  const crashed = OOM_CRASH_PATTERN.test(row.failure ?? "") || OOM_CRASH_PATTERN.test(obsText);
+  return crashed
+    ? { cpuMilli: Number(row.resources.cpuMilli), memoryMiB: Number(row.resources.memoryMiB) }
+    : null;
+}
+
+export async function resolveProjectSubstrateConfig(
+  sql: ProvisionSQL,
+  base: SubstrateWorkspaceConfiguration,
+  options: { applyTier?: boolean; oomStepFrom?: ComputeSize | null } = {},
+): Promise<SubstrateWorkspaceConfiguration> {
+  const projectPolicy = await policyIn(sql, base.projectID);
+  return applyProjectExecutionPolicy(base, projectPolicy.effective, options);
+}
+
+export async function loadValidatedStartupConfiguration(options: {
+  prior?:
+    | { intent: { systemContract: SystemContract | null; projectTemplate: FrozenProjectTemplate } }
+    | undefined;
+  readConfiguration: ProjectConfigurationReader | undefined;
+  preloaded?: Awaited<ReturnType<ProjectConfigurationReader>> | undefined;
+  repository: string;
+  revision: string;
+  actorTemplatePath: string;
+}) {
+  const { prior, readConfiguration, preloaded, repository, revision, actorTemplatePath } = options;
+  let startup = prior
+    ? { systemContract: prior.intent.systemContract, actorTemplate: prior.intent.projectTemplate }
+    : preloaded;
+  if (!startup) {
+    if (!readConfiguration)
+      throw new Error("Native Workspace requires the normal Project configuration reader");
+    startup = await readConfiguration(repository, revision, actorTemplatePath);
+  }
+  const { systemContract, actorTemplate: projectTemplate } = startup;
+  if (!projectTemplate)
+    throw new CommandError("invalid", `Saved ${actorTemplatePath} is required for Workspace Start`);
+  if (
+    projectTemplate.path !== actorTemplatePath ||
+    createHash("sha256").update(projectTemplate.content).digest("hex") !== projectTemplate.sha256
+  )
+    throw new CommandError("unavailable", "Project ActorTemplate version is unconfirmed");
+  try {
+    return {
+      systemContract,
+      projectTemplate,
+      nativeProject: parseSubstrateProjectTemplate(projectTemplate.content),
+    };
+  } catch (cause) {
+    if (cause instanceof SubstrateProjectTemplateError)
+      throw new CommandError("invalid", cause.message);
+    throw cause;
+  }
 }
 
 export function applyActorEdgeConfiguration(

@@ -32,6 +32,8 @@ import { projectAuthorityIn } from "../../platform/access/authority";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../../platform/access/change-writer";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { resolveRepositoryRevision } from "./git-http";
+import type { ProjectConfigurationReader } from "./substrate-configuration";
 import { substrateIsolatedGrantIn, substrateIsolatedPrincipalIn } from "./substrate-isolated-grant";
 import {
   substrateVerificationGrantIn,
@@ -642,18 +644,24 @@ async function loadCrashedBootstrapProvision<
   const [crashed] = await db
     .select({ id: runtimeAttempt.id })
     .from(runtimeAttempt)
+    .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
     .where(
       and(
         eq(runtimeAttempt.id, attemptID),
         eq(runtimeAttempt.workspaceId, options.workspaceID),
         eq(runtimeAttempt.generation, latest.generation),
         inArray(runtimeAttempt.state, ["starting", "failed"]),
-        isNull(runtimeAttempt.readyAt),
         isNotNull(runtimeAttempt.actorUid),
         isNull(runtimeAttempt.stopIntendedAt),
         isNull(runtimeAttempt.deletedAt),
-        expression`NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL`,
         expression`${runtimeAttempt.observation}#>>'{status,state}' = 'ACTOR_STATE_CRASHED'`,
+        // Retire crashed initial bootstraps (any workspace) AND crashed Personal Workspaces
+        // (e.g. post-restore OOM kill) so the next generation can step up RAM cleanly;
+        // never silently retire a Ticket Workspace that already reached ready/checkpoint.
+        expression`(
+          (${runtimeAttempt.readyAt} IS NULL AND NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL)
+          OR (${developmentWorkspace.kind} = 'personal' AND ${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.state} = 'failed')
+        )`,
       ),
     );
   if (!crashed) return undefined;
@@ -703,4 +711,63 @@ export async function retireCrashedBootstrapAttempt<
     await options.stopProvision(options.workspaceID, crashed, sql);
     return true;
   });
+}
+
+export async function advanceUnstartedPersonalWorkspaceRevision(input: {
+  sql: ReturnType<typeof createDatabase>["client"];
+  workspace: { owner: string | null; changeID: string | null; branch: string } | undefined;
+  hasPriorProvision: boolean;
+  workspaceID: string;
+  repository: string;
+  branch: string;
+  revision: string;
+  actorTemplatePath: string;
+  readConfiguration: ProjectConfigurationReader | undefined;
+}): Promise<{
+  revision: string;
+  startup?: Awaited<ReturnType<ProjectConfigurationReader>> | undefined;
+}> {
+  if (
+    !input.workspace ||
+    input.workspace.changeID ||
+    input.hasPriorProvision ||
+    !input.readConfiguration
+  )
+    return { revision: input.revision };
+  const currentConfig = await input
+    .readConfiguration(input.repository, input.revision, input.actorTemplatePath)
+    .catch(() => null);
+  if (currentConfig?.actorTemplate) {
+    return { revision: input.revision, startup: currentConfig };
+  }
+  const latestRevision = await resolveRepositoryRevision(input.repository, input.branch);
+  if (latestRevision === input.revision) return { revision: input.revision };
+  const latestConfig = await input
+    .readConfiguration(input.repository, latestRevision, input.actorTemplatePath)
+    .catch(() => null);
+  if (!latestConfig?.actorTemplate) return { revision: input.revision };
+  const updated = await input.sql.begin(async (tx) => {
+    const db = drizzleTransaction(tx);
+    const [existingAttempt] = await db
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.workspaceId, input.workspaceID))
+      .limit(1);
+    if (existingAttempt) return [];
+    return db
+      .update(developmentWorkspace)
+      .set({ sourceRevision: latestRevision, updatedAt: expression`now()` })
+      .where(
+        and(
+          eq(developmentWorkspace.id, input.workspaceID),
+          eq(developmentWorkspace.kind, "personal"),
+          isNull(developmentWorkspace.changeId),
+          eq(developmentWorkspace.sourceRevision, input.revision),
+        ),
+      )
+      .returning({ id: developmentWorkspace.id });
+  });
+  return updated.length === 1
+    ? { revision: latestRevision, startup: latestConfig }
+    : { revision: input.revision };
 }

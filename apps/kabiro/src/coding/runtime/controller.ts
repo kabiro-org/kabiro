@@ -468,6 +468,9 @@ export function createRuntimeController(
 
   return {
     reconcileStops,
+    async recoverAttempt(attemptID: string) {
+      await (await execution(attemptID)).recover();
+    },
     async supportsInitialSourceRole(attemptID: string, sql: DatabaseTransaction) {
       const [attempt] = await drizzleTransaction(sql)
         .select({ projectID: runtimeAttempt.projectId })

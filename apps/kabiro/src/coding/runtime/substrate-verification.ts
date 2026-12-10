@@ -21,13 +21,16 @@ import {
   buildBoundSubstrateBase,
   type FrozenProjectTemplate,
   nativeProjectConfiguration,
+  previousCrashedOomResources,
   type ProjectConfigurationReader,
   provisionAndPrepareBoundResources,
   readProjectEnvironmentIn,
   readProvisionResources,
   renderBoundSubstrateTemplate,
+  resolveProjectSubstrateConfig,
   substrateAtespaceName,
 } from "./substrate-configuration";
+import { reportFailure } from "../../platform/server/failure-log";
 import { substrateVerificationAuthorityIn } from "./substrate-verification-grant";
 import {
   retainedSubstrateConfiguration,
@@ -40,6 +43,7 @@ type Provision = BoundNativeProvisioningFacts & {
   ownerId: string;
   runtimeAttemptId: string;
   generation: number;
+  retained: SubstrateWorkspaceConfiguration;
   intent: {
     configuration: SubstrateWorkspaceConfiguration;
     revision: string;
@@ -66,7 +70,6 @@ export function createSubstrateVerification(
   readConfiguration?: ProjectConfigurationReader,
 ) {
   const config = substrateWorkspaceConfiguration(input);
-  const desiredConfiguration = config;
   if (config.deployment === "owned-test" && !/^owned_[a-f0-9]{32}$/.test(config.database))
     throw new Error("Owned native Verification requires its explicitly owned database");
   const editor = editorCall ?? createPersistentSubstrateControl(config.connection);
@@ -99,17 +102,21 @@ export function createSubstrateVerification(
       throw new Error(
         "Native Verification configuration or deterministic identity differs from immutable intent",
       );
-    retainedSubstrateConfiguration(config, selected.intent.configuration);
+    const desired = await resolveProjectSubstrateConfig(sql, config);
+    const retained = retainedSubstrateConfiguration(desired, selected.intent.configuration, {
+      allowRevokedEgress: true,
+    });
     return {
       ownerId: selected.ownerId,
       runtimeAttemptId: selected.runtimeAttemptId,
       generation: selected.generation,
+      retained,
       intent: selected.intent,
       ...readProvisionResources(selected.resources),
     };
   }
   function execution(verificationID: string, row: Provision) {
-    const config = retainedSubstrateConfiguration(desiredConfiguration, row.intent.configuration);
+    const config = row.retained;
     const bound: SubstrateVerificationConfiguration = {
       ...buildBoundSubstrateBase(
         config,
@@ -199,9 +206,16 @@ export function createSubstrateVerification(
       ? await hasRetryablePredecessor(db, verificationID, previous.attemptID)
       : false;
     const prior = replacement ? undefined : previous;
+    const oomStepFrom = replacement
+      ? await previousCrashedOomResources(sql, verificationID, "verification")
+      : null;
+    const desired = await resolveProjectSubstrateConfig(sql, config, {
+      applyTier: true,
+      oomStepFrom,
+    });
     const selectedConfiguration = prior
-      ? retainedSubstrateConfiguration(config, prior.intent.configuration)
-      : config;
+      ? retainedSubstrateConfiguration(desired, prior.intent.configuration)
+      : desired;
     const generation = replacement ? (previous?.generation ?? 0) + 1 : (prior?.generation ?? 1);
     const attemptID = runtimeIdentity(verificationID, generation).attemptID;
     const scope = await sql.begin((tx) =>
@@ -253,7 +267,13 @@ export function createSubstrateVerification(
             isNull(runtimeAttempt.stopIntendedAt),
           ),
         );
-      for (const row of rows) await (await this.forAttempt(row.id))?.recover();
+      for (const row of rows) {
+        try {
+          await (await this.forAttempt(row.id))?.recover();
+        } catch (cause) {
+          reportFailure("Verification recovery skipped an attempt")(cause);
+        }
+      }
     },
     async start(verificationID: string, userID: string) {
       const row = await withAdvisoryLock(

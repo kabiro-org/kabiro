@@ -36,16 +36,33 @@ export function ActivityCatalogView(props: {
 }) {
   const [tab, setTab] = createSignal<"evals" | "traces">("evals");
   const [runningEvalId, setRunningEvalId] = createSignal<string | null>(null);
+  const [runningAll, setRunningAll] = createSignal(false);
   const agentNameById = () => new Map(props.agents.map((a) => [a.id, a.name]));
 
   async function runSingleEval(item: ProjectAgentEvalView) {
-    if (runningEvalId()) return;
+    if (runningEvalId() || runningAll()) return;
     setRunningEvalId(item.id);
     try {
       await serverCall(runProjectAgentEvals({ data: [props.projectID, item.agentId, item.id] }));
       await props.onRefresh();
     } finally {
       setRunningEvalId(null);
+    }
+  }
+
+  async function runAllEvals() {
+    if (runningAll() || runningEvalId() || props.evals.length === 0) return;
+    setRunningAll(true);
+    try {
+      const agentIds = [...new Set(props.evals.map((e) => e.agentId))];
+      for (const agentId of agentIds) {
+        await serverCall(runProjectAgentEvals({ data: [props.projectID, agentId] })).catch(
+          () => {},
+        );
+      }
+      await props.onRefresh();
+    } finally {
+      setRunningAll(false);
     }
   }
 
@@ -67,6 +84,21 @@ export function ActivityCatalogView(props: {
           ]}
           onChange={(next) => setTab(next)}
         />
+        <Show when={tab() === "evals" && props.evals.length > 0}>
+          <button
+            type="button"
+            disabled={runningAll() || runningEvalId() !== null}
+            class="primary-button inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium disabled:opacity-50 [&_svg]:size-3"
+            onClick={() => void runAllEvals()}
+          >
+            <Icon name="play" />
+            <span>
+              {runningAll()
+                ? t("desktop.agentsEvalsRunning")
+                : `Run all (${props.evals.length})`}
+            </span>
+          </button>
+        </Show>
       </header>
 
       <div class="min-h-0 flex-1 overflow-y-auto">

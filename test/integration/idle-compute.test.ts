@@ -42,7 +42,7 @@ test("idle compute records Pause before execution and leaves Workspace source/ap
       await database.client`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${owned.ticketID} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(1);
     expect(executionIdleMS({})).toBe(15 * 60_000);
-    expect(executionQuietMS({})).toBe(2 * 60_000);
+    expect(executionQuietMS({})).toBe(10 * 60_000);
     expect(executionQuietMS({ KABIRO_EXECUTION_IDLE_MINUTES: "1" })).toBe(60_000);
     expect(executionReviewMS({})).toBe(30 * 60_000);
     expect(executionIdleMS({ KABIRO_EXECUTION_IDLE_MINUTES: "0" })).toBe(0);
@@ -336,10 +336,10 @@ test.each([
 );
 
 test.each([
-  { ageSeconds: 60, expectRetry: true },
-  { ageSeconds: 5, expectRetry: false },
+  { ageSeconds: 240, expectRetry: true },
+  { ageSeconds: 60, expectRetry: false },
 ])(
-  "idle sweep reconciles stalled pausing attempts only after 30s (age=$ageSeconds s)",
+  "idle sweep reconciles stalled pausing attempts only after 180s (age=$ageSeconds s)",
   async ({ ageSeconds, expectRetry }) => {
     const processFixture = await kabiroProcess();
     const database = processFixture.connect();
@@ -354,7 +354,8 @@ test.each([
         database,
         { claimIdle: () => false, releaseIdle: () => {} },
         {
-          pause: async (id) => {
+          pause: async () => {},
+          recoverAttempt: async (id) => {
             retried.push(id);
             await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
           },

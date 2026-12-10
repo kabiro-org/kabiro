@@ -158,17 +158,28 @@ const OOM_STEP_UP_LADDER: readonly ComputeSize[] = [
   { cpuMilli: 2000, memoryMiB: 2048 },
   { cpuMilli: 2500, memoryMiB: 3072 },
   { cpuMilli: 3000, memoryMiB: 4096 },
+  { cpuMilli: 3000, memoryMiB: 6144 },
+  { cpuMilli: 4000, memoryMiB: 8192 },
+  { cpuMilli: 4000, memoryMiB: 12288 },
 ];
+
+export function tierOomCeiling(tier: ComputeTier): ComputeSize {
+  if (tier === "large") return { cpuMilli: 4000, memoryMiB: 12288 };
+  if (tier === "medium") return { cpuMilli: 4000, memoryMiB: 8192 };
+  return { cpuMilli: 3000, memoryMiB: 4096 };
+}
 
 export function nextOomStepUp(
   current: ComputeSize,
   ceiling?: Partial<ComputeSize>,
 ): ComputeSize | null {
+  const maxCpu = ceiling?.cpuMilli ?? 3000;
+  const maxMem = ceiling?.memoryMiB ?? 4096;
   const step = OOM_STEP_UP_LADDER.find((s) => s.memoryMiB > current.memoryMiB);
   if (!step) return null;
   const candidate: ComputeSize = {
-    cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), ceiling?.cpuMilli ?? 3000),
-    memoryMiB: Math.min(step.memoryMiB, ceiling?.memoryMiB ?? 4096),
+    cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), maxCpu),
+    memoryMiB: Math.min(step.memoryMiB, maxMem),
   };
   return candidate.memoryMiB > current.memoryMiB ? candidate : null;
 }
@@ -187,6 +198,50 @@ export function effectiveComputeReservation(
 
 const allowance = z.number().finite().nonnegative();
 
+const DNS_HOSTNAME =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const ALPHABETIC_TLD = /\.[a-z]{2,63}$/;
+const BLOCKED_EGRESS_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".localdomain",
+  ".internal",
+  ".svc",
+  ".cluster.local",
+  ".arpa",
+  ".lan",
+  ".home",
+  ".corp",
+  ".intranet",
+  ".private",
+  ".nip.io",
+  ".sslip.io",
+  ".xip.io",
+] as const;
+
+export function isAllowedEgressHostname(host: string): boolean {
+  const value = host.trim().toLowerCase();
+  if (!value || value.length > 253) return false;
+  if (!DNS_HOSTNAME.test(value) || !ALPHABETIC_TLD.test(value)) return false;
+  if (value === "localhost" || value.includes(".svc.")) return false;
+  if (BLOCKED_EGRESS_SUFFIXES.some((suffix) => value.endsWith(suffix))) return false;
+  return true;
+}
+
+export const egressHost = z
+  .string()
+  .transform((value) => value.trim().toLowerCase())
+  .refine(
+    isAllowedEgressHostname,
+    "Use a public lowercase DNS hostname (for example cdn.contentful.com; no wildcards, IPs or cluster-internal hosts)",
+  );
+
+const egressHostsList = z
+  .array(egressHost)
+  .max(64)
+  .transform((hosts) => [...new Set(hosts)])
+  .default([]);
+
 export const executionPolicy = z.strictObject({
   codingUSD: allowance.max(10_000_000).nullable().default(null),
   finishPercent: allowance.max(100).default(10),
@@ -195,6 +250,7 @@ export const executionPolicy = z.strictObject({
   memoryMiB: nonNegInt.max(10_000_000).nullable().default(null),
   computeTier: computeTier.default("small"),
   overcommitPercent: z.int().min(100).max(300).default(100),
+  egressHosts: egressHostsList,
 });
 
 export type ExecutionPolicy = z.output<typeof executionPolicy>;
@@ -232,6 +288,7 @@ export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: Execu
       kabiro.overcommitPercent,
       project?.overcommitPercent ?? kabiro.overcommitPercent,
     ),
+    egressHosts: [...new Set([...kabiro.egressHosts, ...(project?.egressHosts ?? [])])],
   } satisfies ExecutionPolicy;
 }
 
@@ -300,11 +357,19 @@ const usageSummary = z.object({
   cacheWrite: decimalInt,
 });
 
+const effectiveExecutionPolicySchema = executionPolicy.extend({
+  egressHosts: z
+    .array(egressHost)
+    .max(128)
+    .transform((hosts) => [...new Set(hosts)])
+    .default([]),
+});
+
 export const usageSettingsView = z.object({
   projectAgentTotal: z.object({ knownNanoUSD: decimalInt, incomplete: z.boolean() }),
   kabiro: executionPolicy,
   project: executionPolicy.nullable(),
-  effective: executionPolicy,
+  effective: effectiveExecutionPolicySchema,
   timezone: z.string(),
   version: nonNegInt,
   canEdit: z.boolean(),

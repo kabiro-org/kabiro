@@ -606,6 +606,16 @@ export const settingsCoreEn = {
   usageOvercommitHigh: "High density",
   usageOvercommitHighSpec: "2× density",
   usageOvercommitHighDesc: "Pack 2× idle desktops; bursts to full limit.",
+  usageEgressHostsLabel: "Outbound network allowlist",
+  usageEgressHostsHint:
+    "Sandboxes block external internet access by default. Add public HTTPS hostnames this project needs (for example cdn.contentful.com). Changes apply to new or restarted sandboxes.",
+  usageEgressHostsPlaceholder: "cdn.contentful.com",
+  usageEgressHostsAdd: "Add host",
+  usageEgressHostsInheritedTag: "Kabiro default",
+  usageEgressHostsRemoveAria: "Remove {{ host }}",
+  usageEgressHostsInvalid:
+    "Enter a public hostname like cdn.contentful.com (no wildcards, IPs, or local/cluster hosts).",
+  usageEgressHostsEmpty: "No extra outbound hosts configured.",
   usageSpendingCapLabel: "Monthly spending cap",
   usageSpendingCapDesc:
     "Pause new coding runs once spend reaches your cap. In-progress turns finish cleanly.",
