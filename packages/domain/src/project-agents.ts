@@ -527,6 +527,14 @@ export type ProjectAgentEvalView = {
   updatedAt: string;
 };
 
+type SerializableJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | SerializableJsonValue[]
+  | { [key: string]: SerializableJsonValue };
+
 export type ProjectAgentRunStep = {
   id: string;
   kind: "model" | "tool" | "sub-agent" | "workflow-step";
@@ -535,6 +543,9 @@ export type ProjectAgentRunStep = {
   durationMs: number;
   inputPreview?: string | undefined;
   outputPreview?: string | undefined;
+  structuredContent?: { [key: string]: SerializableJsonValue } | undefined;
+  uiResourceUri?: string | undefined;
+  uiHtml?: string | undefined;
   error?: string | undefined;
 };
 

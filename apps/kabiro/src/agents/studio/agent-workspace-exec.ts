@@ -37,7 +37,8 @@ const TERMINAL_STATES = new Set(["exited", "failed", "cancelled", "interrupted",
  * Reads target agent & messages strictly from env vars (zero shell interpolation).
  */
 const WORKSPACE_AGENT_HARNESS = `
-import { resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
 const marker = "${RESULT_MARKER}";
 const mastraRoot = process.env.KABIRO_AGENT_MASTRA_ROOT || "src/mastra";
 const slug = (process.env.KABIRO_AGENT_SLUG || "").toLowerCase();
@@ -102,16 +103,69 @@ try {
   const text = String(res?.text ?? "").trim();
   const usage = res?.usage || {};
   const steps = [];
+  const appResources = mod.appResources || mod.mcpAppResources || {};
+  const agentToolsMap = typeof agent.listTools === "function" ? (await agent.listTools().catch(() => ({}))) : (agent.tools || {});
+  const mastraRootReal = (() => {
+    try { return realpathSync(resolve(process.cwd(), mastraRoot)); } catch { return ""; }
+  })();
+  const readSafeHtmlInsideRoot = (candidate) => {
+    if (!mastraRootReal || typeof candidate !== "string" || !candidate.toLowerCase().endsWith(".html")) return undefined;
+    try {
+      const resolved = realpathSync(resolve(mastraRootReal, candidate));
+      if (!resolved.startsWith(mastraRootReal + sep)) return undefined;
+      return readFileSync(resolved, "utf8").slice(0, 64_000);
+    } catch {
+      return undefined;
+    }
+  };
+  const resolveUiHtml = (uri) => {
+    if (typeof uri !== "string" || !uri.startsWith("ui://")) return undefined;
+    const entry = appResources[uri];
+    if (entry && typeof entry.html === "string") return entry.html.slice(0, 64_000);
+    if (entry && typeof entry.htmlPath === "string") {
+      const safe = readSafeHtmlInsideRoot(entry.htmlPath);
+      if (safe) return safe;
+    }
+    const slug = uri.replace(/^ui:\\/\\//, "").split("/").pop()?.replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!slug) return undefined;
+    return readSafeHtmlInsideRoot("ui/" + slug + ".html");
+  };
   if (Array.isArray(res?.toolResults)) {
     for (const tr of res.toolResults.slice(0, 12)) {
+      const toolName = String(tr?.toolName || tr?.name || "tool");
+      const toolDef = Object.values(agentToolsMap || {}).find((t) => t && (t.id === toolName || t.name === toolName));
+      const rawResult = tr?.result;
+      const uiResourceUri =
+        rawResult?._meta?.ui?.resourceUri ||
+        toolDef?.mcp?._meta?.ui?.resourceUri ||
+        undefined;
+      const uiHtml = resolveUiHtml(uiResourceUri);
+      const rawStructured =
+        rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+          ? (rawResult.structuredContent && typeof rawResult.structuredContent === "object"
+              ? rawResult.structuredContent
+              : rawResult)
+          : undefined;
+      let structuredContent;
+      if (rawStructured) {
+        try {
+          const serialized = JSON.stringify(rawStructured);
+          if (serialized && serialized.length <= 32_768) structuredContent = JSON.parse(serialized);
+        } catch {
+          /* Drop unserializable structured payload */
+        }
+      }
       steps.push({
         id: crypto.randomUUID(),
         kind: "tool",
-        name: String(tr?.toolName || tr?.name || "tool"),
+        name: toolName,
         status: "ok",
         durationMs: 10,
         inputPreview: JSON.stringify(tr?.args ?? "").slice(0, 300),
-        outputPreview: JSON.stringify(tr?.result ?? "").slice(0, 400),
+        outputPreview: JSON.stringify(rawResult ?? "").slice(0, 400),
+        ...(structuredContent ? { structuredContent } : {}),
+        ...(uiResourceUri ? { uiResourceUri } : {}),
+        ...(uiHtml ? { uiHtml } : {}),
       });
     }
   }
@@ -198,6 +252,63 @@ async function pollWorkspaceCommandOutput(
   return null;
 }
 
+function parseBoundedStructuredContent(
+  raw: unknown,
+): ProjectAgentRunStep["structuredContent"] | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  try {
+    const serialized = JSON.stringify(raw);
+    if (serialized && serialized.length <= 32_768) {
+      return JSON.parse(serialized) as ProjectAgentRunStep["structuredContent"];
+    }
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+const VALID_STEP_KINDS = new Set(["model", "tool", "sub-agent", "workflow-step"]);
+
+function sanitizeWorkspaceStep(item: unknown): ProjectAgentRunStep | null {
+  if (!item || typeof item !== "object") return null;
+  const s = item as Record<string, unknown>;
+  const kindStr = String(s["kind"]);
+  const kind = VALID_STEP_KINDS.has(kindStr) ? (kindStr as ProjectAgentRunStep["kind"]) : "tool";
+  const uiUri =
+    typeof s["uiResourceUri"] === "string" && s["uiResourceUri"].startsWith("ui://")
+      ? s["uiResourceUri"].slice(0, 512)
+      : undefined;
+  const uiHtml = typeof s["uiHtml"] === "string" ? s["uiHtml"].slice(0, 64_000) : undefined;
+  const structuredContent = parseBoundedStructuredContent(s["structuredContent"]);
+  return {
+    id: typeof s["id"] === "string" && s["id"] ? s["id"].slice(0, 128) : crypto.randomUUID(),
+    kind,
+    name: String(s["name"] ?? "tool").slice(0, 160),
+    status: s["status"] === "error" ? "error" : "ok",
+    durationMs: Math.max(0, Math.min(3_600_000, Number(s["durationMs"]) || 0)),
+    ...(typeof s["inputPreview"] === "string"
+      ? { inputPreview: s["inputPreview"].slice(0, 1_000) }
+      : {}),
+    ...(typeof s["outputPreview"] === "string"
+      ? { outputPreview: s["outputPreview"].slice(0, 2_000) }
+      : {}),
+    ...(structuredContent ? { structuredContent } : {}),
+    ...(uiUri ? { uiResourceUri: uiUri } : {}),
+    ...(uiHtml ? { uiHtml } : {}),
+    ...(typeof s["error"] === "string" ? { error: s["error"].slice(0, 1_000) } : {}),
+  };
+}
+
+function sanitizeWorkspaceSteps(rawSteps: unknown): ProjectAgentRunStep[] {
+  if (!Array.isArray(rawSteps)) return [];
+  const result: ProjectAgentRunStep[] = [];
+  for (const item of rawSteps.slice(0, 24)) {
+    const step = sanitizeWorkspaceStep(item);
+    if (step) result.push(step);
+  }
+  return result;
+}
+
 function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResult {
   const parsed = extractMarkedJson<{
     found?: boolean;
@@ -220,7 +331,7 @@ function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResul
     durationMs: Math.max(1, Number(parsed.durationMs) || 1),
     inputTokens: typeof parsed.inputTokens === "number" ? parsed.inputTokens : null,
     outputTokens: typeof parsed.outputTokens === "number" ? parsed.outputTokens : null,
-    steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+    steps: sanitizeWorkspaceSteps(parsed.steps),
     ...(Array.isArray(parsed.scorerResults) && parsed.scorerResults.length > 0
       ? { scorerResults: parsed.scorerResults }
       : {}),

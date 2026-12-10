@@ -20,6 +20,7 @@ import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { formatDuration, parseEvalImportText } from "./agent-detail-helpers";
 import type { useAgentWorkbenchState } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
+import { McpAppFrame } from "./mcp-app-frame";
 
 const EVAL_ACTION_BTN =
   "inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5";
@@ -440,6 +441,108 @@ const PLAYGROUND_INPUT_SHELL_CLASS = [
 const visibleTurnSteps = (turn: AgentStudioChatTurn) =>
   (turn.steps ?? []).filter((s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1);
 
+function ToolStepInspectorCard(props: {
+  step: ProjectAgentRunStep;
+  onSendMessage: (text: string) => void;
+}) {
+  const hasUi = () => Boolean(props.step.uiHtml);
+  const [expanded, setExpanded] = createSignal(false);
+  const [showJson, setShowJson] = createSignal(false);
+
+  const formattedOutput = () => {
+    if (props.step.structuredContent) {
+      try {
+        return JSON.stringify(props.step.structuredContent, null, 2);
+      } catch {
+        return props.step.outputPreview ?? "";
+      }
+    }
+    return props.step.outputPreview ?? "";
+  };
+
+  return (
+    <div class="grid gap-1.5">
+      <div class="overflow-hidden rounded-md border border-line-subtle bg-window/80">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-semibold text-ink hover:text-river-deep"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <span class="text-[10px] text-ink-faint">{expanded() ? "▾" : "▸"}</span>
+            <span
+              class={`size-1.5 flex-none rounded-full ${
+                props.step.status === "ok"
+                  ? "bg-[var(--color-success)]"
+                  : "bg-[var(--color-danger)]"
+              }`}
+            />
+            <span class="truncate">{props.step.name}</span>
+            <Show when={hasUi()}>
+              <span class="flex-none rounded-pill bg-accent px-1.5 py-0.5 text-[9.5px] font-medium text-river-deep">
+                MCP App
+              </span>
+            </Show>
+          </button>
+          <div class="flex flex-none items-center gap-2">
+            <Show when={hasUi()}>
+              <button
+                type="button"
+                class="cursor-pointer rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted hover:text-ink"
+                onClick={() => {
+                  setShowJson((v) => !v);
+                  if (!expanded()) setExpanded(true);
+                }}
+              >
+                {showJson() ? "UI" : "JSON"}
+              </button>
+            </Show>
+            <span class="text-ink-faint">{formatDuration(props.step.durationMs)}</span>
+          </div>
+        </div>
+
+        <Show when={expanded()}>
+          <div class="grid gap-2 border-t border-line-subtle bg-card/60 px-3 py-2 font-mono text-[11px]">
+            <Show when={props.step.inputPreview}>
+              {(inp) => (
+                <div class="grid gap-0.5">
+                  <span class="text-[10px] font-semibold text-ink-faint uppercase">Input</span>
+                  <pre class="m-0 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft">
+                    {inp()}
+                  </pre>
+                </div>
+              )}
+            </Show>
+            <Show when={formattedOutput()}>
+              {(out) => (
+                <div class="grid gap-0.5">
+                  <span class="text-[10px] font-semibold text-ink-faint uppercase">Output</span>
+                  <pre class="m-0 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-xs bg-window p-2 text-[11px] text-ink-soft">
+                    {out()}
+                  </pre>
+                </div>
+              )}
+            </Show>
+          </div>
+        </Show>
+      </div>
+
+      <Show when={!showJson() ? props.step.uiHtml : undefined}>
+        {(html) => (
+          <McpAppFrame
+            toolName={props.step.name}
+            resourceUri={props.step.uiResourceUri}
+            html={html()}
+            inputPreview={props.step.inputPreview}
+            structuredContent={props.step.structuredContent}
+            onSendMessage={props.onSendMessage}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
 export function AgentStudioChatPane(props: {
   agentName: string;
   hasModel: boolean;
@@ -585,27 +688,16 @@ export function AgentStudioChatPane(props: {
                   </div>
 
                   <Show when={visibleTurnSteps(turn).length > 0}>
-                    <div class="grid w-full max-w-[92%] gap-1">
+                    <div class="grid w-full max-w-[92%] gap-1.5">
                       <For each={visibleTurnSteps(turn)}>
                         {(step) => (
-                          <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-window/80 px-2.5 py-1.5 font-mono text-[11px]">
-                            <span class="flex items-center gap-1.5 font-semibold text-ink">
-                              <span
-                                class={`size-1.5 rounded-full ${
-                                  step.status === "ok"
-                                    ? "bg-[var(--color-success)]"
-                                    : "bg-[var(--color-danger)]"
-                                }`}
-                              />
-                              {step.name}
-                            </span>
-                            <Show when={step.outputPreview}>
-                              {(out) => (
-                                <span class="max-w-[260px] truncate text-ink-muted">{out()}</span>
-                              )}
-                            </Show>
-                            <span class="text-ink-faint">{formatDuration(step.durationMs)}</span>
-                          </div>
+                          <ToolStepInspectorCard
+                            step={step}
+                            onSendMessage={(text) => {
+                              wb().setChatInput(text);
+                              void wb().sendChat();
+                            }}
+                          />
                         )}
                       </For>
                     </div>
@@ -671,9 +763,34 @@ export function AgentStudioChatPane(props: {
                 }
               }}
             />
-            <span class="min-w-0 self-center truncate text-[11px] text-ink-faint [grid-area:attachments]">
-              {t("desktop.agentsPlaygroundComposerHint")}
-            </span>
+            <div class="min-w-0 self-center [grid-area:attachments]">
+              <Show
+                when={wb().voiceSpeaking()}
+                fallback={
+                  <span class="block truncate text-[11px] text-ink-faint">
+                    {t("desktop.agentsPlaygroundComposerHint")}
+                  </span>
+                }
+              >
+                <span class="inline-flex items-center gap-2 rounded-pill border border-river-deep/40 bg-accent px-2.5 py-0.5 text-[11px] font-medium text-river-deep">
+                  <span class="inline-flex h-3 items-center gap-0.5" aria-hidden="true">
+                    <span class="h-1.5 w-0.5 animate-pulse rounded-full bg-current" />
+                    <span class="h-3 w-0.5 animate-pulse rounded-full bg-current [animation-delay:120ms]" />
+                    <span class="h-2 w-0.5 animate-pulse rounded-full bg-current [animation-delay:240ms]" />
+                    <span class="h-3 w-0.5 animate-pulse rounded-full bg-current [animation-delay:360ms]" />
+                    <span class="h-1.5 w-0.5 animate-pulse rounded-full bg-current [animation-delay:480ms]" />
+                  </span>
+                  <span>{t("desktop.agentsVoiceSpeaking")}</span>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 text-[10.5px] font-semibold text-river-deep underline"
+                    onClick={() => wb().stopVoicePlayback()}
+                  >
+                    Stop
+                  </button>
+                </span>
+              </Show>
+            </div>
             <div class="composer-actions [grid-area:send] m-0 flex flex-none items-center gap-1.5 justify-self-end self-center">
               <VoiceInputButton
                 compact
