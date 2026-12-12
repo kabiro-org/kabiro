@@ -343,7 +343,7 @@ test.each([
         if (scenario === "revoked Project authority")
           await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         if (scenario === "Stop intent")
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${attemptID}`;
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
         if (scenario === "ready")
           await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${attemptID}`;
       });
@@ -386,7 +386,7 @@ test.each([
         } else if (scenario === "revoked Project authority") {
           await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         } else if (scenario === "new Stop intent") {
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${attemptID}`;
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
         } else if (scenario === "unrecorded checkpoint") {
           const uuid = uid();
           const [row] =

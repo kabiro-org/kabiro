@@ -622,14 +622,13 @@ test.each([
     const f = await entryFixture();
     try {
       if (["stopping", "stopped"].includes(scenario))
-        await f.database
-          .client`UPDATE kabiro.runtime_attempt SET state=${scenario},stop_intended_at=now()
+        await f.database.client`UPDATE kabiro.runtime_attempt SET state=${scenario}
         WHERE id=${f.attemptID}`;
       else if (["failed", "paused", "create-intended"].includes(scenario))
         await f.database
           .client`UPDATE kabiro.runtime_attempt SET state=${scenario} WHERE id=${f.attemptID}`;
       else if (scenario === "delete-intended" || scenario === "deleted")
-        await f.database.client`UPDATE kabiro.runtime_attempt SET delete_intended_at=now(),
+        await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopping',
         deleted_at=CASE WHEN ${scenario === "deleted"} THEN now() END WHERE id=${f.attemptID}`;
       else if (scenario === "rejected-create")
         await f.database
@@ -724,10 +723,10 @@ test.each(["authority", "deletion", "stop"] as const)(
           await sql`DELETE FROM kabiro.project_membership
             WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
         else if (change === "deletion")
-          await sql`UPDATE kabiro.runtime_attempt SET delete_intended_at=now()
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopping'
             WHERE id=${f.attemptID}`;
         else
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now()
+          await sql`UPDATE kabiro.runtime_attempt SET state='stopping'
             WHERE id=${f.attemptID}`;
       });
       let blocked = false;

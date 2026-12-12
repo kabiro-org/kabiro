@@ -81,7 +81,7 @@ try {
         "-d",
         "kabiro",
         "-tAc",
-        "SELECT (session->>'atespace') || '|' || (session->>'actorName') FROM kabiro.runtime_attempt, jsonb_array_elements(COALESCE(browser_sessions, '[]'::jsonb)) AS session WHERE session->>'state' NOT IN ('closed', 'failed') AND session->>'atespace' IS NOT NULL AND session->>'actorName' IS NOT NULL;",
+        "SELECT (native->>'atespace') || '|' || (native->>'actorName') FROM kabiro.browser_session WHERE state <> 'closed' AND native IS NOT NULL AND (native->>'actorDeletedAt') IS NULL AND (native->>'atespace') IS NOT NULL AND (native->>'actorName') IS NOT NULL;",
       ],
       true,
     ),

@@ -41,7 +41,6 @@ export async function selectIsolatedPrincipalIn(
         isNull(runtimeAttempt.workspaceId),
         ...(kinds.includes("verification") ? [] : [isNull(runtimeAttempt.changeId)]),
         inArray(runtimeAttempt.state, ["starting", "ready"]),
-        isNull(runtimeAttempt.stopIntendedAt),
       ),
     );
   if (!attempt) throw new CommandError("forbidden", errorMessage);
@@ -153,7 +152,7 @@ export async function substrateIsolatedGrantIn(
       AND (attempt.id IS NULL OR (attempt.project_id=${projectID}
         AND attempt.isolated_kind::text=${owner.isolatedKind} AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL
         AND attempt.verification_id IS NULL AND attempt.generation=provision.generation
-        AND attempt.revision=${scope.revision} AND attempt.created_by=${userID} AND attempt.stop_intended_at IS NULL
+        AND attempt.revision=${scope.revision} AND attempt.created_by=${userID}
         AND attempt.state IN ('create-intended','starting','ready','paused','resuming')))`;
   if (!confirmed)
     throw new CommandError("forbidden", "Confirmed native isolated provisioning is required");
@@ -187,11 +186,11 @@ export async function substrateIsolatedSourceIn(sql: DatabaseTransaction, attemp
       AND provision.kind=attempt.isolated_kind::text
     WHERE attempt.id=${attemptID} AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL
       AND attempt.isolated_kind IN ('staging','publication') AND attempt.state IN ('create-intended','starting')
-      AND attempt.ready_at IS NULL AND attempt.stop_intended_at IS NULL
+      AND attempt.ready_at IS NULL
       AND provision.intent->>'repository'=project.repository_url AND provision.intent->>'revision'=attempt.revision
       AND attempt.actor_uid IS NOT NULL AND (attempt.meta->>'createAttemptedAt') IS NOT NULL
       AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
-      AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`;
+      AND attempt.deleted_at IS NULL`;
   if (!scope)
     throw new CommandError("forbidden", "Current native isolated Source grant is required");
   await substrateIsolatedGrantIn(sql, scope.projectID, scope, attemptID, scope.userID);

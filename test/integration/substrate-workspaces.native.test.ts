@@ -1091,11 +1091,10 @@ process.exit(exit);
     const finalSource = await readLease();
     expect(finalSource).toEqual(leaseBeforePause);
     const [retained] =
-      await sql`SELECT stop_intended_at,actor_uid,delete_intended_at,deleted_at FROM kabiro.runtime_attempt WHERE id=${started.id}`;
+      await sql`SELECT state,actor_uid,deleted_at FROM kabiro.runtime_attempt WHERE id=${started.id}`;
     expect(retained).toEqual({
-      stop_intended_at: null,
+      state: "paused",
       actor_uid: originalUID,
-      delete_intended_at: null,
       deleted_at: null,
     });
     const generations =

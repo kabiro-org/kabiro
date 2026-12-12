@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, ne, or } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/project-agents";
@@ -399,7 +399,6 @@ export async function findAwakeWorkspaceID(
       and(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
         eq(runtimeAttempt.state, "ready"),
-        isNull(runtimeAttempt.stopIntendedAt),
       ),
     )
     .where(

@@ -138,7 +138,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
               AND turn.coding_runtime_attempt_id=${attemptID} AND change.runtime_attempt_id=${attemptID}
               AND change.session_runtime_attempt_id=${attemptID} AND change.session_active_turn_id=${turnID}
               AND change.opencode_session_id=${intent.sessionID} AND change.session_state='starting'
-              AND NOT change.session_stop_pending AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
+              AND NOT change.session_stop_pending AND attempt.state='ready'
               AND turn.owner_token=${ownerToken} AND turn.owner_expires_at>clock_timestamp()
             FOR SHARE OF attempt,change`;
           if (!matched)

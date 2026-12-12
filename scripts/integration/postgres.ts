@@ -158,8 +158,7 @@ try {
     `;
     await transaction`
       UPDATE kabiro.runtime_attempt SET
-        state = 'stopping',
-        stop_intended_at = now()
+        state = 'stopping'
       WHERE id = ${firstAttempt}
     `;
     let duplicateRejected = false;

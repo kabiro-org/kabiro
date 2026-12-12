@@ -49,7 +49,7 @@ export const substrateBootstrapContinuationBlocked =
 type RuntimeAttemptActorColumns = {
   actorUid: AnyPgColumn;
   meta: AnyPgColumn;
-  deleteIntendedAt: AnyPgColumn;
+  state: AnyPgColumn;
   deletedAt: AnyPgColumn;
 };
 type RuntimeAttemptGenerationColumns = { workspaceId: AnyPgColumn; generation: AnyPgColumn };
@@ -60,7 +60,7 @@ const namedAttemptAlias = alias(runtimeAttempt, "attempt");
 
 /** True when a runtime_attempt owns a live, non-rejected, undeleted native Actor. */
 export function liveNativeActorWhere(table: RuntimeAttemptActorColumns = runtimeAttempt): SQL {
-  return expression`(${table.actorUid} IS NOT NULL AND (${table.meta}->>'createAttemptedAt') IS NOT NULL AND NOT COALESCE((${table.meta}->>'createRejected')::boolean, false) AND ${table.deleteIntendedAt} IS NULL AND ${table.deletedAt} IS NULL)`;
+  return expression`(${table.actorUid} IS NOT NULL AND (${table.meta}->>'createAttemptedAt') IS NOT NULL AND NOT COALESCE((${table.meta}->>'createRejected')::boolean, false) AND ${table.state} NOT IN ('stopping', 'stopped') AND ${table.deletedAt} IS NULL)`;
 }
 
 /** True when no newer generation exists for the same workspace. */
@@ -95,7 +95,6 @@ async function personalBootstrapAttemptIn(
         isNull(runtimeAttempt.changeId),
         isNull(developmentWorkspace.changeId),
         isNull(runtimeAttempt.readyAt),
-        isNull(runtimeAttempt.stopIntendedAt),
         ...extraWhere,
       ),
     );
@@ -162,9 +161,8 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
         AND original.coding_prompt_id IS NOT NULL
         AND original.coding_runtime_attempt_id=a.id AND original.coding_session_id=c.opencode_session_id
       WHERE a.id=${attemptID} AND a.state='pausing'
-        AND a.stop_intended_at IS NULL
         AND ${liveNativeActorWhere(attemptAlias)}
-        AND a.observation#>>'{status,state}'='ACTOR_STATE_RUNNING'
+        AND a.observation->>'state'='ACTOR_STATE_RUNNING'
         AND ${latestWorkspaceAttemptWhere(attemptAlias, expression`w.id`)}
         AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
           AND active.state IN ('pending','dispatching','running','uncertain'))`,
@@ -191,7 +189,7 @@ export async function substrateRuntimePrincipalIn(
       ON w.id=a.workspace_id AND w.project_id=a.project_id
         AND w.change_id IS NOT DISTINCT FROM a.change_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-    WHERE a.id=${attemptID} AND a.stop_intended_at IS NULL
+    WHERE a.id=${attemptID}
        AND (a.state IN ('starting','ready') OR (${retainedSourceParent} AND a.state IN ('failed','pausing')
          AND w.kind='personal'
          AND a.actor_uid IS NOT NULL
@@ -221,7 +219,7 @@ export async function substrateRetainedSourceIn(
       AND a.meta#>>'{checkpoint,actorUID}'=a.actor_uid::text
       AND a.meta#>>'{checkpoint,durableSnapshot,state}'='SNAPSHOT_STORAGE_STATE_COMPLETED'
       AND a.state IN ('paused','resuming','starting','ready')
-      AND a.ready_at IS NOT NULL AND a.stop_intended_at IS NULL
+      AND a.ready_at IS NOT NULL
       AND (w.kind='personal' OR EXISTS(
         SELECT 1 FROM kabiro.change c JOIN kabiro.ticket ticket ON ticket.id=c.ticket_id
         WHERE c.id=w.change_id AND c.runtime_attempt_id=a.id AND c.project_id=a.project_id
@@ -310,7 +308,6 @@ export async function substrateWorkspaceGrantIn(
       AND c.state='active' AND c.cancel_requested_at IS NULL
       AND c.created_by=${userID} AND c.head_sha IS NOT NULL
       AND attempt.workspace_id=${workspaceID}
-      AND attempt.stop_intended_at IS NULL
       AND attempt.state IN ('starting','ready','paused','resuming')
       AND ${liveNativeActorWhere(namedAttemptAlias)}
       AND c.session_runtime_attempt_id=attempt.id AND c.session_state='committed' AND NOT c.session_stop_pending
@@ -356,7 +353,7 @@ export async function substrateWorkspaceSourceIn(
         AND w.project_id=a.project_id AND w.change_id IS NOT DISTINCT FROM a.change_id
     JOIN kabiro.project project ON project.id=a.project_id
     JOIN kabiro.substrate_provision provision ON provision.owner_id=w.id AND provision.kind='workspace' AND provision.generation=a.generation
-    WHERE a.id=${attemptID} AND a.state='starting' AND a.ready_at IS NULL AND a.stop_intended_at IS NULL
+    WHERE a.id=${attemptID} AND a.state='starting' AND a.ready_at IS NULL
       AND provision.intent->>'repositoryURL'=project.repository_url
       AND provision.intent->>'revision'=a.revision AND provision.intent->>'branch'=w.source_branch
       AND ${liveNativeActorWhere(attemptAlias)}
@@ -435,7 +432,6 @@ export async function nativeProjectEntryIn(
       and(
         eq(attempt.id, attemptID),
         inArray(attempt.state, ["starting", "ready"]),
-        isNull(attempt.stopIntendedAt),
         liveNativeActorWhere(attempt),
         latestWorkspaceAttemptWhere(attempt),
       ),
@@ -580,9 +576,8 @@ export async function retireCrashedBootstrapAttempt<
           eq(runtimeAttempt.generation, latest.generation),
           inArray(runtimeAttempt.state, ["starting", "failed"]),
           isNotNull(runtimeAttempt.actorUid),
-          isNull(runtimeAttempt.stopIntendedAt),
           isNull(runtimeAttempt.deletedAt),
-          expression`${runtimeAttempt.observation}#>>'{status,state}' = 'ACTOR_STATE_CRASHED'`,
+          expression`${runtimeAttempt.observation}->>'state' = 'ACTOR_STATE_CRASHED'`,
           expression`(
             (${runtimeAttempt.readyAt} IS NULL AND NULLIF(${runtimeAttempt.meta}->'checkpoint', 'null'::jsonb) IS NULL)
             OR (${developmentWorkspace.kind} = 'personal' AND ${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.state} = 'failed')

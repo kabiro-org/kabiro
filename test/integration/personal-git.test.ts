@@ -50,7 +50,7 @@ test("personal Git proxies status, diff, commit, remote sync, and enforces autho
           await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
         }
         if (mode === "stopped") {
-          await database.client`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${attemptID}`;
+          await database.client`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${attemptID}`;
         }
         await beforeSend?.(() => {
           sends++;

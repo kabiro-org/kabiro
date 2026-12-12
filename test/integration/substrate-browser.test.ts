@@ -284,10 +284,9 @@ run(
       "CreateActor",
     ]);
     const [binding] = await f.sql<{ actor_uid: string; template_uid: string }[]>`
-    SELECT session->'native'->>'actorUid' AS actor_uid, session->'native'->>'templateUid' AS template_uid
-    FROM kabiro.runtime_attempt attempt
-    CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-    WHERE attempt.id=${f.attemptID} AND session->>'id'=${f.grant.sessionID}`;
+    SELECT native->>'actorUid' AS actor_uid, native->>'templateUid' AS template_uid
+    FROM kabiro.browser_session
+    WHERE runtime_attempt_id=${f.attemptID} AND id=${f.grant.sessionID}`;
     expect(binding?.actor_uid).toBe(f.actor()?.metadata.uid);
     expect(binding?.template_uid).toBe(f.template()?.metadata.uid);
     expect(await computeAllocationIn(f.sql, f.projectID)).toEqual({

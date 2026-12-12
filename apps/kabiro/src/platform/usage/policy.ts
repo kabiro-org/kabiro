@@ -42,18 +42,16 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
       WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
         AND attempt.state <> 'paused'
         AND NOT COALESCE((attempt.meta->>'createRejected')::boolean, false)
-        AND NOT COALESCE((attempt.state='failed' AND attempt.observation#>>'{status,state}'='ACTOR_STATE_CRASHED'
-          AND attempt.observation#>'{status,workerAssignment}' IS NULL),false)
+        AND NOT COALESCE((attempt.state='failed' AND attempt.observation->>'state'='ACTOR_STATE_CRASHED'
+          AND NOT COALESCE((attempt.observation->>'hasWorkerAssignment')::boolean, false)),false)
         AND (${projectID}::uuid IS NULL OR project_id=${projectID})
       UNION ALL
-      SELECT coalesce((session->'native'->>'reservedCpuMilli')::int,(session->'native'->>'cpuMilli')::int) AS cpu,
-        coalesce((session->'native'->>'reservedMemoryMiB')::int,(session->'native'->>'memoryMiB')::int) AS memory
-      FROM kabiro.runtime_attempt attempt
-        CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-      WHERE attempt.browser_sessions <> '[]'::jsonb
-        AND jsonb_typeof(session->'native') = 'object'
-        AND (session->'native'->>'actorDeletedAt') IS NULL
-        AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
+      SELECT coalesce((session.native->>'reservedCpuMilli')::int,(session.native->>'cpuMilli')::int) AS cpu,
+        coalesce((session.native->>'reservedMemoryMiB')::int,(session.native->>'memoryMiB')::int) AS memory
+      FROM kabiro.browser_session session
+      WHERE session.native IS NOT NULL
+        AND (session.native->>'actorDeletedAt') IS NULL
+        AND (${projectID}::uuid IS NULL OR session.project_id=${projectID})
       UNION ALL
       SELECT coalesce((attempt.preview_desktop->>'reservedCpuMilli')::int,(attempt.preview_desktop->>'cpuMilli')::int) AS cpu,
         coalesce((attempt.preview_desktop->>'reservedMemoryMiB')::int,(attempt.preview_desktop->>'memoryMiB')::int) AS memory

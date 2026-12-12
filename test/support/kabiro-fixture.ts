@@ -73,6 +73,7 @@ export async function deleteKabiroProject(
       await transaction`UPDATE kabiro.account_access SET setup_draft = NULL WHERE setup_draft->>'projectID'=${projectID}`;
       await transaction`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.candidate_review WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;
+      await transaction`DELETE FROM kabiro.browser_session WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
       await transaction`
         DELETE FROM kabiro.conversation_entry

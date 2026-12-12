@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { project, runtimeAttempt } from "#db/schema";
@@ -99,13 +99,7 @@ export async function freezeRuntimeEnvironment(
       environment: expression<ProjectEnvironment>`CASE WHEN ${runtimeAttempt.isolatedKind}='staging' THEN 'main-preview' ELSE 'development' END`,
     })
     .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, attemptID),
-        eq(runtimeAttempt.state, "create-intended"),
-        isNull(runtimeAttempt.stopIntendedAt),
-      ),
-    );
+    .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "create-intended")));
   if (!attempt) throw new Error("Runtime Environment selection requires active create intent");
   const [projectRow] = attempt.publication
     ? []
@@ -158,7 +152,7 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
       parentHash: expression<string>`COALESCE(${attempt.meta}->>'parentConnectorTokenHash', '')`,
       workspaceID: attempt.workspaceId,
       sourceCommitted: expression<boolean>`(${attempt.actorUid} IS NOT NULL
-        AND ${attempt.deleteIntendedAt} IS NULL AND ${attempt.deletedAt} IS NULL)`,
+        AND ${attempt.state} NOT IN ('stopping', 'stopped') AND ${attempt.deletedAt} IS NULL)`,
       verification: expression<boolean>`COALESCE(${attempt.isolatedKind}='verification',false)`,
       environmentPayload: expression<Record<
         string,
@@ -170,7 +164,6 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
       and(
         eq(attempt.id, attemptID),
         inArray(attempt.state, ["create-intended", "starting", "ready"]),
-        isNull(attempt.stopIntendedAt),
         expression`NULLIF(${attempt.meta}->'environmentIntent', 'null'::jsonb) IS NOT NULL`,
       ),
     )

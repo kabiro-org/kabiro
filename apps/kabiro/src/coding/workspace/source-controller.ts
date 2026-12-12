@@ -168,10 +168,8 @@ async function readNativeSourceRow(workspaceID: string, sql: SourceSQL) {
       attemptID: runtimeAttempt.id,
       runtimeState: runtimeAttempt.state,
       generation: expression<string | null>`${runtimeAttempt.generation}::text`,
-      ready: expression<boolean>`(${runtimeAttempt.state}='ready'
-        AND ${runtimeAttempt.stopIntendedAt} IS NULL AND ${liveNativeActorWhere(runtimeAttempt)})`,
-      readable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready')
-        AND ${runtimeAttempt.stopIntendedAt} IS NULL AND ${liveNativeActorWhere(runtimeAttempt)})`,
+      ready: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorWhere(runtimeAttempt)})`,
+      readable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorWhere(runtimeAttempt)})`,
     })
     .from(developmentWorkspace)
     .innerJoin(project, eq(project.id, developmentWorkspace.projectId))

@@ -78,7 +78,7 @@ export async function substrateVerificationGrantIn(
       AND (attempt.id IS NULL OR (attempt.project_id=${projectID}
         AND attempt.verification_id=${verificationID} AND attempt.workspace_id IS NULL
         AND attempt.isolated_kind='verification' AND attempt.revision=${scope.revision}
-        AND attempt.created_by=${userID} AND attempt.stop_intended_at IS NULL
+        AND attempt.created_by=${userID}
         AND attempt.state IN ('create-intended','starting','ready','paused','resuming')))`;
   if (!intent)
     throw new CommandError("forbidden", "Confirmed native Verification provisioning is required");
@@ -101,11 +101,11 @@ export async function substrateVerificationSourceIn(sql: DatabaseTransaction, at
     JOIN kabiro.substrate_provision provision ON provision.runtime_attempt_id=a.id
       AND provision.kind='verification' AND provision.owner_id=a.verification_id AND provision.generation=a.generation
     WHERE a.id=${attemptID} AND a.isolated_kind='verification' AND a.workspace_id IS NULL
-      AND a.state IN ('create-intended','starting') AND a.ready_at IS NULL AND a.stop_intended_at IS NULL
+      AND a.state IN ('create-intended','starting') AND a.ready_at IS NULL
       AND provision.intent->>'repository'=project.repository_url AND provision.intent->>'revision'=a.revision
       AND a.actor_uid IS NOT NULL AND (a.meta->>'createAttemptedAt') IS NOT NULL
       AND NOT COALESCE((a.meta->>'createRejected')::boolean, false)
-      AND a.delete_intended_at IS NULL AND a.deleted_at IS NULL`;
+      AND a.deleted_at IS NULL`;
   if (!scope)
     throw new CommandError(
       "forbidden",

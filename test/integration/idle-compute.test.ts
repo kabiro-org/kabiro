@@ -24,7 +24,7 @@ test("idle compute records Pause before execution and leaves Workspace source/ap
         async pause(attemptID) {
           expect(attemptID).toBe(owned.attemptID);
           const [intent] = await database.client<Array<{ state: string; stopped: boolean }>>`
-          SELECT state,stop_intended_at IS NOT NULL AS stopped FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+          SELECT state,state IN ('stopping','stopped') AS stopped FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
           expect(intent).toEqual({ state: "pausing", stopped: false });
           pauses++;
         },
@@ -211,7 +211,7 @@ test("failed idle intent rolls back and releases its ephemeral dispatch gate", a
     });
     expect(released).toBe(1);
     const [attempt] = await database.client<Array<{ state: string; stopped: boolean }>>`
-      SELECT state,stop_intended_at IS NOT NULL AS stopped FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
+      SELECT state,state IN ('stopping','stopped') AS stopped FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
     expect(attempt).toEqual({ state: "ready", stopped: false });
   } finally {
     await idle?.close();
@@ -300,9 +300,9 @@ test.each([
         {
           pause: async (id) => {
             expect(id).toBe(owned.attemptID);
-            const [intent] = await database.client`SELECT state,stop_intended_at
+            const [intent] = await database.client`SELECT state
               FROM kabiro.runtime_attempt WHERE id=${id}`;
-            expect(intent).toEqual({ state: "pausing", stop_intended_at: null });
+            expect(intent).toEqual({ state: "pausing" });
             pauses++;
           },
         },

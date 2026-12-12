@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { projectRelease, runtimeAttempt } from "#db/schema";
@@ -602,7 +602,6 @@ export function createReleaseCredentialsEndpoint(
           and(
             eq(runtimeAttempt.id, row.runtimeAttemptID),
             inArray(runtimeAttempt.state, ["starting", "ready"]),
-            isNull(runtimeAttempt.stopIntendedAt),
             eq(runtimeAttempt.isolatedKind, "publication"),
           ),
         );

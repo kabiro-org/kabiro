@@ -151,7 +151,6 @@ export function createIdleCompute(
                       eq(verification.changeId, runtimeAttempt.changeId),
                       inArray(verification.state, ["pending", "runner-starting"]),
                       eq(verificationRuntime.state, "starting"),
-                      isNull(verificationRuntime.stopIntendedAt),
                       expression`${verificationRuntime.meta}->>'computeWaitReason' = 'compute-capacity'`,
                     ),
                   ),
@@ -268,7 +267,6 @@ export function createIdleCompute(
         and(
           isNotNull(runtimeAttempt.workspaceId),
           eq(runtimeAttempt.state, "pausing"),
-          isNull(runtimeAttempt.stopIntendedAt),
           lt(runtimeAttempt.updatedAt, expression`now() - interval '180 seconds'`),
         ),
       )
@@ -285,10 +283,10 @@ export function createIdleCompute(
       if (prior && now < prior.retryAt) continue;
       const probe = await withTryRuntimeSingleflight(`runtime:${attempt.workspaceID}`, async () => {
         const [current] = await database.db
-          .select({ state: runtimeAttempt.state, stopIntendedAt: runtimeAttempt.stopIntendedAt })
+          .select({ state: runtimeAttempt.state })
           .from(runtimeAttempt)
           .where(eq(runtimeAttempt.id, attempt.id));
-        return current?.state === "pausing" && current.stopIntendedAt === null;
+        return current?.state === "pausing";
       });
       if (!probe.acquired || !probe.value) continue;
       try {

@@ -632,9 +632,7 @@ export function createPreviewDesktopController(deps: {
         and(
           eq(runtimeAttempt.id, attemptID),
           eq(runtimeAttempt.state, "ready"),
-          isNull(runtimeAttempt.stopIntendedAt),
           isNotNull(runtimeAttempt.atespace),
-          isNull(runtimeAttempt.deleteIntendedAt),
           isNull(runtimeAttempt.deletedAt),
         ),
       );

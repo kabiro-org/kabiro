@@ -6,7 +6,6 @@ import {
   exists,
   inArray,
   isNotNull,
-  isNull,
   notInArray,
   or,
   sql as query,
@@ -287,11 +286,7 @@ export function createStatusObserver(
       .update(runtimeAttempt)
       .set(buildObservedAttemptUpdate(ready, kind, healthy, failure))
       .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          inArray(runtimeAttempt.state, ["starting", "ready"]),
-          isNull(runtimeAttempt.stopIntendedAt),
-        ),
+        and(eq(runtimeAttempt.id, attemptID), inArray(runtimeAttempt.state, ["starting", "ready"])),
       )
       .returning({ id: runtimeAttempt.id });
     if (changed.length !== 1) return;
@@ -566,7 +561,7 @@ export async function runProcessAction(
 ) {
   const [attempt] = await database.db
     .select({
-      ready: query<boolean>`${runtimeAttempt.state} = 'ready' AND ${runtimeAttempt.stopIntendedAt} IS NULL`,
+      ready: query<boolean>`${runtimeAttempt.state} = 'ready'`,
       development: isNotNull(runtimeAttempt.workspaceId),
       contract: query<unknown>`${substrateProvision.intent}->'systemContract'`,
     })

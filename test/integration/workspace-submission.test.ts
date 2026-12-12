@@ -332,11 +332,11 @@ test.each([
               else if (boundary === "Forge origin")
                 process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://not-admitted.kabiro.invalid";
               else if (boundary === "Workspace Stop")
-                await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`;
+                await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
               else if (boundary === "Agent Stop")
                 await sql`UPDATE kabiro.change SET session_state='stopped',session_stop_pending=true,meta=meta || jsonb_build_object('sessionStopId', ${uid()}::text) WHERE id=${f.changeID}`;
               else if (boundary === "native Delete")
-                await sql`UPDATE kabiro.runtime_attempt SET delete_intended_at=now() WHERE id=${f.attemptID}`;
+                await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${f.attemptID}`;
               else
                 await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
             }

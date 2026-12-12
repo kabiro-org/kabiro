@@ -314,8 +314,11 @@ export async function previousCrashedOomResources(
     .orderBy(desc(substrateProvision.generation))
     .limit(1);
   if (!row?.resources?.memoryMiB || !row.resources.cpuMilli) return null;
-  const obsText = row.observation ? JSON.stringify(row.observation) : "";
-  return OOM_CRASH_PATTERN.test(row.failure ?? "") || OOM_CRASH_PATTERN.test(obsText)
+  const isOomOrCrash =
+    OOM_CRASH_PATTERN.test(row.failure ?? "") ||
+    row.observation?.state === "ACTOR_STATE_CRASHED" ||
+    OOM_CRASH_PATTERN.test(row.observation?.crashMessage ?? "");
+  return isOomOrCrash
     ? { cpuMilli: Number(row.resources.cpuMilli), memoryMiB: Number(row.resources.memoryMiB) }
     : null;
 }

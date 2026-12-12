@@ -375,8 +375,8 @@ if (process.argv.includes("--serve")) {
           WHERE workspace.id=${path[1] ?? ""}
             AND attempt.id=${connection.attemptID}
             AND attempt.actor_uid IS NOT NULL
-            AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
-            AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`
+            AND attempt.state='ready'
+            AND attempt.deleted_at IS NULL`
           : [];
         const confirmed = Boolean(owner);
         if (confirmed && owner && path?.[1])

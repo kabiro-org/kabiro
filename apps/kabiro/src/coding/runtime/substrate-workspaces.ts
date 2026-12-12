@@ -823,7 +823,6 @@ export function createSubstrateWorkspaces(
             isNull(runtimeAttempt.deletedAt),
             or(
               notInArray(runtimeAttempt.state, ["stopped", "failed"]),
-              isNotNull(runtimeAttempt.deleteIntendedAt),
               and(
                 eq(runtimeAttempt.state, "failed"),
                 isNull(runtimeAttempt.readyAt),

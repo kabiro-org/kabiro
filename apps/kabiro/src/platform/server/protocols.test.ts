@@ -671,7 +671,6 @@ describe("internal and health protocols", () => {
         'inner join "kabiro"."project" on "kabiro"."project"."id" = "kabiro"."runtime_attempt"."project_id"',
         '"runtime_attempt"."id" = $1',
         '"runtime_attempt"."state" in ($2, $3)',
-        '"runtime_attempt"."stop_intended_at" is null',
       ])
         expect(queries[0]?.text).toContain(frag);
       expect(queries[0]?.parameters).toEqual([attemptID, "create-intended", "starting", 1]);

@@ -576,13 +576,12 @@ export function createReviewMedia(
             inArray(reviewMedia.state, ["intended", "recording"]),
             expression`NOT EXISTS (
               SELECT 1
-              FROM kabiro.runtime_attempt attempt
-              CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-              JOIN kabiro.agent_turn turn ON turn.id = (session->>'turnId')::uuid
-              WHERE (${reviewMedia.runtimeAttemptId} IS NULL OR attempt.id = ${reviewMedia.runtimeAttemptId})
+              FROM kabiro.browser_session session
+              JOIN kabiro.agent_turn turn ON turn.id = session.turn_id
+              WHERE (${reviewMedia.runtimeAttemptId} IS NULL OR session.runtime_attempt_id = ${reviewMedia.runtimeAttemptId})
                 AND ${reviewMedia.browserSessionId} IS NOT NULL
-                AND (session->>'id')::uuid = ${reviewMedia.browserSessionId}
-                AND (session->>'state') IN ('intended', 'active')
+                AND session.id = ${reviewMedia.browserSessionId}
+                AND session.state IN ('intended', 'active')
                 AND turn.state IN ('dispatching', 'running')
                 AND turn.owner_expires_at > now()
             )`,

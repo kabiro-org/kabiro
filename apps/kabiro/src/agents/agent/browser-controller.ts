@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { type BuildBrowserSessionRecord, candidateReview, reviewMedia } from "#db/schema";
+import { browserSession, candidateReview, reviewMedia } from "#db/schema";
 import {
   type BuildBrowserResult,
   buildBrowserCallInput,
@@ -92,11 +92,9 @@ async function interruptRecordings(
       : target.kind === "session"
         ? eq(reviewMedia.browserSessionId, target.sessionID)
         : query`${reviewMedia.browserSessionId} IN (
-            SELECT (session->>'id')::uuid
-            FROM kabiro.runtime_attempt attempt
-            CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-            WHERE attempt.browser_sessions @> jsonb_build_array(jsonb_build_object('turnId', ${target.turnID}::text))
-              AND session->>'turnId' = ${target.turnID}
+            SELECT id
+            FROM kabiro.browser_session
+            WHERE turn_id = ${target.turnID}
           )`;
   const interrupted = await database.db
     .update(reviewMedia)
@@ -540,19 +538,29 @@ async function renewTurnBrowser(
   renewing.add(turnID);
   try {
     const ownerID = ownerIdentity(ownerToken);
-    const [row] = await ctx.database.client<
-      Array<{ attemptID: string; session: BuildBrowserSessionRecord }>
-    >`
-      SELECT attempt.id AS "attemptID", session
-      FROM kabiro.runtime_attempt attempt
-      CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-      WHERE attempt.browser_sessions @> jsonb_build_array(jsonb_build_object('turnId', ${turnID}::text, 'ownerId', ${ownerID}::text))
-        AND session->>'turnId' = ${turnID}
-        AND session->>'ownerId' = ${ownerID}
-        AND (session->>'state') IN ('intended', 'active')
-      LIMIT 1`;
+    const [row] = await ctx.database.db
+      .select({
+        id: browserSession.id,
+        ordinal: browserSession.ordinal,
+        turnId: browserSession.turnId,
+        changeId: browserSession.changeId,
+        runtimeAttemptId: browserSession.runtimeAttemptId,
+        generation: browserSession.generation,
+        agentSessionId: browserSession.agentSessionId,
+        ownerId: browserSession.ownerId,
+        state: browserSession.state,
+      })
+      .from(browserSession)
+      .where(
+        and(
+          eq(browserSession.turnId, turnID),
+          eq(browserSession.ownerId, ownerID),
+          inArray(browserSession.state, LIVE_BROWSER_STATES),
+        ),
+      )
+      .limit(1);
     if (!row) return;
-    const current = toBrowserSession(row.attemptID, row.session);
+    const current = toBrowserSession(row);
     try {
       await dispatchBrowserOperation(ctx, current, ownerToken, "browser-renew");
     } catch (cause) {
@@ -586,7 +594,6 @@ export function createBuildBrowserController(
       await mutateBrowserSessionById(database, id, (session, now) => {
         if (!LIVE_BROWSER_STATES.includes(session.state)) return undefined;
         return {
-          ...session,
           state: "closing",
           meta: {
             ...session.meta,
@@ -604,7 +611,10 @@ export function createBuildBrowserController(
         "Recording interrupted. App observations and QA results are retained separately.",
       );
       guard.clearObservation(id);
-      const resolveOutcomeSummary = (current: BuildBrowserSessionRecord, fallback: string) =>
+      const resolveOutcomeSummary = (
+        current: { meta: { outcomeSummary?: string | null } },
+        fallback: string,
+      ) =>
         typeof current.meta.outcomeSummary === "string" &&
         current.meta.outcomeSummary.startsWith("Inspection ended: ")
           ? current.meta.outcomeSummary
@@ -614,7 +624,6 @@ export function createBuildBrowserController(
         await mutateBrowserSessionById(database, id, (current, now) => {
           if (current.state !== "closing") return undefined;
           return {
-            ...current,
             state: "closed",
             meta: {
               ...current.meta,
@@ -631,7 +640,7 @@ export function createBuildBrowserController(
         await mutateBrowserSessionById(database, id, (current) => {
           if (current.state !== "closing") return undefined;
           return {
-            ...current,
+            state: current.state,
             meta: {
               ...current.meta,
               outcomeSummary: resolveOutcomeSummary(
@@ -720,24 +729,30 @@ export function createBuildBrowserController(
     async finishTurnRecording(turnID: string, ownerToken: string, signal?: AbortSignal) {
       try {
         const ownerID = ownerIdentity(ownerToken);
-        const [latest] = await database.client<
-          Array<{ attemptID: string; session: BuildBrowserSessionRecord }>
-        >`
-          SELECT attempt.id AS "attemptID", session
-          FROM kabiro.runtime_attempt attempt
-          CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-          WHERE attempt.browser_sessions @> jsonb_build_array(jsonb_build_object('turnId', ${turnID}::text, 'ownerId', ${ownerID}::text, 'state', 'active'))
-            AND session->>'turnId' = ${turnID}
-            AND session->>'ownerId' = ${ownerID}
-            AND session->>'state' = 'active'
-          ORDER BY (session->>'ordinal')::int DESC
-          LIMIT 1`;
+        const [latest] = await database.db
+          .select({
+            id: browserSession.id,
+            ordinal: browserSession.ordinal,
+            turnId: browserSession.turnId,
+            changeId: browserSession.changeId,
+            runtimeAttemptId: browserSession.runtimeAttemptId,
+            generation: browserSession.generation,
+            agentSessionId: browserSession.agentSessionId,
+            ownerId: browserSession.ownerId,
+            state: browserSession.state,
+          })
+          .from(browserSession)
+          .where(
+            and(
+              eq(browserSession.turnId, turnID),
+              eq(browserSession.ownerId, ownerID),
+              eq(browserSession.state, "active"),
+            ),
+          )
+          .orderBy(desc(browserSession.ordinal))
+          .limit(1);
         if (latest) {
-          await this.finishRecording(
-            toBrowserSession(latest.attemptID, latest.session),
-            ownerToken,
-            signal,
-          );
+          await this.finishRecording(toBrowserSession(latest), ownerToken, signal);
         }
       } catch {
         // Media failure must not change the QA verdict or block exact cleanup.
@@ -753,50 +768,44 @@ export function createBuildBrowserController(
         { kind: "turn", turnID },
         "Recording interrupted. No App actions were repeated.",
       );
-      const sessions = await database.client<Array<{ id: string; ownerID: string }>>`
-        SELECT session->>'id' AS id, session->>'ownerId' AS "ownerID"
-        FROM kabiro.runtime_attempt attempt
-        CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-        WHERE attempt.browser_sessions @> jsonb_build_array(jsonb_build_object('turnId', ${turnID}::text))
-          AND session->>'turnId' = ${turnID}`;
+      const sessions = await database.db
+        .select({ id: browserSession.id, ownerID: browserSession.ownerId })
+        .from(browserSession)
+        .where(eq(browserSession.turnId, turnID));
       await Promise.all(sessions.map(({ id }) => closeSession(id)));
       for (const session of sessions) guard.clearTurnOwner(turnID, session.ownerID);
     },
 
     closeChange: (changeID: string) =>
       closeMatchingSessions(
-        database.client<Array<{ id: string }>>`
-          SELECT session->>'id' AS id
-          FROM kabiro.runtime_attempt attempt
-          CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-          WHERE attempt.change_id = ${changeID}
-            AND session->>'changeId' = ${changeID}
-            AND session->>'state' <> 'closed'`,
+        database.db
+          .select({ id: browserSession.id })
+          .from(browserSession)
+          .where(and(eq(browserSession.changeId, changeID), ne(browserSession.state, "closed"))),
       ),
     reconcileCleanup: () =>
       closeMatchingSessions(
-        database.client<Array<{ id: string }>>`
-          SELECT session->>'id' AS id
-          FROM kabiro.runtime_attempt attempt
-          CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-          WHERE attempt.browser_sessions @> '[{"state":"closing"}]'::jsonb
-            AND session->>'state' = 'closing'`,
+        database.db
+          .select({ id: browserSession.id })
+          .from(browserSession)
+          .where(eq(browserSession.state, "closing")),
       ),
     recover: (attemptID?: string) =>
       closeMatchingSessions(
         attemptID === undefined
-          ? database.client<Array<{ id: string }>>`
-              SELECT session->>'id' AS id
-              FROM kabiro.runtime_attempt attempt
-              CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-              WHERE jsonb_array_length(attempt.browser_sessions) > 0
-                AND session->>'state' <> 'closed'`
-          : database.client<Array<{ id: string }>>`
-              SELECT session->>'id' AS id
-              FROM kabiro.runtime_attempt attempt
-              CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-              WHERE attempt.id = ${attemptID}
-                AND session->>'state' = 'closing'`,
+          ? database.db
+              .select({ id: browserSession.id })
+              .from(browserSession)
+              .where(ne(browserSession.state, "closed"))
+          : database.db
+              .select({ id: browserSession.id })
+              .from(browserSession)
+              .where(
+                and(
+                  eq(browserSession.runtimeAttemptId, attemptID),
+                  eq(browserSession.state, "closing"),
+                ),
+              ),
       ),
   };
 }

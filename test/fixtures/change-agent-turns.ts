@@ -602,6 +602,7 @@ export async function fixture(
           await sql`DELETE FROM kabiro.library_item WHERE kind='mcp' AND scope='project' AND project_id=${projectID}`;
           await sql`UPDATE kabiro.library_item SET project_grants = project_grants - ${projectID}::text WHERE kind='mcp' AND project_grants ? ${projectID}::text`;
           await sql`SET LOCAL session_replication_role = origin`;
+          await sql`DELETE FROM kabiro.browser_session WHERE project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
           await sql`SET LOCAL session_replication_role = replica`;
           // Recovery may create another immutable attempt in this exact owned

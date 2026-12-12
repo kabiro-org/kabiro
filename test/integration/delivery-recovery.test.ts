@@ -551,12 +551,12 @@ test(
       await sql`UPDATE kabiro.verification SET state='runner-starting',summary=NULL,completed_at=NULL WHERE id=${verificationID}`;
       await sql`UPDATE kabiro.runtime_attempt SET state='starting',failure=NULL,ready_at=NULL WHERE id=${replacementID}`;
       await expectWait(true);
-      await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${replacementID}`;
+      await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${replacementID}`;
       await expectWait(false);
       expect(
-        (
-          await sql`SELECT state,stop_intended_at::text FROM kabiro.runtime_attempt WHERE id=${replacementID}`
-        )[0]?.["state"],
+        (await sql`SELECT state FROM kabiro.runtime_attempt WHERE id=${replacementID}`)[0]?.[
+          "state"
+        ],
       ).toBe("stopping");
       await expectWait(false);
       expect(
@@ -654,7 +654,7 @@ test.each(["failure", "success"] as const)(
           },
           stop: async (id) => {
             stops.push(id);
-            await sql`UPDATE kabiro.runtime_attempt SET stop_intended_at=COALESCE(stop_intended_at,now()),state='stopping' WHERE id=${id}`;
+            await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${id}`;
             return null;
           },
         },

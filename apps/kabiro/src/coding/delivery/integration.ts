@@ -241,9 +241,7 @@ export function createChangeIntegration(
             eq(change.sessionStopPending, false),
             eq(currentAttempt.id, input.attemptID),
             eq(currentAttempt.state, "ready"),
-            isNull(currentAttempt.stopIntendedAt),
             isNotNull(currentAttempt.atespace),
-            isNull(currentAttempt.deleteIntendedAt),
             isNull(currentAttempt.deletedAt),
             eq(
               ticket.approvedRequirementRevisionId,
@@ -357,9 +355,7 @@ export function createChangeIntegration(
         and(
           eq(change.id, changeID),
           eq(runtimeAttempt.state, "ready"),
-          isNull(runtimeAttempt.stopIntendedAt),
           isNotNull(runtimeAttempt.atespace),
-          isNull(runtimeAttempt.deleteIntendedAt),
           isNull(runtimeAttempt.deletedAt),
         ),
       );

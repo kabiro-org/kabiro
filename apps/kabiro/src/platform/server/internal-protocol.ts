@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { project, runtimeAttempt } from "#db/schema";
 import {
   runtimeSourcePath,
@@ -74,7 +74,6 @@ export function createInternalProtocol(services: InternalServices) {
         and(
           eq(runtimeAttempt.id, attemptID),
           inArray(runtimeAttempt.state, ["create-intended", "starting"]),
-          isNull(runtimeAttempt.stopIntendedAt),
         ),
       )
       .limit(1);

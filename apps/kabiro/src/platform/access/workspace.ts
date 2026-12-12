@@ -109,8 +109,6 @@ export async function runtimeWriteAuthorityIn(
         eq(runtimeAttempt.id, attemptID),
         eq(runtimeAttempt.state, "ready"),
         isNotNull(runtimeAttempt.workspaceId),
-        isNull(runtimeAttempt.stopIntendedAt),
-        isNull(runtimeAttempt.deleteIntendedAt),
         isNull(runtimeAttempt.deletedAt),
       ),
     )

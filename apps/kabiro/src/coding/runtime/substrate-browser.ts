@@ -1,13 +1,9 @@
 import { createHmac } from "node:crypto";
-import { eq, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import {
-  type BuildBrowserNativeState,
-  type BuildBrowserSessionRecord,
-  runtimeAttempt,
-} from "#db/schema";
+import { type BuildBrowserNativeState, browserSession, runtimeAttempt } from "#db/schema";
 import { type ComputeSize, nextOomStepUp } from "#domain/usage";
 import {
   connectSubstrateBrowser,
@@ -56,7 +52,9 @@ type SavedIntent = {
   apps: BrowserAppSpec[];
 };
 
-function readAttemptBrowserStepUp(sessions: BuildBrowserSessionRecord[]): ComputeSize | null {
+function readAttemptBrowserStepUp(
+  sessions: Array<{ native: BuildBrowserNativeState | null }>,
+): ComputeSize | null {
   let max: ComputeSize | null = null;
   for (const s of sessions) {
     const n = s.native;
@@ -135,20 +133,21 @@ export function createSubstrateBrowsers(
   ) {
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const [attempt] = await db
-        .select({ browserSessions: runtimeAttempt.browserSessions })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, scope.attemptID))
+      const [cur] = await db
+        .select({ native: browserSession.native })
+        .from(browserSession)
+        .where(
+          and(
+            eq(browserSession.id, scope.id),
+            eq(browserSession.runtimeAttemptId, scope.attemptID),
+          ),
+        )
         .for("no key update");
-      const i = attempt?.browserSessions.findIndex((item) => item.id === scope.id) ?? -1;
-      const cur = i >= 0 ? attempt?.browserSessions[i] : undefined;
-      if (!attempt || !cur?.native) return;
-      const next = [...attempt.browserSessions];
-      next[i] = { ...cur, native: { ...cur.native, ...patch } };
+      if (!cur?.native) return;
       await db
-        .update(runtimeAttempt)
-        .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
-        .where(eq(runtimeAttempt.id, scope.attemptID));
+        .update(browserSession)
+        .set({ native: { ...cur.native, ...patch }, updatedAt: query`clock_timestamp()` })
+        .where(eq(browserSession.id, scope.id));
       await notifyRuntimeAttemptById(sql, scope.attemptID);
     });
   }
@@ -162,11 +161,21 @@ export function createSubstrateBrowsers(
     );
 
   async function readSavedNative(scope: BrowserExecutionScope) {
-    const [attempt] = await database.db
-      .select({ browserSessions: runtimeAttempt.browserSessions })
-      .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.id, scope.attemptID));
-    const s = attempt?.browserSessions.find((item) => item.id === scope.id);
+    const [s] = await database.db
+      .select({
+        id: browserSession.id,
+        turnId: browserSession.turnId,
+        changeId: browserSession.changeId,
+        generation: browserSession.generation,
+        agentSessionId: browserSession.agentSessionId,
+        ownerId: browserSession.ownerId,
+        native: browserSession.native,
+      })
+      .from(browserSession)
+      .where(
+        and(eq(browserSession.id, scope.id), eq(browserSession.runtimeAttemptId, scope.attemptID)),
+      )
+      .limit(1);
     if (!s?.native) return undefined;
     if (
       !sameBrowserScope(scope, {
@@ -193,25 +202,33 @@ export function createSubstrateBrowsers(
     let created: BuildBrowserNativeState | undefined;
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
+      const [session] = await db
+        .select({
+          state: browserSession.state,
+          native: browserSession.native,
+        })
+        .from(browserSession)
+        .where(
+          and(
+            eq(browserSession.id, scope.id),
+            eq(browserSession.runtimeAttemptId, scope.attemptID),
+          ),
+        )
+        .for("no key update");
       const [a] = await db
         .select({
           generation: runtimeAttempt.generation,
           state: runtimeAttempt.state,
-          stopIntendedAt: runtimeAttempt.stopIntendedAt,
           atespace: runtimeAttempt.atespace,
           uid: runtimeAttempt.actorUid,
-          deleteIntendedAt: runtimeAttempt.deleteIntendedAt,
           deletedAt: runtimeAttempt.deletedAt,
           workspaceId: runtimeAttempt.workspaceId,
           projectID: runtimeAttempt.projectId,
           intent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
-          browserSessions: runtimeAttempt.browserSessions,
         })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.id, scope.attemptID))
-        .for("no key update");
-      const i = a?.browserSessions.findIndex((item) => item.id === scope.id) ?? -1;
-      const session = i >= 0 ? a?.browserSessions[i] : undefined;
+        .for("share");
       if (!a || !session || (session.state !== "intended" && session.state !== "active"))
         throw new Error("Native Browser requires its current confirmed Parent binding");
       if (session.native) {
@@ -221,10 +238,8 @@ export function createSubstrateBrowsers(
       if (
         a.generation !== scope.generation ||
         a.state !== "ready" ||
-        a.stopIntendedAt !== null ||
         !a.atespace ||
         !a.uid ||
-        a.deleteIntendedAt !== null ||
         a.deletedAt !== null ||
         !a.workspaceId
       )
@@ -233,6 +248,15 @@ export function createSubstrateBrowsers(
       if (!apps) throw new Error("Native Browser requires its confirmed Workspace Actor");
       if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
         throw new Error("Native Browser requires the current declared App channels");
+      const priorSessions = await db
+        .select({ native: browserSession.native })
+        .from(browserSession)
+        .where(
+          and(
+            eq(browserSession.runtimeAttemptId, scope.attemptID),
+            isNotNull(browserSession.native),
+          ),
+        );
       const frozen = parentInput.parse(a.intent);
       const selected = browserInstallation.parse(options.browser ?? configuredSubstrateBrowser());
       const allocated = await resolveBrowserComputeSize(
@@ -240,7 +264,7 @@ export function createSubstrateBrowsers(
         a.projectID,
         "browser",
         installation,
-        readAttemptBrowserStepUp(a.browserSessions),
+        readAttemptBrowserStepUp(priorSessions),
       );
       const rendered = renderBrowserTemplate(
         a.atespace,
@@ -272,12 +296,10 @@ export function createSubstrateBrowsers(
         templateDeletedAt: null,
         completedAt: null,
       };
-      const next = [...a.browserSessions];
-      next[i] = { ...session, native: created };
       await db
-        .update(runtimeAttempt)
-        .set({ browserSessions: next, updatedAt: query`clock_timestamp()` })
-        .where(eq(runtimeAttempt.id, scope.attemptID));
+        .update(browserSession)
+        .set({ native: created, updatedAt: query`clock_timestamp()` })
+        .where(eq(browserSession.id, scope.id));
       await notifyRuntimeAttemptById(sql, scope.attemptID);
     });
     if (!created) throw new Error("Native Browser intent was not retained");

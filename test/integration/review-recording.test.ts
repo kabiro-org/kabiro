@@ -154,10 +154,9 @@ run(
         async () =>
           (
             await f.database.client<{ state: string }[]>`
-            SELECT session->>'state' AS state
-            FROM kabiro.runtime_attempt attempt
-            CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-            WHERE session->>'id'=${grant.sessionID}`
+            SELECT state
+            FROM kabiro.browser_session
+            WHERE id=${grant.sessionID}`
           )[0]?.state,
         (state) => state === "closed",
       );
@@ -341,10 +340,9 @@ run(
     expect(
       (
         await f.database.client<{ state: string }[]>`
-          SELECT session->>'state' AS state
-          FROM kabiro.runtime_attempt attempt
-          CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-          WHERE session->>'id'=${grant.sessionID}`
+          SELECT state
+          FROM kabiro.browser_session
+          WHERE id=${grant.sessionID}`
       )[0]?.state,
     ).toBe("active");
     await browser.finishTurnRecording(turn.id, turn.ownerToken);

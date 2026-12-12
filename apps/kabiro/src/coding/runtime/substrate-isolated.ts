@@ -39,6 +39,7 @@ import {
   type SubstrateWorkspaceConfiguration,
   VERIFICATION_CHANNEL,
 } from "./substrate-configuration";
+import { runtimeActorObservationSchema } from "./substrate-exec-actor";
 import { liveNativeActorWhere, withRuntimeSingleflight } from "./substrate-grant";
 import {
   type SubstrateIsolatedOwner,
@@ -123,19 +124,21 @@ async function recordStagingCapacityFailure(
         ),
       );
     const meta = binding?.meta ?? {};
-    const observed = binding?.observation ? nativeActor.safeParse(binding.observation) : null;
+    const observed = binding?.observation
+      ? runtimeActorObservationSchema.safeParse(binding.observation)
+      : null;
     if (
       !binding?.atespace ||
       !meta.actorName ||
       (meta.checkpoint ?? null) !== null ||
       !observed?.success ||
-      observed.data.status.state !== "ACTOR_STATE_SUSPENDED"
+      observed.data.state !== "ACTOR_STATE_SUSPENDED"
     )
       return;
     const actor = nativeActor.parse(
       await editor("GetActor", { actor: { atespace: binding.atespace, name: meta.actorName } }),
     );
-    if (!isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.metadata.version)) return;
+    if (!isUnstartedSuspendedActor(actor, binding.actorUid, observed.data.version)) return;
     const failed = await db
       .update(runtimeAttempt)
       .set({
@@ -149,7 +152,6 @@ async function recordStagingCapacityFailure(
           eq(runtimeAttempt.id, row.runtimeAttemptId),
           eq(runtimeAttempt.state, "starting"),
           isNull(runtimeAttempt.readyAt),
-          isNull(runtimeAttempt.stopIntendedAt),
         ),
       )
       .returning({ id: runtimeAttempt.id });
@@ -362,7 +364,7 @@ export function createSubstrateIsolated(
       const [cur] = await db
         .select({
           state: runtimeAttempt.state,
-          actorState: query<string | null>`${runtimeAttempt.observation}#>>'{status,state}'`,
+          actorState: query<string | null>`${runtimeAttempt.observation}->>'state'`,
         })
         .from(runtimeAttempt)
         .where(

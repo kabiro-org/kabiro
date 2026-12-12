@@ -118,11 +118,10 @@ test("browser prepare, open, compact checkout context, and closeTurn lifecycle",
 
     const [retained] = await scope.owned.database.client<
       Array<{ state: string; context: unknown; bytes: number }>
-    >`SELECT session->>'state' AS state, session->'meta'->'inspectionContext' AS context,
-        octet_length((session->'meta'->'inspectionContext')::text) AS bytes
-      FROM kabiro.runtime_attempt attempt
-      CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-      WHERE session->>'id' = ${scope.grant.sessionID}`;
+    >`SELECT state, meta->'inspectionContext' AS context,
+        octet_length((meta->'inspectionContext')::text) AS bytes
+      FROM kabiro.browser_session
+      WHERE id = ${scope.grant.sessionID}`;
     expect(retained?.state).toBe("closed");
     expect(retained?.context).toEqual(result.structuredContent);
     expect(retained?.bytes).toBeLessThan(2048);
@@ -458,10 +457,9 @@ test.each(["Stop", "completion"] as const)(
         async () =>
           (
             await owned.database.client<Array<{ state: string }>>`
-              SELECT session->>'state' AS state
-              FROM kabiro.runtime_attempt attempt
-              CROSS JOIN LATERAL jsonb_array_elements(attempt.browser_sessions) AS session
-              WHERE session->>'turnId' = ${turn.id}`
+              SELECT state
+              FROM kabiro.browser_session
+              WHERE turn_id = ${turn.id}`
           )[0]?.state,
         (state) => state === "closed",
       );

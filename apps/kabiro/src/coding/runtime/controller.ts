@@ -1,15 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import {
-  and,
-  eq,
-  exists,
-  inArray,
-  isNotNull,
-  isNull,
-  notInArray,
-  or,
-  sql as query,
-} from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, notInArray, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import {
@@ -132,10 +122,7 @@ function createStopReconciler(
     const work = (async (): Promise<boolean> => {
       const currentTime = now();
       const skipped = collectSkippedStopIDs(backoff, currentTime);
-      const predicates = [
-        isNotNull(runtimeAttempt.stopIntendedAt),
-        eq(runtimeAttempt.state, "stopping"),
-      ];
+      const predicates = [eq(runtimeAttempt.state, "stopping")];
       if (skipped.length) predicates.push(notInArray(runtimeAttempt.id, skipped));
       const stops = await database.db
         .select({ id: runtimeAttempt.id })
@@ -258,13 +245,7 @@ async function pauseRuntimeAttempt(
         failure: query`coalesce(${runtimeAttempt.failure}, ${message})`,
         updatedAt: query`now()`,
       })
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          eq(runtimeAttempt.state, "pausing"),
-          isNull(runtimeAttempt.stopIntendedAt),
-        ),
-      )
+      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "pausing")))
       .returning({ id: runtimeAttempt.id });
     if (marked.length > 0) await notifyRuntimeAttemptById(database.db, attemptID);
     throw cause;

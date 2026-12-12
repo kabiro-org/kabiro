@@ -225,6 +225,26 @@ CREATE TABLE "auth"."verification" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE "kabiro"."browser_session" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"runtime_attempt_id" uuid NOT NULL,
+	"project_id" uuid NOT NULL,
+	"turn_id" uuid NOT NULL,
+	"change_id" uuid NOT NULL,
+	"generation" bigint NOT NULL,
+	"agent_session_id" text NOT NULL,
+	"owner_id" text NOT NULL,
+	"ordinal" integer NOT NULL,
+	"state" text NOT NULL,
+	"meta" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"native" jsonb,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "browser_session_turn_owner_ordinal_key" UNIQUE("turn_id","owner_id","ordinal"),
+	CONSTRAINT "browser_session_state_check" CHECK ("kabiro"."browser_session"."state" = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])),
+	CONSTRAINT "browser_session_meta_object_check" CHECK (jsonb_typeof("kabiro"."browser_session"."meta") = 'object'::text)
+);
+
 CREATE TABLE "kabiro"."candidate_review" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"verification_id" uuid NOT NULL,
@@ -860,7 +880,6 @@ CREATE TABLE "kabiro"."runtime_attempt" (
 	"generation" bigint NOT NULL,
 	"revision" text NOT NULL,
 	"state" text NOT NULL,
-	"stop_intended_at" timestamp with time zone,
 	"failure" text,
 	"declared_apps" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -872,11 +891,9 @@ CREATE TABLE "kabiro"."runtime_attempt" (
 	"app_ready_at" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"atespace" text,
 	"actor_uid" uuid,
-	"delete_intended_at" timestamp with time zone,
 	"deleted_at" timestamp with time zone,
 	"observation" jsonb,
 	"meta" jsonb DEFAULT '{}'::jsonb NOT NULL,
-	"browser_sessions" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"preview_desktop" jsonb,
 	CONSTRAINT "runtime_attempt_id_change_id_key" UNIQUE("id","change_id"),
 	CONSTRAINT "runtime_attempt_verification_identity_unique" UNIQUE("id","verification_id"),
@@ -1219,6 +1236,10 @@ ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_fkey" FO
 ALTER TABLE "kabiro"."attachment_reference" ADD CONSTRAINT "attachment_reference_attachment_id_fkey" FOREIGN KEY ("attachment_id") REFERENCES "kabiro"."attachment"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_focus_fkey" FOREIGN KEY ("focus_review_id") REFERENCES "kabiro"."candidate_review"("id") ON DELETE no action ON UPDATE no action;
@@ -1373,6 +1394,10 @@ CREATE INDEX "auth_account_user_idx" ON "auth"."account" USING btree ("user_id")
 CREATE INDEX "auth_session_user_idx" ON "auth"."session" USING btree ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" USING btree ("expires_at");
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" USING btree ("identifier");
+CREATE UNIQUE INDEX "browser_session_one_open_per_turn_owner_uidx" ON "kabiro"."browser_session" USING btree ("turn_id","owner_id") WHERE "kabiro"."browser_session"."state" <> 'closed'::text;
+CREATE INDEX "browser_session_attempt_state_idx" ON "kabiro"."browser_session" USING btree ("runtime_attempt_id","state");
+CREATE INDEX "browser_session_change_open_idx" ON "kabiro"."browser_session" USING btree ("change_id") WHERE "kabiro"."browser_session"."state" <> 'closed'::text;
+CREATE INDEX "browser_session_open_native_idx" ON "kabiro"."browser_session" USING btree ("project_id") WHERE "kabiro"."browser_session"."native" IS NOT NULL AND ("kabiro"."browser_session"."native"->>'actorDeletedAt') IS NULL;
 CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING btree ("change_id");
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" USING btree ("project_id","created_at");
 CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id");
@@ -1436,8 +1461,6 @@ CREATE UNIQUE INDEX "runtime_attempt_workspace_generation_uidx" ON "kabiro"."run
 CREATE UNIQUE INDEX "runtime_attempt_atespace_uidx" ON "kabiro"."runtime_attempt" USING btree ("atespace") WHERE "kabiro"."runtime_attempt"."atespace" LIKE 'fa-%';
 CREATE INDEX "runtime_attempt_state_updated_at_idx" ON "kabiro"."runtime_attempt" USING btree ("state","updated_at");
 CREATE INDEX "runtime_attempt_project_created_at_idx" ON "kabiro"."runtime_attempt" USING btree ("project_id","created_at");
-CREATE INDEX "runtime_attempt_browser_sessions_gin_idx" ON "kabiro"."runtime_attempt" USING gin ("browser_sessions" jsonb_path_ops) WHERE "kabiro"."runtime_attempt"."browser_sessions" <> '[]'::jsonb;
-CREATE INDEX "runtime_attempt_active_browser_idx" ON "kabiro"."runtime_attempt" USING btree ("id") WHERE "kabiro"."runtime_attempt"."browser_sessions" <> '[]'::jsonb;
 CREATE INDEX "scimConnectionBinding_connectionId_idx" ON "auth"."scimConnectionBinding" USING btree ("connectionId");
 CREATE INDEX "scimGroup_connectionId_idx" ON "auth"."scimGroup" USING btree ("connectionId");
 CREATE INDEX "scimGroup_provisioningDomainId_idx" ON "auth"."scimGroup" USING btree ("provisioningDomainId");
@@ -1496,5 +1519,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5a2696ce53eaee1603a15c8e2cfe4f9b80de993c5c87ea65802c8646a043fb6b');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'74309fab2f316939eb587ec050306c1d8592491b09514f4b8f20d16dee1f54eb');
 COMMIT;

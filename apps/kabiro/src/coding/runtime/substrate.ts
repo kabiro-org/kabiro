@@ -7,6 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  notInArray,
   or,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -64,12 +65,14 @@ import {
   requireSettledBootstrap,
   resolveExecutionPrincipal,
   retainedTicketPause,
+  runtimeActorObservationSchema,
   type SubstrateConfiguration,
   type SubstrateExecContext,
   type SubstrateIsolatedConfiguration,
   type SubstrateVerificationConfiguration,
   stopIn,
   suspendIn,
+  toRuntimeActorObservation,
   updateAttemptIn,
   validateObservation,
 } from "./substrate-exec-actor";
@@ -383,7 +386,7 @@ async function recordCapacityWaitOnExhausted(
     const saved = await binding(ctx, sql);
     const actor = await observe(ctx, sql, saved);
     if (
-      saved.deleting ||
+      saved.stopping ||
       saved.deleted ||
       actor.status.state !== "ACTOR_STATE_SUSPENDED" ||
       actor.status.workerAssignment ||
@@ -399,7 +402,6 @@ async function recordCapacityWaitOnExhausted(
         eq(runtimeAttempt.projectId, ctx.config.projectID),
         eq(runtimeAttempt.generation, ctx.config.generation),
         eq(runtimeAttempt.state, "starting"),
-        isNull(runtimeAttempt.stopIntendedAt),
       ];
       if (ctx.workspaceID) {
         if (saved.checkpoint)
@@ -563,7 +565,7 @@ async function resumeActorIn(
       meta: expression`${runtimeAttempt.meta} - 'computeWaitReason'`,
       updatedAt: expression`now()`,
     },
-    [isNull(runtimeAttempt.stopIntendedAt)],
+    [notInArray(runtimeAttempt.state, ["stopping", "stopped"])],
   );
   allow(ctx, before.metadata.uid);
   return dispatchResumeRPC(ctx, sql, userID, sourceOnly);
@@ -604,7 +606,7 @@ function startExecution(ctx: SubstrateExecContext, userID: string, sourceOnly = 
           ...(clearFailure ? { failure: null } : {}),
           updatedAt: expression`now()`,
         },
-        [eq(runtimeAttempt.state, "create-intended"), isNull(runtimeAttempt.stopIntendedAt)],
+        [eq(runtimeAttempt.state, "create-intended")],
       );
     await markStarting(false);
     actor = await resumeActorIn(ctx, sql, saved, actor, userID, grantMode);
@@ -686,7 +688,6 @@ async function stoppedWorkRetainedIn(
       and(
         eq(runtimeAttempt.id, ctx.attemptID),
         inArray(runtimeAttempt.state, ["paused", "ready"]),
-        isNull(runtimeAttempt.stopIntendedAt),
         exists(
           db
             .select({ key: installationSetting.key })
@@ -759,7 +760,6 @@ async function recoverRunningExecutionIn(
             ),
           ),
         ),
-        isNull(runtimeAttempt.stopIntendedAt),
       ),
     );
   if (!attempt) return;
@@ -780,7 +780,7 @@ function recoverExecution(ctx: SubstrateExecContext) {
       .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
     if (!present) return;
     const saved = await binding(ctx, sql);
-    if (saved.deleting || saved.stopping) return stopIn(ctx, sql);
+    if (saved.stopping) return stopIn(ctx, sql);
     if (saved.deleted || !saved.attemptedAt) return;
     const actor = await observe(ctx, sql, saved);
     if (actor.status.state === "ACTOR_STATE_CRASHED") {
@@ -805,13 +805,7 @@ function recoverExecution(ctx: SubstrateExecContext) {
       const [pausing] = await drizzleTransaction(sql)
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .where(
-          and(
-            eq(runtimeAttempt.id, ctx.attemptID),
-            eq(runtimeAttempt.state, "pausing"),
-            isNull(runtimeAttempt.stopIntendedAt),
-          ),
-        );
+        .where(and(eq(runtimeAttempt.id, ctx.attemptID), eq(runtimeAttempt.state, "pausing")));
       if (pausing) await suspendIn(ctx, sql);
       return;
     }
@@ -841,17 +835,17 @@ async function observeConnectorAllocation(
     }
     if (
       saved.observation &&
-      nativeActor.parse(saved.observation).status.state === "ACTOR_STATE_SUSPENDED"
+      runtimeActorObservationSchema.parse(saved.observation).state === "ACTOR_STATE_SUSPENDED"
     ) {
       await drizzleTransaction(sql)
         .update(runtimeAttempt)
-        .set({ observation: actor })
+        .set({ observation: toRuntimeActorObservation(actor, saved) })
         .where(
           and(
             eq(runtimeAttempt.id, ctx.attemptID),
             eq(runtimeAttempt.actorUid, actorUID),
             eq(runtimeAttempt.observation, saved.observation),
-            isNull(runtimeAttempt.deleteIntendedAt),
+            notInArray(runtimeAttempt.state, ["stopping", "stopped"]),
             isNull(runtimeAttempt.deletedAt),
           ),
         );
@@ -872,7 +866,7 @@ function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) 
     const actorUID = saved.actorUID;
     if (
       !actorUID ||
-      saved.deleting ||
+      saved.stopping ||
       saved.deleted ||
       request.headers.get("x-kabiro-runtime-actor-uid") !== actorUID
     )
@@ -898,7 +892,6 @@ function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) 
               inArray(runtimeAttempt.state, ["failed", "pausing"]),
             ),
           ),
-          isNull(runtimeAttempt.stopIntendedAt),
           latestWorkspaceAttemptWhere(),
         ),
       );

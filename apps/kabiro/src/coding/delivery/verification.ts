@@ -155,15 +155,15 @@ export function createDeliveryVerification(
   ): Promise<void> {
     if (verification.runtimeAttemptID) {
       const [attempt] = await db
-        .select({
-          state: runtimeAttempt.state,
-          stopping: query<boolean>`${runtimeAttempt.stopIntendedAt} IS NOT NULL`,
-        })
+        .select({ state: runtimeAttempt.state })
         .from(runtimeAttempt)
         .where(eq(runtimeAttempt.id, verification.runtimeAttemptID));
       // Stop is durable intent, not completed cleanup. Its runtime owner keeps
       // reconciling; another Delivery sweep must not reset its retry policy.
-      if (attempt && attempt.state !== "stopped" && !attempt.stopping)
+      if (
+        attempt &&
+        !["stop-intended", "stopping", "cleanup-failed", "stopped"].includes(attempt.state)
+      )
         await runtime
           .stop(verification.runtimeAttemptID)
           .catch(reportFailure("Verification runtime stop"));

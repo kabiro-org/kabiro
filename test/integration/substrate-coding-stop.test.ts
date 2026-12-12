@@ -24,9 +24,15 @@ async function seedRunningActor(f: Fixture, actor: NativeActor, sessionID?: stri
     lastAssignedGeneration: 0,
     workerAssignment: { sandboxRuntime: f.config.runtime },
   };
+  const observation = {
+    state: "ACTOR_STATE_RUNNING",
+    version: "2",
+    hasWorkerAssignment: true,
+    lastAssignedGeneration: 0,
+  };
   await f.database.client.begin(async (sql) => {
     await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,observation,meta)
-      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actor.metadata.uid},${JSON.stringify(actor)}::jsonb,
+      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'create-intended',${f.userID},${f.atespace},${actor.metadata.uid},${JSON.stringify(observation)}::jsonb,
         jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${actor.metadata.name}::text,'bindingIntent',${JSON.stringify(bound)}::jsonb,'createAttemptedAt',${actor.metadata.createTime}::text))`;
     await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
     await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
@@ -71,9 +77,9 @@ test("native teardown refuses unresolved Coding without deleting the Actor", asy
     expect(nativeCalls).toBe(0);
     expect(
       (
-        await sql`SELECT actor_uid,delete_intended_at,deleted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`
+        await sql`SELECT actor_uid,state,deleted_at FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`
       )[0],
-    ).toEqual({ actor_uid: actorUID, delete_intended_at: null, deleted_at: null });
+    ).toEqual({ actor_uid: actorUID, state: "ready", deleted_at: null });
   } finally {
     await f.dispose();
   }

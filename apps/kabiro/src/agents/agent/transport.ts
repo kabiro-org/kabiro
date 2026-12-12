@@ -132,8 +132,8 @@ export function createAgentCommitTransport(
           JOIN kabiro.runtime_attempt attempt ON attempt.id = change.runtime_attempt_id
           WHERE turn.id = ${operation.operationId} AND turn.coding_prompt_id IS NOT NULL
             AND turn.coding_runtime_attempt_id = ${attemptID} AND change.runtime_attempt_id = ${attemptID}
-            AND attempt.state = 'ready' AND attempt.stop_intended_at IS NULL
-            AND attempt.atespace IS NOT NULL AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL
+            AND attempt.state = 'ready'
+            AND attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
             AND change.session_runtime_attempt_id = ${attemptID} AND change.session_active_turn_id = turn.id
             AND change.opencode_session_id = turn.coding_session_id AND change.session_state = 'waiting'
             AND NOT change.session_stop_pending

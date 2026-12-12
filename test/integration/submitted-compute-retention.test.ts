@@ -29,7 +29,7 @@ async function setup(reviewMS = 0) {
       {
         async pause(id) {
           const [intent] = await database.client<{ state: string; stopping: boolean }[]>`
-            SELECT state,stop_intended_at IS NOT NULL AS stopping FROM kabiro.runtime_attempt WHERE id=${id}`;
+            SELECT state,state IN ('stopping','stopped') AS stopping FROM kabiro.runtime_attempt WHERE id=${id}`;
           expect(intent).toEqual({ state: "pausing", stopping: false });
           paused.push(id);
           if (rejectPause) {
@@ -141,7 +141,7 @@ test("failed submitted-compute Pause intent rolls back without dispatching nativ
     expect(f.releases()).toBe(1);
     expect(await f.retained()).toEqual(before);
     const [runtime] = await f.database.client<{ state: string; stopping: boolean }[]>`
-      SELECT state,stop_intended_at IS NOT NULL AS stopping FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+      SELECT state,state IN ('stopping','stopped') AS stopping FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
     expect(runtime).toEqual({ state: "ready", stopping: false });
   } finally {
     await f.close();
@@ -155,7 +155,7 @@ test("a lost idle Pause response retains intent without repeating native dispatc
     f.setRejectPause(true);
     await expect(f.idle.sweep()).rejects.toThrow("Owned Pause dispatch response unavailable");
     const [intent] = await f.database.client<{ state: string; stopping: boolean }[]>`
-      SELECT state,stop_intended_at IS NOT NULL AS stopping FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+      SELECT state,state IN ('stopping','stopped') AS stopping FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
     expect(intent).toEqual({ state: "pausing", stopping: false });
     await f.idle.sweep();
     expect(f.paused).toEqual([f.attemptID]);
@@ -231,8 +231,8 @@ test.each([
           .client`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${f.changeID}`;
       if (condition === "unknown-source-runtime") {
         expectedAttemptID = crypto.randomUUID();
-        await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopped',
-          stop_intended_at=now() WHERE id=${f.attemptID}`;
+        await f.database
+          .client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
         await f.database.client`INSERT INTO kabiro.runtime_attempt(
           id,project_id,change_id,workspace_id,generation,revision,state,
           created_by,atespace,meta)

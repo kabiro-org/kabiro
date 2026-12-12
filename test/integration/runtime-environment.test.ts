@@ -162,7 +162,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
         (v: { name: string }) => v.name,
       ),
     ).toEqual(["PREVIEW_ONLY"]);
-    await sql`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${verificationAttempt}`;
+    await sql`UPDATE kabiro.runtime_attempt SET state='stopping' WHERE id=${verificationAttempt}`;
     expect((await fetchEnv(verificationAttempt, verificationToken, 1)).status).toBe(401);
     expect((await fetchEnv()).status).toBe(401);
     expect((await fetchEnv(owned.attemptID, token, 1)).status).toBe(401);

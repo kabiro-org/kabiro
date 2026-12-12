@@ -141,8 +141,6 @@ export async function personalGitRepository(
         eq(developmentWorkspace.id, active.workspaceID),
         eq(developmentWorkspace.kind, "personal"),
         eq(runtimeAttempt.state, "ready"),
-        isNull(runtimeAttempt.stopIntendedAt),
-        isNull(runtimeAttempt.deleteIntendedAt),
         isNull(runtimeAttempt.deletedAt),
       ),
     );
@@ -180,8 +178,6 @@ export function createPersonalGit(
         and(
           eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
           eq(runtimeAttempt.state, "ready"),
-          isNull(runtimeAttempt.stopIntendedAt),
-          isNull(runtimeAttempt.deleteIntendedAt),
           isNull(runtimeAttempt.deletedAt),
         ),
       )
@@ -251,8 +247,6 @@ export function createPersonalGit(
                 eq(runtimeAttempt.id, saved.attemptID),
                 eq(runtimeAttempt.workspaceId, workspaceID),
                 eq(runtimeAttempt.state, "ready"),
-                isNull(runtimeAttempt.stopIntendedAt),
-                isNull(runtimeAttempt.deleteIntendedAt),
                 isNull(runtimeAttempt.deletedAt),
               ),
             )
@@ -391,8 +385,6 @@ export async function readPersonalWorkspaceOverlay(
       and(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
         eq(runtimeAttempt.state, "ready"),
-        isNull(runtimeAttempt.stopIntendedAt),
-        isNull(runtimeAttempt.deleteIntendedAt),
         isNull(runtimeAttempt.deletedAt),
       ),
     )

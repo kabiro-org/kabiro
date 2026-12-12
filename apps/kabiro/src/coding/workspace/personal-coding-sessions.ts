@@ -1,5 +1,5 @@
 import type { FormField, FormInfo, FormOption } from "@opencode/client";
-import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, notInArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
@@ -355,7 +355,7 @@ export async function resolvePersonalWorkspace(
       runtimeAttempt,
       and(
         eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        isNull(runtimeAttempt.stopIntendedAt),
+        notInArray(runtimeAttempt.state, ["stopping", "stopped"]),
       ),
     )
     .where(and(eq(developmentWorkspace.id, workspaceID), eq(developmentWorkspace.kind, "personal")))

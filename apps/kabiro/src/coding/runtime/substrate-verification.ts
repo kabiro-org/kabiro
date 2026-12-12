@@ -148,7 +148,6 @@ export function createSubstrateVerification(
           and(
             eq(runtimeAttempt.projectId, config.projectID),
             inArray(runtimeAttempt.state, ["starting", "ready"]),
-            isNull(runtimeAttempt.stopIntendedAt),
           ),
         );
       await recoverProvisions(rows, "Verification recovery skipped an attempt", async (row) => {

@@ -555,7 +555,7 @@ run(
     const readAttempt = async () => {
       const [row] = await h.sql<
         { state: string; failure: string | null; observed: string | null }[]
-      >`SELECT state, failure, observation#>>'{status,state}' AS observed
+      >`SELECT state, failure, observation->>'state' AS observed
         FROM kabiro.runtime_attempt WHERE id=${h.attemptID}`;
       return row;
     };

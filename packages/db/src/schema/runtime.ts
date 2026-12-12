@@ -4,6 +4,7 @@ import {
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
@@ -14,6 +15,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
+import { agentTurn } from "./coding";
 import { change, verification } from "./delivery";
 import type { IsolatedRuntimeKind, RuntimeAttemptState } from "./enums";
 import { kabiroSchema } from "./namespaces";
@@ -24,6 +26,20 @@ export type RuntimeComputeWaitReason =
   | "compute-capacity"
   | "accounting-incomplete"
   | "coding-budget-used";
+
+export type RuntimeActorObservation = {
+  state: string;
+  version: string;
+  hasWorkerAssignment: boolean;
+  crashMessage?: string | null;
+  lastAssignedGeneration?: number;
+  pauseSnapshot?: {
+    uuid: string;
+    generation: number;
+    state: "SNAPSHOT_STORAGE_STATE_PENDING" | "SNAPSHOT_STORAGE_STATE_COMPLETED";
+    snapshotUri: string;
+  } | null;
+};
 
 export type BuildBrowserSessionMeta = {
   createConfirmedAt?: string | null;
@@ -57,20 +73,6 @@ export type BuildBrowserNativeState = {
   completedAt?: string | null;
 };
 
-export type BuildBrowserSessionRecord = {
-  id: string;
-  turnId: string;
-  changeId: string;
-  generation: number;
-  agentSessionId: string;
-  ownerId: string;
-  ordinal: number;
-  state: "intended" | "active" | "closing" | "closed";
-  createdAt: string;
-  meta: BuildBrowserSessionMeta;
-  native?: BuildBrowserNativeState | null;
-};
-
 export type RuntimeAttemptMeta = {
   parentConnectorTokenHash?: string | null;
   createIntendedAt?: string | null;
@@ -93,7 +95,6 @@ export const runtimeAttempt = kabiroSchema.table(
     generation: bigint("generation", { mode: "number" }).notNull(),
     revision: text("revision").notNull(),
     state: text("state").$type<RuntimeAttemptState>().notNull(),
-    stopIntendedAt: timestamp("stop_intended_at", { withTimezone: true }),
     failure: text("failure"),
     declaredApps: jsonb("declared_apps").default([]).notNull(),
     createdBy: uuid("created_by").notNull(),
@@ -105,14 +106,9 @@ export const runtimeAttempt = kabiroSchema.table(
     appReadyAt: jsonb("app_ready_at").default({}).notNull(),
     atespace: text("atespace"),
     actorUid: uuid("actor_uid"),
-    deleteIntendedAt: timestamp("delete_intended_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
-    observation: jsonb("observation"),
+    observation: jsonb("observation").$type<RuntimeActorObservation | null>(),
     meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
-    browserSessions: jsonb("browser_sessions")
-      .$type<BuildBrowserSessionRecord[]>()
-      .default([])
-      .notNull(),
     previewDesktop: jsonb("preview_desktop").$type<Record<string, unknown> | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -147,12 +143,6 @@ export const runtimeAttempt = kabiroSchema.table(
       .where(sql`${table.atespace} LIKE 'fa-%'`),
     index("runtime_attempt_state_updated_at_idx").on(table.state, table.updatedAt),
     index("runtime_attempt_project_created_at_idx").on(table.projectId, table.createdAt),
-    index("runtime_attempt_browser_sessions_gin_idx")
-      .using("gin", sql`${table.browserSessions} jsonb_path_ops`)
-      .where(sql`${table.browserSessions} <> '[]'::jsonb`),
-    index("runtime_attempt_active_browser_idx")
-      .on(table.id)
-      .where(sql`${table.browserSessions} <> '[]'::jsonb`),
     foreignKey({
       columns: [table.changeId, table.projectId],
       foreignColumns: [change.id, change.projectId],
@@ -205,6 +195,64 @@ export const runtimeAttempt = kabiroSchema.table(
       ) IS TRUE`,
     ),
     check("runtime_attempt_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
+  ],
+);
+
+export const browserSession = kabiroSchema.table(
+  "browser_session",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    runtimeAttemptId: uuid("runtime_attempt_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    turnId: uuid("turn_id").notNull(),
+    changeId: uuid("change_id").notNull(),
+    generation: bigint("generation", { mode: "number" }).notNull(),
+    agentSessionId: text("agent_session_id").notNull(),
+    ownerId: text("owner_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    state: text("state").$type<"intended" | "active" | "closing" | "closed">().notNull(),
+    meta: jsonb("meta").$type<BuildBrowserSessionMeta>().default({}).notNull(),
+    native: jsonb("native").$type<BuildBrowserNativeState | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.runtimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "browser_session_runtime_attempt_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "browser_session_project_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.turnId],
+      foreignColumns: [agentTurn.id],
+      name: "browser_session_turn_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.changeId],
+      foreignColumns: [change.id],
+      name: "browser_session_change_id_fkey",
+    }),
+    unique("browser_session_turn_owner_ordinal_key").on(table.turnId, table.ownerId, table.ordinal),
+    uniqueIndex("browser_session_one_open_per_turn_owner_uidx")
+      .on(table.turnId, table.ownerId)
+      .where(sql`${table.state} <> 'closed'::text`),
+    index("browser_session_attempt_state_idx").on(table.runtimeAttemptId, table.state),
+    index("browser_session_change_open_idx")
+      .on(table.changeId)
+      .where(sql`${table.state} <> 'closed'::text`),
+    index("browser_session_open_native_idx")
+      .on(table.projectId)
+      .where(sql`${table.native} IS NOT NULL AND (${table.native}->>'actorDeletedAt') IS NULL`),
+    check(
+      "browser_session_state_check",
+      sql`${table.state} = ANY (ARRAY['intended'::text, 'active'::text, 'closing'::text, 'closed'::text])`,
+    ),
+    check("browser_session_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],
 );
 

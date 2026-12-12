@@ -321,7 +321,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
       (verification_runtime.meta->>'computeWaitReason'='compute-capacity'
         AND verification_runtime.verification_id=verification.id
         AND verification_runtime.state='starting' AND nullif(verification_runtime.failure,'') IS NULL
-        AND verification_runtime.ready_at IS NULL AND verification_runtime.stop_intended_at IS NULL
+        AND verification_runtime.ready_at IS NULL
         AND verification.state IN ('pending','runner-starting')
         AND change.state='active' AND change.cancel_requested_at IS NULL
         AND change.session_state='committed' AND NOT change.session_stop_pending
