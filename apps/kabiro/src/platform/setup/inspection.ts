@@ -483,6 +483,18 @@ export function createSetupInspection(input: {
     }
   }
 
+  function assertInspectionReplayMatch(
+    existing: SetupInspectionRecord,
+    userID: string,
+    command: { parentID?: string | undefined; answers?: Record<string, string> | undefined },
+  ) {
+    const sameParent = (existing.parentId ?? undefined) === (command.parentID ?? undefined);
+    const sameAnswers =
+      JSON.stringify(existing.answers ?? {}) === JSON.stringify(command.answers ?? {});
+    if (existing.createdBy !== userID || !sameParent || !sameAnswers)
+      throw new CommandError("conflict", "Inspection command belongs to different work");
+  }
+
   async function start(
     projectID: string,
     userID: string,
@@ -493,8 +505,7 @@ export function createSetupInspection(input: {
     const current = await loadProject(projectID, userID);
     const prior = (await readInspections(projectID)).find((entry) => entry.id === commandID);
     if (prior) {
-      if (prior.createdBy !== userID)
-        throw new CommandError("conflict", "Inspection command belongs to different work");
+      assertInspectionReplayMatch(prior, userID, command);
       return view(projectID, userID);
     }
     const head = await input.forge.getDefaultBranch(current.repository);
@@ -523,8 +534,7 @@ export function createSetupInspection(input: {
       const parsed = parseSetupState(projectRow.setupState);
       const existing = parsed.inspections.find((entry) => entry.id === commandID);
       if (existing) {
-        if (existing.createdBy !== userID)
-          throw new CommandError("conflict", "Inspection command belongs to different work");
+        assertInspectionReplayMatch(existing, userID, command);
         return undefined;
       }
       const next = command.parentID

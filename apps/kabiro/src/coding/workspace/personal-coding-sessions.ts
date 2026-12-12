@@ -99,7 +99,6 @@ const PROGRESS_EVENT_TYPES = new Set([
 ]);
 const PROGRESS_NOTIFY_THROTTLE_MS = 1_200;
 const FILESYSTEM_NOTIFY_THROTTLE_MS = 1_500;
-const CHANGE_BRANCH_PATTERN = /^kabiro\/change-[0-9a-f]{12}$/;
 
 export type WatcherScope = {
   workspaceID: string;
@@ -613,15 +612,6 @@ export function createPersonalCodingStream(
     const timestamp = now();
     if (timestamp - state.lastProgressNotifyAt < PROGRESS_NOTIFY_THROTTLE_MS) return;
     state.lastProgressNotifyAt = timestamp;
-    const synced = await syncSessionMessages(
-      database,
-      state.client,
-      state.rowID,
-      state.opencodeSessionID,
-      state.cached,
-      { persist: false, skipIfUnchanged: true },
-    );
-    state.cached = synced.messages;
     await notifyPersonalCodingInvalidation(database, state.scope);
   }
 
@@ -663,7 +653,10 @@ export function createPersonalCodingStream(
         },
       )
     ).messages;
-    if (state.scope) await notifyStudioInvalidation(database, state.scope.projectID);
+    if (state.scope) {
+      await notifyPersonalCodingInvalidation(database, state.scope);
+      await notifyStudioInvalidation(database, state.scope.projectID);
+    }
     return true;
   }
 
@@ -798,13 +791,11 @@ export type ShippedWorkspaceRecord = {
   contentDigest: string;
 };
 
-function resolveShipBranch(currentBranch: string): { branch: string; needsCreate: boolean } {
-  return CHANGE_BRANCH_PATTERN.test(currentBranch)
-    ? { branch: currentBranch, needsCreate: false }
-    : {
-        branch: `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`,
-        needsCreate: true,
-      };
+function resolveShipBranch(_currentBranch: string): { branch: string; needsCreate: boolean } {
+  return {
+    branch: `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`,
+    needsCreate: true,
+  };
 }
 
 function buildShippedRequirementSpec(input: {

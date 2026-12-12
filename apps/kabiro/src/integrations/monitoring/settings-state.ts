@@ -118,7 +118,6 @@ export function createMonitoringSettingsState(props: {
   const [command, setCommand] = createSignal<MonitoringCommandState>({ kind: "idle" });
 
   const refs: {
-    editorHeading?: HTMLHeadingElement;
     setupHeading?: HTMLHeadingElement;
     rotationHeading?: HTMLHeadingElement;
     addButton?: HTMLButtonElement;
@@ -162,19 +161,13 @@ export function createMonitoringSettingsState(props: {
       );
     });
   const selectedIds = () => draft()?.input.connectionIds ?? [];
-  const selected = () =>
-    selectedIds().length
-      ? available().filter((source) => selectedIds().includes(source.id))
-      : inherited();
-  const automatic = () => draft()?.input.delegation === "application-fix-and-delivery";
   const draftHere = () => draft()?.projectId === props.project?.id;
   const editable = () => Boolean(view()?.canManage && !blocked() && draftHere());
   const canSave = () =>
     editable() &&
     Boolean(draft()?.input.name.trim()) &&
     Boolean(draft()?.input.instructions.trim()) &&
-    selectedIds().every((id) => available().some((source) => source.id === id)) &&
-    (!automatic() || Boolean(view()?.canDelegate && selected().length));
+    selectedIds().every((id) => available().some((source) => source.id === id));
   const sourceName = (id: string) => resolveMonitoringSourceName(sources(), id);
 
   createEffect(
@@ -221,7 +214,6 @@ export function createMonitoringSettingsState(props: {
           setSourcePickerOpen(false);
         }
       });
-      requestAnimationFrame(() => refs.editorHeading?.focus({ preventScroll: true }));
     },
   );
 
@@ -234,7 +226,6 @@ export function createMonitoringSettingsState(props: {
       sourcePickerOpen: false,
       draft: createMonitoringDraft(project, hook, connectionId),
     });
-    requestAnimationFrame(() => refs.editorHeading?.focus({ preventScroll: true }));
   }
 
   function change(patch: Partial<MonitoringDraft["input"]>) {
@@ -384,8 +375,6 @@ export function createMonitoringSettingsState(props: {
     available,
     inherited,
     selectedIds,
-    selected,
-    automatic,
     draftHere,
     editable,
     canSave,

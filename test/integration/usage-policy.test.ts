@@ -81,8 +81,8 @@ test("calendar reset excludes expired unknowns and concurrent threshold requests
     );
     expect(await database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
     expect(
-      (await database.client.begin((sql) => codingBudgetIn(sql, second.projectID, true))).allowed,
-    ).toBe(true);
+      (await database.client.begin((sql) => codingBudgetIn(sql, second.projectID, true))).reason,
+    ).toBe("coding-budget-used");
     await journal.begin({
       id: "owned:unknown",
       projectID: first.projectID,
@@ -176,14 +176,6 @@ test("policy commands serialize versions, replay exact intent and enforce Projec
       occurredAt: new Date().toISOString(),
     });
     expect((await read()).reason).toBe("coding-budget-used");
-    expect((await read(true)).allowed).toBe(true);
-    await journal.record("owned:coding", {
-      eventID: "step:2",
-      source: "step",
-      outcome: "completed",
-      counters: { input: 50000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-      occurredAt: new Date().toISOString(),
-    });
     expect((await read(true)).reason).toBe("coding-budget-used");
 
     await journal.begin({

@@ -103,29 +103,12 @@ export const project = kabiroSchema.table(
     unique("project_slug_key").on(table.slug),
     unique("project_delivery_queue_change_id_key").on(table.deliveryQueueChangeId),
     check(
-      "project_default_branch_check",
-      sql`(length(${table.defaultBranch}) >= 1) AND (length(${table.defaultBranch}) <= 200)`,
-    ),
-    check(
       "project_desktop_background_key_check",
       sql`${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text])`,
     ),
     check(
       "project_actor_template_path_check",
       sql`(${table.actorTemplatePath} <> ''::text) AND (${table.actorTemplatePath} !~ '(^/|(^|/)\\.\\.(/|$))'::text)`,
-    ),
-    check(
-      "project_name_check",
-      sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 200)`,
-    ),
-    check("project_slug_check", sql`${table.slug} ~ '^[a-z][a-z0-9-]{1,62}$'::text`),
-    check(
-      "project_staging_preview_check",
-      sql`${table.stagingPreview} IS NULL OR (jsonb_typeof(${table.stagingPreview}) = 'object'::text AND (${table.stagingPreview}->>'state') = ANY (ARRAY['pending'::text, 'attached'::text]))`,
-    ),
-    check(
-      "project_release_grants_array_check",
-      sql`jsonb_typeof(${table.releaseGrants}) = 'array'::text`,
     ),
   ],
 );
@@ -202,6 +185,5 @@ export const projectEnvironment = kabiroSchema.table(
       "project_environment_environment_check",
       sql`${table.environment} = ANY (ARRAY['development'::text, 'main-preview'::text])`,
     ),
-    check("project_environment_version_check", sql`${table.version} >= 0`),
   ],
 );

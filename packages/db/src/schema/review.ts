@@ -86,13 +86,6 @@ export const candidateReview = kabiroSchema.table(
     unique("candidate_review_supersedes_id_key").on(table.supersedesId),
     unique("candidate_review_turn_id_key").on(table.turnId),
     unique("candidate_review_repair_command_id_key").on(table.repairCommandId),
-    check("candidate_review_commit_sha_check", sql`${table.commitSha} ~ '^[a-f0-9]{40}$'::text`),
-    check("candidate_review_base_sha_check", sql`${table.baseSha} ~ '^[a-f0-9]{40}$'::text`),
-    check(
-      "candidate_review_check",
-      sql`(${table.state} <> ALL (ARRAY['passed'::text, 'changes-requested'::text])) OR (${table.result} IS NOT NULL)`,
-    ),
-    check("candidate_review_ordinal_check", sql`${table.ordinal} > 0`),
     check(
       "candidate_review_state_check",
       sql`${table.state} = ANY (ARRAY['pending'::text, 'running'::text, 'passed'::text, 'changes-requested'::text, 'incomplete'::text])`,
@@ -140,15 +133,6 @@ export const reviewFeedback = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "review_feedback_resolved_by_fkey",
     }),
-    check(
-      "review_feedback_annotation_media",
-      sql`(${table.mediaId} IS NULL) OR (${table.annotation} IS NOT NULL)`,
-    ),
-    check(
-      "review_feedback_check",
-      sql`(${table.kind} <> 'comment'::text) OR (${table.state} = 'open'::text)`,
-    ),
-    check("review_feedback_commit_sha_check", sql`${table.commitSha} ~ '^[a-f0-9]{40}$'::text`),
     check(
       "review_feedback_kind_check",
       sql`${table.kind} = ANY (ARRAY['comment'::text, 'thread'::text])`,
@@ -214,20 +198,6 @@ export const reviewMedia = kabiroSchema.table(
     }),
     unique("review_media_browser_session_id_kind_key").on(table.browserSessionId, table.kind),
     check(
-      "review_media_byte_length_check",
-      sql`(${table.byteLength} >= 1) AND (${table.byteLength} <= 100663296)`,
-    ),
-    check(
-      "review_media_check",
-      sql`(${table.state} <> 'complete'::text) OR ((${table.byteLength} IS NOT NULL) AND (${table.sha256} IS NOT NULL))`,
-    ),
-    check(
-      "review_media_check1",
-      sql`(${table.kind} <> 'recording'::text) OR (${table.reviewId} IS NOT NULL)`,
-    ),
-    check("review_media_commit_sha_check", sql`${table.commitSha} ~ '^[a-f0-9]{40}$'::text`),
-    check("review_media_duration_ms_check", sql`${table.durationMs} >= 0`),
-    check(
       "review_media_kind_check",
       sql`${table.kind} = ANY (ARRAY['recording'::text, 'still'::text])`,
     ),
@@ -264,6 +234,5 @@ export const reviewMessage = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "review_message_author_id_fkey",
     }),
-    check("review_message_body_check", sql`length(btrim(${table.body})) >= 1`),
   ],
 );

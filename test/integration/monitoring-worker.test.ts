@@ -1,14 +1,8 @@
 import { expect, test } from "bun:test";
-import type { createForgejoClient } from "#forge/forge";
-import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/agent/turn-store";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import type { clarifyProjectInput } from "../../apps/kabiro/src/agents/orchestrator/input";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
-import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
-import type { diagnoseMonitoringIncident } from "../../apps/kabiro/src/integrations/monitoring/diagnosis";
 import { createMonitoringWorker } from "../../apps/kabiro/src/integrations/monitoring/worker";
-import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
@@ -90,7 +84,7 @@ async function withMonitoring<T>(
   }
 }
 
-test("Inputs prepare one unapproved Ticket without dev authority, deduplicate webhooks and block non-dev autofix", async () => {
+test("Inputs prepare one unapproved Ticket without dev authority, deduplicate webhooks and never delegate auto-merge", async () => {
   await withMonitoring(async ({ f, makeWorker }) => {
     let calls = 0;
     await f.addSource("personal");
@@ -138,17 +132,20 @@ test("Inputs prepare one unapproved Ticket without dev authority, deduplicate we
       await f.database
         .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
     ).toHaveLength(0);
-    await expect(
-      f.controller.save(f.projectId, f.userId, {
-        id: uid(),
-        commandId: uid(),
-        expectedVersion: 0,
-        name: "Disallowed Autofix",
-        enabled: true,
-        delegation: "application-fix-and-delivery",
-        connectionIds: [f.source.id],
-      }),
-    ).rejects.toThrow("Developer");
+
+    // Even if a caller passes legacy application-fix-and-delivery, Kabiro normalizes to prepare-ticket.
+    const hookId = uid();
+    await f.controller.save(f.projectId, f.userId, {
+      id: hookId,
+      commandId: uid(),
+      expectedVersion: 0,
+      name: "Normalized hook",
+      enabled: true,
+      delegation: "application-fix-and-delivery",
+      connectionIds: [f.source.id],
+    });
+    const updatedView = await f.controller.view(f.projectId, f.userId);
+    expect(updatedView.hooks.find((h) => h.id === hookId)?.delegation).toBe("prepare-ticket");
   });
 });
 
@@ -216,16 +213,11 @@ test("Input policies freeze shared sources, exclude personal sources and enforce
   }, false);
 });
 
-test("Autofix ignores personal overrides, commissions one delegated Build and fences queued work on disable", async () => {
+test("Monitoring diagnosis ignores personal overrides, prepares an unapproved Ticket for human review and blocks queued work on disable", async () => {
   await withMonitoring(async ({ f, makeWorker }) => {
-    const turns = createAgentTurnStore(f.database);
     const settings = createModelSettingsController(f.database);
     const skills = createSkillController(f.database);
-    const adm = createChangeAdmission(f.database, (sql, ctx) =>
-      settings.resolve("build", sql, ctx),
-    );
     let diagnoses = 0;
-    let commissioned = 0;
     await settings.setPersonal(f.projectId, f.userId, {
       version: 0,
       planningModelId: "owned-personal-model",
@@ -241,8 +233,8 @@ test("Autofix ignores personal overrides, commissions one delegated Build and fe
           key: "personal-guidance",
           name: "Private guidance",
           description: "Private",
-          instructions: "Must not reach background Autofix.",
-          roles: ["build"],
+          instructions: "Must not reach background monitoring.",
+          roles: ["planning"],
           references: [],
         },
       },
@@ -253,7 +245,7 @@ test("Autofix ignores personal overrides, commissions one delegated Build and fe
         ...privSkill,
         scope: "personal",
         projectId: f.projectId,
-        role: "build",
+        role: "planning",
         state: "enable",
         expectedVersion: 0,
       },
@@ -261,81 +253,56 @@ test("Autofix ignores personal overrides, commissions one delegated Build and fe
       f.projectId,
     );
     const incidentId = await f.receive();
-    const diagnose: typeof diagnoseMonitoringIncident = async (input) => {
+    const prepare: typeof clarifyProjectInput = async (input) => {
       diagnoses++;
       expect(input.modelId).toBe("owned-shared-model");
-      expect(input.assignment.connectionId).toBe(f.source.id);
+      expect(input.assignments[0]?.connectionId).toBe(f.source.id);
+      expect(input.skillAssignment.revisionIds).not.toContain(privSkill.revisionId);
       await input.authorize();
       await input.usage.begin();
       await input.usage.settle("completed");
       return diagnosis;
     };
     const worker = makeWorker(
-      {
-        code: {
-          codePaths: async () => ({ commitSha: codeCommit, paths: [], truncated: false }),
-          code: deny("No additional reads"),
-        },
-        changes: {
-          start: async (tid, userId, impl) => {
-            if (!impl) throw new Error("Missing Build admission");
-            commissioned++;
-            await f.database.client.begin(async (sql) => {
-              const [approved] = await sql<
-                { id: string }[]
-              >`SELECT requirement_approval_id AS id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`;
-              if (!approved) throw new Error("Missing delegated requirements");
-              const cid = uid();
-              await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-                VALUES(${cid},${f.projectId},${tid},${approved.id},${`kabiro/change-${cid.replaceAll("-", "").slice(0, 12)}`},${codeCommit},'active',${userId})`;
-              await impl.admitBuild(sql, cid);
-            });
-            return null;
-          },
-        },
-        agent: {
-          admitStartIn: (sql, cid, userId, commandId) =>
-            adm.admitIn(sql, cid, userId, { kind: "change-start", commandId }),
-        },
-        diagnose,
-      },
-      "Pending Build cannot deliver",
+      { prepare },
+      "Monitoring must prepare Tickets for human review, never auto-commission or auto-merge",
     );
     await worker.project(f.projectId);
     await worker.project(f.projectId);
     expect(diagnoses).toBe(1);
-    expect(commissioned).toBe(1);
-    const initial = await turns.getByCommand(incidentId);
-    if (initial?.authority.mode !== "build") throw new Error("Missing admitted Build");
-    expect(initial.authority.modelId).toBe("owned-shared-model");
-    expect(initial.authority.skillRevisionIds).not.toContain(privSkill.revisionId);
+    const [prepared] = await f.database.client<
+      { state: string; ticketId: string | null }[]
+    >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${incidentId}`;
+    expect(prepared?.state).toBe("prepared");
+    const tid = must(prepared?.ticketId ?? undefined);
+    expect(
+      await f.database
+        .client`SELECT id FROM kabiro.ticket WHERE id=${tid} AND requirement_approval_id IS NOT NULL`,
+    ).toHaveLength(0);
+    expect(await f.database.client`SELECT id FROM kabiro.change`).toHaveLength(0);
+    expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
 
-    // Disabling the hook blocks execution of the queued Build turn and blocks the incident.
+    // Disabling the hook blocks queued work without running inference or creating a Ticket.
+    const secondIncident = await f.receive("second-defect");
     await f.controller.change(f.projectId, f.hookId, f.userId, "disable", {
       commandId: uid(),
       expectedVersion: 1,
     });
-    const claimed = await turns.claimPending(initial.id);
-    if (!claimed?.ownerToken) throw new Error("Missing pending lease");
-    expect(await turns.validateExecution(initial.id, claimed.ownerToken)).toBe(false);
-    await turns.releasePending(initial.id, claimed.ownerToken);
     await worker.project(f.projectId);
-    expect((await f.controller.view(f.projectId, f.userId)).incidents[0]).toMatchObject({
-      state: "blocked",
-    });
+    expect(diagnoses).toBe(1);
+    const [blocked] = await f.database.client<
+      { state: string; ticketId: string | null }[]
+    >`SELECT state,ticket_id AS "ticketId" FROM kabiro.monitoring_incident WHERE id=${secondIncident}`;
+    expect(blocked).toEqual({ state: "blocked", ticketId: null });
   });
 });
 
-test("Monitoring settles insufficient/expired diagnoses safely and settles terminal incomplete reviews as blocked", async () => {
+test("Monitoring settles insufficient and expired diagnoses safely", async () => {
   await withMonitoring(async ({ f, makeWorker }) => {
     let calls = 0;
     const worker = makeWorker(
       {
-        code: {
-          codePaths: async () => ({ commitSha: codeCommit, paths: [], truncated: false }),
-          code: deny("No code reads"),
-        },
-        diagnose: async () => {
+        prepare: async () => {
           calls++;
           return {
             ...diagnosis,
@@ -346,7 +313,7 @@ test("Monitoring settles insufficient/expired diagnoses safely and settles termi
           };
         },
       },
-      "Non-fix must not commission Build",
+      "Non-fix must not trigger side effects",
     );
     await f.receive("missing-context");
     await worker.project(f.projectId);
@@ -363,51 +330,6 @@ test("Monitoring settles insufficient/expired diagnoses safely and settles termi
     expect(inc).toEqual({ state: "uncertain", ticketId: null });
     expect(calls).toBe(1);
   });
-
-  // Incomplete candidate review settles as blocked without approving Delivery.
-  const rf = await candidateReviewFixture(undefined, undefined, true);
-  const forbidden = deny("Incomplete review must not deliver");
-  let worker: Worker | undefined;
-  try {
-    const turn = await rf.activeReview();
-    await rf.turns.settle(turn.id, turn.ownerToken, "completed", "Mismatch", async (sql) => {
-      await sql`UPDATE kabiro.candidate_review SET state='incomplete',completed_at=now() WHERE id=${rf.reviewID}`;
-      await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${rf.changeID}`;
-    });
-    const delivery = createDeliveryController(
-      rf.database,
-      {
-        startVerification: forbidden,
-        startStagingReplacement: forbidden,
-        pause: forbidden,
-        stop: forbidden,
-      },
-      { prompt: forbidden },
-      forbidden,
-      {
-        client: new Proxy({} as ReturnType<typeof createForgejoClient>, { get: () => forbidden }),
-        owner: "owned",
-      },
-    );
-    const snapshot = await delivery.get(rf.changeID);
-    worker = createMonitoringWorker(
-      rf.database,
-      workerDefaults({} as WorkerInput["mcp"], "Must not deliver", {
-        delivery: { get: async () => snapshot, approve: forbidden },
-        diagnose: forbidden,
-        prepare: forbidden,
-      }),
-    );
-    await worker.project(rf.projectID);
-    const [inc] = await rf.database.client<
-      { state: string; reason: string | null }[]
-    >`SELECT state,reason FROM kabiro.monitoring_incident WHERE id=${must(rf.monitoring).incidentID}`;
-    expect(inc?.state).toBe("blocked");
-    expect(inc?.reason).toContain("human decision");
-  } finally {
-    await worker?.close();
-    await rf.dispose();
-  }
 }, 60_000);
 
 test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"] as const)(
@@ -418,7 +340,7 @@ test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"
       const incId = await f.receive(`revoked-${rev}`);
       const worker = makeWorker(
         {
-          diagnose: async (input) => {
+          prepare: async (input) => {
             await input.authorize();
             await input.observe({
               kind: "code",
@@ -447,7 +369,7 @@ test.each(["credential-epoch", "source-policy", "hook-delegation", "owner-token"
             return diagnosis;
           },
         },
-        "Revoked diagnosis cannot create a Change",
+        "Revoked diagnosis cannot create a Ticket",
       );
       await worker.project(f.projectId);
       const [inc] = await f.database.client<
@@ -469,7 +391,7 @@ test("Monitoring shutdown aborts and joins an in-flight diagnosis", async () => 
   try {
     await withMonitoring(async ({ f, makeWorker }) => {
       const worker = makeWorker({
-        diagnose: async (input) => {
+        prepare: async (input) => {
           if (!input.signal) throw new Error("Missing signal");
           entered.resolve(input.signal);
           await finish.promise;

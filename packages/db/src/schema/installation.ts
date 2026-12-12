@@ -1,6 +1,4 @@
-import { sql } from "drizzle-orm";
 import {
-  check,
   foreignKey,
   integer,
   jsonb,
@@ -12,21 +10,11 @@ import {
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
-export const schemaMigration = kabiroSchema.table(
-  "schema_migration",
-  {
-    version: integer("version").primaryKey().notNull(),
-    appliedAt: timestamp("applied_at", { withTimezone: true }).defaultNow().notNull(),
-    sourceDigest: text("source_digest").notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    check("schema_migration_version_check", sql`${table.version} >= 1`),
-    check(
-      "schema_migration_source_digest_check",
-      sql`${table.sourceDigest} ~ '^[a-f0-9]{64}$'::text`,
-    ),
-  ],
-);
+export const schemaMigration = kabiroSchema.table("schema_migration", {
+  version: integer("version").primaryKey().notNull(),
+  appliedAt: timestamp("applied_at", { withTimezone: true }).defaultNow().notNull(),
+  sourceDigest: text("source_digest").notNull(),
+});
 
 export const installationSetting = kabiroSchema.table(
   "installation_setting",
@@ -43,9 +31,5 @@ export const installationSetting = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "installation_setting_updated_by_fkey",
     }),
-    check(
-      "installation_setting_payload_check",
-      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
-    ),
   ],
 );

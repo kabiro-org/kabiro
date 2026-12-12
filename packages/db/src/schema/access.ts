@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  check,
   foreignKey,
   index,
   jsonb,
@@ -79,10 +78,6 @@ export const accountAccess = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "account_access_user_id_fkey",
     }).onDelete("cascade"),
-    check(
-      "account_access_external_identities_array_check",
-      sql`jsonb_typeof(${table.externalIdentities}) = 'array'::text`,
-    ),
   ],
 );
 

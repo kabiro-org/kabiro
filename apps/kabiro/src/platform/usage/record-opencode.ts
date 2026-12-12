@@ -10,8 +10,27 @@ import { createUsageJournal, drainOpenCodeUsage, listOpenCodeSessionTree } from 
 type Database = ReturnType<typeof createDatabase>;
 type Client = ReturnType<typeof createOpenCodeClient>;
 
+const sessionLog = (client: Client, sessionID: string) => (after: number) =>
+  client.session.log({ sessionID, after, follow: false }, { signal: AbortSignal.timeout(5000) });
+
 export function createRecordedOpenCodeUsage(database: Database) {
   const journal = createUsageJournal(database);
+
+  const attemptOperations = (attemptID: string) =>
+    database.db
+      .select({
+        id: usageOperation.id,
+        createdAt: usageOperation.createdAt,
+        turnID: agentTurn.id,
+        sessionID: sql<string>`${agentTurn.codingSessionId}`,
+      })
+      .from(agentTurn)
+      .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
+      .where(
+        and(isNotNull(agentTurn.codingPromptId), eq(agentTurn.codingRuntimeAttemptId, attemptID)),
+      )
+      .orderBy(asc(usageOperation.createdAt));
+
   async function drain(
     turnID: string,
     client: Client,
@@ -19,17 +38,16 @@ export function createRecordedOpenCodeUsage(database: Database) {
     sessionIDs?: readonly string[],
   ) {
     const operationID = `turn:${turnID}`;
-    const admitted = await database.db
+    const [admitted] = await database.db
       .select({ id: usageOperation.id })
       .from(usageOperation)
       .where(eq(usageOperation.id, operationID));
-    if (!admitted.length) return;
+    if (!admitted) return;
     const current = alias(usageOperation, "current");
     const currentTurn = alias(agentTurn, "current_turn");
     const [next] = await database.db
       .select({
-        id: usageOperation.id,
-        created_at: usageOperation.createdAt,
+        createdAt: usageOperation.createdAt,
         replayCursors: usageOperation.replayCursors,
       })
       .from(usageOperation)
@@ -52,17 +70,11 @@ export function createRecordedOpenCodeUsage(database: Database) {
       await drainOpenCodeUsage({
         sessionID,
         after: await journal.cursor(operationID, sessionID),
-        log: (after) =>
-          client.session.log(
-            { sessionID, after, follow: false },
-            { signal: AbortSignal.timeout(5000) },
-          ),
+        log: sessionLog(client, sessionID),
         record: (entry, sequence) => {
           if (
             (ceiling !== null && sequence > ceiling) ||
-            (next &&
-              !boundary &&
-              Date.parse(entry.occurredAt) >= new Date(next.created_at).getTime())
+            (next && !boundary && Date.parse(entry.occurredAt) >= next.createdAt.getTime())
           )
             return Promise.resolve();
           return journal.record(operationID, entry, { sessionID, sequence });
@@ -76,36 +88,36 @@ export function createRecordedOpenCodeUsage(database: Database) {
       });
     }
   }
+
   return {
     drain,
     async prepare(turnID: string, client: Client, root: string) {
       const operationID = `turn:${turnID}`;
-      const existing = await database.db
+      const [existing] = await database.db
         .select({ id: usageOperation.id })
         .from(usageOperation)
         .where(eq(usageOperation.id, operationID));
-      if (existing.length) return;
+      if (existing) return;
       const [turn] = await database.db
         .select({
-          project_id: agentTurn.projectId,
-          created_by: agentTurn.createdBy,
+          projectID: agentTurn.projectId,
+          createdBy: agentTurn.createdBy,
           provider: modelConnectionVersion.provider,
           model: sql<string>`${agentTurn.authority}->>'modelId'`,
         })
         .from(agentTurn)
         .leftJoin(
           modelConnectionVersion,
-          sql`
-        ${modelConnectionVersion.connectionId}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
-        AND ${modelConnectionVersion.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
+          sql`${modelConnectionVersion.connectionId}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
+            AND ${modelConnectionVersion.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
         )
         .where(eq(agentTurn.id, turnID));
       if (!turn) throw new Error("Usage needs an admitted Build turn");
       const provider = turn.provider ?? "openai";
       // Finish the previous owner before freezing the next turn's baseline, including late titles.
       const current = alias(agentTurn, "current");
-      const previous = await database.db
-        .select({ turn_id: agentTurn.id })
+      const [previous] = await database.db
+        .select({ turnID: agentTurn.id })
         .from(agentTurn)
         .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
         .innerJoin(current, eq(current.id, turnID))
@@ -120,18 +132,14 @@ export function createRecordedOpenCodeUsage(database: Database) {
         )
         .orderBy(desc(usageOperation.createdAt))
         .limit(1);
-      if (previous[0]) await drain(previous[0].turn_id, client, root);
+      if (previous) await drain(previous.turnID, client, root);
       // Capture prior Session watermarks before this turn can dispatch paid inference.
       const baselines: Array<{ sessionID: string; sequence: number }> = [];
       for (const sessionID of await listOpenCodeSessionTree(client, root)) {
         const sequence = await drainOpenCodeUsage({
           sessionID,
           after: 0,
-          log: (after) =>
-            client.session.log(
-              { sessionID, after, follow: false },
-              { signal: AbortSignal.timeout(5000) },
-            ),
+          log: sessionLog(client, sessionID),
           record: async () => {},
           advance: async () => {},
         });
@@ -140,8 +148,8 @@ export function createRecordedOpenCodeUsage(database: Database) {
       await journal.begin(
         {
           id: operationID,
-          projectID: turn.project_id,
-          userID: turn.created_by,
+          projectID: turn.projectID,
+          userID: turn.createdBy,
           purpose: "coding",
           engine: "opencode",
           provider,
@@ -158,7 +166,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
     ) {
       const operationID = `turn:${turnID}`;
       const [operation] = await database.db
-        .select({ created_at: usageOperation.createdAt })
+        .select({ createdAt: usageOperation.createdAt })
         .from(usageOperation)
         .where(and(eq(usageOperation.id, operationID), isNull(usageOperation.settledAt)));
       if (!operation) return;
@@ -168,41 +176,24 @@ export function createRecordedOpenCodeUsage(database: Database) {
           source: "unobserved",
           outcome,
           counters: unknownCounters(),
-          occurredAt: new Date(operation.created_at).toISOString(),
+          occurredAt: operation.createdAt.toISOString(),
         });
       await journal.settle(operationID, outcome);
     },
     async drainAttempt(attemptID: string, client: Client) {
-      const pending = await database.db
-        .select({
-          turn_id: agentTurn.id,
-          session_id: sql<string>`${agentTurn.codingSessionId}`,
-        })
-        .from(agentTurn)
-        .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
-        .where(
-          and(isNotNull(agentTurn.codingPromptId), eq(agentTurn.codingRuntimeAttemptId, attemptID)),
-        )
-        .orderBy(asc(usageOperation.createdAt));
-      for (const input of pending) await drain(input.turn_id, client, input.session_id);
+      for (const op of await attemptOperations(attemptID))
+        await drain(op.turnID, client, op.sessionID);
     },
     async markUnavailable(attemptID: string) {
-      const pending = await database.db
-        .select({ id: usageOperation.id, created_at: usageOperation.createdAt })
-        .from(agentTurn)
-        .innerJoin(usageOperation, sql`${usageOperation.id}='turn:'||${agentTurn.id}`)
-        .where(
-          and(isNotNull(agentTurn.codingPromptId), eq(agentTurn.codingRuntimeAttemptId, attemptID)),
-        );
-      for (const operation of pending) {
-        await journal.record(operation.id, {
+      for (const op of await attemptOperations(attemptID)) {
+        await journal.record(op.id, {
           eventID: "storage-unavailable",
           source: "unobserved",
           outcome: "unknown",
           counters: unknownCounters(),
-          occurredAt: new Date(operation.created_at).toISOString(),
+          occurredAt: op.createdAt.toISOString(),
         });
-        await journal.settle(operation.id, "unknown");
+        await journal.settle(op.id, "unknown");
       }
     },
   };

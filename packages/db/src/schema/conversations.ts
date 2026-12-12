@@ -75,8 +75,6 @@ export const conversationEntry = kabiroSchema.table(
       table.conversationId,
       table.ordinal,
     ),
-    check("conversation_entry_body_check", sql`length(${table.body}) <= 12000`),
-    check("conversation_entry_ordinal_check", sql`${table.ordinal} > 0`),
     check(
       "conversation_entry_kind_check",
       sql`${table.kind} IN ('user-message', 'agent-message', 'question', 'answer', 'requirement')`,
@@ -141,27 +139,10 @@ export const conversationContext = kabiroSchema.table(
       table.ordinal,
     ),
     unique("conversation_context_command_id_key").on(table.commandId),
-    check(
-      "conversation_context_check",
-      sql`(${table.kind} = 'coding'::text) = (${table.changeId} IS NOT NULL)`,
-    ),
-    check(
-      "conversation_context_check1",
-      sql`(${table.kind} = 'coding'::text) = (${table.mode} = 'build'::text)`,
-    ),
     check("conversation_context_mode_check", sql`${table.mode} IN ('plan', 'build')`),
-    check(
-      "conversation_context_check2",
-      sql`(${table.kind} = 'coding'::text) OR ((${table.nativeSessionId} IS NULL) AND (${table.archivedSession} IS NULL) AND (NOT ${table.original}))`,
-    ),
     check(
       "conversation_context_kind_check",
       sql`${table.kind} = ANY (ARRAY['research'::text, 'coding'::text])`,
-    ),
-    check("conversation_context_ordinal_check", sql`${table.ordinal} > 0`),
-    check(
-      "conversation_context_title_check",
-      sql`(length(${table.title}) >= 1) AND (length(${table.title}) <= 200)`,
     ),
   ],
 );
@@ -212,15 +193,10 @@ export const ticketConversation = kabiroSchema.table(
       foreignColumns: [ticket.id, ticket.projectId],
       name: "ticket_conversation_ticket_id_project_id_fkey",
     }).onDelete("restrict"),
-    check("ticket_conversation_version_check", sql`${table.version} > 0`),
     check(
       "ticket_conversation_space_values_check",
       sql`${table.space} IN ('project', 'system', 'agents')`,
     ),
     check("ticket_conversation_mode_check", sql`${table.mode} IN ('plan', 'build')`),
-    check(
-      "ticket_conversation_space_check",
-      sql`(${table.ticketId} IS NULL) OR (${table.space} = 'project'::text)`,
-    ),
   ],
 );

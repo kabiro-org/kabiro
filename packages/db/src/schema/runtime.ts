@@ -189,11 +189,6 @@ export const runtimeAttempt = kabiroSchema.table(
     unique("runtime_attempt_verification_identity_unique").on(table.id, table.verificationId),
     unique("runtime_attempt_actor_uid_key").on(table.actorUid),
     check(
-      "runtime_attempt_binding_delete_check",
-      sql`(${table.deletedAt} IS NULL) OR (${table.deleteIntendedAt} IS NOT NULL)`,
-    ),
-    check("runtime_attempt_generation_check", sql`${table.generation} > 0`),
-    check(
       "runtime_attempt_state_check",
       sql`${table.state} IN ('create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')`,
     ),
@@ -212,14 +207,6 @@ export const runtimeAttempt = kabiroSchema.table(
       ) IS TRUE`,
     ),
     check("runtime_attempt_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
-    check(
-      "runtime_attempt_browser_sessions_array_check",
-      sql`jsonb_typeof(${table.browserSessions}) = 'array'::text`,
-    ),
-    check(
-      "runtime_attempt_preview_desktop_object_check",
-      sql`(${table.previewDesktop} IS NULL) OR (jsonb_typeof(${table.previewDesktop}) = 'object'::text)`,
-    ),
   ],
 );
 
@@ -262,29 +249,12 @@ export const substrateProvision = kabiroSchema.table(
       sql`${table.kind} = ANY (ARRAY['workspace'::text, 'verification'::text, 'staging'::text, 'publication'::text])`,
     ),
     check(
-      "substrate_provision_generation_check",
-      sql`(${table.generation} > 0) AND (${table.generation} <= '9007199254740991'::bigint)`,
-    ),
-    check(
       "substrate_provision_attempt_check",
       sql`(${table.kind} = 'workspace'::text) = (${table.runtimeAttemptId} IS NULL)`,
     ),
     check(
       "substrate_provision_project_check",
       sql`(${table.kind} = ANY (ARRAY['staging'::text, 'publication'::text])) = (${table.projectId} IS NOT NULL)`,
-    ),
-    check(
-      "substrate_provision_publication_generation_check",
-      sql`(${table.kind} <> 'publication'::text) OR (${table.generation} = 1)`,
-    ),
-    check(
-      "substrate_provision_promotion_check",
-      sql`((${table.intent} ->> 'promotionID'::text) IS NULL) OR ((${table.kind} = 'staging'::text) AND (${table.generation} = 1))`,
-    ),
-    check(
-      "substrate_provision_declaration_check",
-      sql`((${table.kind} <> 'staging'::text) OR (jsonb_typeof((${table.intent} -> 'declaration'::text)) = 'object'::text))
-        AND ((${table.kind} <> 'publication'::text) OR (${table.intent} -> 'declaration'::text) IS NULL OR (${table.intent} -> 'declaration'::text) = 'null'::jsonb)`,
     ),
   ],
 );

@@ -7,6 +7,13 @@ import { createAccessController } from "../access/api";
 import { createContractRates } from "./contract-rates";
 import { createUsagePolicy } from "./policy";
 
+const rateRowSchema = z.object({
+  provider: z.string(),
+  model: z.string(),
+  version: z.number(),
+  rate: usageRate.nullable(),
+});
+
 export function createUsageService(
   database: ReturnType<typeof createDatabase>,
   providedAccess?: Pick<
@@ -24,18 +31,7 @@ export function createUsageService(
     set: policies.set,
     setRate: rates.set,
     async rates(userID: string) {
-      return {
-        rates: z
-          .array(
-            z.object({
-              provider: z.string(),
-              model: z.string(),
-              version: z.number(),
-              rate: usageRate.nullable(),
-            }),
-          )
-          .parse(await rates.list(userID)),
-      };
+      return { rates: z.array(rateRowSchema).parse(await rates.list(userID)) };
     },
     async compute(userID: string, projectID: string | null) {
       if (projectID) await access.requireProject(userID, projectID);
@@ -60,16 +56,18 @@ export function createUsageService(
       // Actor-level limits are allocations, not measured consumption. The
       // pinned API does not return per-Actor CPU/RAM samples. Never substitute
       // a shared Worker Pod's aggregate or report missing data as zero.
-      const values = attempts.slice(0, 16).map((attempt) => ({
-        id: attempt.id,
-        kind: attempt.kind ?? "development",
-        startedAt: new Date(attempt.createdAt).toISOString(),
-        status: "unavailable",
-        timestamp: null,
-        cpuMilli: null,
-        memoryMiB: null,
-      }));
-      return currentComputeView.parse({ observations: values, hasMore: attempts.length > 16 });
+      return currentComputeView.parse({
+        hasMore: attempts.length > 16,
+        observations: attempts.slice(0, 16).map((attempt) => ({
+          id: attempt.id,
+          kind: attempt.kind ?? "development",
+          startedAt: new Date(attempt.createdAt).toISOString(),
+          status: "unavailable",
+          timestamp: null,
+          cpuMilli: null,
+          memoryMiB: null,
+        })),
+      });
     },
   };
 }

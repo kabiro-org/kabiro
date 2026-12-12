@@ -14,9 +14,9 @@ import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority"
 
 export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
-type AllocationSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
-export async function computeAllocationIn(sql: AllocationSQL, projectID: string | null) {
+export async function computeAllocationIn(sql: SQL, projectID: string | null) {
   const [allocation] = await sql<ComputeAllocation[]>`
     WITH allocations AS (
       SELECT coalesce((attempt.meta#>>'{bindingIntent,resources,cpuMilli}')::int,1500) AS cpu,
@@ -57,7 +57,6 @@ export async function computeAllocationIn(sql: AllocationSQL, projectID: string 
   return allocation;
 }
 
-type SQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
 export async function policyIn(sql: SQL, projectID: string | null) {
   const rows = await drizzleTransaction(sql)
     .select({
@@ -80,6 +79,7 @@ export async function policyIn(sql: SQL, projectID: string | null) {
     version: Number(projectID ? (project?.version ?? 0) : (kabiro?.version ?? 0)),
   };
 }
+
 async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: string) {
   const [usage] = await sql<
     Array<{
@@ -90,20 +90,27 @@ async function queryCodingUsageIn(sql: SQL, projectID: string | null, timezone: 
       reset: Date;
     }>
   >`
-    WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone} AS starts,
-      (date_trunc('month',now() AT TIME ZONE ${timezone})+interval '1 month') AT TIME ZONE ${timezone} AS ends)
-    SELECT coalesce(sum(entry.known_nano_usd),0)::text AS "kabiroCost",
-      coalesce(bool_or(operation.id IS NOT NULL AND ((operation.rate IS NULL AND operation.created_at>=period.starts) OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL) OR
-        (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts))),false) AS "kabiroUnknown",
-      coalesce(sum(entry.known_nano_usd) FILTER (WHERE operation.project_id=${projectID}::uuid),0)::text AS "projectCost",
-      coalesce(bool_or((operation.rate IS NULL AND operation.created_at>=period.starts) OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL) OR
-        (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts))
-        FILTER (WHERE operation.id IS NOT NULL AND operation.project_id=${projectID}::uuid),false) AS "projectUnknown",
-      (SELECT ends FROM period) AS reset FROM period
-    LEFT JOIN kabiro.usage_operation operation ON operation.purpose='coding'
-    LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-      AND entry.occurred_at>=period.starts AND entry.occurred_at<period.ends
-    WHERE operation.id IS NULL OR entry.event_id IS NOT NULL OR operation.created_at>=period.starts`;
+    WITH period AS (
+      SELECT date_trunc('month',now() AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone} AS starts,
+        (date_trunc('month',now() AT TIME ZONE ${timezone})+interval '1 month') AT TIME ZONE ${timezone} AS ends
+    ),
+    rows AS (
+      SELECT operation.id, operation.project_id, entry.known_nano_usd,
+        ((operation.rate IS NULL AND operation.created_at>=period.starts)
+          OR (entry.event_id IS NOT NULL AND entry.nano_usd IS NULL)
+          OR (entry.event_id IS NULL AND operation.settled_at IS NOT NULL AND operation.created_at>=period.starts)) AS is_unknown
+      FROM period
+      LEFT JOIN kabiro.usage_operation operation ON operation.purpose='coding'
+      LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
+        AND entry.occurred_at>=period.starts AND entry.occurred_at<period.ends
+      WHERE operation.id IS NULL OR entry.event_id IS NOT NULL OR operation.created_at>=period.starts
+    )
+    SELECT coalesce(sum(known_nano_usd),0)::text AS "kabiroCost",
+      coalesce(bool_or(id IS NOT NULL AND is_unknown),false) AS "kabiroUnknown",
+      coalesce(sum(known_nano_usd) FILTER (WHERE project_id=${projectID}::uuid),0)::text AS "projectCost",
+      coalesce(bool_or(is_unknown) FILTER (WHERE id IS NOT NULL AND project_id=${projectID}::uuid),false) AS "projectUnknown",
+      (SELECT ends FROM period) AS reset
+    FROM rows`;
   return usage;
 }
 
@@ -111,7 +118,6 @@ function buildCodingBudget(
   policy: Awaited<ReturnType<typeof policyIn>>,
   usage: Awaited<ReturnType<typeof queryCodingUsageIn>>,
   projectID: string | null,
-  continuation: boolean,
 ) {
   const reset = usage?.reset ? new Date(usage.reset).toISOString() : null;
   const scopeEntries = [
@@ -132,69 +138,34 @@ function buildCodingBudget(
         ]
       : []),
   ];
-  const results = scopeEntries.map((entry) => {
-    const decision = codingDecision({
+  const scopes = scopeEntries.map((entry) => ({
+    ...codingDecision({
       policy: entry.policy,
       knownNanoUSD: BigInt(entry.cost),
       unknown: entry.unknown,
-      continuation,
-    });
-    return {
-      ...decision,
-      scope: entry.scope,
-      incomplete: entry.unknown,
-      knownNanoUSD: entry.cost,
-      reset,
-    };
-  });
+    }),
+    scope: entry.scope,
+    incomplete: entry.unknown,
+    knownNanoUSD: entry.cost,
+    reset,
+  }));
   return {
     ...policy,
-    scopes: results,
-    allowed: results.every((value) => value.allowed),
-    reason: results.find((value) => !value.allowed)?.reason ?? null,
+    scopes,
+    allowed: scopes.every((value) => value.allowed),
+    reason: scopes.find((value) => !value.allowed)?.reason ?? null,
   };
 }
 
 export async function codingBudgetIn(
   sql: SQL,
   projectID: string | null,
-  continuation: boolean,
+  _continuation = false,
   _options: { lock?: boolean } = {},
 ) {
   const policy = await policyIn(sql, projectID);
   const usage = await queryCodingUsageIn(sql, projectID, policy.timezone);
-  return buildCodingBudget(policy, usage, projectID, continuation);
-}
-type PolicyCommandInput = typeof executionPolicyCommand._output;
-type TransactionDB = ReturnType<typeof drizzleTransaction>;
-
-async function resolveUpdatedPolicyTimezoneIn(
-  db: TransactionDB,
-  projectID: string | null,
-  current: Awaited<ReturnType<typeof policyIn>>,
-  input: PolicyCommandInput,
-): Promise<string | null> {
-  if (current.version !== input.version)
-    throw new CommandError("conflict", "Usage settings changed; reload before saving");
-  if (
-    projectID &&
-    (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
-  )
-    throw new CommandError("forbidden", "Project settings may only tighten Kabiro restrictions");
-  const timezone = projectID ? null : (input.timezone ?? current.timezone);
-  if (!projectID && timezone !== current.timezone) {
-    const existing = await db
-      .select({ id: usageOperation.id })
-      .from(usageOperation)
-      .where(eq(usageOperation.purpose, "coding"))
-      .limit(1);
-    if (existing.length)
-      throw new CommandError(
-        "conflict",
-        "The installation timezone is fixed once Coding usage exists",
-      );
-  }
-  return timezone;
+  return buildCodingBudget(policy, usage, projectID);
 }
 
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
@@ -216,6 +187,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     if (manage && !manager) throw new CommandError("forbidden", "Project management is required");
     return { systemManager: Boolean(admin.length), manager };
   }
+
   return {
     async get(actorID: string, projectID: string | null) {
       const [rights, policy] = await Promise.all([
@@ -254,15 +226,15 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             AND (${rights.manager} OR operation.user_id=${actorID})
           GROUP BY operation.provider,operation.model,operation.purpose ORDER BY operation.purpose,operation.provider,operation.model`,
         database.client<Array<{ knownNanoUSD: string; incomplete: boolean }>>`
+          WITH period AS (SELECT date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts)
           SELECT coalesce(sum(entry.known_nano_usd),0)::text AS "knownNanoUSD",coalesce(bool_or(entry.nano_usd IS NULL),false) AS incomplete
-          FROM kabiro.usage_operation operation LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
-            AND entry.occurred_at>=date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone}
-            AND entry.occurred_at<now()
+          FROM kabiro.usage_operation operation CROSS JOIN period LEFT JOIN kabiro.usage_entry entry ON entry.operation_id=operation.id
+            AND entry.occurred_at>=period.starts AND entry.occurred_at<now()
           WHERE operation.purpose<>'coding' AND (${projectID}::uuid IS NULL OR operation.project_id=${projectID})
-            AND (entry.event_id IS NOT NULL OR operation.created_at>=date_trunc('month',now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone})`,
+            AND (entry.event_id IS NOT NULL OR operation.created_at>=period.starts)`,
         computeAllocationIn(database.client, projectID),
       ]);
-      const budget = buildCodingBudget(policy, usage, projectID, false);
+      const budget = buildCodingBudget(policy, usage, projectID);
       // Members may see inherited restrictions, never another Project's consumption.
       return {
         ...budget,
@@ -281,13 +253,34 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       return database.client.begin(async (sql) => {
         await authorize(sql, actorID, projectID, true);
         const db = drizzleTransaction(sql);
-        const scope = projectID ?? "kabiro";
         const current = await policyIn(sql, projectID);
-        const timezone = await resolveUpdatedPolicyTimezoneIn(db, projectID, current, input);
+        if (current.version !== input.version)
+          throw new CommandError("conflict", "Usage settings changed; reload before saving");
+        if (
+          projectID &&
+          (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
+        )
+          throw new CommandError(
+            "forbidden",
+            "Project settings may only tighten Kabiro restrictions",
+          );
+        const timezone = projectID ? null : (input.timezone ?? current.timezone);
+        if (!projectID && timezone !== current.timezone) {
+          const existing = await db
+            .select({ id: usageOperation.id })
+            .from(usageOperation)
+            .where(eq(usageOperation.purpose, "coding"))
+            .limit(1);
+          if (existing.length)
+            throw new CommandError(
+              "conflict",
+              "The installation timezone is fixed once Coding usage exists",
+            );
+        }
         const [updated] = await db
           .insert(policyTable)
           .values({
-            scope,
+            scope: projectID ?? "kabiro",
             version: current.version + 1,
             policy: input.policy,
             timezone,

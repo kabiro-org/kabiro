@@ -51,14 +51,9 @@ export const usageOperation = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "usage_operation_user_id_fkey",
     }),
-    check("usage_operation_check", sql`(${table.settledAt} IS NULL) = (${table.outcome} IS NULL)`),
     check(
       "usage_operation_engine_check",
       sql`${table.engine} = ANY (ARRAY['opencode'::text, 'mastra'::text])`,
-    ),
-    check(
-      "usage_operation_id_check",
-      sql`(length(${table.id}) >= 1) AND (length(${table.id}) <= 400)`,
     ),
     check(
       "usage_operation_outcome_check",
@@ -67,10 +62,6 @@ export const usageOperation = kabiroSchema.table(
     check(
       "usage_operation_purpose_check",
       sql`${table.purpose} = ANY (ARRAY['coding'::text, 'research'::text, 'requirements'::text, 'wiki'::text, 'setup'::text, 'probe'::text, 'learning'::text])`,
-    ),
-    check(
-      "usage_operation_replay_cursors_check",
-      sql`jsonb_typeof(${table.replayCursors}) = 'object'::text`,
     ),
   ],
 );
@@ -91,16 +82,6 @@ export const executionPolicy = kabiroSchema.table(
       foreignColumns: [authUser.id],
       name: "execution_policy_updated_by_fkey",
     }),
-    check(
-      "execution_policy_check",
-      sql`(${table.scope} = 'kabiro'::text) OR (${table.timezone} IS NULL)`,
-    ),
-    check("execution_policy_policy_check", sql`jsonb_typeof(${table.policy}) = 'object'::text`),
-    check(
-      "execution_policy_scope_check",
-      sql`(${table.scope} = 'kabiro'::text) OR (${table.scope} ~ '^[0-9a-f-]{36}$'::text)`,
-    ),
-    check("execution_policy_version_check", sql`${table.version} >= 1`),
   ],
 );
 
@@ -124,10 +105,6 @@ export const usageEntry = kabiroSchema.table(
       name: "usage_entry_operation_id_fkey",
     }).onDelete("cascade"),
     primaryKey({ columns: [table.operationId, table.eventId], name: "usage_entry_pkey" }),
-    check(
-      "usage_entry_event_id_check",
-      sql`(length(${table.eventId}) >= 1) AND (length(${table.eventId}) <= 400)`,
-    ),
     check("usage_entry_known_nano_usd_check", sql`${table.knownNanoUsd} >= 0`),
     check("usage_entry_nano_usd_check", sql`${table.nanoUsd} >= 0`),
     check(

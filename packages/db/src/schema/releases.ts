@@ -68,14 +68,9 @@ export const projectRelease = kabiroSchema.table(
     }),
     unique("project_release_project_id_version_key").on(table.projectId, table.version),
     unique("project_release_command_id_key").on(table.commandId),
-    check("project_release_commit_sha_check", sql`${table.commitSha} ~ '^[a-f0-9]{40}$'::text`),
     check(
       "project_release_state_check",
       sql`${table.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'uncertain'::text])`,
-    ),
-    check(
-      "project_release_version_check",
-      sql`${table.version} ~ '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'::text`,
     ),
   ],
 );

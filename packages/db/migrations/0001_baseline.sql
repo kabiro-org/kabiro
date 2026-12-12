@@ -307,8 +307,7 @@ CREATE TABLE "kabiro"."account_access" (
 	"setup_draft" jsonb,
 	"revocation" jsonb,
 	"external_identities" jsonb DEFAULT '[]'::jsonb NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "account_access_external_identities_array_check" CHECK (jsonb_typeof("kabiro"."account_access"."external_identities") = 'array'::text)
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "kabiro"."agent_turn" (
@@ -334,17 +333,7 @@ CREATE TABLE "kabiro"."agent_turn" (
 	CONSTRAINT "agent_turn_coding_prompt_id_key" UNIQUE("coding_prompt_id"),
 	CONSTRAINT "agent_turn_command_id_key" UNIQUE("command_id"),
 	CONSTRAINT "agent_turn_authority_check" CHECK ((jsonb_typeof("kabiro"."agent_turn"."authority") = 'object'::text) AND ("kabiro"."agent_turn"."authority" ? 'mode'::text) AND (octet_length(("kabiro"."agent_turn"."authority")::text) <= 2000)),
-	CONSTRAINT "agent_turn_check" CHECK (("kabiro"."agent_turn"."owner_token" IS NULL) = ("kabiro"."agent_turn"."owner_expires_at" IS NULL)),
-	CONSTRAINT "agent_turn_check1" CHECK (((("kabiro"."agent_turn"."input" ->> 'kind'::text) = ANY (ARRAY['project-message'::text, 'project-answer'::text])) AND ("kabiro"."agent_turn"."conversation_id" IS NOT NULL) AND ("kabiro"."agent_turn"."change_id" IS NULL) AND (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'plan'::text)) OR ((("kabiro"."agent_turn"."input" ->> 'kind'::text) = ANY (ARRAY['change-start'::text, 'change-prompt'::text, 'change-repair'::text, 'change-review'::text])) AND ("kabiro"."agent_turn"."change_id" IS NOT NULL) AND ("kabiro"."agent_turn"."ticket_id" IS NOT NULL) AND (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'build'::text))),
-	CONSTRAINT "agent_turn_check2" CHECK ((("kabiro"."agent_turn"."input" ->> 'kind'::text) <> 'project-answer'::text) OR (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'plan'::text)),
 	CONSTRAINT "agent_turn_state_check" CHECK ("kabiro"."agent_turn"."state" IN ('pending', 'dispatching', 'running', 'completed', 'failed', 'stopped', 'uncertain')),
-	CONSTRAINT "agent_turn_check3" CHECK (("kabiro"."agent_turn"."state" <> ALL (ARRAY['dispatching'::text, 'running'::text])) OR ("kabiro"."agent_turn"."owner_token" IS NOT NULL)),
-	CONSTRAINT "agent_turn_check4" CHECK (("kabiro"."agent_turn"."state" <> ALL (ARRAY['completed'::text, 'failed'::text, 'stopped'::text, 'uncertain'::text])) OR ("kabiro"."agent_turn"."owner_token" IS NULL)),
-	CONSTRAINT "agent_turn_coding_intent_presence_check" CHECK ((("kabiro"."agent_turn"."coding_prompt_id" IS NULL) = ("kabiro"."agent_turn"."coding_session_id" IS NULL)) AND (("kabiro"."agent_turn"."coding_runtime_attempt_id" IS NULL) OR ("kabiro"."agent_turn"."coding_prompt_id" IS NOT NULL)) AND (("kabiro"."agent_turn"."coding_prompt_id" IS NULL) OR ("kabiro"."agent_turn"."change_id" IS NOT NULL))),
-	CONSTRAINT "agent_turn_coding_prompt_id_check" CHECK (("kabiro"."agent_turn"."coding_prompt_id" IS NULL) OR (("kabiro"."agent_turn"."coding_prompt_id" ~~ 'msg_%'::text) AND (length("kabiro"."agent_turn"."coding_prompt_id") <= 200))),
-	CONSTRAINT "agent_turn_coding_session_id_check" CHECK (("kabiro"."agent_turn"."coding_session_id" IS NULL) OR (("kabiro"."agent_turn"."coding_session_id" ~~ 'ses%'::text) AND (length("kabiro"."agent_turn"."coding_session_id") <= 200))),
-	CONSTRAINT "agent_turn_outcome_summary_check" CHECK (length("kabiro"."agent_turn"."outcome_summary") <= 2000),
-	CONSTRAINT "agent_turn_review_authority" CHECK ((("kabiro"."agent_turn"."input" ->> 'kind'::text) = 'change-review'::text) = ("kabiro"."agent_turn"."authority" ? 'review'::text)),
 	CONSTRAINT "agent_turn_meta_object_check" CHECK (jsonb_typeof("kabiro"."agent_turn"."meta") = 'object'::text)
 );
 
@@ -369,7 +358,6 @@ CREATE TABLE "kabiro"."attachment" (
 	"deleted_at" timestamp with time zone,
 	CONSTRAINT "attachment_byte_length_check" CHECK ("kabiro"."attachment"."byte_length" > 0),
 	CONSTRAINT "attachment_check" CHECK ("kabiro"."attachment"."reserved_bytes" >= "kabiro"."attachment"."byte_length"),
-	CONSTRAINT "attachment_name_check" CHECK ((length("kabiro"."attachment"."name") >= 1) AND (length("kabiro"."attachment"."name") <= 240)),
 	CONSTRAINT "attachment_state_check" CHECK ("kabiro"."attachment"."state" = ANY (ARRAY['uploading'::text, 'ready'::text, 'failed'::text, 'deleting'::text, 'deleted'::text]))
 );
 
@@ -392,8 +380,7 @@ CREATE TABLE "kabiro"."audit_event" (
 	"actor_id" uuid NOT NULL,
 	"payload" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "audit_event_dedupe_key_key" UNIQUE("dedupe_key"),
-	CONSTRAINT "audit_event_payload_check" CHECK (jsonb_typeof("kabiro"."audit_event"."payload") = 'object'::text)
+	CONSTRAINT "audit_event_dedupe_key_key" UNIQUE("dedupe_key")
 );
 
 CREATE TABLE "auth"."account" (
@@ -473,10 +460,6 @@ CREATE TABLE "kabiro"."candidate_review" (
 	CONSTRAINT "candidate_review_supersedes_id_key" UNIQUE("supersedes_id"),
 	CONSTRAINT "candidate_review_turn_id_key" UNIQUE("turn_id"),
 	CONSTRAINT "candidate_review_repair_command_id_key" UNIQUE("repair_command_id"),
-	CONSTRAINT "candidate_review_commit_sha_check" CHECK ("kabiro"."candidate_review"."commit_sha" ~ '^[a-f0-9]{40}$'::text),
-	CONSTRAINT "candidate_review_base_sha_check" CHECK ("kabiro"."candidate_review"."base_sha" ~ '^[a-f0-9]{40}$'::text),
-	CONSTRAINT "candidate_review_check" CHECK (("kabiro"."candidate_review"."state" <> ALL (ARRAY['passed'::text, 'changes-requested'::text])) OR ("kabiro"."candidate_review"."result" IS NOT NULL)),
-	CONSTRAINT "candidate_review_ordinal_check" CHECK ("kabiro"."candidate_review"."ordinal" > 0),
 	CONSTRAINT "candidate_review_state_check" CHECK ("kabiro"."candidate_review"."state" = ANY (ARRAY['pending'::text, 'running'::text, 'passed'::text, 'changes-requested'::text, 'incomplete'::text]))
 );
 
@@ -513,21 +496,11 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_project_id_branch_name_key" UNIQUE("project_id","branch_name"),
 	CONSTRAINT "change_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
 	CONSTRAINT "change_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
-	CONSTRAINT "change_base_sha_check" CHECK ("kabiro"."change"."base_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
-	CONSTRAINT "change_head_sha_check" CHECK (("kabiro"."change"."head_sha" IS NULL) OR ("kabiro"."change"."head_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)),
-	CONSTRAINT "change_integration_base_sha_check" CHECK (("kabiro"."change"."integration_base_sha" IS NULL) OR ("kabiro"."change"."integration_base_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)),
 	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text),
 	CONSTRAINT "change_state_check" CHECK ("kabiro"."change"."state" IN ('branch-pending', 'starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered')),
 	CONSTRAINT "change_session_state_check" CHECK (("kabiro"."change"."session_state" IS NULL) OR ("kabiro"."change"."session_state" IN ('starting', 'working', 'waiting', 'stopped', 'failed', 'committed'))),
-	CONSTRAINT "change_check" CHECK (("kabiro"."change"."state" = 'cancelled'::text) = ("kabiro"."change"."cancelled_at" IS NOT NULL)),
-	CONSTRAINT "change_version_check" CHECK ("kabiro"."change"."version" > 0),
-	CONSTRAINT "change_session_presence_check" CHECK ((("kabiro"."change"."session_state" IS NULL) AND ("kabiro"."change"."session_runtime_attempt_id" IS NULL) AND ("kabiro"."change"."opencode_session_id" IS NULL) AND ("kabiro"."change"."session_created_by" IS NULL) AND ("kabiro"."change"."session_updated_at" IS NULL) AND ("kabiro"."change"."session_active_turn_id" IS NULL) AND (NOT "kabiro"."change"."session_stop_pending")) OR (("kabiro"."change"."session_state" IS NOT NULL) AND ("kabiro"."change"."session_runtime_attempt_id" IS NOT NULL) AND ("kabiro"."change"."session_created_by" IS NOT NULL) AND ("kabiro"."change"."session_updated_at" IS NOT NULL))),
-	CONSTRAINT "change_session_starting_check" CHECK (("kabiro"."change"."session_state" IS DISTINCT FROM 'starting'::text) OR ("kabiro"."change"."opencode_session_id" IS NULL) OR (length("kabiro"."change"."opencode_session_id") > 0)),
-	CONSTRAINT "change_session_opencode_session_id_check" CHECK (length(COALESCE("kabiro"."change"."opencode_session_id", ''::text)) <= 200),
-	CONSTRAINT "change_session_stop_pending_state" CHECK ((NOT "kabiro"."change"."session_stop_pending") OR (("kabiro"."change"."session_state" IS NOT NULL) AND ("kabiro"."change"."session_state" = 'stopped'::text))),
 	CONSTRAINT "change_meta_object_check" CHECK (jsonb_typeof("kabiro"."change"."meta") = 'object'::text),
-	CONSTRAINT "change_delivery_approvals_array_check" CHECK (jsonb_typeof("kabiro"."change"."delivery_approvals") = 'array'::text),
-	CONSTRAINT "change_staging_promotions_array_check" CHECK (jsonb_typeof("kabiro"."change"."staging_promotions") = 'array'::text)
+	CONSTRAINT "change_delivery_approvals_array_check" CHECK (jsonb_typeof("kabiro"."change"."delivery_approvals") = 'array'::text)
 );
 
 CREATE TABLE "kabiro"."conversation_context" (
@@ -548,13 +521,8 @@ CREATE TABLE "kabiro"."conversation_context" (
 	"transcript" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	CONSTRAINT "conversation_context_conversation_id_ordinal_key" UNIQUE("conversation_id","ordinal"),
 	CONSTRAINT "conversation_context_command_id_key" UNIQUE("command_id"),
-	CONSTRAINT "conversation_context_check" CHECK (("kabiro"."conversation_context"."kind" = 'coding'::text) = ("kabiro"."conversation_context"."change_id" IS NOT NULL)),
-	CONSTRAINT "conversation_context_check1" CHECK (("kabiro"."conversation_context"."kind" = 'coding'::text) = ("kabiro"."conversation_context"."mode" = 'build'::text)),
 	CONSTRAINT "conversation_context_mode_check" CHECK ("kabiro"."conversation_context"."mode" IN ('plan', 'build')),
-	CONSTRAINT "conversation_context_check2" CHECK (("kabiro"."conversation_context"."kind" = 'coding'::text) OR (("kabiro"."conversation_context"."native_session_id" IS NULL) AND ("kabiro"."conversation_context"."archived_session" IS NULL) AND (NOT "kabiro"."conversation_context"."original"))),
-	CONSTRAINT "conversation_context_kind_check" CHECK ("kabiro"."conversation_context"."kind" = ANY (ARRAY['research'::text, 'coding'::text])),
-	CONSTRAINT "conversation_context_ordinal_check" CHECK ("kabiro"."conversation_context"."ordinal" > 0),
-	CONSTRAINT "conversation_context_title_check" CHECK ((length("kabiro"."conversation_context"."title") >= 1) AND (length("kabiro"."conversation_context"."title") <= 200))
+	CONSTRAINT "conversation_context_kind_check" CHECK ("kabiro"."conversation_context"."kind" = ANY (ARRAY['research'::text, 'coding'::text]))
 );
 
 CREATE TABLE "kabiro"."conversation_entry" (
@@ -573,8 +541,6 @@ CREATE TABLE "kabiro"."conversation_entry" (
 	"created_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "conversation_entry_conversation_id_ordinal_key" UNIQUE("conversation_id","ordinal"),
-	CONSTRAINT "conversation_entry_body_check" CHECK (length("kabiro"."conversation_entry"."body") <= 12000),
-	CONSTRAINT "conversation_entry_ordinal_check" CHECK ("kabiro"."conversation_entry"."ordinal" > 0),
 	CONSTRAINT "conversation_entry_kind_check" CHECK ("kabiro"."conversation_entry"."kind" IN ('user-message', 'agent-message', 'question', 'answer', 'requirement')),
 	CONSTRAINT "conversation_entry_actor_check" CHECK ("kabiro"."conversation_entry"."actor" IN ('user', 'project-agent', 'change-agent', 'system')),
 	CONSTRAINT "conversation_entry_mode_check" CHECK ("kabiro"."conversation_entry"."mode" IN ('plan', 'build')),
@@ -596,9 +562,7 @@ CREATE TABLE "kabiro"."development_workspace" (
 	CONSTRAINT "development_workspace_id_change_id_key" UNIQUE("id","change_id"),
 	CONSTRAINT "development_workspace_id_project_id_key" UNIQUE("id","project_id"),
 	CONSTRAINT "development_workspace_kind_check" CHECK ("kabiro"."development_workspace"."kind" IN ('personal', 'ticket')),
-	CONSTRAINT "development_workspace_check" CHECK ((("kabiro"."development_workspace"."kind" = 'personal'::text) AND ("kabiro"."development_workspace"."owner_user_id" IS NOT NULL) AND ("kabiro"."development_workspace"."ticket_id" IS NULL) AND ("kabiro"."development_workspace"."change_id" IS NULL)) OR (("kabiro"."development_workspace"."kind" = 'ticket'::text) AND ("kabiro"."development_workspace"."owner_user_id" IS NULL) AND ("kabiro"."development_workspace"."ticket_id" IS NOT NULL) AND ("kabiro"."development_workspace"."change_id" IS NOT NULL))),
-	CONSTRAINT "development_workspace_source_branch_check" CHECK ((length("kabiro"."development_workspace"."source_branch") >= 1) AND (length("kabiro"."development_workspace"."source_branch") <= 200)),
-	CONSTRAINT "development_workspace_source_revision_check" CHECK ("kabiro"."development_workspace"."source_revision" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)
+	CONSTRAINT "development_workspace_check" CHECK ((("kabiro"."development_workspace"."kind" = 'personal'::text) AND ("kabiro"."development_workspace"."owner_user_id" IS NOT NULL) AND ("kabiro"."development_workspace"."ticket_id" IS NULL) AND ("kabiro"."development_workspace"."change_id" IS NULL)) OR (("kabiro"."development_workspace"."kind" = 'ticket'::text) AND ("kabiro"."development_workspace"."owner_user_id" IS NULL) AND ("kabiro"."development_workspace"."ticket_id" IS NOT NULL) AND ("kabiro"."development_workspace"."change_id" IS NOT NULL)))
 );
 
 CREATE TABLE "kabiro"."epic" (
@@ -612,10 +576,7 @@ CREATE TABLE "kabiro"."epic" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "epic_id_project_id_key" UNIQUE("id","project_id"),
-	CONSTRAINT "epic_check" CHECK ("kabiro"."epic"."parent_id" IS DISTINCT FROM "kabiro"."epic"."id"),
-	CONSTRAINT "epic_description_check" CHECK (length("kabiro"."epic"."description") <= 10000),
-	CONSTRAINT "epic_title_check" CHECK ((length(btrim("kabiro"."epic"."title")) >= 1) AND (length(btrim("kabiro"."epic"."title")) <= 200)),
-	CONSTRAINT "epic_version_check" CHECK ("kabiro"."epic"."version" > 0)
+	CONSTRAINT "epic_check" CHECK ("kabiro"."epic"."parent_id" IS DISTINCT FROM "kabiro"."epic"."id")
 );
 
 CREATE TABLE "kabiro"."execution_policy" (
@@ -624,11 +585,7 @@ CREATE TABLE "kabiro"."execution_policy" (
 	"policy" jsonb NOT NULL,
 	"timezone" text,
 	"updated_by" uuid NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "execution_policy_check" CHECK (("kabiro"."execution_policy"."scope" = 'kabiro'::text) OR ("kabiro"."execution_policy"."timezone" IS NULL)),
-	CONSTRAINT "execution_policy_policy_check" CHECK (jsonb_typeof("kabiro"."execution_policy"."policy") = 'object'::text),
-	CONSTRAINT "execution_policy_scope_check" CHECK (("kabiro"."execution_policy"."scope" = 'kabiro'::text) OR ("kabiro"."execution_policy"."scope" ~ '^[0-9a-f-]{36}$'::text)),
-	CONSTRAINT "execution_policy_version_check" CHECK ("kabiro"."execution_policy"."version" >= 1)
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "kabiro"."inbox_receipt" (
@@ -645,8 +602,7 @@ CREATE TABLE "kabiro"."installation_setting" (
 	"state" text NOT NULL,
 	"payload" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"updated_by" uuid,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "installation_setting_payload_check" CHECK (jsonb_typeof("kabiro"."installation_setting"."payload") = 'object'::text)
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "auth"."jwks" (
@@ -680,17 +636,8 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	"metadata_version" bigint DEFAULT 1 NOT NULL,
 	CONSTRAINT "knowledge_page_project_identity" UNIQUE("project_id","id"),
 	CONSTRAINT "knowledge_page_project_id_slug_key" UNIQUE("project_id","slug"),
-	CONSTRAINT "knowledge_page_generated_body_check" CHECK ((length("kabiro"."knowledge_page"."generated_body") >= 1) AND (length("kabiro"."knowledge_page"."generated_body") <= 120000)),
-	CONSTRAINT "knowledge_page_current_body_check" CHECK ((length("kabiro"."knowledge_page"."current_body") >= 1) AND (length("kabiro"."knowledge_page"."current_body") <= 120000)),
-	CONSTRAINT "knowledge_page_icon_check" CHECK ("kabiro"."knowledge_page"."icon" = ANY (ARRAY['knowledge'::text, 'home'::text, 'ticket'::text, 'ide'::text, 'preview'::text, 'settings'::text])),
-	CONSTRAINT "knowledge_page_metadata_version_check" CHECK ("kabiro"."knowledge_page"."metadata_version" > 0),
 	CONSTRAINT "knowledge_page_not_own_parent" CHECK ("kabiro"."knowledge_page"."parent_id" IS DISTINCT FROM "kabiro"."knowledge_page"."id"),
-	CONSTRAINT "knowledge_page_slug_check" CHECK ("kabiro"."knowledge_page"."slug" ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text),
-	CONSTRAINT "knowledge_page_sort_order_check" CHECK ("kabiro"."knowledge_page"."sort_order" >= 0),
-	CONSTRAINT "knowledge_page_source_commit_sha_check" CHECK ("kabiro"."knowledge_page"."source_commit_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
-	CONSTRAINT "knowledge_page_title_check" CHECK ((length(btrim("kabiro"."knowledge_page"."title")) >= 1) AND (length(btrim("kabiro"."knowledge_page"."title")) <= 200)),
-	CONSTRAINT "knowledge_page_state_check" CHECK ("kabiro"."knowledge_page"."state" IN ('active', 'archived')),
-	CONSTRAINT "knowledge_page_version_check" CHECK ("kabiro"."knowledge_page"."version" > 0)
+	CONSTRAINT "knowledge_page_state_check" CHECK ("kabiro"."knowledge_page"."state" IN ('active', 'archived'))
 );
 
 CREATE TABLE "kabiro"."knowledge_revision" (
@@ -707,11 +654,7 @@ CREATE TABLE "kabiro"."knowledge_revision" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "knowledge_revision_id_page_id_key" UNIQUE("id","page_id"),
 	CONSTRAINT "knowledge_revision_page_id_ordinal_key" UNIQUE("page_id","ordinal"),
-	CONSTRAINT "knowledge_revision_body_check" CHECK ((length("kabiro"."knowledge_revision"."body") >= 1) AND (length("kabiro"."knowledge_revision"."body") <= 120000)),
-	CONSTRAINT "knowledge_revision_kind_check" CHECK ("kabiro"."knowledge_revision"."kind" IN ('generated', 'human', 'proposed')),
-	CONSTRAINT "knowledge_revision_ordinal_check" CHECK ("kabiro"."knowledge_revision"."ordinal" > 0),
-	CONSTRAINT "knowledge_revision_source_commit_sha_check" CHECK ("kabiro"."knowledge_revision"."source_commit_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
-	CONSTRAINT "knowledge_revision_title_check" CHECK ((length(btrim("kabiro"."knowledge_revision"."title")) >= 1) AND (length(btrim("kabiro"."knowledge_revision"."title")) <= 200))
+	CONSTRAINT "knowledge_revision_kind_check" CHECK ("kabiro"."knowledge_revision"."kind" IN ('generated', 'human', 'proposed'))
 );
 
 CREATE TABLE "kabiro"."learning_case" (
@@ -743,7 +686,6 @@ CREATE TABLE "kabiro"."learning_proposal" (
 	"application" jsonb,
 	CONSTRAINT "learning_proposal_review_id_ordinal_key" UNIQUE("review_id","ordinal"),
 	CONSTRAINT "learning_proposal_decision_id_key" UNIQUE("decision_id"),
-	CONSTRAINT "learning_proposal_ordinal_check" CHECK ("kabiro"."learning_proposal"."ordinal" >= 0),
 	CONSTRAINT "learning_proposal_state_check" CHECK ("kabiro"."learning_proposal"."state" = ANY (ARRAY['proposed'::text, 'dismissed'::text, 'ticket-created'::text, 'applied'::text]))
 );
 
@@ -789,8 +731,7 @@ CREATE TABLE "kabiro"."library_choice" (
 	CONSTRAINT "library_choice_kind_check" CHECK ("kabiro"."library_choice"."kind" = ANY (ARRAY['mcp'::text, 'skill'::text])),
 	CONSTRAINT "library_choice_scope_check" CHECK ("kabiro"."library_choice"."scope" = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])),
 	CONSTRAINT "library_choice_role_check" CHECK ("kabiro"."library_choice"."role" = ANY (ARRAY['planning'::text, 'build'::text])),
-	CONSTRAINT "library_choice_state_check" CHECK ("kabiro"."library_choice"."state" = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])),
-	CONSTRAINT "library_choice_version_check" CHECK ("kabiro"."library_choice"."version" > 0)
+	CONSTRAINT "library_choice_state_check" CHECK ("kabiro"."library_choice"."state" = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text]))
 );
 
 CREATE TABLE "kabiro"."library_item" (
@@ -815,13 +756,8 @@ CREATE TABLE "kabiro"."library_item" (
 	"connection_updated_at" timestamp with time zone,
 	CONSTRAINT "library_item_storage_key_key" UNIQUE("storage_key"),
 	CONSTRAINT "library_item_kind_check" CHECK ("kabiro"."library_item"."kind" = ANY (ARRAY['skill'::text, 'mcp'::text])),
-	CONSTRAINT "library_item_storage_key_kind_check" CHECK (("kabiro"."library_item"."kind" = 'skill'::text) = ("kabiro"."library_item"."storage_key" IS NOT NULL)),
 	CONSTRAINT "library_item_check" CHECK ((("kabiro"."library_item"."scope" = 'personal'::text) AND ("kabiro"."library_item"."owner_id" IS NOT NULL) AND ("kabiro"."library_item"."project_id" IS NULL)) OR (("kabiro"."library_item"."scope" = 'project'::text) AND ("kabiro"."library_item"."owner_id" IS NULL) AND ("kabiro"."library_item"."project_id" IS NOT NULL)) OR (("kabiro"."library_item"."scope" = 'system'::text) AND ("kabiro"."library_item"."owner_id" IS NULL) AND ("kabiro"."library_item"."project_id" IS NULL))),
 	CONSTRAINT "library_item_scope_check" CHECK ("kabiro"."library_item"."scope" = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])),
-	CONSTRAINT "library_item_cover_nulls_check" CHECK (("kabiro"."library_item"."cover_key" IS NULL) = ("kabiro"."library_item"."cover_version" IS NULL AND "kabiro"."library_item"."cover_updated_by" IS NULL)),
-	CONSTRAINT "library_item_cover_key_check" CHECK ("kabiro"."library_item"."cover_key" IS NULL OR "kabiro"."library_item"."cover_key" ~ '^[a-z][a-z-]{1,63}$'::text),
-	CONSTRAINT "library_item_cover_version_check" CHECK ("kabiro"."library_item"."cover_version" IS NULL OR "kabiro"."library_item"."cover_version" > 0),
-	CONSTRAINT "library_item_connection_nulls_check" CHECK (("kabiro"."library_item"."connection_state" IS NULL AND "kabiro"."library_item"."connection_revision_id" IS NULL AND "kabiro"."library_item"."credential_epoch" IS NULL AND "kabiro"."library_item"."authorized_by" IS NULL AND "kabiro"."library_item"."secret_key" IS NULL) OR ("kabiro"."library_item"."kind" = 'mcp'::text AND "kabiro"."library_item"."connection_state" IS NOT NULL AND "kabiro"."library_item"."connection_revision_id" IS NOT NULL AND "kabiro"."library_item"."credential_epoch" IS NOT NULL AND "kabiro"."library_item"."authorized_by" IS NOT NULL)),
 	CONSTRAINT "library_item_connection_state_check" CHECK ("kabiro"."library_item"."connection_state" IS NULL OR "kabiro"."library_item"."connection_state" = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text]))
 );
 
@@ -839,11 +775,7 @@ CREATE TABLE "kabiro"."library_revision" (
 	"published_updated_at" timestamp with time zone,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "library_revision_kind_check" CHECK ("kabiro"."library_revision"."kind" = ANY (ARRAY['skill'::text, 'mcp'::text])),
-	CONSTRAINT "library_revision_skill_key_kind_check" CHECK (("kabiro"."library_revision"."kind" = 'skill'::text) = ("kabiro"."library_revision"."skill_key" IS NOT NULL)),
-	CONSTRAINT "library_revision_skill_key_check" CHECK ("kabiro"."library_revision"."skill_key" IS NULL OR "kabiro"."library_revision"."skill_key" ~ '^[a-z][a-z0-9-]{1,63}$'::text),
-	CONSTRAINT "library_revision_mcp_library_id_check" CHECK ("kabiro"."library_revision"."kind" <> 'mcp'::text OR "kabiro"."library_revision"."library_id" IS NOT NULL),
-	CONSTRAINT "library_revision_revision_check" CHECK ("kabiro"."library_revision"."revision" > 0)
+	CONSTRAINT "library_revision_kind_check" CHECK ("kabiro"."library_revision"."kind" = ANY (ARRAY['skill'::text, 'mcp'::text]))
 );
 
 CREATE TABLE "kabiro"."model_connection_version" (
@@ -856,8 +788,7 @@ CREATE TABLE "kabiro"."model_connection_version" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "model_connection_version_pkey" PRIMARY KEY("connection_id","version"),
 	CONSTRAINT "model_connection_version_secret_key_key" UNIQUE("secret_key"),
-	CONSTRAINT "model_connection_version_provider_check" CHECK ("kabiro"."model_connection_version"."provider" = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'google'::text])),
-	CONSTRAINT "model_connection_version_version_check" CHECK ("kabiro"."model_connection_version"."version" > 0)
+	CONSTRAINT "model_connection_version_provider_check" CHECK ("kabiro"."model_connection_version"."provider" = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'google'::text]))
 );
 
 CREATE TABLE "kabiro"."model_settings" (
@@ -873,13 +804,7 @@ CREATE TABLE "kabiro"."model_settings" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "model_settings_pkey" PRIMARY KEY("scope_type","scope_key"),
 	CONSTRAINT "model_settings_scope_type_check" CHECK ("kabiro"."model_settings"."scope_type" = ANY (ARRAY['default'::text, 'project'::text, 'personal'::text, 'role_connection'::text])),
-	CONSTRAINT "model_settings_version_check" CHECK ("kabiro"."model_settings"."version" > 0),
-	CONSTRAINT "model_settings_settings_check" CHECK (jsonb_typeof("kabiro"."model_settings"."settings") = 'object'::text),
-	CONSTRAINT "model_settings_connection_pair_check" CHECK (("kabiro"."model_settings"."connection_id" IS NULL) = ("kabiro"."model_settings"."connection_version" IS NULL)),
-	CONSTRAINT "model_settings_role_connection_check" CHECK (("kabiro"."model_settings"."scope_type" <> 'role_connection'::text) OR (("kabiro"."model_settings"."scope_key" = ANY (ARRAY['planning'::text, 'build'::text])) AND ("kabiro"."model_settings"."connection_id" IS NOT NULL))),
-	CONSTRAINT "model_settings_project_scope_check" CHECK (("kabiro"."model_settings"."scope_type" <> 'project'::text) OR (("kabiro"."model_settings"."project_id" IS NOT NULL) AND ("kabiro"."model_settings"."user_id" IS NULL))),
-	CONSTRAINT "model_settings_personal_scope_check" CHECK (("kabiro"."model_settings"."scope_type" <> 'personal'::text) OR (("kabiro"."model_settings"."project_id" IS NOT NULL) AND ("kabiro"."model_settings"."user_id" IS NOT NULL))),
-	CONSTRAINT "model_settings_default_scope_check" CHECK (("kabiro"."model_settings"."scope_type" <> 'default'::text) OR (("kabiro"."model_settings"."scope_key" = 'default'::text) AND ("kabiro"."model_settings"."project_id" IS NULL) AND ("kabiro"."model_settings"."user_id" IS NULL)))
+	CONSTRAINT "model_settings_connection_pair_check" CHECK (("kabiro"."model_settings"."connection_id" IS NULL) = ("kabiro"."model_settings"."connection_version" IS NULL))
 );
 
 CREATE TABLE "kabiro"."monitoring_hook" (
@@ -898,10 +823,7 @@ CREATE TABLE "kabiro"."monitoring_hook" (
 	"source_assignments" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"received_window" timestamp with time zone DEFAULT now() NOT NULL,
 	"received_count" integer DEFAULT 0 NOT NULL,
-	CONSTRAINT "monitoring_hook_delegation_check" CHECK ("kabiro"."monitoring_hook"."delegation" = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text])),
-	CONSTRAINT "monitoring_hook_instructions_check" CHECK ((length("kabiro"."monitoring_hook"."instructions") >= 1) AND (length("kabiro"."monitoring_hook"."instructions") <= 6000)),
-	CONSTRAINT "monitoring_hook_name_check" CHECK ((length("kabiro"."monitoring_hook"."name") >= 1) AND (length("kabiro"."monitoring_hook"."name") <= 100)),
-	CONSTRAINT "monitoring_hook_version_check" CHECK ("kabiro"."monitoring_hook"."version" > 0)
+	CONSTRAINT "monitoring_hook_delegation_check" CHECK ("kabiro"."monitoring_hook"."delegation" = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text]))
 );
 
 CREATE TABLE "kabiro"."monitoring_incident" (
@@ -926,7 +848,6 @@ CREATE TABLE "kabiro"."monitoring_incident" (
 	"settled_at" timestamp with time zone,
 	"meta" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	CONSTRAINT "monitoring_incident_hook_id_fingerprint_key" UNIQUE("hook_id","fingerprint"),
-	CONSTRAINT "monitoring_incident_occurrences_check" CHECK ("kabiro"."monitoring_incident"."occurrences" > 0),
 	CONSTRAINT "monitoring_incident_state_check" CHECK ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'implementing'::text, 'delivered'::text, 'blocked'::text, 'uncertain'::text])),
 	CONSTRAINT "monitoring_incident_meta_object_check" CHECK (jsonb_typeof("kabiro"."monitoring_incident"."meta") = 'object'::text)
 );
@@ -1077,13 +998,8 @@ CREATE TABLE "kabiro"."project" (
 	"release_grants" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	CONSTRAINT "project_slug_key" UNIQUE("slug"),
 	CONSTRAINT "project_delivery_queue_change_id_key" UNIQUE("delivery_queue_change_id"),
-	CONSTRAINT "project_default_branch_check" CHECK ((length("kabiro"."project"."default_branch") >= 1) AND (length("kabiro"."project"."default_branch") <= 200)),
 	CONSTRAINT "project_desktop_background_key_check" CHECK ("kabiro"."project"."desktop_background_key" = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text])),
-	CONSTRAINT "project_actor_template_path_check" CHECK (("kabiro"."project"."actor_template_path" <> ''::text) AND ("kabiro"."project"."actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text)),
-	CONSTRAINT "project_name_check" CHECK ((length("kabiro"."project"."name") >= 1) AND (length("kabiro"."project"."name") <= 200)),
-	CONSTRAINT "project_slug_check" CHECK ("kabiro"."project"."slug" ~ '^[a-z][a-z0-9-]{1,62}$'::text),
-	CONSTRAINT "project_staging_preview_check" CHECK ("kabiro"."project"."staging_preview" IS NULL OR (jsonb_typeof("kabiro"."project"."staging_preview") = 'object'::text AND ("kabiro"."project"."staging_preview"->>'state') = ANY (ARRAY['pending'::text, 'attached'::text]))),
-	CONSTRAINT "project_release_grants_array_check" CHECK (jsonb_typeof("kabiro"."project"."release_grants") = 'array'::text)
+	CONSTRAINT "project_actor_template_path_check" CHECK (("kabiro"."project"."actor_template_path" <> ''::text) AND ("kabiro"."project"."actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text))
 );
 
 CREATE TABLE "kabiro"."project_agent" (
@@ -1108,8 +1024,6 @@ CREATE TABLE "kabiro"."project_agent" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "project_agent_project_slug_key" UNIQUE("project_id","slug"),
-	CONSTRAINT "project_agent_slug_check" CHECK ((length("kabiro"."project_agent"."slug") >= 1) AND (length("kabiro"."project_agent"."slug") <= 80)),
-	CONSTRAINT "project_agent_name_check" CHECK ((length("kabiro"."project_agent"."name") >= 1) AND (length("kabiro"."project_agent"."name") <= 120)),
 	CONSTRAINT "project_agent_reasoning_effort_check" CHECK (("kabiro"."project_agent"."reasoning_effort" IS NULL) OR ("kabiro"."project_agent"."reasoning_effort" = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text])))
 );
 
@@ -1129,8 +1043,7 @@ CREATE TABLE "kabiro"."project_agent_eval" (
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "project_agent_eval_status_check" CHECK ("kabiro"."project_agent_eval"."last_status" = ANY (ARRAY['pending'::text, 'pass'::text, 'fail'::text])),
-	CONSTRAINT "project_agent_eval_score_check" CHECK (("kabiro"."project_agent_eval"."last_score" IS NULL) OR (("kabiro"."project_agent_eval"."last_score" >= 0) AND ("kabiro"."project_agent_eval"."last_score" <= 1)))
+	CONSTRAINT "project_agent_eval_status_check" CHECK ("kabiro"."project_agent_eval"."last_status" = ANY (ARRAY['pending'::text, 'pass'::text, 'fail'::text]))
 );
 
 CREATE TABLE "kabiro"."project_agent_run" (
@@ -1158,9 +1071,7 @@ CREATE TABLE "kabiro"."project_agent_run" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "project_agent_run_source_check" CHECK ("kabiro"."project_agent_run"."source" = ANY (ARRAY['studio'::text, 'production'::text])),
 	CONSTRAINT "project_agent_run_kind_check" CHECK ("kabiro"."project_agent_run"."kind" = ANY (ARRAY['chat'::text, 'eval'::text, 'workflow'::text])),
-	CONSTRAINT "project_agent_run_status_check" CHECK ("kabiro"."project_agent_run"."status" = ANY (ARRAY['ok'::text, 'error'::text])),
-	CONSTRAINT "project_agent_run_duration_check" CHECK ("kabiro"."project_agent_run"."duration_ms" >= 0),
-	CONSTRAINT "project_agent_run_feedback_score_check" CHECK (("kabiro"."project_agent_run"."feedback_score" IS NULL) OR (("kabiro"."project_agent_run"."feedback_score" >= 0) AND ("kabiro"."project_agent_run"."feedback_score" <= 1)))
+	CONSTRAINT "project_agent_run_status_check" CHECK ("kabiro"."project_agent_run"."status" = ANY (ARRAY['ok'::text, 'error'::text]))
 );
 
 CREATE TABLE "kabiro"."project_environment" (
@@ -1172,8 +1083,7 @@ CREATE TABLE "kabiro"."project_environment" (
 	"updated_by" uuid,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "project_environment_pkey" PRIMARY KEY("project_id","environment"),
-	CONSTRAINT "project_environment_environment_check" CHECK ("kabiro"."project_environment"."environment" = ANY (ARRAY['development'::text, 'main-preview'::text])),
-	CONSTRAINT "project_environment_version_check" CHECK ("kabiro"."project_environment"."version" >= 0)
+	CONSTRAINT "project_environment_environment_check" CHECK ("kabiro"."project_environment"."environment" = ANY (ARRAY['development'::text, 'main-preview'::text]))
 );
 
 CREATE TABLE "kabiro"."project_membership" (
@@ -1209,9 +1119,7 @@ CREATE TABLE "kabiro"."project_release" (
 	"failure" text,
 	CONSTRAINT "project_release_project_id_version_key" UNIQUE("project_id","version"),
 	CONSTRAINT "project_release_command_id_key" UNIQUE("command_id"),
-	CONSTRAINT "project_release_commit_sha_check" CHECK ("kabiro"."project_release"."commit_sha" ~ '^[a-f0-9]{40}$'::text),
-	CONSTRAINT "project_release_state_check" CHECK ("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'uncertain'::text])),
-	CONSTRAINT "project_release_version_check" CHECK ("kabiro"."project_release"."version" ~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'::text)
+	CONSTRAINT "project_release_state_check" CHECK ("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'published'::text, 'failed'::text, 'uncertain'::text]))
 );
 
 CREATE TABLE "kabiro"."requirement_revision" (
@@ -1223,10 +1131,7 @@ CREATE TABLE "kabiro"."requirement_revision" (
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "requirement_revision_id_ticket_id_key" UNIQUE("id","ticket_id"),
-	CONSTRAINT "requirement_revision_ticket_id_ordinal_key" UNIQUE("ticket_id","ordinal"),
-	CONSTRAINT "requirement_revision_canonical_content_check" CHECK (length("kabiro"."requirement_revision"."canonical_content") > 0),
-	CONSTRAINT "requirement_revision_content_digest_check" CHECK ("kabiro"."requirement_revision"."content_digest" ~ '^[0-9a-f]{64}$'::text),
-	CONSTRAINT "requirement_revision_ordinal_check" CHECK ("kabiro"."requirement_revision"."ordinal" > 0)
+	CONSTRAINT "requirement_revision_ticket_id_ordinal_key" UNIQUE("ticket_id","ordinal")
 );
 
 CREATE TABLE "kabiro"."review_feedback" (
@@ -1241,9 +1146,6 @@ CREATE TABLE "kabiro"."review_feedback" (
 	"media_id" uuid,
 	"resolved_by" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "review_feedback_annotation_media" CHECK (("kabiro"."review_feedback"."media_id" IS NULL) OR ("kabiro"."review_feedback"."annotation" IS NOT NULL)),
-	CONSTRAINT "review_feedback_check" CHECK (("kabiro"."review_feedback"."kind" <> 'comment'::text) OR ("kabiro"."review_feedback"."state" = 'open'::text)),
-	CONSTRAINT "review_feedback_commit_sha_check" CHECK ("kabiro"."review_feedback"."commit_sha" ~ '^[a-f0-9]{40}$'::text),
 	CONSTRAINT "review_feedback_kind_check" CHECK ("kabiro"."review_feedback"."kind" = ANY (ARRAY['comment'::text, 'thread'::text])),
 	CONSTRAINT "review_feedback_state_check" CHECK ("kabiro"."review_feedback"."state" = ANY (ARRAY['open'::text, 'implemented'::text, 'resolved'::text]))
 );
@@ -1267,11 +1169,6 @@ CREATE TABLE "kabiro"."review_media" (
 	"completed_at" timestamp with time zone,
 	"deleted_at" timestamp with time zone,
 	CONSTRAINT "review_media_browser_session_id_kind_key" UNIQUE("browser_session_id","kind"),
-	CONSTRAINT "review_media_byte_length_check" CHECK (("kabiro"."review_media"."byte_length" >= 1) AND ("kabiro"."review_media"."byte_length" <= 100663296)),
-	CONSTRAINT "review_media_check" CHECK (("kabiro"."review_media"."state" <> 'complete'::text) OR (("kabiro"."review_media"."byte_length" IS NOT NULL) AND ("kabiro"."review_media"."sha256" IS NOT NULL))),
-	CONSTRAINT "review_media_check1" CHECK (("kabiro"."review_media"."kind" <> 'recording'::text) OR ("kabiro"."review_media"."review_id" IS NOT NULL)),
-	CONSTRAINT "review_media_commit_sha_check" CHECK ("kabiro"."review_media"."commit_sha" ~ '^[a-f0-9]{40}$'::text),
-	CONSTRAINT "review_media_duration_ms_check" CHECK ("kabiro"."review_media"."duration_ms" >= 0),
 	CONSTRAINT "review_media_kind_check" CHECK ("kabiro"."review_media"."kind" = ANY (ARRAY['recording'::text, 'still'::text])),
 	CONSTRAINT "review_media_state_check" CHECK ("kabiro"."review_media"."state" = ANY (ARRAY['intended'::text, 'recording'::text, 'complete'::text, 'unavailable'::text, 'deleted'::text]))
 );
@@ -1281,8 +1178,7 @@ CREATE TABLE "kabiro"."review_message" (
 	"feedback_id" uuid NOT NULL,
 	"author_id" uuid NOT NULL,
 	"body" text NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "review_message_body_check" CHECK (length(btrim("kabiro"."review_message"."body")) >= 1)
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "kabiro"."runtime_attempt" (
@@ -1314,8 +1210,6 @@ CREATE TABLE "kabiro"."runtime_attempt" (
 	CONSTRAINT "runtime_attempt_id_change_id_key" UNIQUE("id","change_id"),
 	CONSTRAINT "runtime_attempt_verification_identity_unique" UNIQUE("id","verification_id"),
 	CONSTRAINT "runtime_attempt_actor_uid_key" UNIQUE("actor_uid"),
-	CONSTRAINT "runtime_attempt_binding_delete_check" CHECK (("kabiro"."runtime_attempt"."deleted_at" IS NULL) OR ("kabiro"."runtime_attempt"."delete_intended_at" IS NOT NULL)),
-	CONSTRAINT "runtime_attempt_generation_check" CHECK ("kabiro"."runtime_attempt"."generation" > 0),
 	CONSTRAINT "runtime_attempt_state_check" CHECK ("kabiro"."runtime_attempt"."state" IN ('create-intended', 'starting', 'ready', 'stop-intended', 'stopping', 'stopped', 'cleanup-failed', 'failed', 'pausing', 'paused', 'resuming')),
 	CONSTRAINT "runtime_attempt_isolated_kind_check" CHECK (("kabiro"."runtime_attempt"."isolated_kind" IS NULL) OR ("kabiro"."runtime_attempt"."isolated_kind" IN ('staging', 'verification', 'publication'))),
 	CONSTRAINT "runtime_attempt_native_owner" CHECK ((
@@ -1325,17 +1219,13 @@ CREATE TABLE "kabiro"."runtime_attempt" (
           OR ("kabiro"."runtime_attempt"."isolated_kind" = ANY (ARRAY['staging'::text, 'publication'::text]) AND "kabiro"."runtime_attempt"."verification_id" IS NULL)
         ))
       ) IS TRUE),
-	CONSTRAINT "runtime_attempt_meta_object_check" CHECK (jsonb_typeof("kabiro"."runtime_attempt"."meta") = 'object'::text),
-	CONSTRAINT "runtime_attempt_browser_sessions_array_check" CHECK (jsonb_typeof("kabiro"."runtime_attempt"."browser_sessions") = 'array'::text),
-	CONSTRAINT "runtime_attempt_preview_desktop_object_check" CHECK (("kabiro"."runtime_attempt"."preview_desktop" IS NULL) OR (jsonb_typeof("kabiro"."runtime_attempt"."preview_desktop") = 'object'::text))
+	CONSTRAINT "runtime_attempt_meta_object_check" CHECK (jsonb_typeof("kabiro"."runtime_attempt"."meta") = 'object'::text)
 );
 
 CREATE TABLE "kabiro"."schema_migration" (
 	"version" integer PRIMARY KEY NOT NULL,
 	"applied_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"source_digest" text NOT NULL,
-	CONSTRAINT "schema_migration_version_check" CHECK ("kabiro"."schema_migration"."version" >= 1),
-	CONSTRAINT "schema_migration_source_digest_check" CHECK ("kabiro"."schema_migration"."source_digest" ~ '^[a-f0-9]{64}$'::text)
+	"source_digest" text NOT NULL
 );
 
 CREATE TABLE "auth"."scimConnectionBinding" (
@@ -1473,13 +1363,8 @@ CREATE TABLE "kabiro"."substrate_provision" (
 	CONSTRAINT "substrate_provision_pkey" PRIMARY KEY("owner_id","kind","generation"),
 	CONSTRAINT "substrate_provision_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
 	CONSTRAINT "substrate_provision_kind_check" CHECK ("kabiro"."substrate_provision"."kind" = ANY (ARRAY['workspace'::text, 'verification'::text, 'staging'::text, 'publication'::text])),
-	CONSTRAINT "substrate_provision_generation_check" CHECK (("kabiro"."substrate_provision"."generation" > 0) AND ("kabiro"."substrate_provision"."generation" <= '9007199254740991'::bigint)),
 	CONSTRAINT "substrate_provision_attempt_check" CHECK (("kabiro"."substrate_provision"."kind" = 'workspace'::text) = ("kabiro"."substrate_provision"."runtime_attempt_id" IS NULL)),
-	CONSTRAINT "substrate_provision_project_check" CHECK (("kabiro"."substrate_provision"."kind" = ANY (ARRAY['staging'::text, 'publication'::text])) = ("kabiro"."substrate_provision"."project_id" IS NOT NULL)),
-	CONSTRAINT "substrate_provision_publication_generation_check" CHECK (("kabiro"."substrate_provision"."kind" <> 'publication'::text) OR ("kabiro"."substrate_provision"."generation" = 1)),
-	CONSTRAINT "substrate_provision_promotion_check" CHECK ((("kabiro"."substrate_provision"."intent" ->> 'promotionID'::text) IS NULL) OR (("kabiro"."substrate_provision"."kind" = 'staging'::text) AND ("kabiro"."substrate_provision"."generation" = 1))),
-	CONSTRAINT "substrate_provision_declaration_check" CHECK ((("kabiro"."substrate_provision"."kind" <> 'staging'::text) OR (jsonb_typeof(("kabiro"."substrate_provision"."intent" -> 'declaration'::text)) = 'object'::text))
-        AND (("kabiro"."substrate_provision"."kind" <> 'publication'::text) OR ("kabiro"."substrate_provision"."intent" -> 'declaration'::text) IS NULL OR ("kabiro"."substrate_provision"."intent" -> 'declaration'::text) = 'null'::jsonb))
+	CONSTRAINT "substrate_provision_project_check" CHECK (("kabiro"."substrate_provision"."kind" = ANY (ARRAY['staging'::text, 'publication'::text])) = ("kabiro"."substrate_provision"."project_id" IS NOT NULL))
 );
 
 CREATE TABLE "kabiro"."ticket" (
@@ -1512,12 +1397,7 @@ CREATE TABLE "kabiro"."ticket" (
 	CONSTRAINT "ticket_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
 	CONSTRAINT "ticket_requirement_approval_id_id_key" UNIQUE("requirement_approval_id","id"),
 	CONSTRAINT "ticket_approved_requirement_revision_id_key" UNIQUE("approved_requirement_revision_id"),
-	CONSTRAINT "ticket_description_check" CHECK (length("kabiro"."ticket"."description") <= 10000),
-	CONSTRAINT "ticket_title_check" CHECK ((length(btrim("kabiro"."ticket"."title")) >= 1) AND (length(btrim("kabiro"."ticket"."title")) <= 200)),
-	CONSTRAINT "ticket_state_check" CHECK ("kabiro"."ticket"."state" IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done')),
-	CONSTRAINT "ticket_version_check" CHECK ("kabiro"."ticket"."version" > 0),
-	CONSTRAINT "ticket_requirement_approval_presence_check" CHECK ((("kabiro"."ticket"."requirement_approval_id" IS NULL) AND ("kabiro"."ticket"."approved_requirement_revision_id" IS NULL) AND ("kabiro"."ticket"."requirement_approved_by" IS NULL) AND ("kabiro"."ticket"."requirement_approved_at" IS NULL) AND ("kabiro"."ticket"."approved_technical_design_revision_id" IS NULL) AND ("kabiro"."ticket"."approved_monitoring_incident_id" IS NULL) AND ("kabiro"."ticket"."approved_monitoring_policy_id" IS NULL)) OR (("kabiro"."ticket"."requirement_approval_id" IS NOT NULL) AND ("kabiro"."ticket"."approved_requirement_revision_id" IS NOT NULL) AND ("kabiro"."ticket"."requirement_approved_by" IS NOT NULL) AND ("kabiro"."ticket"."requirement_approved_at" IS NOT NULL))),
-	CONSTRAINT "ticket_requirement_monitoring_basis" CHECK (("kabiro"."ticket"."approved_monitoring_incident_id" IS NULL) = ("kabiro"."ticket"."approved_monitoring_policy_id" IS NULL))
+	CONSTRAINT "ticket_state_check" CHECK ("kabiro"."ticket"."state" IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done'))
 );
 
 CREATE TABLE "kabiro"."ticket_conversation" (
@@ -1531,10 +1411,8 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"active_coding_context_id" uuid,
-	CONSTRAINT "ticket_conversation_version_check" CHECK ("kabiro"."ticket_conversation"."version" > 0),
 	CONSTRAINT "ticket_conversation_space_values_check" CHECK ("kabiro"."ticket_conversation"."space" IN ('project', 'system', 'agents')),
-	CONSTRAINT "ticket_conversation_mode_check" CHECK ("kabiro"."ticket_conversation"."mode" IN ('plan', 'build')),
-	CONSTRAINT "ticket_conversation_space_check" CHECK (("kabiro"."ticket_conversation"."ticket_id" IS NULL) OR ("kabiro"."ticket_conversation"."space" = 'project'::text))
+	CONSTRAINT "ticket_conversation_mode_check" CHECK ("kabiro"."ticket_conversation"."mode" IN ('plan', 'build'))
 );
 
 CREATE TABLE "kabiro"."ticket_dependency" (
@@ -1577,12 +1455,8 @@ CREATE TABLE "kabiro"."ticket_revision" (
 	CONSTRAINT "ticket_revision_proposal_entry_id_key" UNIQUE("proposal_entry_id"),
 	CONSTRAINT "ticket_revision_turn_id_key" UNIQUE("turn_id"),
 	CONSTRAINT "ticket_revision_kind_check" CHECK ("kabiro"."ticket_revision"."kind" = ANY (ARRAY['document'::text, 'technical_design'::text])),
-	CONSTRAINT "ticket_revision_ordinal_check" CHECK ("kabiro"."ticket_revision"."ordinal" > 0),
 	CONSTRAINT "ticket_revision_author_kind_check" CHECK ("kabiro"."ticket_revision"."author_kind" = ANY (ARRAY['human'::text, 'ai'::text])),
-	CONSTRAINT "ticket_revision_content_digest_check" CHECK ("kabiro"."ticket_revision"."content_digest" ~ '^[0-9a-f]{64}$'::text),
-	CONSTRAINT "ticket_revision_meta_check" CHECK (jsonb_typeof("kabiro"."ticket_revision"."meta") = 'object'::text),
-	CONSTRAINT "ticket_revision_document_check" CHECK ("kabiro"."ticket_revision"."kind" <> 'document'::text OR (length(COALESCE("kabiro"."ticket_revision"."meta"->>'title', ''::text)) > 0 AND ("kabiro"."ticket_revision"."meta"->>'inputDigest') ~ '^[0-9a-f]{64}$'::text)),
-	CONSTRAINT "ticket_revision_technical_design_check" CHECK ("kabiro"."ticket_revision"."kind" <> 'technical_design'::text OR ("kabiro"."ticket_revision"."requirement_revision_id" IS NOT NULL AND length("kabiro"."ticket_revision"."canonical_content") >= 1 AND length("kabiro"."ticket_revision"."canonical_content") <= 100000 AND ("kabiro"."ticket_revision"."meta"->>'sourceCommit') ~ '^[a-f0-9]{40}$'::text AND jsonb_typeof(COALESCE("kabiro"."ticket_revision"."meta"->'citations', '[]'::jsonb)) = 'array'::text AND jsonb_typeof(COALESCE("kabiro"."ticket_revision"."meta"->'diagramRenders', '[]'::jsonb)) = 'array'::text))
+	CONSTRAINT "ticket_revision_meta_check" CHECK (jsonb_typeof("kabiro"."ticket_revision"."meta") = 'object'::text)
 );
 
 CREATE TABLE "kabiro"."usage_entry" (
@@ -1595,7 +1469,6 @@ CREATE TABLE "kabiro"."usage_entry" (
 	"known_nano_usd" bigint NOT NULL,
 	"occurred_at" timestamp with time zone NOT NULL,
 	CONSTRAINT "usage_entry_pkey" PRIMARY KEY("operation_id","event_id"),
-	CONSTRAINT "usage_entry_event_id_check" CHECK ((length("kabiro"."usage_entry"."event_id") >= 1) AND (length("kabiro"."usage_entry"."event_id") <= 400)),
 	CONSTRAINT "usage_entry_known_nano_usd_check" CHECK ("kabiro"."usage_entry"."known_nano_usd" >= 0),
 	CONSTRAINT "usage_entry_nano_usd_check" CHECK ("kabiro"."usage_entry"."nano_usd" >= 0),
 	CONSTRAINT "usage_entry_outcome_check" CHECK ("kabiro"."usage_entry"."outcome" = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])),
@@ -1615,12 +1488,9 @@ CREATE TABLE "kabiro"."usage_operation" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"settled_at" timestamp with time zone,
 	"outcome" text,
-	CONSTRAINT "usage_operation_check" CHECK (("kabiro"."usage_operation"."settled_at" IS NULL) = ("kabiro"."usage_operation"."outcome" IS NULL)),
 	CONSTRAINT "usage_operation_engine_check" CHECK ("kabiro"."usage_operation"."engine" = ANY (ARRAY['opencode'::text, 'mastra'::text])),
-	CONSTRAINT "usage_operation_id_check" CHECK ((length("kabiro"."usage_operation"."id") >= 1) AND (length("kabiro"."usage_operation"."id") <= 400)),
 	CONSTRAINT "usage_operation_outcome_check" CHECK ("kabiro"."usage_operation"."outcome" = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])),
-	CONSTRAINT "usage_operation_purpose_check" CHECK ("kabiro"."usage_operation"."purpose" = ANY (ARRAY['coding'::text, 'research'::text, 'requirements'::text, 'wiki'::text, 'setup'::text, 'probe'::text, 'learning'::text])),
-	CONSTRAINT "usage_operation_replay_cursors_check" CHECK (jsonb_typeof("kabiro"."usage_operation"."replay_cursors") = 'object'::text)
+	CONSTRAINT "usage_operation_purpose_check" CHECK ("kabiro"."usage_operation"."purpose" = ANY (ARRAY['coding'::text, 'research'::text, 'requirements'::text, 'wiki'::text, 'setup'::text, 'probe'::text, 'learning'::text]))
 );
 
 CREATE TABLE "kabiro"."user_desktop_state" (
@@ -1632,7 +1502,6 @@ CREATE TABLE "kabiro"."user_desktop_state" (
 	"desktop_background_key" text,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "user_desktop_state_pkey" PRIMARY KEY("user_id","project_id"),
-	CONSTRAINT "user_desktop_state_receipts_check" CHECK ((jsonb_typeof("kabiro"."user_desktop_state"."completed_receipts") = 'array'::text) AND (jsonb_array_length("kabiro"."user_desktop_state"."completed_receipts") <= 12)),
 	CONSTRAINT "user_desktop_state_desktop_background_key_check" CHECK (("kabiro"."user_desktop_state"."desktop_background_key" IS NULL) OR ("kabiro"."user_desktop_state"."desktop_background_key" = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text])))
 );
 
@@ -1668,10 +1537,6 @@ CREATE TABLE "kabiro"."verification" (
 	CONSTRAINT "verification_change_id_commit_sha_key" UNIQUE("change_id","commit_sha"),
 	CONSTRAINT "verification_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
 	CONSTRAINT "verification_state_check" CHECK ("kabiro"."verification"."state" IN ('pending', 'runner-starting', 'running', 'succeeded', 'failed', 'cancelled')),
-	CONSTRAINT "verification_check" CHECK (("kabiro"."verification"."state" = ANY (ARRAY['succeeded'::text, 'failed'::text, 'cancelled'::text])) = ("kabiro"."verification"."completed_at" IS NOT NULL)),
-	CONSTRAINT "verification_check1" CHECK (("kabiro"."verification"."state" <> ALL (ARRAY['runner-starting'::text, 'running'::text, 'succeeded'::text, 'failed'::text])) OR ("kabiro"."verification"."action_run_id" IS NOT NULL)),
-	CONSTRAINT "verification_commit_sha_check" CHECK ("kabiro"."verification"."commit_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
-	CONSTRAINT "verification_summary_check" CHECK (("kabiro"."verification"."summary" IS NULL) OR (length("kabiro"."verification"."summary") <= 2000)),
 	CONSTRAINT "verification_meta_object_check" CHECK (jsonb_typeof("kabiro"."verification"."meta") = 'object'::text)
 );
 
@@ -1693,8 +1558,7 @@ CREATE TABLE "kabiro"."workspace_coding_session" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "workspace_coding_session_state_check" CHECK ("kabiro"."workspace_coding_session"."state" = ANY (ARRAY['idle'::text, 'working'::text, 'failed'::text])),
-	CONSTRAINT "workspace_coding_session_space_check" CHECK ("kabiro"."workspace_coding_session"."space" = ANY (ARRAY['ide'::text, 'system'::text, 'agents'::text])),
-	CONSTRAINT "workspace_coding_session_session_id_check" CHECK (("kabiro"."workspace_coding_session"."opencode_session_id" ~~ 'ses%'::text) AND (length("kabiro"."workspace_coding_session"."opencode_session_id") <= 200))
+	CONSTRAINT "workspace_coding_session_space_check" CHECK ("kabiro"."workspace_coding_session"."space" = ANY (ARRAY['ide'::text, 'system'::text, 'agents'::text]))
 );
 
 ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -2077,5 +1941,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload) VALUES
   ('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ecdf8395d2fc0328504b969031d1ec7a3c5dae2da0e1abae71bd11aa3e8e1bce');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6214b71a959ee6e75b5a51130c924050f3b56273032e9cf676d0d3889fb77cca');
 COMMIT;

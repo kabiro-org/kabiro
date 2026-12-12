@@ -14,9 +14,6 @@ export const monitoringDiagnosis = z.strictObject({
 export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
 
-export const defaultAutofixInstructions =
-  "Investigate incoming application errors. Verify the reported incident against the connected sources and application code, then prepare a minimal regression fix. Do not turn operational alerts into code changes.";
-
 export const inputInstructions = trimmed(6000);
 
 export const inputDelegation = z.enum(["prepare-ticket", "application-fix-and-delivery"]);

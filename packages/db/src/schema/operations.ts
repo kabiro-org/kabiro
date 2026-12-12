@@ -1,6 +1,4 @@
-import { sql } from "drizzle-orm";
 import {
-  check,
   foreignKey,
   index,
   jsonb,
@@ -44,6 +42,5 @@ export const auditEvent = kabiroSchema.table(
       name: "audit_event_actor_id_fkey",
     }),
     unique("audit_event_dedupe_key_key").on(table.dedupeKey),
-    check("audit_event_payload_check", sql`jsonb_typeof(${table.payload}) = 'object'::text`),
   ],
 );

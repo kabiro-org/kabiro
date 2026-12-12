@@ -26,6 +26,7 @@ import { Input } from "../../app/ui/input";
 import {
   SettingsAuthorityBadge,
   SettingsCardSkeleton,
+  type SettingsScopeOption,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
@@ -36,105 +37,160 @@ import {
   getCurrentCompute,
   getUsage,
   saveContractPrices,
+  saveUsage,
 } from "../server-functions/usage";
-import { UsageComputeCard, UsageLedgerCard, UsageSpendingCard } from "./settings-cards";
 import {
-  buildUsageScopeOptions,
   type CurrentComputeSnapshot,
-  createUsageRetry,
-  initialUsagePolicyFor,
-  isClientValidationError,
-  isPresetValue,
-  isUsagePolicyDirty,
-  type RetryUsageSave,
-  resolveForcedScope,
-  resolveUsageAuthority,
-  SANDBOX_PRESETS,
-  SPENDING_PRESETS,
-  samePolicy,
-  submitUsagePolicy,
-} from "./settings-state";
+  UsageComputeCard,
+  UsageLedgerCard,
+  UsageSpendingCard,
+} from "./settings-cards";
 
-function UsageSettingsScopeBar(props: {
-  canSwitchScope: boolean;
-  scopeOptions: ReturnType<typeof buildUsageScopeOptions>;
-  selectedScope: "project" | "system";
-  authority: ReturnType<typeof resolveUsageAuthority>;
-  onChangeScope: (next: "project" | "system") => void;
-}) {
-  return (
-    <div class="settings-scope-bar">
-      <Show when={props.canSwitchScope}>
-        <SettingsScopeTabs
-          label={t("settingsCore.usageScopeLabel")}
-          options={props.scopeOptions}
-          value={props.selectedScope}
-          onChange={props.onChangeScope}
-        />
-      </Show>
-      <div class="settings-scope-bar-controls">
-        <SettingsAuthorityBadge
-          label={props.authority.label}
-          tone={props.authority.tone}
-          detail={props.authority.detail}
-        />
-      </div>
-    </div>
-  );
-}
-
-function UsageSettingsBanners(props: {
-  error: string;
-  hasView: boolean;
-  notice: string;
-  onReload: () => void;
-}) {
-  return (
-    <>
-      <Show when={props.error && !props.hasView}>
-        <div class="usage-load-error grid gap-2 justify-items-start [&_p]:m-0">
-          <p role="alert">{props.error}</p>
-          <button
-            type="button"
-            class="quiet-button justify-self-start"
-            onClick={() => props.onReload()}
-          >
-            {t("settingsCore.usageReloadButton")}
-          </button>
-        </div>
-      </Show>
-      <Show when={props.error && props.hasView}>
-        <p role="alert" class="m-0 text-sm text-danger">
-          {props.error}
-        </p>
-      </Show>
-      <Show when={props.notice}>
-        <p
-          role="status"
-          class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0"
-        >
-          {props.notice}
-        </p>
-      </Show>
-    </>
-  );
-}
-
-type UsageDraftState = {
-  policy: ExecutionPolicy;
-  savedPolicy: ExecutionPolicy;
-  timezone: string;
-  customCapOpen: boolean;
-  customSandboxesOpen: boolean;
-  advancedOpen: boolean;
-  pricesOpen: boolean;
-};
-
-type UsageSaveStatus =
+type SaveStatus<T> =
   | { readonly kind: "idle" }
-  | { readonly kind: "saving"; readonly retry: RetryUsageSave }
+  | { readonly kind: "saving"; readonly retry: T }
   | { readonly kind: "saved"; readonly notice: string }
-  | { readonly kind: "error"; readonly message: string; readonly retry?: RetryUsageSave };
+  | { readonly kind: "error"; readonly message: string; readonly retry?: T };
+
+function isClientValidationError(cause: unknown): boolean {
+  const status =
+    typeof cause === "object" && cause !== null && "status" in cause
+      ? Number((cause as { status?: unknown }).status)
+      : 0;
+  return status >= 400 && status < 500;
+}
+
+function createSaveState<T>() {
+  const [status, setStatus] = createSignal<SaveStatus<T>>({ kind: "idle" });
+  const busy = () => status().kind === "saving";
+  const pendingRetry = () => {
+    const current = status();
+    return current.kind === "saving" || current.kind === "error" ? current.retry : undefined;
+  };
+  const error = () => {
+    const current = status();
+    return current.kind === "error" ? current.message : "";
+  };
+  const notice = () => {
+    const current = status();
+    return current.kind === "saved" ? current.notice : "";
+  };
+  return {
+    busy,
+    hasRetry: () => Boolean(pendingRetry()),
+    error,
+    notice,
+    reset: () => setStatus({ kind: "idle" }),
+    setError: (message: string) => setStatus({ kind: "error", message }),
+    async run(params: {
+      buildCommand: () => T;
+      execute: (command: T) => Promise<void>;
+      isCurrent: () => boolean;
+      successNotice: string;
+      fallbackError: string;
+    }) {
+      let command = pendingRetry();
+      try {
+        command ??= params.buildCommand();
+        setStatus({ kind: "saving", retry: command });
+        await params.execute(command);
+        if (params.isCurrent()) setStatus({ kind: "saved", notice: params.successNotice });
+      } catch (cause) {
+        if (!params.isCurrent()) return;
+        const keepRetry = command && !isClientValidationError(cause) ? command : undefined;
+        setStatus({
+          kind: "error",
+          message: cause instanceof Error ? plainErrorMessage(cause.message) : params.fallbackError,
+          ...(keepRetry ? { retry: keepRetry } : {}),
+        });
+      }
+    },
+  };
+}
+
+function samePolicy(left: ExecutionPolicy, right: ExecutionPolicy) {
+  return (
+    left.codingUSD === right.codingUSD &&
+    left.finishPercent === right.finishPercent &&
+    left.sandboxes === right.sandboxes &&
+    left.cpuMilli === right.cpuMilli &&
+    left.memoryMiB === right.memoryMiB &&
+    left.computeTier === right.computeTier &&
+    left.overcommitPercent === right.overcommitPercent &&
+    left.egressHosts.length === right.egressHosts.length &&
+    left.egressHosts.every((host, index) => host === right.egressHosts[index])
+  );
+}
+
+function initialUsagePolicyFor(
+  value: UsageSettingsView,
+  activeProjectID: string | undefined,
+): ExecutionPolicy {
+  return activeProjectID
+    ? (value.project ??
+        executionPolicy.parse({
+          finishPercent: value.kabiro.finishPercent,
+          computeTier: value.kabiro.computeTier,
+          overcommitPercent: value.kabiro.overcommitPercent,
+        }))
+    : value.kabiro;
+}
+
+function resolveUsageAuthority(
+  activeProjectID: string | undefined,
+  current: UsageSettingsView | undefined,
+) {
+  if (!activeProjectID)
+    return {
+      label: t("settingsCore.authorityKabiroAdmin"),
+      tone: "system" as const,
+      detail: t("settingsCore.usageAuthorityKabiroDetail"),
+    };
+  if (!current)
+    return {
+      label: t("common.loading"),
+      tone: "readonly" as const,
+      detail: t("settingsCore.usageAuthorityLoadingDetail"),
+    };
+  if (!current.canEdit)
+    return {
+      label: t("settingsCore.usageAuthorityViewOnlyLabel"),
+      tone: "readonly" as const,
+      detail: t("settingsCore.usageAuthorityViewOnlyDetail"),
+    };
+  return {
+    label: t("settingsCore.usageAuthorityProjectLabel"),
+    tone: "project" as const,
+    detail: t("settingsCore.usageAuthorityProjectDetail"),
+  };
+}
+
+function buildUsageScopeOptions(
+  effectiveProjectID: string | undefined,
+  projectName: string | undefined,
+  systemManager: boolean | undefined,
+): SettingsScopeOption<"project" | "system">[] {
+  const items: SettingsScopeOption<"project" | "system">[] = [];
+  if (effectiveProjectID) {
+    items.push({
+      id: "project",
+      label: t("settingsCore.navGroupProject", {
+        name: projectName ?? t("settingsCore.usageActiveProjectFallback"),
+      }),
+    });
+  }
+  if (systemManager || !effectiveProjectID) {
+    items.push({ id: "system", label: t("settingsCore.usageScopeKabiro") });
+  }
+  return items;
+}
+
+type RetryUsageSave = {
+  commandID: string;
+  version: number;
+  policy: ExecutionPolicy;
+  timezone?: string;
+};
 
 export function UsageSettings(props: {
   active?: boolean | undefined;
@@ -143,47 +199,29 @@ export function UsageSettings(props: {
   systemManager?: boolean | undefined;
 }) {
   const effectiveProjectID = () => props.project?.id ?? props.projectID;
-  const canSwitchScope = () => Boolean(effectiveProjectID() && props.systemManager);
   const [selectedScope, setSelectedScope] = createSignal<"project" | "system">(
     untrack(() => (effectiveProjectID() ? "project" : "system")),
   );
   createChangeEffect(
     () => [effectiveProjectID(), props.systemManager] as const,
     ([projectID, systemManager]) => {
-      const forced = resolveForcedScope(projectID, systemManager);
-      if (forced) setSelectedScope(forced);
+      if (!projectID && systemManager) setSelectedScope("system");
+      else if (projectID && !systemManager) setSelectedScope("project");
     },
   );
   const activeProjectID = () => (selectedScope() === "project" ? effectiveProjectID() : undefined);
+  const scope = () => activeProjectID() ?? null;
+  const activeScope = () => (props.active !== false ? scope() : undefined);
 
-  const [draft, setDraft] = createStore<UsageDraftState>({
+  const [draft, setDraft] = createStore({
     policy: executionPolicy.parse({}),
     savedPolicy: executionPolicy.parse({}),
     timezone: "UTC",
-    customCapOpen: false,
-    customSandboxesOpen: false,
-    advancedOpen: false,
+    syncKey: 0,
     pricesOpen: false,
   });
-  const [saveStatus, setSaveStatus] = createSignal<UsageSaveStatus>({ kind: "idle" });
+  const saveState = createSaveState<RetryUsageSave>();
   let epoch = 0;
-
-  const busy = () => saveStatus().kind === "saving";
-  const hasRetry = () => {
-    const status = saveStatus();
-    return (status.kind === "saving" || status.kind === "error") && Boolean(status.retry);
-  };
-  const saveError = () => {
-    const status = saveStatus();
-    return status.kind === "error" ? status.message : "";
-  };
-  const notice = () => {
-    const status = saveStatus();
-    return status.kind === "saved" ? status.notice : "";
-  };
-
-  const scope = () => activeProjectID() ?? null;
-  const activeScope = () => (props.active !== false ? scope() : undefined);
   let syncedScope: string | null | undefined;
 
   function syncDraft(value: UsageSettingsView, target: string | null = scope()) {
@@ -193,8 +231,7 @@ export function UsageSettings(props: {
       state.savedPolicy = structuredClone(baseline);
       state.policy = structuredClone(baseline);
       state.timezone = value.timezone;
-      state.customCapOpen = isPresetValue(baseline.codingUSD, SPENDING_PRESETS);
-      state.customSandboxesOpen = isPresetValue(baseline.sandboxes, SANDBOX_PRESETS);
+      state.syncKey += 1;
     });
   }
 
@@ -221,19 +258,15 @@ export function UsageSettings(props: {
   });
 
   const view = usage.data;
-  const compute = computeQuery.data;
-  const error = () => saveError() || usage.error();
-
-  const isDirty = createMemo(() =>
-    isUsagePolicyDirty(
-      view(),
-      draft.policy,
-      draft.savedPolicy,
-      activeProjectID(),
-      draft.timezone,
-      samePolicy,
-    ),
-  );
+  const error = () => saveState.error() || usage.error();
+  const isDirty = createMemo(() => {
+    const current = view();
+    if (!current?.canEdit) return false;
+    return (
+      !samePolicy(draft.policy, draft.savedPolicy) ||
+      (!activeProjectID() && draft.timezone !== current.timezone)
+    );
+  });
 
   const initialUsage = untrack(view);
   if (initialUsage) syncDraft(initialUsage, untrack(scope));
@@ -250,91 +283,112 @@ export function UsageSettings(props: {
   createEffect(scope, () => {
     epoch++;
     setDraft((state) => {
-      state.advancedOpen = false;
       state.pricesOpen = false;
     });
-    setSaveStatus({ kind: "idle" });
+    saveState.reset();
   });
 
   function discardChanges() {
     const current = view();
-    if (!current || hasRetry()) return;
+    if (!current || saveState.hasRetry()) return;
     syncDraft(current);
-    setSaveStatus({ kind: "idle" });
+    saveState.reset();
   }
 
-  async function save(event?: Event) {
-    event?.preventDefault();
+  async function save() {
     const current = view();
-    if (!current?.canEdit || busy()) return;
+    if (!current?.canEdit || saveState.busy()) return;
+    const target = scope();
     const generation = epoch;
-    const status = saveStatus();
-    const pendingRetry =
-      (status.kind === "error" ? status.retry : undefined) ??
-      createUsageRetry(current, snapshot(draft.policy), activeProjectID(), draft.timezone);
-    let clientValidationFailed = false;
-    let settled = false;
-    setSaveStatus({ kind: "saving", retry: pendingRetry });
-    await submitUsagePolicy({
-      target: scope(),
-      retry: pendingRetry,
+    await saveState.run({
+      buildCommand: () => ({
+        commandID: crypto.randomUUID(),
+        version: current.version,
+        policy: snapshot(draft.policy),
+        ...(!activeProjectID() ? { timezone: draft.timezone } : {}),
+      }),
+      execute: async (command) => {
+        await serverCall(saveUsage({ data: [target, command] }));
+        const next = await serverCall(getUsage({ data: [target] }));
+        if (generation !== epoch) return;
+        usage.mutate(next);
+        syncDraft(next, target);
+      },
       isCurrent: () => generation === epoch,
-      onSuccess: (value) => {
-        settled = true;
-        usage.mutate(value);
-        syncDraft(value);
-        setSaveStatus({ kind: "saved", notice: t("settingsCore.usageSaved") });
-      },
-      onClientError: () => {
-        clientValidationFailed = true;
-      },
-      onError: (message) => {
-        settled = true;
-        setSaveStatus(
-          clientValidationFailed
-            ? { kind: "error", message }
-            : { kind: "error", message, retry: pendingRetry },
-        );
-      },
-      onBusy: (active) => {
-        if (!active && !settled) setSaveStatus({ kind: "idle" });
-      },
+      successNotice: t("settingsCore.usageSaved"),
+      fallbackError: t("settingsCore.usageSaveFailed"),
     });
   }
 
-  const coding = () => view()?.scopes.find((s) => s.scope === (activeProjectID() ?? null));
+  const coding = () => view()?.scopes.find((s) => s.scope === scope());
   const scopeOptions = createMemo(() =>
     buildUsageScopeOptions(effectiveProjectID(), props.project?.name, props.systemManager),
   );
   const authority = () => resolveUsageAuthority(activeProjectID(), view());
-  const disabled = () => !view()?.canEdit || busy() || hasRetry();
+  const disabled = () => !view()?.canEdit || saveState.busy() || saveState.hasRetry();
   const patchPolicy = (patch: Partial<ExecutionPolicy>) =>
     setDraft((state) => {
       state.policy = { ...snapshot(state.policy), ...patch };
     });
+  const saveControls = () => ({
+    visible: Boolean(view()?.canEdit && (isDirty() || saveState.hasRetry())),
+    hasRetry: saveState.hasRetry(),
+    busy: saveState.busy(),
+    onDiscard: discardChanges,
+    onSave: () => void save(),
+  });
 
   return (
     <section
       class="usage-settings grid gap-4 min-w-0 max-[760px]:px-4 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted"
       aria-label={t("settingsCore.navUsageLimits")}
     >
-      <UsageSettingsScopeBar
-        canSwitchScope={canSwitchScope()}
-        scopeOptions={scopeOptions()}
-        selectedScope={selectedScope()}
-        authority={authority()}
-        onChangeScope={setSelectedScope}
-      />
+      <div class="settings-scope-bar">
+        <Show when={Boolean(effectiveProjectID() && props.systemManager)}>
+          <SettingsScopeTabs
+            label={t("settingsCore.usageScopeLabel")}
+            options={scopeOptions()}
+            value={selectedScope()}
+            onChange={setSelectedScope}
+          />
+        </Show>
+        <div class="settings-scope-bar-controls">
+          <SettingsAuthorityBadge
+            label={authority().label}
+            tone={authority().tone}
+            detail={authority().detail}
+          />
+        </div>
+      </div>
 
-      <UsageSettingsBanners
-        error={error()}
-        hasView={Boolean(view())}
-        notice={notice()}
-        onReload={() => {
-          if (saveStatus().kind === "error") setSaveStatus({ kind: "idle" });
-          void usage.reload();
-        }}
-      />
+      <Show when={error() && !view()}>
+        <div class="usage-load-error grid gap-2 justify-items-start [&_p]:m-0">
+          <p role="alert">{error()}</p>
+          <button
+            type="button"
+            class="quiet-button justify-self-start"
+            onClick={() => {
+              if (saveState.error()) saveState.reset();
+              void usage.reload();
+            }}
+          >
+            {t("settingsCore.usageReloadButton")}
+          </button>
+        </div>
+      </Show>
+      <Show when={error() && view()}>
+        <p role="alert" class="m-0 text-sm text-danger">
+          {error()}
+        </p>
+      </Show>
+      <Show when={saveState.notice()}>
+        <p
+          role="status"
+          class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0"
+        >
+          {saveState.notice()}
+        </p>
+      </Show>
 
       <Show
         when={view()}
@@ -351,63 +405,25 @@ export function UsageSettings(props: {
               coding={coding()}
               activeProjectID={activeProjectID()}
               policy={draft.policy}
-              customCapOpen={draft.customCapOpen}
+              syncKey={draft.syncKey}
               disabled={disabled()}
-              isDirty={isDirty()}
-              hasRetry={hasRetry()}
-              busy={busy()}
+              saveControls={saveControls()}
               onOpenPrices={() =>
                 setDraft((state) => {
                   state.pricesOpen = true;
                 })
               }
-              onDiscard={discardChanges}
-              onSave={() => void save()}
-              onSelectPreset={(preset) => {
-                setDraft((state) => {
-                  state.customCapOpen = false;
-                  state.policy = { ...snapshot(state.policy), codingUSD: preset };
-                });
-              }}
-              onOpenCustomCap={() =>
-                setDraft((state) => {
-                  state.customCapOpen = true;
-                })
-              }
-              onCodingUsdChange={(codingUSD) => patchPolicy({ codingUSD })}
+              onPatchPolicy={patchPolicy}
             />
             <UsageComputeCard
               value={value()}
-              compute={compute()}
+              compute={computeQuery.data()}
               policy={draft.policy}
               timezone={draft.timezone}
               activeProjectID={activeProjectID()}
-              customSandboxesOpen={draft.customSandboxesOpen}
-              advancedOpen={draft.advancedOpen}
+              syncKey={draft.syncKey}
               disabled={disabled()}
-              isDirty={isDirty()}
-              hasRetry={hasRetry()}
-              busy={busy()}
-              onToggleAdvanced={() =>
-                setDraft((state) => {
-                  state.advancedOpen = !state.advancedOpen;
-                })
-              }
-              onDiscard={discardChanges}
-              onSave={() => void save()}
-              onSelectTier={(computeTier) => patchPolicy({ computeTier })}
-              onSelectOvercommit={(overcommitPercent) => patchPolicy({ overcommitPercent })}
-              onSelectSandboxPreset={(sandboxes) => {
-                setDraft((state) => {
-                  state.customSandboxesOpen = false;
-                  state.policy = { ...snapshot(state.policy), sandboxes };
-                });
-              }}
-              onOpenCustomSandboxes={() =>
-                setDraft((state) => {
-                  state.customSandboxesOpen = true;
-                })
-              }
+              saveControls={saveControls()}
               onPatchPolicy={patchPolicy}
               onTimezoneChange={(next) =>
                 setDraft((state) => {
@@ -441,6 +457,14 @@ type ContractPriceRows = Extract<
   { ok: true }
 >["value"]["rates"];
 type Tier = UsageRate["tiers"][number];
+type PriceSaveCommand = {
+  commandID: string;
+  version: number;
+  provider: string;
+  model: string;
+  tiers: Tier[] | null;
+};
+
 const emptyTier = (): Tier => ({
   above: 0,
   input: null,
@@ -448,6 +472,7 @@ const emptyTier = (): Tier => ({
   cacheRead: null,
   cacheWrite: null,
 });
+
 const buckets: ReadonlyArray<{
   readonly key: "input" | "output" | "cacheRead" | "cacheWrite";
   readonly labelKey: TranslationKey;
@@ -458,97 +483,44 @@ const buckets: ReadonlyArray<{
   { key: "cacheWrite", labelKey: "settingsCore.usageBucketCacheWrite" },
 ];
 
-type PriceSaveCommand = {
-  commandID: string;
-  version: number;
-  provider: string;
-  model: string;
-  tiers: Tier[] | null;
-};
-
-function buildPriceSaveCommand(
-  identity: { provider: string; model: string },
-  version: number,
-  currentTiers: Tier[],
-  restore: boolean,
-): PriceSaveCommand {
-  if (!restore) {
-    usageRate.parse({
-      ...identity,
-      source: "contract",
-      fetchedAt: new Date().toISOString(),
-      tiers: currentTiers,
-    });
-  }
-  return {
-    commandID: crypto.randomUUID(),
-    version,
-    ...identity,
-    tiers: restore ? null : currentTiers.map((tier) => ({ ...tier })),
-  };
-}
-
-type ContractPricesDraft = {
-  rates: ContractPriceRows;
-  provider: string;
-  model: string;
-  tiers: Tier[];
-};
-
-type ContractPriceSaveStatus =
-  | { readonly kind: "idle" }
-  | { readonly kind: "saving"; readonly retry: PriceSaveCommand }
-  | { readonly kind: "saved"; readonly notice: string }
-  | { readonly kind: "error"; readonly message: string; readonly retry?: PriceSaveCommand };
-
 function ContractPrices() {
-  const [draft, setDraft] = createStore<ContractPricesDraft>({
+  const [draft, setDraft] = createStore<{
+    rates: ContractPriceRows;
+    provider: string;
+    model: string;
+    tiers: Tier[];
+  }>({
     rates: [],
     provider: "openai",
     model: "",
     tiers: [emptyTier()],
   });
-  const [saveStatus, setSaveStatus] = createSignal<ContractPriceSaveStatus>({ kind: "idle" });
+  const saveState = createSaveState<PriceSaveCommand>();
   let disposed = false;
-
-  const busy = () => saveStatus().kind === "saving";
-  const pendingRetry = () => {
-    const status = saveStatus();
-    return status.kind === "saving" || status.kind === "error" ? status.retry : undefined;
-  };
-  const error = () => {
-    const status = saveStatus();
-    return status.kind === "error" ? status.message : "";
-  };
-  const notice = () => {
-    const status = saveStatus();
-    return status.kind === "saved" ? status.notice : "";
-  };
 
   onSettled(() => {
     void serverCall(getContractPrices({ data: [] }))
       .then((value) => {
-        if (!disposed) {
+        if (!disposed)
           setDraft((state) => {
             state.rates = value.rates;
           });
-        }
       })
       .catch(() => {
-        if (!disposed) {
-          setSaveStatus({ kind: "error", message: t("settingsCore.usagePricesUnavailable") });
-        }
+        if (!disposed) saveState.setError(t("settingsCore.usagePricesUnavailable"));
       });
     return () => {
       disposed = true;
     };
   });
+
   const current = () =>
     draft.rates.find(
       (row) => row.provider === draft.provider.trim() && row.model === draft.model.trim(),
     );
+
   function choose(providerID: string, modelID: string) {
-    if (busy() || pendingRetry()) return;
+    if (saveState.busy() || saveState.hasRetry()) return;
     setDraft((state) => {
       state.provider = providerID;
       state.model = modelID;
@@ -556,41 +528,46 @@ function ContractPrices() {
         .find((row) => row.provider === providerID && row.model === modelID)
         ?.rate?.tiers.map((tier) => ({ ...tier })) ?? [emptyTier()];
     });
-    setSaveStatus({ kind: "idle" });
+    saveState.reset();
   }
+
   async function save(restore = false) {
-    if (busy() || !draft.model.trim()) return;
+    if (saveState.busy() || !draft.model.trim()) return;
     const identity = { provider: draft.provider.trim(), model: draft.model.trim() };
-    let command = pendingRetry();
-    try {
-      command ??= buildPriceSaveCommand(
-        identity,
-        current()?.version ?? 0,
-        snapshot(draft.tiers),
-        restore,
-      );
-      setSaveStatus({ kind: "saving", retry: command });
-      await serverCall(saveContractPrices({ data: [command] }));
-      const value = await serverCall(getContractPrices({ data: [] }));
-      if (disposed) return;
-      setDraft((state) => {
-        state.rates = value.rates;
-      });
-      setSaveStatus({ kind: "saved", notice: t("settingsCore.usagePricesSaved") });
-    } catch (cause) {
-      if (!disposed) {
-        const keepRetry = command && !isClientValidationError(cause) ? command : undefined;
-        setSaveStatus({
-          kind: "error",
-          message:
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("settingsCore.usagePricesSaveFailed"),
-          ...(keepRetry ? { retry: keepRetry } : {}),
+    await saveState.run({
+      buildCommand: () => {
+        const tiers = snapshot(draft.tiers);
+        if (!restore) {
+          usageRate.parse({
+            ...identity,
+            source: "contract",
+            fetchedAt: new Date().toISOString(),
+            tiers,
+          });
+        }
+        return {
+          commandID: crypto.randomUUID(),
+          version: current()?.version ?? 0,
+          ...identity,
+          tiers: restore ? null : tiers.map((tier) => ({ ...tier })),
+        };
+      },
+      execute: async (command) => {
+        await serverCall(saveContractPrices({ data: [command] }));
+        const value = await serverCall(getContractPrices({ data: [] }));
+        if (disposed) return;
+        setDraft((state) => {
+          state.rates = value.rates;
         });
-      }
-    }
+      },
+      isCurrent: () => !disposed,
+      successNotice: t("settingsCore.usagePricesSaved"),
+      fallbackError: t("settingsCore.usagePricesSaveFailed"),
+    });
   }
+
+  const locked = () => saveState.busy() || saveState.hasRetry();
+
   return (
     <div class="usage-contract-prices">
       <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
@@ -603,7 +580,7 @@ function ContractPrices() {
               <button
                 type="button"
                 class="quiet-button"
-                disabled={busy() || Boolean(pendingRetry())}
+                disabled={locked()}
                 onClick={() => choose(row.provider, row.model)}
               >
                 {row.provider} / {row.model}
@@ -620,7 +597,7 @@ function ContractPrices() {
           void save();
         }}
       >
-        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={busy() || Boolean(pendingRetry())}>
+        <fieldset class="m-0 p-0 border-0 min-w-0" disabled={locked()}>
           <legend class="text-sm font-medium mb-2">
             {t("settingsCore.usageExactProviderModel")}
           </legend>
@@ -665,12 +642,12 @@ function ContractPrices() {
                         step="any"
                         placeholder={t("settingsCore.usageRateUnknownPlaceholder")}
                         value={tier[bucket.key] == null ? "" : String(tier[bucket.key])}
-                        onValueChange={(value) => {
+                        onValueChange={(value) =>
                           setDraft((state) => {
                             const item = state.tiers[index()];
                             if (item) item[bucket.key] = value === "" ? null : Number(value);
-                          });
-                        }}
+                          })
+                        }
                       />
                     </label>
                   )}
@@ -708,29 +685,33 @@ function ContractPrices() {
           </button>
         </fieldset>
         <div class="usage-price-actions flex flex-wrap gap-2 my-3">
-          <Show when={current()?.rate && !pendingRetry()}>
+          <Show when={current()?.rate && !saveState.hasRetry()}>
             <button
               type="button"
               class="quiet-button"
-              disabled={busy()}
+              disabled={saveState.busy()}
               onClick={() => void save(true)}
             >
               {t("settingsCore.usageUseCataloguePrices")}
             </button>
           </Show>
-          <button type="submit" class="primary-button" disabled={busy() || !draft.model.trim()}>
-            {busy()
+          <button
+            type="submit"
+            class="primary-button"
+            disabled={saveState.busy() || !draft.model.trim()}
+          >
+            {saveState.busy()
               ? t("common.saving")
-              : pendingRetry()
+              : saveState.hasRetry()
                 ? t("settingsCore.usageRetryExactSave")
                 : t("settingsCore.usageSaveContractPrices")}
           </button>
         </div>
-        <Show when={error()}>
-          <p role="alert">{error()}</p>
+        <Show when={saveState.error()}>
+          <p role="alert">{saveState.error()}</p>
         </Show>
-        <Show when={notice()}>
-          <p role="status">{notice()}</p>
+        <Show when={saveState.notice()}>
+          <p role="status">{saveState.notice()}</p>
         </Show>
       </form>
     </div>

@@ -91,32 +91,12 @@ export const libraryItem = kabiroSchema.table(
     unique("library_item_storage_key_key").on(table.storageKey),
     check("library_item_kind_check", sql`${table.kind} = ANY (ARRAY['skill'::text, 'mcp'::text])`),
     check(
-      "library_item_storage_key_kind_check",
-      sql`(${table.kind} = 'skill'::text) = (${table.storageKey} IS NOT NULL)`,
-    ),
-    check(
       "library_item_check",
       sql`((${table.scope} = 'personal'::text) AND (${table.ownerId} IS NOT NULL) AND (${table.projectId} IS NULL)) OR ((${table.scope} = 'project'::text) AND (${table.ownerId} IS NULL) AND (${table.projectId} IS NOT NULL)) OR ((${table.scope} = 'system'::text) AND (${table.ownerId} IS NULL) AND (${table.projectId} IS NULL))`,
     ),
     check(
       "library_item_scope_check",
       sql`${table.scope} = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])`,
-    ),
-    check(
-      "library_item_cover_nulls_check",
-      sql`(${table.coverKey} IS NULL) = (${table.coverVersion} IS NULL AND ${table.coverUpdatedBy} IS NULL)`,
-    ),
-    check(
-      "library_item_cover_key_check",
-      sql`${table.coverKey} IS NULL OR ${table.coverKey} ~ '^[a-z][a-z-]{1,63}$'::text`,
-    ),
-    check(
-      "library_item_cover_version_check",
-      sql`${table.coverVersion} IS NULL OR ${table.coverVersion} > 0`,
-    ),
-    check(
-      "library_item_connection_nulls_check",
-      sql`(${table.connectionState} IS NULL AND ${table.connectionRevisionId} IS NULL AND ${table.credentialEpoch} IS NULL AND ${table.authorizedBy} IS NULL AND ${table.secretKey} IS NULL) OR (${table.kind} = 'mcp'::text AND ${table.connectionState} IS NOT NULL AND ${table.connectionRevisionId} IS NOT NULL AND ${table.credentialEpoch} IS NOT NULL AND ${table.authorizedBy} IS NOT NULL)`,
     ),
     check(
       "library_item_connection_state_check",
@@ -174,19 +154,6 @@ export const libraryRevision = kabiroSchema.table(
       "library_revision_kind_check",
       sql`${table.kind} = ANY (ARRAY['skill'::text, 'mcp'::text])`,
     ),
-    check(
-      "library_revision_skill_key_kind_check",
-      sql`(${table.kind} = 'skill'::text) = (${table.skillKey} IS NOT NULL)`,
-    ),
-    check(
-      "library_revision_skill_key_check",
-      sql`${table.skillKey} IS NULL OR ${table.skillKey} ~ '^[a-z][a-z0-9-]{1,63}$'::text`,
-    ),
-    check(
-      "library_revision_mcp_library_id_check",
-      sql`${table.kind} <> 'mcp'::text OR ${table.libraryId} IS NOT NULL`,
-    ),
-    check("library_revision_revision_check", sql`${table.revision} > 0`),
   ],
 );
 
@@ -260,6 +227,5 @@ export const libraryChoice = kabiroSchema.table(
       "library_choice_state_check",
       sql`${table.state} = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])`,
     ),
-    check("library_choice_version_check", sql`${table.version} > 0`),
   ],
 );

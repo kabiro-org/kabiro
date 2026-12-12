@@ -9,7 +9,7 @@ import {
   monitoringIncident,
   ticket,
 } from "#db/schema";
-import { defaultAutofixInstructions, type inputDelegation } from "#domain/monitoring";
+import { defaultInputInstructions, type inputDelegation } from "#domain/monitoring";
 import { type MCPAssignment, resolveMCPChoice } from "#domain/skills-and-mcp";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -46,7 +46,7 @@ export async function manageMonitoringIn(
   sql: DatabaseTransaction,
   userId: string,
   projectId: string,
-  delegation: MonitoringAuthority["delegation"] = "application-fix-and-delivery",
+  delegation: MonitoringAuthority["delegation"] = "prepare-ticket",
 ) {
   await projectAuthorityIn(sql, userId, projectId, true);
   if (delegation === "application-fix-and-delivery")
@@ -207,7 +207,7 @@ export async function monitoringAuthorityIn(
       userId: monitoringHook.delegatedBy,
       sourceAssignments: monitoringHook.sourceAssignments,
       sourceIds: monitoringHook.sourceIds,
-      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultAutofixInstructions})`,
+      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
       delegation: monitoringHook.delegation,
     })
     .from(monitoringHook)

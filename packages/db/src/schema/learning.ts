@@ -133,7 +133,6 @@ export const learningProposal = kabiroSchema.table(
     }),
     unique("learning_proposal_review_id_ordinal_key").on(table.reviewId, table.ordinal),
     unique("learning_proposal_decision_id_key").on(table.decisionId),
-    check("learning_proposal_ordinal_check", sql`${table.ordinal} >= 0`),
     check(
       "learning_proposal_state_check",
       sql`${table.state} = ANY (ARRAY['proposed'::text, 'dismissed'::text, 'ticket-created'::text, 'applied'::text])`,

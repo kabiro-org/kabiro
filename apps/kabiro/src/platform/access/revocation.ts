@@ -12,13 +12,13 @@ import { reportFailure } from "../server/failure-log";
 
 type Database = ReturnType<typeof createDatabase>;
 
-async function flushDeferredRevocations(database: Database) {
-  await database.client.begin(async (sql) => {
+async function flushDeferredRevocations(database: Database): Promise<boolean> {
+  return database.client.begin(async (sql) => {
     const [row] = await sql<{ payload: Record<string, unknown> }[]>`
       SELECT payload FROM kabiro.installation_setting
       WHERE key = 'access_revocation_deferred' AND payload <> '{}'::jsonb FOR UPDATE`;
-    if (!row) return;
-    await sql`
+    if (!row) return false;
+    const [updated] = await sql<{ hasRemaining: boolean }[]>`
       WITH counts AS (
         SELECT key::uuid AS user_id, value::bigint AS delta
         FROM jsonb_each_text(${JSON.stringify(row.payload)}::jsonb)
@@ -45,7 +45,9 @@ async function flushDeferredRevocations(database: Database) {
       UPDATE kabiro.installation_setting s
       SET state = CASE WHEN rem.payload = '{}'::jsonb THEN 'idle' ELSE 'pending' END,
           payload = rem.payload, updated_at = now()
-      FROM rem WHERE s.key = 'access_revocation_deferred'`;
+      FROM rem WHERE s.key = 'access_revocation_deferred'
+      RETURNING rem.payload <> '{}'::jsonb AS "hasRemaining"`;
+    return Boolean(updated?.hasRemaining);
   });
 }
 
@@ -96,6 +98,16 @@ export function createAccessRevocation(
   let closed = false;
   let listener: Awaited<ReturnType<Database["client"]["listen"]>> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function scheduleDeferredRetry() {
+    if (closed || retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      wake();
+    }, 75);
+    retryTimer.unref();
+  }
 
   async function drain() {
     if (closed) return;
@@ -108,7 +120,8 @@ export function createAccessRevocation(
       const failures: unknown[] = [];
       do {
         wakeAgain = false;
-        await flushDeferredRevocations(database);
+        const hasDeferred = await flushDeferredRevocations(database);
+        if (hasDeferred) scheduleDeferredRetry();
         if (
           await processRevocationBatch(database.client, failedUsers, failures, () => closed, revoke)
         )
@@ -133,6 +146,7 @@ export function createAccessRevocation(
     async close() {
       closed = true;
       if (timer) clearInterval(timer);
+      if (retryTimer) clearTimeout(retryTimer);
       await listener?.unlisten();
       await running?.catch(() => {});
     },

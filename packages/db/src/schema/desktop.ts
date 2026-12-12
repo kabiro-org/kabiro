@@ -56,10 +56,6 @@ export const userDesktopState = kabiroSchema.table(
       name: "user_desktop_state_active_thread_ticket_id_fkey",
     }).onDelete("set null"),
     check(
-      "user_desktop_state_receipts_check",
-      sql`(jsonb_typeof(${table.completedReceipts}) = 'array'::text) AND (jsonb_array_length(${table.completedReceipts}) <= 12)`,
-    ),
-    check(
       "user_desktop_state_desktop_background_key_check",
       sql`(${table.desktopBackgroundKey} IS NULL) OR (${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text]))`,
     ),

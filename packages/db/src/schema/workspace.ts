@@ -78,14 +78,6 @@ export const developmentWorkspace = kabiroSchema.table(
       "development_workspace_check",
       sql`((${table.kind} = 'personal'::text) AND (${table.ownerUserId} IS NOT NULL) AND (${table.ticketId} IS NULL) AND (${table.changeId} IS NULL)) OR ((${table.kind} = 'ticket'::text) AND (${table.ownerUserId} IS NULL) AND (${table.ticketId} IS NOT NULL) AND (${table.changeId} IS NOT NULL))`,
     ),
-    check(
-      "development_workspace_source_branch_check",
-      sql`(length(${table.sourceBranch}) >= 1) AND (length(${table.sourceBranch}) <= 200)`,
-    ),
-    check(
-      "development_workspace_source_revision_check",
-      sql`${table.sourceRevision} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
   ],
 );
 
@@ -136,10 +128,6 @@ export const workspaceCodingSession = kabiroSchema.table(
     check(
       "workspace_coding_session_space_check",
       sql`${table.space} = ANY (ARRAY['ide'::text, 'system'::text, 'agents'::text])`,
-    ),
-    check(
-      "workspace_coding_session_session_id_check",
-      sql`(${table.opencodeSessionId} ~~ 'ses%'::text) AND (length(${table.opencodeSessionId}) <= 200)`,
     ),
   ],
 );

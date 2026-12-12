@@ -410,14 +410,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Folgt gemeinsamen Projektstandards. Es sind keine externen Quellen aktiviert; Payload und Projektwissen liefern den Kontext.",
   monitoringSourceUnavailableError:
     "Eine ausgewählte Quelle ist nicht verfügbar. Verbinde sie erneut oder entferne ihren Eintrag vor dem Speichern.",
-  monitoringAutoImplAria: "Automatische Umsetzung",
-  monitoringEnableAutofix: "Anwendungs-Autofix und Delivery aktivieren",
-  monitoringAutofixDesc:
-    "Standardmäßig warten vorbereitete Tickets auf menschliche Freigabe. Du kannst begrenzte Anwendungs-Fixes und Delivery explizit delegieren.",
-  monitoringAutofixEligibility:
-    "Nur quellengestützte Anwendungsfehler sind zulässig. Prüfungen und Auto-Review bleiben erforderlich. Die Veröffentlichung merged in den konfigurierten Standard-Branch und deployt nicht in Produktion.",
-  monitoringAutofixNeedSource: "Verbinde eine Lese-Quelle, bevor du Autofix aktivierst.",
-  monitoringAutofixRequiresAccess: "Autofix erfordert Projektverwaltungs- und Entwicklerrechte.",
   monitoringSaveAndEnableBtn: "Speichern & aktivieren",
   monitoringCreateInputBtn: "Input erstellen",
   monitoringRowActionsAria: "Aktionen für {{ name }}",
@@ -432,7 +424,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringRowAria: "Input {{ name }}",
   monitoringProjectContext: "Projektkontext",
   monitoringDelegationHuman: "Menschliche Freigabe zur Umsetzung",
-  monitoringDelegationAutofix: "Autofix & Delivery delegiert",
   monitoringDisableInput: "Input deaktivieren",
   monitoringRotateKeyMenu: "Schlüssel rotieren…",
   monitoringNeedsAttentionError:
@@ -446,7 +437,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringDetailsSubtitle: "Aufgaben- & Webhook-Details",
   monitoringDetailDelegationHuman:
     "Vorbereitete Tickets erfordern menschliche Freigabe zur Umsetzung.",
-  monitoringDetailDelegationAutofix: "Begrenztes Autofix und Delivery sind explizit delegiert.",
   monitoringWhatToSend: "Was gesendet werden kann",
   monitoringPayloadHelp1:
     "Sende ein JSON-Objekt per POST an die private URL. Verwende eine stabile ID oder einen Fingerprint für wiederholte Zustellungen. Entferne Secrets und personenbezogene Daten vor dem Senden.",

@@ -1,16 +1,16 @@
 import { decimalInt, isoTimestamp, nonEmpty, nonNegInt, safeNonNegInt } from "./schema-primitives";
 import { z } from "zod";
 
-const count = safeNonNegInt.nullable();
+const nullableCount = safeNonNegInt.nullable();
 
 export const turnUsageInput = z.object({
   source: z.enum(["mastra-provider", "opencode-provider", "unavailable"]),
   coverage: z.enum(["complete", "partial", "unavailable"]),
-  inputTokens: count,
-  outputTokens: count,
-  reasoningTokens: count,
-  cacheReadTokens: count,
-  cacheWriteTokens: count,
+  inputTokens: nullableCount,
+  outputTokens: nullableCount,
+  reasoningTokens: nullableCount,
+  cacheReadTokens: nullableCount,
+  cacheWriteTokens: nullableCount,
   observedAt: isoTimestamp.nullable(),
 });
 
@@ -42,8 +42,6 @@ export const usagePurpose = z.enum([
 export type UsagePurpose = z.infer<typeof usagePurpose>;
 
 // Billing buckets are disjoint. Reasoning is a detail of output, not another charge.
-const nullableCount = safeNonNegInt.nullable();
-
 export const usageCounters = z.object({
   input: nullableCount,
   output: nullableCount,
@@ -163,23 +161,23 @@ const OOM_STEP_UP_LADDER: readonly ComputeSize[] = [
   { cpuMilli: 4000, memoryMiB: 12288 },
 ];
 
-export function tierOomCeiling(tier: ComputeTier): ComputeSize {
-  if (tier === "large") return { cpuMilli: 4000, memoryMiB: 12288 };
-  if (tier === "medium") return { cpuMilli: 4000, memoryMiB: 8192 };
-  return { cpuMilli: 3000, memoryMiB: 4096 };
-}
+const TIER_OOM_CEILINGS: Readonly<Record<ComputeTier, ComputeSize>> = {
+  small: { cpuMilli: 3000, memoryMiB: 4096 },
+  medium: { cpuMilli: 4000, memoryMiB: 8192 },
+  large: { cpuMilli: 4000, memoryMiB: 12288 },
+};
+
+export const tierOomCeiling = (tier: ComputeTier): ComputeSize => ({ ...TIER_OOM_CEILINGS[tier] });
 
 export function nextOomStepUp(
   current: ComputeSize,
   ceiling?: Partial<ComputeSize>,
 ): ComputeSize | null {
-  const maxCpu = ceiling?.cpuMilli ?? 3000;
-  const maxMem = ceiling?.memoryMiB ?? 4096;
   const step = OOM_STEP_UP_LADDER.find((s) => s.memoryMiB > current.memoryMiB);
   if (!step) return null;
   const candidate: ComputeSize = {
-    cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), maxCpu),
-    memoryMiB: Math.min(step.memoryMiB, maxMem),
+    cpuMilli: Math.min(Math.max(current.cpuMilli, step.cpuMilli), ceiling?.cpuMilli ?? 3000),
+    memoryMiB: Math.min(step.memoryMiB, ceiling?.memoryMiB ?? 4096),
   };
   return candidate.memoryMiB > current.memoryMiB ? candidate : null;
 }
@@ -279,7 +277,7 @@ export function effectiveExecutionPolicy(kabiro: ExecutionPolicy, project: Execu
     a === null ? b : b === null ? a : Math.min(a, b);
   return {
     codingUSD: min(kabiro.codingUSD, project?.codingUSD ?? null),
-    finishPercent: Math.min(kabiro.finishPercent, project?.finishPercent ?? kabiro.finishPercent),
+    finishPercent: project?.finishPercent ?? kabiro.finishPercent,
     sandboxes: min(kabiro.sandboxes, project?.sandboxes ?? null),
     cpuMilli: min(kabiro.cpuMilli, project?.cpuMilli ?? null),
     memoryMiB: min(kabiro.memoryMiB, project?.memoryMiB ?? null),
@@ -302,7 +300,6 @@ export function tighterExecutionPolicy(kabiro: ExecutionPolicy, project: Executi
     (["codingUSD", "sandboxes", "cpuMilli", "memoryMiB"] as const).every(
       (key) => project[key] === null || kabiro[key] === null || project[key] <= kabiro[key],
     ) &&
-    project.finishPercent <= kabiro.finishPercent &&
     project.overcommitPercent <= kabiro.overcommitPercent &&
     tierWithinKabiroCaps
   );
@@ -312,15 +309,12 @@ export function codingDecision(input: {
   policy: ExecutionPolicy;
   knownNanoUSD: bigint;
   unknown: boolean;
-  continuation: boolean;
+  continuation?: boolean;
 }) {
-  const { policy, knownNanoUSD, unknown, continuation } = input;
+  const { policy, knownNanoUSD, unknown } = input;
   if (policy.codingUSD === null) return { allowed: true, warning: false, reason: null };
   const threshold = BigInt(Math.round(policy.codingUSD * 1_000_000_000));
-  const ceiling = continuation
-    ? threshold + (threshold * BigInt(Math.round(policy.finishPercent * 100))) / 10000n
-    : threshold;
-  const reason = knownNanoUSD >= ceiling ? "coding-budget-used" : null;
+  const reason = knownNanoUSD >= threshold ? "coding-budget-used" : null;
   return {
     allowed: reason === null,
     warning: unknown || knownNanoUSD * 100n >= threshold * 80n,

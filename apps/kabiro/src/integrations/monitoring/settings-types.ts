@@ -98,7 +98,7 @@ export function createMonitoringDraft(
       ],
       enabled: true,
       captureOtelPayloads: hook?.captureOtelPayloads ?? false,
-      delegation: hook?.delegation ?? "prepare-ticket",
+      delegation: "prepare-ticket",
     },
   };
 }

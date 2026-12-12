@@ -129,45 +129,8 @@ END) text_ops`,
       sql`(jsonb_typeof(${table.authority}) = 'object'::text) AND (${table.authority} ? 'mode'::text) AND (octet_length((${table.authority})::text) <= 2000)`,
     ),
     check(
-      "agent_turn_check",
-      sql`(${table.ownerToken} IS NULL) = (${table.ownerExpiresAt} IS NULL)`,
-    ),
-    check(
-      "agent_turn_check1",
-      sql`(((${table.input} ->> 'kind'::text) = ANY (ARRAY['project-message'::text, 'project-answer'::text])) AND (${table.conversationId} IS NOT NULL) AND (${table.changeId} IS NULL) AND ((${table.authority} ->> 'mode'::text) = 'plan'::text)) OR (((${table.input} ->> 'kind'::text) = ANY (ARRAY['change-start'::text, 'change-prompt'::text, 'change-repair'::text, 'change-review'::text])) AND (${table.changeId} IS NOT NULL) AND (${table.ticketId} IS NOT NULL) AND ((${table.authority} ->> 'mode'::text) = 'build'::text))`,
-    ),
-    check(
-      "agent_turn_check2",
-      sql`((${table.input} ->> 'kind'::text) <> 'project-answer'::text) OR ((${table.authority} ->> 'mode'::text) = 'plan'::text)`,
-    ),
-    check(
       "agent_turn_state_check",
       sql`${table.state} IN ('pending', 'dispatching', 'running', 'completed', 'failed', 'stopped', 'uncertain')`,
-    ),
-    check(
-      "agent_turn_check3",
-      sql`(${table.state} <> ALL (ARRAY['dispatching'::text, 'running'::text])) OR (${table.ownerToken} IS NOT NULL)`,
-    ),
-    check(
-      "agent_turn_check4",
-      sql`(${table.state} <> ALL (ARRAY['completed'::text, 'failed'::text, 'stopped'::text, 'uncertain'::text])) OR (${table.ownerToken} IS NULL)`,
-    ),
-    check(
-      "agent_turn_coding_intent_presence_check",
-      sql`((${table.codingPromptId} IS NULL) = (${table.codingSessionId} IS NULL)) AND ((${table.codingRuntimeAttemptId} IS NULL) OR (${table.codingPromptId} IS NOT NULL)) AND ((${table.codingPromptId} IS NULL) OR (${table.changeId} IS NOT NULL))`,
-    ),
-    check(
-      "agent_turn_coding_prompt_id_check",
-      sql`(${table.codingPromptId} IS NULL) OR ((${table.codingPromptId} ~~ 'msg_%'::text) AND (length(${table.codingPromptId}) <= 200))`,
-    ),
-    check(
-      "agent_turn_coding_session_id_check",
-      sql`(${table.codingSessionId} IS NULL) OR ((${table.codingSessionId} ~~ 'ses%'::text) AND (length(${table.codingSessionId}) <= 200))`,
-    ),
-    check("agent_turn_outcome_summary_check", sql`length(${table.outcomeSummary}) <= 2000`),
-    check(
-      "agent_turn_review_authority",
-      sql`((${table.input} ->> 'kind'::text) = 'change-review'::text) = (${table.authority} ? 'review'::text)`,
     ),
     check("agent_turn_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],

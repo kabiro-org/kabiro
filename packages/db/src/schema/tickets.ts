@@ -60,12 +60,6 @@ export const epic = kabiroSchema.table(
     }).onDelete("cascade"),
     unique("epic_id_project_id_key").on(table.id, table.projectId),
     check("epic_check", sql`${table.parentId} IS DISTINCT FROM ${table.id}`),
-    check("epic_description_check", sql`length(${table.description}) <= 10000`),
-    check(
-      "epic_title_check",
-      sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
-    ),
-    check("epic_version_check", sql`${table.version} > 0`),
   ],
 );
 
@@ -97,15 +91,6 @@ export const requirementRevision = kabiroSchema.table(
     }),
     unique("requirement_revision_id_ticket_id_key").on(table.id, table.ticketId),
     unique("requirement_revision_ticket_id_ordinal_key").on(table.ticketId, table.ordinal),
-    check(
-      "requirement_revision_canonical_content_check",
-      sql`length(${table.canonicalContent}) > 0`,
-    ),
-    check(
-      "requirement_revision_content_digest_check",
-      sql`${table.contentDigest} ~ '^[0-9a-f]{64}$'::text`,
-    ),
-    check("requirement_revision_ordinal_check", sql`${table.ordinal} > 0`),
   ],
 );
 
@@ -191,24 +176,11 @@ export const ticketRevision = kabiroSchema.table(
       "ticket_revision_kind_check",
       sql`${table.kind} = ANY (ARRAY['document'::text, 'technical_design'::text])`,
     ),
-    check("ticket_revision_ordinal_check", sql`${table.ordinal} > 0`),
     check(
       "ticket_revision_author_kind_check",
       sql`${table.authorKind} = ANY (ARRAY['human'::text, 'ai'::text])`,
     ),
-    check(
-      "ticket_revision_content_digest_check",
-      sql`${table.contentDigest} ~ '^[0-9a-f]{64}$'::text`,
-    ),
     check("ticket_revision_meta_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
-    check(
-      "ticket_revision_document_check",
-      sql`${table.kind} <> 'document'::text OR (length(COALESCE(${table.meta}->>'title', ''::text)) > 0 AND (${table.meta}->>'inputDigest') ~ '^[0-9a-f]{64}$'::text)`,
-    ),
-    check(
-      "ticket_revision_technical_design_check",
-      sql`${table.kind} <> 'technical_design'::text OR (${table.requirementRevisionId} IS NOT NULL AND length(${table.canonicalContent}) >= 1 AND length(${table.canonicalContent}) <= 100000 AND (${table.meta}->>'sourceCommit') ~ '^[a-f0-9]{40}$'::text AND jsonb_typeof(COALESCE(${table.meta}->'citations', '[]'::jsonb)) = 'array'::text AND jsonb_typeof(COALESCE(${table.meta}->'diagramRenders', '[]'::jsonb)) = 'array'::text)`,
-    ),
   ],
 );
 
@@ -328,23 +300,9 @@ export const ticket = kabiroSchema.table(
     unique("ticket_requirement_approval_id_key").on(table.requirementApprovalId),
     unique("ticket_requirement_approval_id_id_key").on(table.requirementApprovalId, table.id),
     unique("ticket_approved_requirement_revision_id_key").on(table.approvedRequirementRevisionId),
-    check("ticket_description_check", sql`length(${table.description}) <= 10000`),
-    check(
-      "ticket_title_check",
-      sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
-    ),
     check(
       "ticket_state_check",
       sql`${table.state} IN ('inbox', 'backlog', 'ready', 'in-progress', 'cancelled', 'done')`,
-    ),
-    check("ticket_version_check", sql`${table.version} > 0`),
-    check(
-      "ticket_requirement_approval_presence_check",
-      sql`((${table.requirementApprovalId} IS NULL) AND (${table.approvedRequirementRevisionId} IS NULL) AND (${table.requirementApprovedBy} IS NULL) AND (${table.requirementApprovedAt} IS NULL) AND (${table.approvedTechnicalDesignRevisionId} IS NULL) AND (${table.approvedMonitoringIncidentId} IS NULL) AND (${table.approvedMonitoringPolicyId} IS NULL)) OR ((${table.requirementApprovalId} IS NOT NULL) AND (${table.approvedRequirementRevisionId} IS NOT NULL) AND (${table.requirementApprovedBy} IS NOT NULL) AND (${table.requirementApprovedAt} IS NOT NULL))`,
-    ),
-    check(
-      "ticket_requirement_monitoring_basis",
-      sql`(${table.approvedMonitoringIncidentId} IS NULL) = (${table.approvedMonitoringPolicyId} IS NULL)`,
     ),
   ],
 );

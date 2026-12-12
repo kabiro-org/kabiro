@@ -62,10 +62,6 @@ export const attachment = kabiroSchema.table(
     check("attachment_byte_length_check", sql`${table.byteLength} > 0`),
     check("attachment_check", sql`${table.reservedBytes} >= ${table.byteLength}`),
     check(
-      "attachment_name_check",
-      sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 240)`,
-    ),
-    check(
       "attachment_state_check",
       sql`${table.state} = ANY (ARRAY['uploading'::text, 'ready'::text, 'failed'::text, 'deleting'::text, 'deleted'::text])`,
     ),

@@ -66,15 +66,6 @@ export const monitoringHook = kabiroSchema.table(
       "monitoring_hook_delegation_check",
       sql`${table.delegation} = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text])`,
     ),
-    check(
-      "monitoring_hook_instructions_check",
-      sql`(length(${table.instructions}) >= 1) AND (length(${table.instructions}) <= 6000)`,
-    ),
-    check(
-      "monitoring_hook_name_check",
-      sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 100)`,
-    ),
-    check("monitoring_hook_version_check", sql`${table.version} > 0`),
   ],
 );
 
@@ -155,7 +146,6 @@ export const monitoringIncident = kabiroSchema.table(
       name: "monitoring_incident_ticket_id_fkey",
     }),
     unique("monitoring_incident_hook_id_fingerprint_key").on(table.hookId, table.fingerprint),
-    check("monitoring_incident_occurrences_check", sql`${table.occurrences} > 0`),
     check(
       "monitoring_incident_state_check",
       sql`${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'implementing'::text, 'delivered'::text, 'blocked'::text, 'uncertain'::text])`,

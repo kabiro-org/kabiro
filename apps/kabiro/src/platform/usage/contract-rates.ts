@@ -11,19 +11,7 @@ const prices = z.object({ input: cost, output: cost, cache_read: cost, cache_wri
 const model = z.object({
   cost: prices.extend({ context_over_200k: prices.optional() }).optional(),
 });
-const provider = z.object({ models: z.record(z.string(), model) });
-const catalogue = z.record(z.string(), provider);
-
-export function catalogueRate(
-  input: unknown,
-  providerID: string,
-  modelID: string,
-  fetchedAt: string,
-): UsageRate | null {
-  const parsed = catalogue.safeParse(input);
-  if (!parsed.success) return null;
-  return parsedRate(parsed.data, providerID, modelID, fetchedAt);
-}
+const catalogue = z.record(z.string(), z.object({ models: z.record(z.string(), model) }));
 
 function parsedRate(
   input: z.infer<typeof catalogue>,
@@ -52,12 +40,24 @@ function parsedRate(
   });
 }
 
+export function catalogueRate(
+  input: unknown,
+  providerID: string,
+  modelID: string,
+  fetchedAt: string,
+): UsageRate | null {
+  const parsed = catalogue.safeParse(input);
+  return parsed.success ? parsedRate(parsed.data, providerID, modelID, fetchedAt) : null;
+}
+
 // Shared bounded catalogue refresh, never an inference-time model fallback.
 export function createUsageCatalogue(
   fetcher: (url: string, init?: RequestInit) => Promise<Response> = fetch,
 ) {
   let cached: { body: z.infer<typeof catalogue>; fetchedAt: string; expires: number } | undefined;
   let pending: Promise<void> | undefined;
+  let nextAttempt = 0;
+
   async function refresh() {
     try {
       const response = await fetcher("https://models.dev/api.json", {
@@ -67,7 +67,8 @@ export function createUsageCatalogue(
       if (!response.ok || !response.body) return;
       const limit = 12 * 1024 * 1024;
       const reader = response.body.getReader();
-      const parts: Uint8Array[] = [];
+      const decoder = new TextDecoder();
+      let text = "";
       let size = 0;
       try {
         while (true) {
@@ -75,19 +76,13 @@ export function createUsageCatalogue(
           if (item.done) break;
           size += item.value.byteLength;
           if (size > limit) throw new Error("Usage catalogue exceeded its bound");
-          parts.push(item.value);
+          text += decoder.decode(item.value, { stream: true });
         }
+        text += decoder.decode();
       } finally {
         await reader.cancel();
       }
-      const bytes = new Uint8Array(size);
-      let offset = 0;
-      for (const part of parts) {
-        bytes.set(part, offset);
-        offset += part.byteLength;
-      }
-      const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
-      const parsed = catalogue.safeParse(body);
+      const parsed = catalogue.safeParse(JSON.parse(text));
       if (!parsed.success) return;
       cached = {
         body: parsed.data,
@@ -98,7 +93,7 @@ export function createUsageCatalogue(
       /* Unavailable price is unknown; never publish a fabricated free rate. */
     }
   }
-  let nextAttempt = 0;
+
   function refreshIfDue() {
     if (pending) return pending;
     if ((cached && cached.expires >= Date.now()) || Date.now() < nextAttempt)
@@ -109,6 +104,7 @@ export function createUsageCatalogue(
     });
     return pending;
   }
+
   return {
     refresh: refreshIfDue,
     get(providerID: string, modelID: string) {
@@ -122,10 +118,9 @@ export function createUsageCatalogue(
 export const usageCatalogue = createUsageCatalogue();
 
 const RATE_OVERRIDE_PREFIX = "model_rate_override:";
-
-function rateOverrideKey(provider: string, model: string) {
-  return `${RATE_OVERRIDE_PREFIX}${encodeURIComponent(provider)}:${encodeURIComponent(model)}`;
-}
+const rateOverrideKey = (provider: string, model: string) =>
+  `${RATE_OVERRIDE_PREFIX}${encodeURIComponent(provider)}:${encodeURIComponent(model)}`;
+const compareKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export const contractRateCommand = z
   .object({
@@ -138,11 +133,6 @@ export const contractRateCommand = z
   .strict();
 
 export function createContractRates(database: ReturnType<typeof createDatabase>) {
-  async function manager(userID: string) {
-    await database.client.begin((transaction) =>
-      requireSystemManagerIn(transaction, userID, "Contract prices require System management"),
-    );
-  }
   return {
     async get(provider: string, model: string, transaction?: DatabaseTransaction) {
       const db = transaction ? drizzleTransaction(transaction) : database.db;
@@ -154,7 +144,9 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
       return rate ? usageRate.parse(rate) : usageCatalogue.get(provider, model);
     },
     async list(userID: string) {
-      await manager(userID);
+      await database.client.begin((tx) =>
+        requireSystemManagerIn(tx, userID, "Contract prices require System management"),
+      );
       const rows = await database.db
         .select({ payload: installationSetting.payload })
         .from(installationSetting)
@@ -166,67 +158,41 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
           version: Number(row.payload["version"] ?? 1),
           rate: row.payload["rate"] ? usageRate.parse(row.payload["rate"]) : null,
         }))
-        .sort((a, b) =>
-          a.provider < b.provider
-            ? -1
-            : a.provider > b.provider
-              ? 1
-              : a.model < b.model
-                ? -1
-                : a.model > b.model
-                  ? 1
-                  : 0,
-        );
+        .sort((a, b) => compareKey(a.provider, b.provider) || compareKey(a.model, b.model));
     },
     async set(userID: string, raw: unknown) {
       const input = contractRateCommand.parse(raw);
-      return database.client.begin(async (transaction) => {
-        await requireSystemManagerIn(
-          transaction,
-          userID,
-          "Contract prices require System management",
-        );
-        const db = drizzleTransaction(transaction);
+      return database.client.begin(async (tx) => {
+        await requireSystemManagerIn(tx, userID, "Contract prices require System management");
+        const db = drizzleTransaction(tx);
         const key = rateOverrideKey(input.provider, input.model);
         const [current] = await db
           .select({ payload: installationSetting.payload })
           .from(installationSetting)
           .where(eq(installationSetting.key, key))
           .for("update");
-        const currentVersion = current ? Number(current.payload["version"] ?? 0) : 0;
-        if (currentVersion !== input.version)
+        if ((current ? Number(current.payload["version"] ?? 0) : 0) !== input.version)
           throw new CommandError("conflict", "Contract prices changed; reload before saving");
-        const rate = input.tiers
-          ? usageRate.parse({
-              provider: input.provider,
-              model: input.model,
-              source: "contract",
-              fetchedAt: new Date().toISOString(),
-              tiers: input.tiers,
-            })
-          : null;
         const result = {
           provider: input.provider,
           model: input.model,
           version: input.version + 1,
-          rate,
+          rate: input.tiers
+            ? usageRate.parse({
+                provider: input.provider,
+                model: input.model,
+                source: "contract",
+                fetchedAt: new Date().toISOString(),
+                tiers: input.tiers,
+              })
+            : null,
         };
         await db
           .insert(installationSetting)
-          .values({
-            key,
-            state: "active",
-            payload: result,
-            updatedBy: userID,
-          })
+          .values({ key, state: "active", payload: result, updatedBy: userID })
           .onConflictDoUpdate({
             target: [installationSetting.key],
-            set: {
-              state: "active",
-              payload: result,
-              updatedBy: userID,
-              updatedAt: sql`now()`,
-            },
+            set: { state: "active", payload: result, updatedBy: userID, updatedAt: sql`now()` },
           });
         return result;
       });

@@ -206,6 +206,7 @@ async function writeDocumentSaveIn(
   const [[latest], [current]] = await Promise.all([
     db
       .select({
+        id: requirementRevision.id,
         ordinal: requirementRevision.ordinal,
         canonical: requirementRevision.canonicalContent,
       })
@@ -214,12 +215,18 @@ async function writeDocumentSaveIn(
       .orderBy(desc(requirementRevision.ordinal))
       .limit(1),
     db
-      .select({ ordinal: ticketRevision.ordinal })
+      .select({ id: ticketRevision.id, ordinal: ticketRevision.ordinal })
       .from(ticketRevision)
       .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1),
   ]);
+  const expectedRevisionID = ticket.approvedRevisionID ?? latest?.id ?? null;
+  if (
+    (current?.id ?? null) !== input.expectedDocumentId ||
+    expectedRevisionID !== input.requirementRevisionId
+  )
+    throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
   const changed =
     !latest || requirementFormattingKey(latest.canonical) !== requirementFormattingKey(canonical);
   const requirement =
@@ -227,9 +234,9 @@ async function writeDocumentSaveIn(
       ? { id: input.commandId, ordinal: (latest?.ordinal ?? 0) + 1 }
       : undefined;
   const revisionID = ticket.approvalID
-    ? (ticket.approvedRevisionID ?? input.requirementRevisionId)
+    ? (ticket.approvedRevisionID ?? latest?.id ?? null)
     : completeSuccess
-      ? (requirement?.id ?? input.requirementRevisionId)
+      ? (requirement?.id ?? latest?.id ?? null)
       : null;
 
   await appendTicketAuthoringIn(db, {

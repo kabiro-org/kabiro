@@ -159,15 +159,6 @@ export const change = kabiroSchema.table(
     unique("change_project_id_branch_name_key").on(table.projectId, table.branchName),
     unique("change_requirement_approval_id_key").on(table.requirementApprovalId),
     unique("change_runtime_attempt_id_key").on(table.runtimeAttemptId),
-    check("change_base_sha_check", sql`${table.baseSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`),
-    check(
-      "change_head_sha_check",
-      sql`(${table.headSha} IS NULL) OR (${table.headSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)`,
-    ),
-    check(
-      "change_integration_base_sha_check",
-      sql`(${table.integrationBaseSha} IS NULL) OR (${table.integrationBaseSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text)`,
-    ),
     check(
       "change_branch_name_check",
       sql`${table.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`,
@@ -180,35 +171,10 @@ export const change = kabiroSchema.table(
       "change_session_state_check",
       sql`(${table.sessionState} IS NULL) OR (${table.sessionState} IN ('starting', 'working', 'waiting', 'stopped', 'failed', 'committed'))`,
     ),
-    check(
-      "change_check",
-      sql`(${table.state} = 'cancelled'::text) = (${table.cancelledAt} IS NOT NULL)`,
-    ),
-    check("change_version_check", sql`${table.version} > 0`),
-    check(
-      "change_session_presence_check",
-      sql`((${table.sessionState} IS NULL) AND (${table.sessionRuntimeAttemptId} IS NULL) AND (${table.opencodeSessionId} IS NULL) AND (${table.sessionCreatedBy} IS NULL) AND (${table.sessionUpdatedAt} IS NULL) AND (${table.sessionActiveTurnId} IS NULL) AND (NOT ${table.sessionStopPending})) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionRuntimeAttemptId} IS NOT NULL) AND (${table.sessionCreatedBy} IS NOT NULL) AND (${table.sessionUpdatedAt} IS NOT NULL))`,
-    ),
-    check(
-      "change_session_starting_check",
-      sql`(${table.sessionState} IS DISTINCT FROM 'starting'::text) OR (${table.opencodeSessionId} IS NULL) OR (length(${table.opencodeSessionId}) > 0)`,
-    ),
-    check(
-      "change_session_opencode_session_id_check",
-      sql`length(COALESCE(${table.opencodeSessionId}, ''::text)) <= 200`,
-    ),
-    check(
-      "change_session_stop_pending_state",
-      sql`(NOT ${table.sessionStopPending}) OR ((${table.sessionState} IS NOT NULL) AND (${table.sessionState} = 'stopped'::text))`,
-    ),
     check("change_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
     check(
       "change_delivery_approvals_array_check",
       sql`jsonb_typeof(${table.deliveryApprovals}) = 'array'::text`,
-    ),
-    check(
-      "change_staging_promotions_array_check",
-      sql`jsonb_typeof(${table.stagingPromotions}) = 'array'::text`,
     ),
   ],
 );
@@ -273,22 +239,6 @@ export const verification = kabiroSchema.table(
     check(
       "verification_state_check",
       sql`${table.state} IN ('pending', 'runner-starting', 'running', 'succeeded', 'failed', 'cancelled')`,
-    ),
-    check(
-      "verification_check",
-      sql`(${table.state} = ANY (ARRAY['succeeded'::text, 'failed'::text, 'cancelled'::text])) = (${table.completedAt} IS NOT NULL)`,
-    ),
-    check(
-      "verification_check1",
-      sql`(${table.state} <> ALL (ARRAY['runner-starting'::text, 'running'::text, 'succeeded'::text, 'failed'::text])) OR (${table.actionRunId} IS NOT NULL)`,
-    ),
-    check(
-      "verification_commit_sha_check",
-      sql`${table.commitSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "verification_summary_check",
-      sql`(${table.summary} IS NULL) OR (length(${table.summary}) <= 2000)`,
     ),
     check("verification_meta_object_check", sql`jsonb_typeof(${table.meta}) = 'object'::text`),
   ],

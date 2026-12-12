@@ -340,13 +340,13 @@ describe("watcher form and filesystem live invalidation", () => {
       expectedStudioCount: 2,
     },
     {
-      name: "session.idle always emits studio invalidation even right after filesystem.changed",
+      name: "session.idle always emits personal-coding and studio invalidations even right after filesystem.changed",
       events: [
         { type: "filesystem.changed", data: { file: "src/mastra/index.ts", event: "change" } },
         { type: "session.idle", data: { sessionID: OC_SESSION_ID } },
       ],
       timestamps: [1_000, 1_100],
-      expectedPersonalCodingCount: 0,
+      expectedPersonalCodingCount: 1,
       expectedStudioCount: 2,
     },
     {
@@ -741,9 +741,9 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
       files: [{ path: "src/mastra/agents/support.ts", status: "A" }],
     },
     {
-      name: "reuses existing valid kabiro/change-<12hex> branch without creating another",
+      name: "mints a fresh kabiro/change-<12hex> branch when already on a prior change branch",
       initialBranch: "kabiro/change-0123456789ab",
-      expectBranchCreate: false,
+      expectBranchCreate: true,
       space: "ide" as const,
       files: [{ path: "README.md", status: "M" }],
     },
@@ -796,7 +796,7 @@ describe("shipWorkspaceToReview branch contract and canonical requirement JSON",
     expect(result.branch).toMatch(CHANGE_BRANCH_RE);
     const branchCreates = mutations.filter((m) => m.action === "branch-create");
     expect(branchCreates).toHaveLength(expectBranchCreate ? 1 : 0);
-    if (!expectBranchCreate) expect(result.branch).toBe(initialBranch);
+    expect(result.branch).not.toBe(initialBranch);
 
     expect(persisted).toHaveLength(1);
     const record = persisted[0];

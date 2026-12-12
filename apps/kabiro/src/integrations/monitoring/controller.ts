@@ -10,7 +10,7 @@ import {
   projectAgentRun,
 } from "#db/schema";
 import {
-  defaultAutofixInstructions,
+  defaultInputInstructions,
   monitoringChange,
   monitoringSave,
   monitoringView,
@@ -22,7 +22,6 @@ import { type BlobRef, storeJsonBlob, storeTextBlob } from "../../platform/stora
 import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 import {
   ACTIVE_INCIDENT_STATES,
-  hasProjectDevelopmentAuthorityIn,
   inputAssignmentsIn,
   manageMonitoringIn,
   monitoringAuthorityIn,
@@ -521,18 +520,12 @@ async function isDelegationCurrent(
   hook: {
     enabled: boolean;
     delegatedBy: string;
-    delegation: string;
   },
   assignments: ReturnType<typeof retainedInputAssignments>,
 ): Promise<boolean> {
   if (!hook.enabled) return false;
   try {
-    await manageMonitoringIn(
-      sql,
-      hook.delegatedBy,
-      projectId,
-      hook.delegation === "prepare-ticket" ? "prepare-ticket" : "application-fix-and-delivery",
-    );
+    await manageMonitoringIn(sql, hook.delegatedBy, projectId);
     await validateInputAssignmentsIn(database, sql, assignments, projectId, hook.delegatedBy);
     return true;
   } catch (cause) {
@@ -545,7 +538,6 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
   return deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     const manager = await projectAuthorityIn(sql, userId, projectId);
-    const developer = await hasProjectDevelopmentAuthorityIn(sql, userId, projectId);
     const hooks = await db
       .select({
         id: monitoringHook.id,
@@ -559,8 +551,7 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
         policyId: monitoringHook.policyId,
         sourceAssignments: monitoringHook.sourceAssignments,
         connectionIds: monitoringHook.sourceIds,
-        instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultAutofixInstructions})`,
-        delegation: monitoringHook.delegation,
+        instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
       })
       .from(monitoringHook)
       .where(eq(monitoringHook.projectId, projectId))
@@ -580,6 +571,7 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
       );
       checked.push({
         ...hook,
+        delegation: "prepare-ticket" as const,
         lastReceivedAt: hook.receivedCount > 0 ? hook.receivedWindow : null,
         sourceIds: assignments.map((source) => source.connectionId),
         connectionIds: hook.connectionIds,
@@ -613,7 +605,7 @@ async function viewMonitoring(deps: MonitoringControllerDeps, projectId: string,
 
     return monitoringView.parse({
       canManage: manager,
-      canDelegate: manager && developer,
+      canDelegate: false,
       canDisable: manager,
       prodTraceCount: traceStat?.count ?? 0,
       hooks: checked,
@@ -631,7 +623,7 @@ async function saveMonitoringHook(
   const input = monitoringSave.parse(value);
   return deps.database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await manageMonitoringIn(sql, userId, projectId, input.delegation);
+    await manageMonitoringIn(sql, userId, projectId);
     const [old] = await db
       .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
       .from(monitoringHook)
@@ -648,22 +640,22 @@ async function saveMonitoringHook(
       projectId,
       userId,
     );
-    if (input.delegation === "application-fix-and-delivery" && !assignments.length)
-      throw new CommandError("conflict", "Automatic fixes require a connected read-only source");
-    const policyId = crypto.randomUUID();
+    const hookFields = {
+      name: input.name,
+      enabled: input.enabled,
+      policyId: crypto.randomUUID(),
+      delegatedBy: userId,
+      delegation: "prepare-ticket" as const,
+      instructions: input.instructions,
+      captureOtelPayloads: input.captureOtelPayloads,
+      sourceIds: input.connectionIds,
+      sourceAssignments: assignments,
+    };
     if (old) {
       await db
         .update(monitoringHook)
         .set({
-          name: input.name,
-          enabled: input.enabled,
-          policyId,
-          delegatedBy: userId,
-          delegation: input.delegation,
-          instructions: input.instructions,
-          captureOtelPayloads: input.captureOtelPayloads,
-          sourceIds: input.connectionIds,
-          sourceAssignments: assignments,
+          ...hookFields,
           version: query<number>`${monitoringHook.version}+1`,
         })
         .where(eq(monitoringHook.id, input.id));
@@ -671,19 +663,11 @@ async function saveMonitoringHook(
     }
     const secret = hookKey(deps.signingKey, input.id, input.commandId);
     await db.insert(monitoringHook).values({
+      ...hookFields,
       id: input.id,
       projectId,
-      name: input.name,
-      enabled: input.enabled,
       version: 1,
       secretDigest: monitoringDigest(secret),
-      policyId,
-      delegatedBy: userId,
-      delegation: input.delegation,
-      instructions: input.instructions,
-      captureOtelPayloads: input.captureOtelPayloads,
-      sourceIds: input.connectionIds,
-      sourceAssignments: assignments,
     });
     return { url: hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId) };
   });
@@ -756,7 +740,7 @@ async function ensureDefaultOtelHook(
       policyId,
       delegatedBy: userId,
       delegation: "prepare-ticket",
-      instructions: defaultAutofixInstructions,
+      instructions: defaultInputInstructions,
       captureOtelPayloads: false,
       sourceIds: [],
       sourceAssignments: [],

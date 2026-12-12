@@ -58,27 +58,9 @@ export const modelSettings = kabiroSchema.table(
       "model_settings_scope_type_check",
       sql`${table.scopeType} = ANY (ARRAY['default'::text, 'project'::text, 'personal'::text, 'role_connection'::text])`,
     ),
-    check("model_settings_version_check", sql`${table.version} > 0`),
-    check("model_settings_settings_check", sql`jsonb_typeof(${table.settings}) = 'object'::text`),
     check(
       "model_settings_connection_pair_check",
       sql`(${table.connectionId} IS NULL) = (${table.connectionVersion} IS NULL)`,
-    ),
-    check(
-      "model_settings_role_connection_check",
-      sql`(${table.scopeType} <> 'role_connection'::text) OR ((${table.scopeKey} = ANY (ARRAY['planning'::text, 'build'::text])) AND (${table.connectionId} IS NOT NULL))`,
-    ),
-    check(
-      "model_settings_project_scope_check",
-      sql`(${table.scopeType} <> 'project'::text) OR ((${table.projectId} IS NOT NULL) AND (${table.userId} IS NULL))`,
-    ),
-    check(
-      "model_settings_personal_scope_check",
-      sql`(${table.scopeType} <> 'personal'::text) OR ((${table.projectId} IS NOT NULL) AND (${table.userId} IS NOT NULL))`,
-    ),
-    check(
-      "model_settings_default_scope_check",
-      sql`(${table.scopeType} <> 'default'::text) OR ((${table.scopeKey} = 'default'::text) AND (${table.projectId} IS NULL) AND (${table.userId} IS NULL))`,
     ),
   ],
 );
@@ -109,6 +91,5 @@ export const modelConnectionVersion = kabiroSchema.table(
       "model_connection_version_provider_check",
       sql`${table.provider} = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text, 'google'::text])`,
     ),
-    check("model_connection_version_version_check", sql`${table.version} > 0`),
   ],
 );

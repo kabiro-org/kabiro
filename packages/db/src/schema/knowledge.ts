@@ -46,21 +46,8 @@ export const knowledgeRevision = kabiroSchema.table(
     unique("knowledge_revision_id_page_id_key").on(table.id, table.pageId),
     unique("knowledge_revision_page_id_ordinal_key").on(table.pageId, table.ordinal),
     check(
-      "knowledge_revision_body_check",
-      sql`(length(${table.body}) >= 1) AND (length(${table.body}) <= 120000)`,
-    ),
-    check(
       "knowledge_revision_kind_check",
       sql`${table.kind} IN ('generated', 'human', 'proposed')`,
-    ),
-    check("knowledge_revision_ordinal_check", sql`${table.ordinal} > 0`),
-    check(
-      "knowledge_revision_source_commit_sha_check",
-      sql`${table.sourceCommitSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "knowledge_revision_title_check",
-      sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
     ),
   ],
 );
@@ -128,31 +115,7 @@ export const knowledgePage = kabiroSchema.table(
     }),
     unique("knowledge_page_project_identity").on(table.projectId, table.id),
     unique("knowledge_page_project_id_slug_key").on(table.projectId, table.slug),
-    check(
-      "knowledge_page_generated_body_check",
-      sql`(length(${table.generatedBody}) >= 1) AND (length(${table.generatedBody}) <= 120000)`,
-    ),
-    check(
-      "knowledge_page_current_body_check",
-      sql`(length(${table.currentBody}) >= 1) AND (length(${table.currentBody}) <= 120000)`,
-    ),
-    check(
-      "knowledge_page_icon_check",
-      sql`${table.icon} = ANY (ARRAY['knowledge'::text, 'home'::text, 'ticket'::text, 'ide'::text, 'preview'::text, 'settings'::text])`,
-    ),
-    check("knowledge_page_metadata_version_check", sql`${table.metadataVersion} > 0`),
     check("knowledge_page_not_own_parent", sql`${table.parentId} IS DISTINCT FROM ${table.id}`),
-    check("knowledge_page_slug_check", sql`${table.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text`),
-    check("knowledge_page_sort_order_check", sql`${table.sortOrder} >= 0`),
-    check(
-      "knowledge_page_source_commit_sha_check",
-      sql`${table.sourceCommitSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "knowledge_page_title_check",
-      sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
-    ),
     check("knowledge_page_state_check", sql`${table.state} IN ('active', 'archived')`),
-    check("knowledge_page_version_check", sql`${table.version} > 0`),
   ],
 );

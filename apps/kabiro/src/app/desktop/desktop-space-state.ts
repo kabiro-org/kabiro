@@ -39,6 +39,22 @@ export interface SplitLayout {
   readonly defaultRatio: number;
 }
 
+const PROJECT_TITLE_SPACES = {
+  board: { plain: "desktop.home", withProject: "desktop.homeProjectTitle" },
+  agents: { plain: "desktop.agents", withProject: "desktop.agentsProjectTitle" },
+  system: { plain: "desktop.system", withProject: "desktop.systemProjectTitle" },
+  wiki: { plain: "common.wiki", withProject: "desktop.wikiProjectTitle" },
+} as const;
+
+const STATIC_SPACE_LABELS = {
+  "my-ide": "desktop.ide",
+  "live-app": "desktop.preview",
+  "epic-proposal": "desktop.epicProposal",
+  settings: "common.settings",
+  trash: "common.trash",
+  inbox: "common.inbox",
+} as const;
+
 export function desktopSpaceLabel(
   space: DesktopSpaceKind,
   options?: {
@@ -48,121 +64,53 @@ export function desktopSpaceLabel(
     includeProject?: boolean | undefined;
   },
 ): string {
-  const project = options?.includeProject ? options.projectName : undefined;
-  switch (space) {
-    case "board":
-      return project ? t("desktop.homeProjectTitle", { project }) : t("desktop.home");
-    case "agents":
-      return project ? t("desktop.agentsProjectTitle", { project }) : t("desktop.agents");
-    case "system":
-      return project ? t("desktop.systemProjectTitle", { project }) : t("desktop.system");
-    case "wiki":
-      return project ? t("desktop.wikiProjectTitle", { project }) : t("common.wiki");
-    case "my-ide":
-      return t("desktop.ide");
-    case "live-app":
-      return t("desktop.preview");
-    case "ticket":
-      return options?.ticketRef || t("desktop.ticket");
-    case "ticket-draft":
-      return options?.draftTitle?.trim() || t("desktop.newTicket");
-    case "epic-proposal":
-      return t("desktop.epicProposal");
-    case "settings":
-      return t("common.settings");
-    case "trash":
-      return t("common.trash");
-    case "inbox":
-      return t("common.inbox");
+  if (space === "ticket") return options?.ticketRef || t("desktop.ticket");
+  if (space === "ticket-draft") return options?.draftTitle?.trim() || t("desktop.newTicket");
+  if (space in PROJECT_TITLE_SPACES) {
+    const entry = PROJECT_TITLE_SPACES[space as keyof typeof PROJECT_TITLE_SPACES];
+    const project = options?.includeProject ? options.projectName : undefined;
+    return project ? t(entry.withProject, { project }) : t(entry.plain);
   }
+  return t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
 }
 
 function paneLabel(slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: string): string {
-  switch (slot) {
-    case "board":
-      return t("desktop.home");
-    case "chat":
-      return space === "ticket" ? t("desktop.ticketChat") : t("desktop.assistant");
-    case "ide":
-      return space === "ticket" ? t("desktop.branchIde") : t("desktop.ide");
-    case "preview":
-      return space === "ticket" ? t("desktop.branchPreview") : t("desktop.preview");
-    case "document":
-      return desktopSpaceLabel(space, { ticketRef: ticketLabel });
-  }
+  if (slot === "board") return t("desktop.home");
+  if (slot === "document") return desktopSpaceLabel(space, { ticketRef: ticketLabel });
+  const ticket = space === "ticket";
+  if (slot === "chat") return t(ticket ? "desktop.ticketChat" : "desktop.assistant");
+  if (slot === "ide") return t(ticket ? "desktop.branchIde" : "desktop.ide");
+  return t(ticket ? "desktop.branchPreview" : "desktop.preview");
 }
 
 function isDocumentSpace(space: DesktopSpaceKind): boolean {
-  return (
-    space === "ticket" ||
-    space === "agents" ||
-    space === "system" ||
-    space === "wiki" ||
-    space === "settings" ||
-    space === "trash" ||
-    space === "ticket-draft" ||
-    space === "epic-proposal" ||
-    space === "inbox"
-  );
-}
-
-function validSecondaryPane(
-  secondaryPane: StageSecondaryPane | null | undefined,
-  primary: StageSecondaryPane,
-  space: DesktopSpaceKind,
-): StageSecondaryPane | null {
-  if (!secondaryPane || secondaryPane === primary) return null;
-  if (secondaryPane === "document" && !isDocumentSpace(space)) return null;
-  return secondaryPane;
+  return space !== "board" && space !== "my-ide" && space !== "live-app";
 }
 
 export function isSplitSwappable(layout: SplitLayout): boolean {
   return layout.split && layout.primary !== "chat" && layout.secondary !== "chat";
 }
 
-function maybeSwap(layout: SplitLayout, swapped?: boolean): SplitLayout {
-  if (!swapped || !isSplitSwappable(layout) || !layout.primary || !layout.secondary) return layout;
-  return {
-    ...layout,
-    primary: layout.secondary,
-    secondary: layout.primary,
-    primaryLabel: layout.secondaryLabel,
-    secondaryLabel: layout.primaryLabel,
-    defaultRatio: 100 - layout.defaultRatio,
-  };
-}
+const TAB_VIEW_TO_SPACE: Record<WorkspaceTab["view"], DesktopSpaceKind> = {
+  agents: "agents",
+  system: "system",
+  knowledge: "wiki",
+  ide: "my-ide",
+  preview: "live-app",
+  chat: "board",
+  ticket: "ticket",
+  settings: "settings",
+  "ticket-draft": "ticket-draft",
+  "epic-proposal": "epic-proposal",
+  trash: "trash",
+  inbox: "inbox",
+};
 
 export function resolveDesktopSpace(
   workspaceVisible: boolean,
   activeTab: WorkspaceTab | undefined,
 ): DesktopSpaceKind {
-  if (!workspaceVisible || !activeTab) return "board";
-  switch (activeTab.view) {
-    case "agents":
-      return "agents";
-    case "system":
-      return "system";
-    case "knowledge":
-      return "wiki";
-    case "ide":
-      return "my-ide";
-    case "preview":
-      return "live-app";
-    case "chat":
-      return "board";
-    case "ticket":
-      return "ticket";
-    case "settings":
-      return "settings";
-    case "ticket-draft":
-      return "ticket-draft";
-    case "epic-proposal":
-      return "epic-proposal";
-    case "trash":
-      return "trash";
-    case "inbox":
-      return "inbox";
-  }
+  return workspaceVisible && activeTab ? TAB_VIEW_TO_SPACE[activeTab.view] : "board";
 }
 
 type SplitLayoutInput = {
@@ -200,28 +148,26 @@ function stagePrimarySlot(input: SplitLayoutInput): {
   if (input.space === "board") {
     return { primary: "board", chatRatio: 32, splitRatio: 56, soloRatio: 50 };
   }
-  if (input.space === "my-ide") {
-    return { primary: "ide", chatRatio: 34, splitRatio: 54, soloRatio: 54 };
-  }
-  if (input.space === "live-app") {
-    return { primary: "preview", chatRatio: 34, splitRatio: 54, soloRatio: 54 };
+  if (input.space === "my-ide" || input.space === "live-app") {
+    return {
+      primary: input.space === "my-ide" ? "ide" : "preview",
+      chatRatio: 34,
+      splitRatio: 54,
+      soloRatio: 54,
+    };
   }
   if (input.space === "ticket") {
     const primary: StageSecondaryPane =
-      input.ticketArtifactMode === "preview"
-        ? "preview"
-        : input.ticketArtifactMode === "ide"
-          ? "ide"
-          : "document";
+      input.ticketArtifactMode === "preview" || input.ticketArtifactMode === "ide"
+        ? input.ticketArtifactMode
+        : "document";
     return { primary, chatRatio: 36, splitRatio: 58, soloRatio: 58 };
   }
   return { primary: "document", chatRatio: 34, splitRatio: 56, soloRatio: 50 };
 }
 
 export function resolveSplitLayout(input: SplitLayoutInput): SplitLayout {
-  if (input.chatDock === "expanded") {
-    return createLayout(input, "chat", null, 50);
-  }
+  if (input.chatDock === "expanded") return createLayout(input, "chat", null, 50);
   const stage = stagePrimarySlot(input);
   let base: SplitLayout;
   if (input.chatDock === "docked") {
@@ -234,7 +180,12 @@ export function resolveSplitLayout(input: SplitLayoutInput): SplitLayout {
   } else if (input.space === "ticket" && input.ticketArtifactMode === "split-ide-preview") {
     base = createLayout(input, "ide", "preview", 52);
   } else {
-    const companion = validSecondaryPane(input.secondaryPane, stage.primary, input.space);
+    const companion =
+      input.secondaryPane &&
+      input.secondaryPane !== stage.primary &&
+      (input.secondaryPane !== "document" || isDocumentSpace(input.space))
+        ? input.secondaryPane
+        : null;
     base = createLayout(
       input,
       stage.primary,
@@ -242,7 +193,17 @@ export function resolveSplitLayout(input: SplitLayoutInput): SplitLayout {
       companion ? stage.splitRatio : stage.soloRatio,
     );
   }
-  return maybeSwap(base, input.panesSwapped);
+  if (!input.panesSwapped || !isSplitSwappable(base) || !base.primary || !base.secondary) {
+    return base;
+  }
+  return {
+    ...base,
+    primary: base.secondary,
+    secondary: base.primary,
+    primaryLabel: base.secondaryLabel,
+    secondaryLabel: base.primaryLabel,
+    defaultRatio: 100 - base.defaultRatio,
+  };
 }
 
 function sameChatTarget(a: ChatTarget, b: ChatTarget): boolean {
@@ -268,11 +229,10 @@ export function popChatHistory(history: readonly ChatTarget[]): {
   readonly target: ChatTarget;
   readonly rest: ChatTarget[];
 } {
-  if (history.length === 0) {
-    return { target: { kind: "orchestrator" }, rest: [] };
-  }
-  const target = history[history.length - 1] ?? { kind: "orchestrator" };
-  return { target, rest: history.slice(0, -1) };
+  return {
+    target: history.at(-1) ?? { kind: "orchestrator" },
+    rest: history.slice(0, -1),
+  };
 }
 
 export function resolvePersonalDraftOpen(input: {
@@ -318,35 +278,13 @@ export interface SplitDropPlan {
   readonly desiredRight: SplitPaneSlot | null;
 }
 
-function firstNonChatSlot(layout: SplitLayout): SplitPaneSlot | null {
-  if (layout.primary && layout.primary !== "chat") return layout.primary;
-  if (layout.secondary && layout.secondary !== "chat") return layout.secondary;
-  return null;
-}
-
-function planSoloSplitDrop(
-  existing: SplitPaneSlot | null,
-  droppedSlot: SplitPaneSlot,
-  side: SplitDropSide,
-): SplitDropPlan {
-  if (!existing || existing === droppedSlot) {
-    return { companion: null, desiredLeft: droppedSlot, desiredRight: null };
-  }
-  if (existing === "chat") {
-    return { companion: "chat", desiredLeft: "chat", desiredRight: droppedSlot };
-  }
-  return side === "left"
-    ? { companion: existing, desiredLeft: droppedSlot, desiredRight: existing }
-    : { companion: existing, desiredLeft: existing, desiredRight: droppedSlot };
-}
-
 function selectKeepSlot(
   preferred: SplitPaneSlot | null,
   fallback: SplitPaneSlot | null,
-  droppedSlot: SplitPaneSlot,
+  excluded: SplitPaneSlot,
 ): SplitPaneSlot | null {
-  if (preferred && preferred !== droppedSlot) return preferred;
-  if (fallback && fallback !== droppedSlot) return fallback;
+  if (preferred && preferred !== excluded) return preferred;
+  if (fallback && fallback !== excluded) return fallback;
   return null;
 }
 
@@ -363,27 +301,36 @@ export function planSplitDrop(
   side: SplitDropSide,
 ): SplitDropPlan {
   if (droppedSlot === "chat") {
-    const keep = firstNonChatSlot(layout);
+    const keep = selectKeepSlot(layout.primary, layout.secondary, "chat");
     return { companion: keep, desiredLeft: "chat", desiredRight: keep };
   }
   if (!layout.split) {
-    return planSoloSplitDrop(layout.primary, droppedSlot, side);
+    const existing = layout.primary;
+    if (!existing || existing === droppedSlot) {
+      return { companion: null, desiredLeft: droppedSlot, desiredRight: null };
+    }
+    if (existing === "chat") {
+      return { companion: "chat", desiredLeft: "chat", desiredRight: droppedSlot };
+    }
+    return side === "left"
+      ? { companion: existing, desiredLeft: droppedSlot, desiredRight: existing }
+      : { companion: existing, desiredLeft: existing, desiredRight: droppedSlot };
   }
-  const left = layout.primary;
-  const right = layout.secondary;
+  const { primary: left, secondary: right } = layout;
   if (left === "chat" && droppedSlot === right) {
     return { companion: "chat", desiredLeft: "chat", desiredRight: right };
   }
-  if (side === "left") {
-    const keep = selectKeepSlot(right, left, droppedSlot);
-    return { companion: keep, desiredLeft: droppedSlot, desiredRight: keep };
-  }
-  const keep = selectKeepSlot(left, right, droppedSlot);
-  return {
-    companion: keep,
-    desiredLeft: keep ?? droppedSlot,
-    desiredRight: keep ? droppedSlot : null,
-  };
+  const keep =
+    side === "left"
+      ? selectKeepSlot(right, left, droppedSlot)
+      : selectKeepSlot(left, right, droppedSlot);
+  return side === "left"
+    ? { companion: keep, desiredLeft: droppedSlot, desiredRight: keep }
+    : {
+        companion: keep,
+        desiredLeft: keep ?? droppedSlot,
+        desiredRight: keep ? droppedSlot : null,
+      };
 }
 
 export function shouldSwapForLeftSlot(
@@ -406,8 +353,7 @@ export function clampSplitRatio(
   const usable = Math.max(1, containerWidthPx - dividerPx);
   if (usable <= minPanePx * 2) return 50;
   const minPercent = (minPanePx / usable) * 100;
-  const maxPercent = 100 - minPercent;
-  return Math.max(minPercent, Math.min(maxPercent, Math.round(requestedPercent * 10) / 10));
+  return Math.max(minPercent, Math.min(100 - minPercent, Math.round(requestedPercent * 10) / 10));
 }
 
 export type TicketNarrativeStage = "Planning" | "Implementation" | "Review & revisions";
@@ -423,12 +369,8 @@ export function resolveTimelineItemChapter(
   },
   seenImplementation: boolean,
 ): TicketNarrativeStage {
-  if (item.kind === "change-agent" || item.kind === "activity-group") return "Implementation";
-  const entry = item.entry;
-  if (!entry) return "Planning";
-  if (entry.mode === "build") return "Implementation";
-  if (seenImplementation) return "Review & revisions";
-  return "Planning";
+  if (item.kind !== "conversation" || item.entry?.mode === "build") return "Implementation";
+  return item.entry && seenImplementation ? "Review & revisions" : "Planning";
 }
 
 interface ActiveIDEFile {
@@ -465,28 +407,20 @@ export function scheduleWarmup(options: {
   environment: WarmupEnvironment;
 }) {
   const { environment } = options;
-  const cancels = new Set<() => void>();
   let stopped = false;
-  const track = (cancel: () => void) => {
-    cancels.add(cancel);
-    return cancel;
-  };
-  track(
-    environment.afterLoad(() => {
+  let cancelIdle: (() => void) | undefined;
+  const cancelLoad = environment.afterLoad(() => {
+    if (stopped) return;
+    cancelIdle = environment.whenIdle(() => {
       if (stopped) return;
-      track(
-        environment.whenIdle(() => {
-          if (stopped) return;
-          options.prefetch();
-          if (!environment.constrained()) options.warm();
-        }),
-      );
-    }),
-  );
+      options.prefetch();
+      if (!environment.constrained()) options.warm();
+    });
+  });
   return () => {
     stopped = true;
-    for (const cancel of cancels) cancel();
-    cancels.clear();
+    cancelLoad();
+    cancelIdle?.();
   };
 }
 

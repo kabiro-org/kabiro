@@ -22,11 +22,11 @@ test("execution policy, model settings, role inheritance, and usage pricing", ()
     dec(800_000_000n).warning,
     dec(1_000_000_000n).reason,
     dec(1_000_000_000n, true).allowed,
-    dec(1_100_000_000n, true).reason,
+    dec(1_000_000_000n, true).reason,
     dec(0n, false, true).allowed,
     dec(0n, false, true).reason,
     dec(0n, false, true).warning,
-  ]).toEqual([true, "coding-budget-used", true, "coding-budget-used", true, null, true]);
+  ]).toEqual([true, "coding-budget-used", false, "coding-budget-used", true, null, true]);
 
   const k = defPol({ codingUSD: 100, cpuMilli: 2000 });
   const p = defPol({ codingUSD: 50, cpuMilli: 1000 });

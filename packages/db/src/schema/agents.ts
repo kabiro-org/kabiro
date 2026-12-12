@@ -125,14 +125,6 @@ export const projectAgent = kabiroSchema.table(
       name: "project_agent_created_by_fkey",
     }),
     check(
-      "project_agent_slug_check",
-      sql`(length(${table.slug}) >= 1) AND (length(${table.slug}) <= 80)`,
-    ),
-    check(
-      "project_agent_name_check",
-      sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 120)`,
-    ),
-    check(
       "project_agent_reasoning_effort_check",
       sql`(${table.reasoningEffort} IS NULL) OR (${table.reasoningEffort} = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))`,
     ),
@@ -182,10 +174,6 @@ export const projectAgentEval = kabiroSchema.table(
     check(
       "project_agent_eval_status_check",
       sql`${table.lastStatus} = ANY (ARRAY['pending'::text, 'pass'::text, 'fail'::text])`,
-    ),
-    check(
-      "project_agent_eval_score_check",
-      sql`(${table.lastScore} IS NULL) OR ((${table.lastScore} >= 0) AND (${table.lastScore} <= 1))`,
     ),
   ],
 );
@@ -252,11 +240,6 @@ export const projectAgentRun = kabiroSchema.table(
     check(
       "project_agent_run_status_check",
       sql`${table.status} = ANY (ARRAY['ok'::text, 'error'::text])`,
-    ),
-    check("project_agent_run_duration_check", sql`${table.durationMs} >= 0`),
-    check(
-      "project_agent_run_feedback_score_check",
-      sql`(${table.feedbackScore} IS NULL) OR ((${table.feedbackScore} >= 0) AND (${table.feedbackScore} <= 1))`,
     ),
   ],
 );
