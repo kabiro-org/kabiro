@@ -1338,6 +1338,9 @@ test.each([true, false])(
         expect((await f.req(ch, path, R(origin, { method }))).status).toBe(503);
       expect(f.sent.parent).toHaveLength(0);
       expect(f.hub.use("attempt")).toBe(false);
+      // Fresh connector reattach clears idleClaimed so transient drops never wedge the attempt.
+      f.hub.open(f.parent);
+      expect(f.hub.use("attempt")).toBe(true);
     }),
 );
 

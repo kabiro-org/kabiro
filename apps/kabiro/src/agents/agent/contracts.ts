@@ -15,28 +15,6 @@ export type AgentTodoItem = z.infer<typeof agentTodoItemSchema>;
 
 export const agentViewSchema = z.object({
   computeWait: optionalString,
-  transcriptArchive: z
-    .object({
-      latest: z
-        .object({
-          turnID: z.uuid(),
-          state: z.enum(["pending", "failed", "saved"]),
-          attempts: z.number().int().nonnegative(),
-          lastError: z.string().max(2000).nullable(),
-        })
-        .nullable(),
-      lastSaved: z
-        .object({
-          turnID: z.uuid(),
-          sessionID: z.string().max(200),
-          runtimeAttemptID: z.uuid(),
-          savedAt: z.string(),
-          throughMessageID: z.string(),
-        })
-        .nullable(),
-      recovery: z.string().max(2000),
-    })
-    .optional(),
   state: z.enum(["idle", "starting", "working", "waiting", "stopped", "failed", "committed"]),
   runtimeState: optionalString,
   lastError: optionalString,

@@ -53,5 +53,5 @@ test("parseRetainedMessages normalizes compact transcript arrays and envelopes w
     stopId: null,
   });
   expect(view.messages).toHaveLength(3);
-  expect(view.transcriptArchive).toBeUndefined();
+  expect("transcriptArchive" in view).toBe(false);
 });

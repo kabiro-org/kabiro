@@ -303,6 +303,7 @@ export class RuntimeChannelState {
     const record = this.#attempt(attemptID);
     const wasConnected = this.connected(attemptID);
     const existing = record[role];
+    record.idleClaimed = false;
     if (role === "parent") {
       record.sourceParent = false;
       delete record.sourceEpoch;

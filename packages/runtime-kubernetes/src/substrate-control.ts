@@ -167,7 +167,12 @@ class PersistentSubstrateBridge {
       // Native lifecycle budgets include snapshot transfer and wakeup, but still
       // enforce a finite upper bound so a wedged bridge cannot hang callers forever.
       const timeoutMs =
-        method === "SuspendActor" || method === "ResumeActor" ? 20 * 60_000 : 185_000;
+        method === "SuspendActor" ||
+        method === "ResumeActor" ||
+        method === "CreateTag" ||
+        method === "RevertActor"
+          ? 20 * 60_000
+          : 185_000;
       entry.timer = setTimeout(() => {
         if (!this.#pending.delete(id)) return;
         reject(new Error(`Native control RPC ${method} timed out`));

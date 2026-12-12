@@ -54,6 +54,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
     () => [props.current.ticket.id, props.change?.id] as const,
     () => {
       setOpenReviewThreads(undefined);
+      setReviewActionSource(undefined);
     },
   );
 

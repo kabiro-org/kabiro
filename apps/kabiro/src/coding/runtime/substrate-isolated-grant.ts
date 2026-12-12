@@ -134,13 +134,15 @@ export async function substrateIsolatedGrantIn(
   userID: string,
 ) {
   const scope = await substrateIsolatedAuthorityIn(sql, projectID, owner, userID, attemptID);
+  const requireCreator = owner.isolatedKind !== "staging";
   const [confirmed] = await sql`
     SELECT attempt.id FROM kabiro.runtime_attempt attempt
     WHERE attempt.id=${attemptID} AND attempt.project_id=${projectID}
       AND attempt.isolated_owner_id=${owner.isolatedID} AND attempt.isolated_kind=${owner.isolatedKind}
       AND attempt.workspace_id IS NULL AND attempt.change_id IS NULL AND attempt.verification_id IS NULL
       AND attempt.provision_intent IS NOT NULL
-      AND attempt.provision_intent->>'createdBy'=${userID}
+      AND attempt.provision_intent->>'createdBy'=attempt.created_by::text
+      AND (NOT ${requireCreator} OR attempt.created_by=${userID})
       AND (attempt.provision_intent->>'promotionID') IS NOT DISTINCT FROM ${owner.promotionID}
       AND attempt.provision_intent->>'revision'=${scope.revision} AND attempt.provision_intent->>'repository'=${scope.repository}
       AND (attempt.provision_intent->>'jobHandle') IS NOT DISTINCT FROM ${scope.jobHandle}
@@ -150,7 +152,7 @@ export async function substrateIsolatedGrantIn(
       AND NOT COALESCE((attempt.provision_resources#>>'{atespace,rejected}')::boolean,false)
       AND NOT COALESCE((attempt.provision_resources#>>'{policy,rejected}')::boolean,false)
       AND NOT COALESCE((attempt.provision_resources#>>'{template,rejected}')::boolean,false)
-      AND attempt.revision=${scope.revision} AND attempt.created_by=${userID}
+      AND attempt.revision=${scope.revision}
       AND attempt.state IN ('provisioning','create-intended','starting','ready','paused','resuming')`;
   if (!confirmed)
     throw new CommandError("forbidden", "Confirmed native isolated provisioning is required");

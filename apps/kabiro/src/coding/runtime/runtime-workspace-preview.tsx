@@ -474,21 +474,30 @@ export function AttachedRuntimeFrame(props: {
       appChannel: props.appChannel,
     });
   createChangeEffect(
-    () => ({ url: props.url, ready: appReady() }),
+    () => ({
+      url: props.url,
+      ready: appReady(),
+      active: props.active !== false,
+      reconnecting: Boolean(props.reconnecting),
+    }),
     (current, previous) => {
-      const previouslyReady = previous?.url === current.url ? previous.ready : undefined;
+      const previouslyReady =
+        previous?.url === current.url
+          ? previous.ready && previous.active && !previous.reconnecting
+          : undefined;
       if (
         shouldInstantReloadOnAppReady({
           ready: current.ready,
           previouslyReady,
-          active: props.active !== false,
-          reconnecting: Boolean(props.reconnecting),
+          active: current.active,
+          reconnecting: current.reconnecting,
           hasLoadedOnce: untrack(hasLoadedOnce),
           frameKind: untrack(frameState).kind,
           retryable: untrack(isRetryable),
         })
       ) {
         clearPendingRetryTimer();
+        retryDelay = 2000;
         autoFrameRetries = 0;
         reload(false);
       }

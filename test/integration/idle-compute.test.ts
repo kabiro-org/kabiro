@@ -336,19 +336,36 @@ test.each([
 );
 
 test.each([
-  { ageSeconds: 240, expectRetry: true },
-  { ageSeconds: 60, expectRetry: false },
+  { kind: "workspace" as const, ageSeconds: 240, expectRetry: true },
+  { kind: "staging" as const, ageSeconds: 240, expectRetry: true },
+  { kind: "workspace" as const, ageSeconds: 60, expectRetry: false },
 ])(
-  "idle sweep reconciles stalled pausing attempts only after 180s (age=$ageSeconds s)",
-  async ({ ageSeconds, expectRetry }) => {
+  "idle sweep reconciles stalled pausing attempts only after 180s ($kind, age=$ageSeconds s)",
+  async ({ kind, ageSeconds, expectRetry }) => {
     const processFixture = await kabiroProcess();
     const database = processFixture.connect();
     let idle: ReturnType<typeof createIdleCompute> | undefined;
     try {
       const owned = await fixture(undefined, undefined, database);
-      await database.client`UPDATE kabiro.runtime_attempt
-        SET state='pausing', updated_at=now() - make_interval(secs => ${ageSeconds})
-        WHERE id=${owned.attemptID}`;
+      let targetID = owned.attemptID;
+      if (kind === "staging") {
+        targetID = crypto.randomUUID();
+        const stagingOwnerID = crypto.randomUUID();
+        await database.client`INSERT INTO kabiro.runtime_attempt(
+          id,project_id,isolated_owner_id,isolated_kind,generation,revision,state,created_by,updated_at,atespace,meta)
+          VALUES(${targetID},${owned.projectID},${stagingOwnerID},'staging',1,${"a".repeat(40)},'pausing',${owned.userID},
+            now() - make_interval(secs => ${ageSeconds}),${`fa-${targetID.replaceAll("-", "")}`},
+            ${JSON.stringify({
+              parentConnectorTokenHash: "b".repeat(64),
+              createIntendedAt: new Date().toISOString(),
+              actorName: `runtime-${targetID.replaceAll("-", "")}`,
+              bindingIntent: {},
+            })}::jsonb)`;
+      } else {
+        await database.client`UPDATE kabiro.runtime_attempt
+          SET state='pausing', updated_at=now() - make_interval(secs => ${ageSeconds})
+          WHERE id=${owned.attemptID}`;
+      }
       const retried: string[] = [];
       idle = createIdleCompute(
         database,
@@ -364,7 +381,7 @@ test.each([
         60_000,
       );
       await idle.sweep();
-      expect(retried).toEqual(expectRetry ? [owned.attemptID] : []);
+      expect(retried).toEqual(expectRetry ? [targetID] : []);
     } finally {
       await idle?.close();
       await database.client.end({ timeout: 2 });
@@ -451,3 +468,159 @@ test("preemptIdleAttemptForCapacity prioritizes idle personal > staging > ticket
     await processFixture.dispose();
   }
 }, 30_000);
+
+test.each([
+  "disconnected",
+  "staging-claim-rejected",
+  "staging-delivering",
+  "staging-promotion-starting",
+  "rollback-clears-failure",
+  "rollback-releases-on-flicker",
+] as const)(
+  "preemptIdleAttemptForCapacity enforces connector, staging promotion, and rollback safety: %s",
+  async (scenario) => {
+    const processFixture = await kabiroProcess();
+    const database = processFixture.connect();
+    try {
+      const owned = await fixture(undefined, undefined, database);
+      const excludeID = crypto.randomUUID();
+      const stagingOwnerID = crypto.randomUUID();
+      const stagingAttemptID = crypto.randomUUID();
+      await database.client`INSERT INTO kabiro.runtime_attempt(
+        id,project_id,isolated_owner_id,isolated_kind,generation,revision,state,created_by,updated_at,atespace,meta)
+        VALUES(${stagingAttemptID},${owned.projectID},${stagingOwnerID},'staging',1,${"a".repeat(40)},'ready',${owned.userID},
+          now() - interval '5 minutes',${`fa-${stagingAttemptID.replaceAll("-", "")}`},
+          ${JSON.stringify({
+            parentConnectorTokenHash: "b".repeat(64),
+            createIntendedAt: new Date().toISOString(),
+            actorName: `runtime-${stagingAttemptID.replaceAll("-", "")}`,
+            bindingIntent: {},
+          })}::jsonb)`;
+      // Keep ticket attempt out of the way so we test the target candidate directly.
+      if (scenario.startsWith("staging-")) {
+        await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
+      } else {
+        await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${stagingAttemptID}`;
+      }
+
+      if (scenario === "disconnected") {
+        let claimCalls = 0;
+        const result = await preemptIdleAttemptForCapacity(
+          database,
+          { pause: async () => {} },
+          excludeID,
+          {
+            hub: {
+              connected: () => false,
+              claimIdle: () => {
+                claimCalls++;
+                return true;
+              },
+              releaseIdle: () => {},
+            },
+          },
+        );
+        expect(result).toBe(false);
+        expect(claimCalls).toBe(0);
+        return;
+      }
+
+      if (scenario === "staging-claim-rejected") {
+        let claimCalls = 0;
+        const result = await preemptIdleAttemptForCapacity(
+          database,
+          { pause: async () => {} },
+          excludeID,
+          {
+            hub: {
+              connected: () => true,
+              claimIdle: (id) => {
+                expect(id).toBe(stagingAttemptID);
+                claimCalls++;
+                return false;
+              },
+              releaseIdle: () => {},
+            },
+          },
+        );
+        expect(result).toBe(false);
+        expect(claimCalls).toBe(1);
+        return;
+      }
+
+      if (scenario === "staging-delivering" || scenario === "staging-promotion-starting") {
+        if (scenario === "staging-delivering") {
+          await database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${owned.changeID}`;
+        } else {
+          await database.client`UPDATE kabiro.change
+            SET staging_promotions = ${JSON.stringify([
+              {
+                id: crypto.randomUUID(),
+                ordinal: 1,
+                commitSha: "a".repeat(40),
+                previousRuntimeAttemptId: null,
+                replacementRuntimeAttemptId: stagingAttemptID,
+                supersedesId: null,
+                retryCommandId: null,
+                state: "starting",
+                lastError: null,
+                activeKey: null,
+                idempotencyKey: "promo-1",
+                createdBy: owned.userID,
+                requestedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                completedAt: null,
+              },
+            ])}::jsonb
+            WHERE id=${owned.changeID}`;
+        }
+        expect(
+          await preemptIdleAttemptForCapacity(database, { pause: async () => {} }, excludeID, {
+            hub: {
+              connected: () => true,
+              claimIdle: () => true,
+              releaseIdle: () => {},
+            },
+          }),
+        ).toBe(false);
+        return;
+      }
+
+      let connected = true;
+      let released = 0;
+      const result = await preemptIdleAttemptForCapacity(
+        database,
+        {
+          async pause(id) {
+            await database.client`UPDATE kabiro.runtime_attempt SET failure='transient pause error' WHERE id=${id}`;
+            if (scenario === "rollback-releases-on-flicker") connected = false;
+            throw new Error("transient pause error");
+          },
+        },
+        excludeID,
+        {
+          hub: {
+            connected: () => connected,
+            claimIdle: () => true,
+            releaseIdle: () => {
+              released++;
+            },
+          },
+        },
+      );
+      expect(result).toBe(false);
+      expect(released).toBe(1);
+      const [row] = await database.client<Array<{ state: string; failure: string | null }>>`
+        SELECT state, failure FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`;
+      if (scenario === "rollback-clears-failure") {
+        expect(row).toEqual({ state: "ready", failure: null });
+      } else {
+        expect(row?.state).toBe("pausing");
+      }
+    } finally {
+      await database.client.end({ timeout: 2 });
+      await processFixture.dispose();
+    }
+  },
+  30_000,
+);

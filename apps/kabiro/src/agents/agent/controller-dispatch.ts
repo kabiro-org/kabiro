@@ -150,6 +150,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
   ): Promise<null> {
     await turns.releasePending(turnID, ownerToken);
     if (reason === "compute-capacity") scheduleCapacityRetry(turnID);
+    else clearCapacityRetry(turnID);
     return null;
   }
 
@@ -400,12 +401,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       await runtime.startPersisted(changeID, userID);
       return { current: await readCurrentChange(database, changeID), capacityWaiting: false };
     } catch (cause) {
-      const updated = await readCurrentChange(database, changeID);
-      if (
-        updated.runtimeAttemptID &&
-        (await isWaitingForComputeCapacity(updated.runtimeAttemptID))
-      ) {
-        return { current: updated, capacityWaiting: true };
+      if (cause instanceof CommandError && cause.code === "unavailable") {
+        const updated = await readCurrentChange(database, changeID);
+        if (
+          updated.runtimeAttemptID &&
+          (await isWaitingForComputeCapacity(updated.runtimeAttemptID))
+        ) {
+          return { current: updated, capacityWaiting: true };
+        }
       }
       markStartupRejected();
       throw cause;
@@ -437,8 +440,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
     const attemptID = current.runtimeAttemptID;
     if (
       !(await prepareTurnSession(turnID, ownerToken, changeID, attemptID, userID, intent, isReview))
-    )
+    ) {
+      clearCapacityRetry(turnID);
       return null;
+    }
     if (capacityWaiting) return releaseForComputeWait(turnID, ownerToken, "compute-capacity");
     const waitReason = await readAttemptComputeWait(attemptID);
     if (waitReason) return releaseForComputeWait(turnID, ownerToken, waitReason);
@@ -602,7 +607,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         .from(agentTurn)
         .innerJoin(changeTable, eq(changeTable.id, agentTurn.changeId))
         .where(eq(agentTurn.id, turnID));
-      if (branch?.state === "branch-pending") return;
+      if (branch?.state === "branch-pending") {
+        clearCapacityRetry(turnID);
+        return;
+      }
       owned = await turns.claimPending(turnID);
       if (
         !owned?.ownerToken ||

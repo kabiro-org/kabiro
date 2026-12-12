@@ -452,6 +452,20 @@ test(
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
         nativeActor.parse(owned.objects(attemptID).get("Actor")).metadata.uid,
       );
+      // Another authenticated project member can resume a paused Staging Preview; non-members cannot.
+      const otherMemberID = uid();
+      const nonMemberID = uid();
+      await sql`INSERT INTO auth."user"(id,name,email,email_verified)
+        VALUES(${otherMemberID},'member-2',${`${otherMemberID}@isolated.test`},true),
+              (${nonMemberID},'outsider',${`${nonMemberID}@isolated.test`},true)`;
+      await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+        VALUES(${f.projectID},${otherMemberID},'product-contributor',${f.userID})`;
+      const stagingActor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
+      stagingActor.status.state = "ACTOR_STATE_SUSPENDED";
+      owned.objects(attemptID).set("Actor", stagingActor);
+      await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${attemptID}`;
+      await expect(runtime.resumeForApp(attemptID, nonMemberID)).rejects.toThrow();
+      expect((await runtime.resumeForApp(attemptID, otherMemberID))?.state).toBe("starting");
       expect((await runtime.stop(attemptID))?.state).toBe("stopped");
       await expect(sql.begin((tx) => substrateIsolatedPrincipalIn(tx, attemptID))).rejects.toThrow(
         "isolated execution principal is unavailable",
