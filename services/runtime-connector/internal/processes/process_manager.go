@@ -84,6 +84,8 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, output io.W
 }
 
 func (manager *Manager) Development() bool {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
 	return manager.development
 }
 
@@ -116,7 +118,10 @@ func (writer managedProcessWriter) Write(data []byte) (int, error) {
 }
 
 func (manager *Manager) StartAll() error {
-	for _, name := range manager.order {
+	manager.mutex.Lock()
+	names := append([]string(nil), manager.order...)
+	manager.mutex.Unlock()
+	for _, name := range names {
 		if err := manager.Start(name); err != nil {
 			if manager.failureIsFatal(name) {
 				return err
@@ -492,16 +497,25 @@ func (manager *Manager) StopAll() {
 	manager.mutex.Lock()
 	commands := make([]*exec.Cmd, 0, len(manager.processes))
 	cancels := make([]context.CancelFunc, 0, len(manager.processes))
+	waitChans := make([]<-chan struct{}, 0, len(manager.processes))
 	for _, process := range manager.processes {
 		if process.command != nil {
 			process.intentionalStop = true
 			commands = append(commands, process.command)
+			if process.done != nil {
+				waitChans = append(waitChans, process.done)
+			}
 		} else if process.state == "starting" || process.state == "stopping" {
 			process.intentionalStop = true
 			process.stopRequested = true
 			if process.startCancel != nil {
 				cancels = append(cancels, process.startCancel)
 			}
+			if process.done != nil {
+				waitChans = append(waitChans, process.done)
+			}
+		} else if process.state == "failed" && manager.supervising && isAppProcess(process.spec.Name) {
+			process.generation++
 		}
 	}
 	manager.mutex.Unlock()
@@ -510,6 +524,52 @@ func (manager *Manager) StopAll() {
 	}
 	for _, command := range commands {
 		procutil.StopAssignedProcess(command)
+	}
+	if len(waitChans) > 0 {
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for _, done := range waitChans {
+			select {
+			case <-done:
+			case <-deadline.C:
+				return
+			}
+		}
+	}
+}
+
+// Reconfigure replaces declared process specs, workspace, supervision mode, and
+// environment after StopAll() has stopped previous processes.
+func (manager *Manager) Reconfigure(assignment protocol.Assignment) {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	manager.workspace = assignment.WorkspaceFolder
+	manager.environment = assignment.RuntimeEnvironment
+	manager.development = false
+	manager.supervised = len(assignment.Channels) > 0
+	for _, channel := range assignment.Channels {
+		if channel.Kind == "ide" {
+			manager.development = true
+		}
+		if channel.Kind != "app" {
+			manager.supervised = false
+		}
+	}
+	manager.supervising = false
+	manager.processes = make(map[string]*managedProcess, len(assignment.Processes))
+	manager.order = make([]string, 0, len(assignment.Processes))
+	manager.recent = make(map[string][]byte, len(assignment.Processes))
+	for _, spec := range assignment.Processes {
+		manager.processes[spec.Name] = &managedProcess{spec: spec, state: "stopped"}
+		manager.order = append(manager.order, spec.Name)
+	}
+	for {
+		select {
+		case err := <-manager.fatal:
+			_ = err
+		default:
+			return
+		}
 	}
 }
 
@@ -589,5 +649,5 @@ func isAppProcess(name string) bool {
 }
 
 func (manager *Manager) failureIsFatal(name string) bool {
-	return !isAppProcess(name) && !(manager.development && name == "agent")
+	return !isAppProcess(name) && !(manager.Development() && name == "agent")
 }

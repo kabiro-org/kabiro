@@ -14,7 +14,7 @@ func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message Messa
 	if message.StreamID == "" {
 		return
 	}
-	channel, declared := runtime.assignment.Channel(message.Channel)
+	channel, declared := runtime.currentAssignment().Channel(message.Channel)
 	mutation := declared && channel.Kind == "agent" && message.Method != http.MethodGet && message.Method != http.MethodHead
 	ordered := mutation || (declared && channel.Kind == "agent" && isAgentRecoveryRead(message.Method, message.Path))
 	var requestContext context.Context
@@ -117,7 +117,8 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 	if message.StreamID == "" {
 		return false
 	}
-	channel, ok := runtime.assignment.Channel(message.Channel)
+	assignment := runtime.currentAssignment()
+	channel, ok := assignment.Channel(message.Channel)
 	if !ok {
 		runtime.sendError(message.StreamID, "unknown channel")
 		return false
@@ -152,7 +153,7 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 			request.Host = host
 		}
 	}
-	authorizeAgentRequest(request, channel, runtime.assignment)
+	authorizeAgentRequest(request, channel, assignment)
 	response, err := runtime.httpClient.Do(request)
 	if err != nil {
 		runtime.sendError(message.StreamID, "channel request failed")

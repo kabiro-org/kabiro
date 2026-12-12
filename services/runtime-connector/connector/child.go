@@ -11,8 +11,20 @@ import (
 	"time"
 )
 
+var errActorForked = errors.New("native Actor identity changed")
+
+type childOptions struct {
+	preparation  *nativeProjectPreparation
+	readActorUID func() (string, error)
+	onFork       func(ctx context.Context, newUID string) (Assignment, string, error)
+}
+
 type childRuntime struct {
+	ctx            context.Context
 	assignment     Assignment
+	assignmentLock sync.RWMutex
+	preparation    *nativeProjectPreparation
+	reloadMu       sync.Mutex
 	control        *controlConnection
 	httpClient     *http.Client
 	streams        map[string]*wsStream
@@ -30,7 +42,24 @@ type childRuntime struct {
 	files          *containerFileManager
 }
 
+func (runtime *childRuntime) currentAssignment() Assignment {
+	runtime.assignmentLock.RLock()
+	assignment := runtime.assignment
+	runtime.assignmentLock.RUnlock()
+	return assignment
+}
+
+func (runtime *childRuntime) setAssignment(assignment Assignment) {
+	runtime.assignmentLock.Lock()
+	runtime.assignment = assignment
+	runtime.assignmentLock.Unlock()
+}
+
 func RunChild(ctx context.Context, assignment Assignment, token string) error {
+	return runChild(ctx, assignment, token, childOptions{})
+}
+
+func runChild(ctx context.Context, assignment Assignment, token string, opts childOptions) error {
 	ctx, cancelChild := context.WithCancel(ctx)
 	defer cancelChild()
 	if token == "" {
@@ -76,7 +105,9 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 	}
 	processes.Supervise()
 	runtime := &childRuntime{
-		assignment: assignment,
+		ctx:         ctx,
+		assignment:  assignment,
+		preparation: opts.preparation,
 		httpClient: &http.Client{
 			Transport: &http.Transport{ResponseHeaderTimeout: 120 * time.Second},
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -124,17 +155,57 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 		runtime.terminals.Watch()
 	}()
 	runtime.languages = newLanguageManager(ctx, assignment, runtime.send)
+	activeUID := assignment.NativeActorUID()
+	reconcileFork := func(newUID string) error {
+		processes.StopAll()
+		var forkBackoff reconnectBackoff
+		for {
+			nextAssignment, nextToken, forkErr := opts.onFork(ctx, newUID)
+			if forkErr == nil {
+				assignment = nextAssignment
+				token = nextToken
+				activeUID = newUID
+				runtime.setAssignment(assignment)
+				processes.Reconfigure(assignment)
+				if processes.Development() && runtime.files == nil {
+					var devErr error
+					sweepDone, devErr = runtime.initDevelopment(ctx, assignment)
+					if devErr != nil {
+						return devErr
+					}
+				}
+				if err := processes.StartAll(); err != nil {
+					return err
+				}
+				if err := waitForChannels(ctx, assignment, processes); err != nil {
+					return err
+				}
+				processes.Supervise()
+				backoff.Reset()
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(forkBackoff.Next()):
+			}
+			if latestUID, err := opts.readActorUID(); err == nil && latestUID != "" {
+				newUID = latestUID
+			}
+		}
+	}
 	for {
 		runtime.languages.Reconnect()
 		runtime.setControl(control)
+		current := runtime.currentAssignment()
 		terminals := runtime.terminals.Observation()
 		commandCount := runtime.commands.ActiveCount()
 		if err := control.Write(Message{
 			Type:             "hello",
 			Role:             "child",
-			AttemptID:        assignment.RuntimeAttemptID,
-			Generation:       assignment.Generation,
-			Channels:         assignment.Channels,
+			AttemptID:        current.RuntimeAttemptID,
+			Generation:       current.Generation,
+			Channels:         current.Channels,
 			TerminalCount:    terminals.TerminalCount,
 			TerminalBusy:     terminals.TerminalBusy,
 			TerminalRevision: terminals.TerminalRevision,
@@ -173,10 +244,26 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 			return err
 		case <-time.After(250 * time.Millisecond):
 		}
-		var err error
-		control, err = reconnectControl(ctx, assignment, token, &backoff, processes.Fatal())
-		if control == nil {
-			return err
+		for {
+			if opts.readActorUID != nil && opts.onFork != nil {
+				if currentUID, uidErr := opts.readActorUID(); uidErr == nil && currentUID != "" && currentUID != activeUID {
+					if err := reconcileFork(currentUID); err != nil {
+						return err
+					}
+					if ctx.Err() != nil {
+						return nil
+					}
+				}
+			}
+			var err error
+			control, err = reconnectControlWithForkCheck(ctx, assignment, token, &backoff, processes.Fatal(), opts.readActorUID, activeUID)
+			if errors.Is(err, errActorForked) {
+				continue
+			}
+			if control == nil {
+				return err
+			}
+			break
 		}
 	}
 }
@@ -244,8 +331,13 @@ func dialInitialControl(ctx context.Context, assignment Assignment, token string
 	}
 }
 
-func reconnectControl(ctx context.Context, assignment Assignment, token string, backoff *reconnectBackoff, fatal <-chan error) (*controlConnection, error) {
+func reconnectControlWithForkCheck(ctx context.Context, assignment Assignment, token string, backoff *reconnectBackoff, fatal <-chan error, readActorUID func() (string, error), activeUID string) (*controlConnection, error) {
 	for {
+		if readActorUID != nil && activeUID != "" {
+			if uid, err := readActorUID(); err == nil && uid != "" && uid != activeUID {
+				return nil, errActorForked
+			}
+		}
 		control, err := dialControl(ctx, assignment, "child", token)
 		if err == nil {
 			backoff.Reset()

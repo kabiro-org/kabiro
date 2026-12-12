@@ -534,3 +534,126 @@ func TestSourceInitializationFullCloneAndFallbackCheckout(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileForkedCheckoutAndUpdateCheckout(t *testing.T) {
+	ctx := context.Background()
+	// Make test repo readable by UID 1000 when running as root in Linux CI.
+	repoBase, err := os.MkdirTemp("", "kabiro-fork-repo-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(repoBase) })
+	must(t, os.Chmod(repoBase, 0755))
+	repo := filepath.Join(repoBase, "origin")
+	must(t, os.Mkdir(repo, 0755))
+	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@kabiro.invalid"}} {
+		_, err := initGit(ctx, repo, args...)
+		must(t, err)
+	}
+	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1"), 0644))
+	must(t, os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte(`{"v":1}`), 0644))
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "v1"}} {
+		_, err := initGit(ctx, repo, args...)
+		must(t, err)
+	}
+	rev1, err := initGit(ctx, repo, "rev-parse", "HEAD")
+	must(t, err)
+
+	// Commit v2 on main (same lockfile) and v3 on feature/fork (mutated lockfile).
+	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v2"), 0644))
+	for _, args := range [][]string{{"add", "app.txt"}, {"commit", "-m", "v2"}} {
+		_, err := initGit(ctx, repo, args...)
+		must(t, err)
+	}
+	rev2, err := initGit(ctx, repo, "rev-parse", "HEAD")
+	must(t, err)
+
+	_, err = initGit(ctx, repo, "checkout", "-b", "feature/fork")
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v3-fork"), 0644))
+	must(t, os.WriteFile(filepath.Join(repo, "package-lock.json"), []byte(`{"v":3}`), 0644))
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "v3"}} {
+		_, err := initGit(ctx, repo, args...)
+		must(t, err)
+	}
+	rev3, err := initGit(ctx, repo, "rev-parse", "HEAD")
+	must(t, err)
+	_, err = initGit(ctx, repo, "checkout", "main")
+	must(t, err)
+
+	parent, err := os.MkdirTemp("", "kabiro-fork-parent-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	must(t, os.Chmod(parent, 0755))
+
+	uid, gid := os.Geteuid(), os.Getegid()
+	if uid == 0 {
+		uid, gid = 1000, 1000
+	}
+	initIntent := Initialization{
+		WorkspaceID: "ws-base", ProjectID: "proj-fork", Revision: rev1,
+		RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git",
+	}
+	must(t, initialize(ctx, parent, initIntent, uid, gid, nil))
+	checkout := filepath.Join(parent, "project")
+	if os.Geteuid() == 0 {
+		must(t, filepath.WalkDir(repo, func(p string, _ os.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
+			}
+			return os.Lchown(p, 1000, 1000)
+		}))
+	}
+
+	// Seed an untracked cache file (like node_modules) that must survive both fork reconcile and source-update.
+	cacheDir := filepath.Join(checkout, "node_modules")
+	must(t, os.Mkdir(cacheDir, 0755))
+	cacheFile := filepath.Join(cacheDir, "cached.txt")
+	must(t, os.WriteFile(cacheFile, []byte("keep-me"), 0644))
+	if os.Geteuid() == 0 {
+		must(t, os.Chown(cacheDir, 1000, 1000))
+		must(t, os.Chown(cacheFile, 1000, 1000))
+	}
+
+	hash1, err := ComputeLockfileHash(checkout)
+	must(t, err)
+
+	// 1. UpdateCheckout (source-update): v1 -> v2 (detached, same lockfile, preserves caches).
+	hash2, err := UpdateCheckout(ctx, checkout, rev2, "file://"+repo)
+	must(t, err)
+	check(t, hash2 == hash1, "unchanged lockfile produced different hash", hash1, hash2)
+	content, err := os.ReadFile(filepath.Join(checkout, "app.txt"))
+	check(t, err == nil && string(content) == "v2", "source-update did not update worktree", string(content))
+	cached, err := os.ReadFile(cacheFile)
+	check(t, err == nil && string(cached) == "keep-me", "source-update removed cached dependencies")
+	origin, err := initGit(ctx, checkout, "remote", "get-url", "origin")
+	check(t, err == nil && origin == initIntent.OriginURL, "source-update leaked repository URL", origin)
+
+	// 2. ReconcileForkedCheckout: v2 -> v3 on named branch feature/fork (mutated lockfile, verifies callback).
+	verifyCalled := false
+	forkIntent := Initialization{
+		WorkspaceID: "ws-forked", ProjectID: "proj-fork", Revision: rev3,
+		RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/proj-fork.git",
+		Branch: "feature/fork",
+	}
+	must(t, ReconcileForkedCheckout(ctx, checkout, forkIntent, func(dir string) error {
+		verifyCalled = true
+		check(t, dir == checkout, "verify received wrong checkout dir", dir)
+		return nil
+	}))
+	check(t, verifyCalled, "ReconcileForkedCheckout skipped verify callback")
+	branch, err := initGit(ctx, checkout, "symbolic-ref", "--short", "HEAD")
+	check(t, err == nil && branch == "feature/fork", "fork reconcile did not switch to branch", branch)
+	head, err := initGit(ctx, checkout, "rev-parse", "HEAD")
+	check(t, err == nil && head == rev3, "fork reconcile HEAD mismatch", head)
+	origin, err = initGit(ctx, checkout, "remote", "get-url", "origin")
+	check(t, err == nil && origin == forkIntent.OriginURL, "fork reconcile leaked clone URL", origin)
+	cached, err = os.ReadFile(cacheFile)
+	check(t, err == nil && string(cached) == "keep-me", "fork reconcile removed cached dependencies")
+	hash3, err := ComputeLockfileHash(checkout)
+	must(t, err)
+	check(t, hash3 != hash1, "mutated lockfile produced identical hash")
+
+	// 3. ReconcileForkedCheckout rejects mismatched project identity.
+	badProject := forkIntent
+	badProject.ProjectID = "other-project"
+	check(t, ReconcileForkedCheckout(ctx, checkout, badProject, nil) != nil, "fork reconcile adopted wrong project")
+}

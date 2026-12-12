@@ -1,8 +1,10 @@
 package connector
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"strings"
 )
@@ -22,6 +24,9 @@ func (runtime *childRuntime) handleOperation(message Message) {
 	switch {
 	case message.OperationID == "":
 		response.Error = "operation identity is required"
+	case message.Action == "runtime-reload":
+		result, err := runtime.handleRuntimeReload(runtime.ctx, message)
+		encodeOperationResult(&response, result, err)
 	case strings.HasPrefix(message.Action, "process-"):
 		response.Error = errorText(runtime.processes.Action(message.Process, message.Action))
 	case message.Action == "terminal-close":
@@ -41,6 +46,63 @@ func (runtime *childRuntime) handleOperation(message Message) {
 	_ = runtime.send(response)
 }
 
+type runtimeReloadPayload struct {
+	LockfileHash string    `json:"lockfileHash,omitempty"`
+	Processes    []Process `json:"processes,omitempty"`
+	Channels     []Channel `json:"channels,omitempty"`
+}
+
+func (runtime *childRuntime) handleRuntimeReload(ctx context.Context, message Message) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var payload runtimeReloadPayload
+	if strings.TrimSpace(message.Data) != "" {
+		decoder := json.NewDecoder(strings.NewReader(message.Data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&payload); err != nil || decoder.Decode(new(any)) != io.EOF {
+			return nil, errors.New("invalid runtime-reload payload")
+		}
+	}
+	runtime.reloadMu.Lock()
+	defer runtime.reloadMu.Unlock()
+
+	updated := runtime.currentAssignment()
+	if len(payload.Processes) > 0 {
+		updated.Processes = payload.Processes
+	}
+	if len(payload.Channels) > 0 {
+		updated.Channels = payload.Channels
+	}
+	if err := updated.Validate(); err != nil {
+		return nil, err
+	}
+
+	// Stop running processes and wait for them to release ports/resources.
+	runtime.processes.StopAll()
+
+	// Run preparation ONLY when the lockfile hash differs from $HOME/.kabiro-prep-hash.
+	skipped, err := runPreparationIfNeeded(ctx, updated, runtime.preparation, payload.LockfileHash)
+	if err != nil {
+		return nil, err
+	}
+
+	runtime.setAssignment(updated)
+	runtime.processes.Reconfigure(updated)
+
+	if err := runtime.processes.StartAll(); err != nil {
+		return nil, err
+	}
+	if err := waitForChannels(ctx, updated, runtime.processes); err != nil {
+		return nil, err
+	}
+	runtime.processes.Supervise()
+	return map[string]any{
+		"reloaded":           true,
+		"preparationSkipped": skipped,
+	}, nil
+}
+
 func (runtime *childRuntime) handleFileOperation(message Message) (any, error) {
 	input, err := decodeOperationJSON[ContainerFileRequest](message.Data)
 	if err != nil {
@@ -48,9 +110,10 @@ func (runtime *childRuntime) handleFileOperation(message Message) (any, error) {
 	}
 	switch message.Action {
 	case "file-context":
-		fileContext := map[string]any{"workspaceFolder": runtime.assignment.WorkspaceFolder, "userID": os.Geteuid()}
-		if runtime.assignment.CheckoutFolder != "" {
-			fileContext["checkoutFolder"] = runtime.assignment.CheckoutFolder
+		assignment := runtime.currentAssignment()
+		fileContext := map[string]any{"workspaceFolder": assignment.WorkspaceFolder, "userID": os.Geteuid()}
+		if assignment.CheckoutFolder != "" {
+			fileContext["checkoutFolder"] = assignment.CheckoutFolder
 		}
 		return fileContext, nil
 	case "file-stat":

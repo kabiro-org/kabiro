@@ -1217,3 +1217,228 @@ func TestChildWaitsForKabiroBeforeInitialConnection(t *testing.T) {
 	cancel()
 	awaitErr(t, completed, time.Second, "Child ignored cancellation")
 }
+
+func TestPreparationSkipsWhenLockfileHashMatchesAndRerunsOnChange(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(ws, "bun.lock"), []byte("lock-v1"), 0644))
+	runsFile := filepath.Join(ws, "prep-runs")
+
+	a := validAssignment()
+	a.WorkspaceFolder = ws
+	prep := &nativeProjectPreparation{Command: []string{"sh", "-c", "printf 'run\\n' >> " + runsFile}}
+
+	// First run: hash file missing -> runs preparation and persists $HOME/.kabiro-prep-hash.
+	skipped, err := runPreparationIfNeeded(t.Context(), a, prep, "")
+	must(t, err)
+	check(t, !skipped, "initial preparation unexpectedly skipped")
+	saved, err := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
+	must(t, err)
+	check(t, len(strings.TrimSpace(string(saved))) == 64, "prep hash was not written")
+
+	// Second run: unchanged lockfile -> skips preparation (0ms!).
+	skipped, err = runPreparationIfNeeded(t.Context(), a, prep, "")
+	must(t, err)
+	check(t, skipped, "unchanged lockfile did not skip preparation")
+	data, err := os.ReadFile(runsFile)
+	must(t, err)
+	check(t, strings.Count(string(data), "run\n") == 1, "preparation ran despite matching hash")
+
+	// Third run: mutated lockfile -> re-runs preparation and updates hash!
+	must(t, os.WriteFile(filepath.Join(ws, "bun.lock"), []byte("lock-v2"), 0644))
+	skipped, err = runPreparationIfNeeded(t.Context(), a, prep, "")
+	must(t, err)
+	check(t, !skipped, "changed lockfile unexpectedly skipped preparation")
+	data, err = os.ReadFile(runsFile)
+	must(t, err)
+	check(t, strings.Count(string(data), "run\n") == 2, "preparation did not re-run on lockfile change")
+
+	// Failed preparation must NOT overwrite $HOME/.kabiro-prep-hash.
+	prevHash, _ := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
+	failPrep := &nativeProjectPreparation{Command: []string{"sh", "-c", "exit 1"}}
+	_, err = runPreparationIfNeeded(t.Context(), a, failPrep, "")
+	check(t, err != nil, "failed preparation succeeded")
+	afterFailHash, _ := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
+	check(t, string(prevHash) == string(afterFailHash), "failed preparation overwrote saved hash")
+}
+
+func TestChildRuntimeReloadSkipsOrRunsPreparationAndRestartsApp(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(ws, "package-lock.json"), []byte(`{"v":1}`), 0644))
+	prepRuns := filepath.Join(ws, "prep-runs")
+	appStarts := filepath.Join(ws, "app-starts")
+
+	appSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer appSrv.Close()
+
+	a := validAssignment()
+	a.WorkspaceFolder = ws
+	a.RemoteWorkspaceFolder = ws
+	a.Channels = []Channel{{Name: "app", Kind: "app", Target: appSrv.URL, HealthPath: "/health"}}
+	a.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "printf 'v1\\n' >> " + appStarts + "; while :; do sleep 0.1; done"}}}
+
+	prep := &nativeProjectPreparation{Command: []string{"sh", "-c", "printf 'prep\\n' >> " + prepRuns}}
+	skipped, err := runPreparationIfNeeded(t.Context(), a, prep, "")
+	must(t, err)
+	check(t, !skipped, "initial prep should run")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mgr := newProcessManager(ctx, a, io.Discard)
+	defer mgr.StopAll()
+	must(t, mgr.StartAll())
+	waitFileContains := func(path, want string) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if b, rErr := os.ReadFile(path); rErr == nil && strings.Contains(string(b), want) {
+				return
+			}
+			check(t, !time.Now().After(deadline), "timed out waiting for "+want)
+		}
+	}
+	waitFileContains(appStarts, "v1\n")
+
+	rt := &childRuntime{
+		ctx:         ctx,
+		assignment:  a,
+		preparation: prep,
+		processes:   mgr,
+	}
+
+	// Reload 1: unchanged lockfile -> preparation skipped, app restarted with new process spec!
+	res, err := rt.handleRuntimeReload(ctx, Message{
+		Type:        "operation-request",
+		OperationID: "reload-1",
+		Action:      "runtime-reload",
+		Data:        fmt.Sprintf(`{"processes":[{"name":"app","command":["sh","-c","printf 'v2\\n' >> %s; while :; do sleep 0.1; done"]}]}`, appStarts),
+	})
+	must(t, err)
+	check(t, res["reloaded"] == true && res["preparationSkipped"] == true, "reload-1 should skip preparation")
+	prepData, _ := os.ReadFile(prepRuns)
+	check(t, strings.Count(string(prepData), "prep\n") == 1, "reload-1 ran preparation unexpectedly")
+	waitFileContains(appStarts, "v2\n")
+
+	// Reload 2: mutated lockfile -> preparation re-runs and app restarts!
+	must(t, os.WriteFile(filepath.Join(ws, "package-lock.json"), []byte(`{"v":2}`), 0644))
+	res, err = rt.handleRuntimeReload(ctx, Message{
+		Type:        "operation-request",
+		OperationID: "reload-2",
+		Action:      "runtime-reload",
+		Data:        `{}`,
+	})
+	must(t, err)
+	check(t, res["reloaded"] == true && res["preparationSkipped"] == false, "reload-2 should re-run preparation")
+	prepData, _ = os.ReadFile(prepRuns)
+	check(t, strings.Count(string(prepData), "prep\n") == 2, "reload-2 did not re-run preparation")
+}
+
+func TestChildReconnectDetectsActorForkAndPreservesSameActorResume(t *testing.T) {
+	ws := t.TempDir()
+	const uid1 = "11111111-1111-4111-8111-111111111111"
+	const uid2 = "22222222-2222-4222-8222-222222222222"
+
+	appSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer appSrv.Close()
+
+	var currentUID atomic.Value
+	currentUID.Store(uid1)
+
+	type observedConn struct {
+		attempt string
+		token   string
+		uid     string
+		hello   Message
+	}
+	conns := make(chan observedConn, 4)
+	peers := make(chan *websocket.Conn, 4)
+	up := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		var hello Message
+		for {
+			if err := conn.ReadJSON(&hello); err != nil {
+				conn.Close()
+				return
+			}
+			if hello.Type == "hello" {
+				break
+			}
+		}
+		conns <- observedConn{
+			attempt: r.Header.Get("X-Kabiro-Runtime-Attempt"),
+			token:   r.Header.Get("Authorization"),
+			uid:     r.Header.Get("X-Kabiro-Runtime-Actor-UID"),
+			hello:   hello,
+		}
+		peers <- conn
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				conn.Close()
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	a1 := validAssignment()
+	a1.RuntimeAttemptID = "attempt-1"
+	a1.Generation = 1
+	a1.WorkspaceFolder = ws
+	a1.RemoteWorkspaceFolder = ws
+	a1.ControlURL = wsURL(srv)
+	a1.Channels = []Channel{{Name: "app", Kind: "app", Target: appSrv.URL, HealthPath: "/health"}}
+	a1.Processes = []Process{{Name: "app", Command: []string{"sh", "-c", "while :; do sleep 0.1; done"}}}
+	a1.SetNativeActorUID(uid1)
+
+	var forkCalls atomic.Int32
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runChild(ctx, a1, "token-1", childOptions{
+			readActorUID: func() (string, error) {
+				return currentUID.Load().(string), nil
+			},
+			onFork: func(_ context.Context, newUID string) (Assignment, string, error) {
+				forkCalls.Add(1)
+				a2 := a1
+				a2.RuntimeAttemptID = "attempt-2"
+				a2.Generation = 2
+				a2.SetNativeActorUID(newUID)
+				return a2, "token-2", nil
+			},
+		})
+	}()
+
+	// 1. Initial connection under uid1 / attempt-1 / token-1.
+	c1 := <-conns
+	p1 := <-peers
+	checkf(t, c1.attempt == "attempt-1" && c1.token == "Bearer token-1" && c1.uid == uid1 && c1.hello.AttemptID == "attempt-1", "initial connect mismatch: %+v", c1)
+
+	// 2. Same-actor disconnect (uid unchanged): must NOT trigger onFork!
+	must(t, p1.Close())
+	c2 := <-conns
+	p2 := <-peers
+	checkf(t, forkCalls.Load() == 0 && c2.attempt == "attempt-1" && c2.token == "Bearer token-1" && c2.uid == uid1, "same-actor resume triggered fork or changed identity: %+v", c2)
+
+	// 3. SourceTag fork (uid changes to uid2 before reconnect): triggers onFork and reconnects with attempt-2 + token-2!
+	currentUID.Store(uid2)
+	must(t, p2.Close())
+	c3 := <-conns
+	p3 := <-peers
+	checkf(t, forkCalls.Load() == 1 && c3.attempt == "attempt-2" && c3.token == "Bearer token-2" && c3.uid == uid2 && c3.hello.AttemptID == "attempt-2" && c3.hello.Generation == 2, "fork reconnect mismatch: %+v", c3)
+
+	cancel()
+	_ = p3.Close()
+	awaitErr(t, done, 5*time.Second, "runChild did not stop after cancel")
+}

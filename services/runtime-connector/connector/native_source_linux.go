@@ -17,13 +17,81 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"kabiro.dev/services/runtime-connector/workspacefiles"
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
+
+// The native controller owns this trusted development-user Source subprocess.
+// Project containers and canonical checkout remain owned by Substrate.
+type nativeSourceOwner struct {
+	mu          sync.RWMutex
+	service     *nativeSourceService
+	stop        func()
+	start       func(workspaceID string, epoch uint64) (*nativeSourceService, func(), error)
+	workspaceID string
+	ready       atomic.Bool
+	epoch       atomic.Uint64
+}
+
+func (owner *nativeSourceOwner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	owner.mu.RLock()
+	service := owner.service
+	ready := owner.ready.Load()
+	owner.mu.RUnlock()
+	if !ready || service == nil {
+		http.Error(w, "Native Source is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	service.ServeHTTP(w, r)
+}
+
+// Rebind updates the owned native Source service identity for a SourceTag fork
+// (new workspaceID and epoch), restarting the development-user Source subprocess
+// when backed by a live start factory.
+func (owner *nativeSourceOwner) Rebind(workspaceID string, epoch uint64) error {
+	if !identityPattern.MatchString(workspaceID) || epoch == 0 {
+		return errors.New("native Source rebind identity is invalid")
+	}
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if owner.start != nil {
+		owner.ready.Store(false)
+		if owner.stop != nil {
+			owner.stop()
+			owner.stop = nil
+		}
+		owner.service = nil
+		service, stop, err := owner.start(workspaceID, epoch)
+		if err != nil {
+			return err
+		}
+		owner.service = service
+		owner.stop = stop
+		owner.workspaceID = workspaceID
+		owner.epoch.Store(epoch)
+		owner.ready.Store(true)
+		return nil
+	}
+	owner.workspaceID = workspaceID
+	owner.epoch.Store(epoch)
+	return nil
+}
+
+func (owner *nativeSourceOwner) close() {
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	owner.ready.Store(false)
+	if owner.stop != nil {
+		owner.stop()
+		owner.stop = nil
+	}
+}
 
 // Run the in-Actor Source service as the actual development UID, not as
 // Parent/root. The inherited listener is inside the Parent's 0700 directory;
@@ -31,6 +99,51 @@ import (
 // No Parent/Child/native control credential is inherited by this process.
 type nativeSourceService struct {
 	http.Handler
+}
+
+func waitForNativeSourceReady(ctx context.Context, readyReader *os.File) error {
+	readErr := make(chan error, 1)
+	go func() {
+		var buf [1]byte
+		n, err := readyReader.Read(buf[:])
+		if err != nil {
+			readErr <- err
+			return
+		}
+		if n != 1 || buf[0] != 1 {
+			readErr <- errors.New("native Source readiness signal is invalid")
+			return
+		}
+		readErr <- nil
+	}()
+	select {
+	case err := <-readErr:
+		if err != nil {
+			return errors.New("native Source file service readiness is unconfirmed")
+		}
+		return nil
+	case <-ctx.Done():
+		_ = readyReader.Close()
+		err := <-readErr
+		_ = err
+		return errors.New("native Source file service readiness is unconfirmed")
+	}
+}
+
+func signalNativeSourceReady() error {
+	var state unix.Stat_t
+	if unix.Fstat(4, &state) != nil || state.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return nil
+	}
+	readyPipe := os.NewFile(4, "native-source-ready")
+	if readyPipe == nil {
+		return nil
+	}
+	defer readyPipe.Close()
+	if _, err := readyPipe.Write([]byte{1}); err != nil {
+		return errors.New("native Source readiness signal failed")
+	}
+	return nil
 }
 
 func startNativeSource(ctx context.Context, workspaceID string, generation uint64, directory string, failed context.CancelFunc) (*nativeSourceService, func(), error) {
@@ -62,19 +175,28 @@ func startNativeSource(ctx context.Context, workspaceID string, generation uint6
 		return nil, nil, err
 	}
 	defer file.Close()
+	readyReader, readyWriter, err := os.Pipe()
+	if err != nil {
+		return nil, nil, errors.New("native Source readiness pipe is unavailable")
+	}
+	defer readyReader.Close()
 	binary, err := os.Executable()
 	if err != nil {
+		_ = readyWriter.Close()
 		return nil, nil, err
 	}
 	encoded, _ := json.Marshal(access)
 	command := exec.CommandContext(ctx, binary, "native-source")
 	command.Stdin = bytes.NewReader(encoded)
 	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
-	command.ExtraFiles = []*os.File{file}
+	command.ExtraFiles = []*os.File{file, readyWriter}
 	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}}
 	if err := command.Start(); err != nil {
+		_ = readyWriter.Close()
 		return nil, nil, errors.New("native Source process could not start")
 	}
+	// Close the write end in the parent immediately so an early child exit yields EOF.
+	_ = readyWriter.Close()
 	done := make(chan struct{})
 	var stopping atomic.Bool
 	go func() {
@@ -94,39 +216,14 @@ func startNativeSource(ctx context.Context, workspaceID string, generation uint6
 		// replacement; never unlink an unrelated path during error cleanup.
 		_ = removeStaleSocket(socket)
 	}
-	// Announcing the Parent Source channel admits Project entry. Confirm the
-	// actual development-user file service first, not merely a forked process.
+	// Announcing the Parent Source channel admits Project entry. Wait for the
+	// development-user service to signal on its inherited readiness pipe the
+	// instant its Unix listener is ready to accept connections (0ms wait, zero polling).
 	ready, cancelReady := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelReady()
-	client := &http.Client{Transport: transport}
-	for {
-		request, err := http.NewRequestWithContext(ready, http.MethodPost,
-			"http://source.internal/v1/workspaces/"+workspaceID+"/stat", strings.NewReader(`{"path":""}`))
-		if err != nil {
-			cleanup()
-			return nil, nil, err
-		}
-		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-		request.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
-		response, err := client.Do(request)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
-			}
-			if response.StatusCode != http.StatusServiceUnavailable {
-				cleanup()
-				return nil, nil, errors.New("native Source readiness was denied")
-			}
-		}
-		select {
-		case <-ready.Done():
-			cleanup()
-			return nil, nil, errors.New("native Source file service readiness is unconfirmed")
-		case <-time.After(20 * time.Millisecond):
-		}
+	if err := waitForNativeSourceReady(ready, readyReader); err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	service := &nativeSourceService{Handler: proxy}
 	return service, cleanup, nil
@@ -199,6 +296,9 @@ func RunSubstrateSource(ctx context.Context) error {
 		service.Revoke()
 		_ = server.Close()
 	}()
+	if err := signalNativeSourceReady(); err != nil {
+		return err
+	}
 	err = server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

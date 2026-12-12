@@ -86,7 +86,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 	if message.StreamID == "" {
 		return
 	}
-	channel, ok := runtime.assignment.Channel(message.Channel)
+	channel, ok := runtime.currentAssignment().Channel(message.Channel)
 	// Validate the dedicated App-only credential before dialing or attaching
 	// any non-App capability (notably the separately routed terminal).
 	if message.AppAuthorization != "" && (!ok || channel.Kind != "app" ||

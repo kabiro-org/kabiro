@@ -2,9 +2,12 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -15,6 +18,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 type nativeParentControlFixture struct {
@@ -326,4 +331,359 @@ func TestNativeBrowserInspectionRejectsWrongScopeBeforeSourceAccess(t *testing.T
 	if reply.Error == "" || reply.Data != "" || reply.Type != "operation-response" || reply.OperationID != msg.OperationID || reply.Action != "browser-inspection" {
 		t.Fatalf("unadmitted observation returned context or lost protocol identity: %+v", reply)
 	}
+}
+
+func TestDecodeSubstrateBootstrapSupportsV1AndV2(t *testing.T) {
+	v2Raw := `{"version":2,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"boot-tok-v2","kabiroCA":"ca-pem","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control"}`
+	v1, v2, err := decodeSubstrateBootstrap(v2Raw)
+	must(t, err)
+	check(t, v1 == nil && v2 != nil && v2.Version == 2 && v2.ProjectID == "proj-alpha" && v2.BootstrapToken == "boot-tok-v2", "v2 decode mismatch")
+
+	rev := strings.Repeat("a", 40)
+	a := validAssignment()
+	a.WorkspaceFolder = "/var/lib/kabiro/source/project"
+	a.ConnectorStateDir = nativeBootstrapStateDirectory
+	a.PreserveWorkspace = true
+	a.RepositoryIdentity = "proj-alpha"
+	a.Revision = rev
+	a.RepositoryURL = "https://forge.kabiro.invalid/proj-alpha.git"
+	v1Payload := bootstrap{
+		Assignment:  a,
+		Source:      workspacefiles.Initialization{WorkspaceID: "ws-1", ProjectID: "proj-alpha", Revision: rev, RepositoryURL: a.RepositoryURL, OriginURL: a.RepositoryURL},
+		ParentToken: "parent-v1",
+		ChildToken:  "child-v1",
+		KabiroCA:    "ca-pem",
+	}
+	v1Bytes, err := json.Marshal(v1Payload)
+	must(t, err)
+	v1, v2, err = decodeSubstrateBootstrap(string(v1Bytes))
+	must(t, err)
+	check(t, v1 != nil && v2 == nil && v1.ParentToken == "parent-v1", "v1 decode mismatch")
+
+	for _, bad := range []struct{ name, raw string }{
+		{"unknown-version", `{"version":3,"projectId":"proj-alpha"}`},
+		{"v2-unknown-field", `{"version":2,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control","parentToken":"forbidden"}`},
+		{"v2-wrong-workspace", `{"version":2,"projectId":"proj-alpha","controlUrl":"wss://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/foreign","connectorStateDir":"/var/lib/kabiro/control"}`},
+		{"v2-public-ws", `{"version":2,"projectId":"proj-alpha","controlUrl":"ws://kabiro.example/internal/runtime-connect","bootstrapToken":"tok","kabiroCA":"ca","workspaceFolder":"/var/lib/kabiro/source/project","connectorStateDir":"/var/lib/kabiro/control"}`},
+		{"v2-trailing", v2Raw + " {}"},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			_, _, err := decodeSubstrateBootstrap(bad.raw)
+			check(t, err != nil, "invalid bootstrap accepted")
+		})
+	}
+}
+
+func TestFetchRuntimeBootstrapRetriesAndValidatesResponse(t *testing.T) {
+	const actorUID = "10eea218-07af-4093-8d35-fb6b42ee0bed"
+	rev := strings.Repeat("b", 40)
+	a := validAssignment()
+	a.RuntimeAttemptID = "attempt-dyn-1"
+	a.Generation = 3
+	a.WorkspaceFolder = "/var/lib/kabiro/source/project"
+	a.ConnectorStateDir = nativeBootstrapStateDirectory
+	a.PreserveWorkspace = true
+	a.RepositoryIdentity = "proj-dyn"
+	a.Revision = rev
+	a.RepositoryURL = "https://forge.kabiro.invalid/proj-dyn.git"
+
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/runtime-bootstrap" ||
+			r.Header.Get("Authorization") != "Bearer boot-secret" ||
+			r.Header.Get("X-Kabiro-Project-ID") != "proj-dyn" ||
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		json.NewEncoder(w).Encode(runtimeBootstrapResponse{
+			AttemptID:   "attempt-dyn-1",
+			Generation:  3,
+			ParentToken: "parent-dyn-token",
+			Assignment:  a,
+			Source: workspacefiles.Initialization{
+				WorkspaceID:   "ws-dyn",
+				ProjectID:     "proj-dyn",
+				Revision:      rev,
+				RepositoryURL: a.RepositoryURL,
+				OriginURL:     a.RepositoryURL,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := dynamicBootstrap{
+		Version:           2,
+		ProjectID:         "proj-dyn",
+		ControlURL:        strings.Replace(srv.URL, "https://", "wss://", 1) + "/internal/runtime-connect",
+		BootstrapToken:    "boot-secret",
+		WorkspaceFolder:   "/var/lib/kabiro/source/project",
+		ConnectorStateDir: nativeBootstrapStateDirectory,
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got, err := fetchRuntimeBootstrap(ctx, cfg, actorUID, srv.Client())
+	must(t, err)
+	check(t, calls.Load() == 2 && got.AttemptID == "attempt-dyn-1" && got.ParentToken == "parent-dyn-token" && got.Source.WorkspaceID == "ws-dyn", "bootstrap fetch mismatch")
+}
+
+func TestNativeParentForkDetectionReconcilesAndRebindsSource(t *testing.T) {
+	const uid1 = "11111111-1111-4111-8111-111111111111"
+	const uid2 = "22222222-2222-4222-8222-222222222222"
+	var currentUID atomic.Value
+	currentUID.Store(uid1)
+
+	type connView struct {
+		attempt string
+		token   string
+		uid     string
+		hello   Message
+	}
+	observed := make(chan connView, 4)
+	peers := make(chan *websocket.Conn, 4)
+	up := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		var hello, status Message
+		if err := conn.ReadJSON(&hello); err != nil {
+			conn.Close()
+			return
+		}
+		if err := conn.ReadJSON(&status); err != nil {
+			conn.Close()
+			return
+		}
+		observed <- connView{
+			attempt: r.Header.Get("X-Kabiro-Runtime-Attempt"),
+			token:   r.Header.Get("Authorization"),
+			uid:     r.Header.Get("X-Kabiro-Runtime-Actor-UID"),
+			hello:   hello,
+		}
+		peers <- conn
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				conn.Close()
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	source := &nativeSourceOwner{workspaceID: "ws-1"}
+	source.ready.Store(true)
+	source.epoch.Store(1)
+
+	a1 := validAssignment()
+	a1.RuntimeAttemptID = "attempt-1"
+	a1.Generation = 1
+	a1.ControlURL = wsURL(srv)
+	a1.SetNativeSource(source)
+	a1.SetNativeActorUID(uid1)
+
+	var forkCalls, reconcileCalls, rebindStarts atomic.Int32
+	source.start = func(workspaceID string, epoch uint64) (*nativeSourceService, func(), error) {
+		rebindStarts.Add(1)
+		return &nativeSourceService{Handler: http.NotFoundHandler()}, func() {}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runNativeControllerWithOptions(ctx, a1, "parent-token-1", source, nativeControllerOptions{
+			readyzAddr:   "127.0.0.1:0",
+			readActorUID: func() (string, error) { return currentUID.Load().(string), nil },
+			onFork: func(_ context.Context, newUID string) (runtimeBootstrapResponse, error) {
+				forkCalls.Add(1)
+				a2 := a1
+				a2.RuntimeAttemptID = "attempt-2"
+				a2.Generation = 2
+				return runtimeBootstrapResponse{
+					AttemptID:   "attempt-2",
+					Generation:  2,
+					ParentToken: "parent-token-2",
+					Assignment:  a2,
+					Source:      workspacefiles.Initialization{WorkspaceID: "ws-2", ProjectID: a1.RepositoryIdentity, Revision: strings.Repeat("c", 40)},
+				}, nil
+			},
+			reconcile: func(_ context.Context, _ string, src workspacefiles.Initialization, _ func(string) error) error {
+				reconcileCalls.Add(1)
+				check(t, src.WorkspaceID == "ws-2", "wrong fork source workspace")
+				return nil
+			},
+		})
+	}()
+
+	// 1. Initial connection under uid1.
+	c1 := <-observed
+	p1 := <-peers
+	checkf(t, c1.attempt == "attempt-1" && c1.token == "Bearer parent-token-1" && c1.uid == uid1 && *c1.hello.SourceEpoch == 1, "initial connect mismatch: %+v", c1)
+
+	// 2. Same-actor resume (uid unchanged) must NOT trigger fork or reconcile.
+	must(t, p1.Close())
+	c2 := <-observed
+	p2 := <-peers
+	checkf(t, forkCalls.Load() == 0 && reconcileCalls.Load() == 0 && c2.attempt == "attempt-1" && c2.uid == uid1, "same-actor resume triggered fork: %+v", c2)
+
+	// 3. Fork (uid changes to uid2): re-fetches bootstrap, reconciles checkout, rebinds nativeSourceOwner, reconnects with new attemptId + parentToken!
+	currentUID.Store(uid2)
+	must(t, p2.Close())
+	c3 := <-observed
+	p3 := <-peers
+	checkf(t, forkCalls.Load() == 1 && reconcileCalls.Load() == 1 && rebindStarts.Load() == 1 &&
+		c3.attempt == "attempt-2" && c3.token == "Bearer parent-token-2" && c3.uid == uid2 &&
+		c3.hello.AttemptID == "attempt-2" && c3.hello.Generation == 2 && *c3.hello.SourceEpoch == 2,
+		"fork reconnect mismatch: %+v", c3)
+
+	cancel()
+	_ = p3.Close()
+	select {
+	case err := <-done:
+		must(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("controller did not stop")
+	}
+}
+
+func TestNativeParentSourceUpdateOperation(t *testing.T) {
+	repoBase, err := os.MkdirTemp("", "kabiro-src-upd-repo-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(repoBase) })
+	must(t, os.Chmod(repoBase, 0755))
+	repo := filepath.Join(repoBase, "origin")
+	must(t, os.Mkdir(repo, 0755))
+	runGit := func(dir string, args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, gErr := cmd.CombinedOutput()
+		if gErr != nil {
+			t.Fatalf("git %v: %v: %s", args, gErr, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit(repo, "init", "--initial-branch=main")
+	runGit(repo, "config", "user.name", "Fixture")
+	runGit(repo, "config", "user.email", "fixture@kabiro.invalid")
+	must(t, os.WriteFile(filepath.Join(repo, "bun.lock"), []byte("lock-1"), 0644))
+	runGit(repo, "add", ".")
+	runGit(repo, "commit", "-m", "v1")
+	rev1 := runGit(repo, "rev-parse", "HEAD")
+
+	parentDir, err := os.MkdirTemp("", "kabiro-src-upd-parent-")
+	must(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(parentDir) })
+	must(t, os.Chmod(parentDir, 0755))
+	checkout := filepath.Join(parentDir, "project")
+	runGit(parentDir, "clone", "--", "file://"+repo, checkout)
+	runGit(checkout, "checkout", "--detach", rev1)
+
+	must(t, os.WriteFile(filepath.Join(repo, "bun.lock"), []byte("lock-2"), 0644))
+	runGit(repo, "add", ".")
+	runGit(repo, "commit", "-m", "v2")
+	rev2 := runGit(repo, "rev-parse", "HEAD")
+
+	if os.Geteuid() == 0 {
+		for _, rootDir := range []string{repo, checkout} {
+			must(t, filepath.WalkDir(rootDir, func(p string, _ os.DirEntry, wErr error) error {
+				if wErr != nil {
+					return wErr
+				}
+				return os.Lchown(p, 1000, 1000)
+			}))
+		}
+	}
+
+	a := validAssignment()
+	a.WorkspaceFolder = checkout
+	reply := handleSourceUpdate(t.Context(), a, Message{
+		Type:          "operation-request",
+		OperationID:   "op-upd-1",
+		Action:        "source-update",
+		ExpectedSHA:   rev2,
+		RepositoryURL: "file://" + repo,
+	})
+	checkf(t, reply.Error == "" && reply.CommitSHA == rev2 && reply.OperationID == "op-upd-1", "source-update failed: %+v", reply)
+	var payload struct {
+		LockfileHash string `json:"lockfileHash"`
+	}
+	must(t, json.Unmarshal([]byte(reply.Data), &payload))
+	wantHash, err := workspacefiles.ComputeLockfileHash(checkout)
+	must(t, err)
+	check(t, payload.LockfileHash == wantHash && len(wantHash) == 64, "source-update lockfileHash mismatch")
+}
+
+func TestWaitForNativeProjectTrustUsesInotify(t *testing.T) {
+	// 1. Immediate return when trust is already present.
+	dir1 := t.TempDir()
+	got, err := waitForNativeProjectTrust(t.Context(), dir1, func() ([]byte, error) {
+		return []byte("already-ready"), nil
+	})
+	must(t, err)
+	check(t, string(got) == "already-ready", "immediate trust return mismatch")
+
+	// 2. Wakes instantly on atomic os.Rename (IN_MOVED_TO).
+	dir2 := t.TempDir()
+	target := filepath.Join(dir2, "trust.pem")
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		tmp := filepath.Join(dir2, ".trust-tmp")
+		_ = os.WriteFile(tmp, []byte("renamed-trust"), 0644)
+		_ = os.Rename(tmp, target)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	got, err = waitForNativeProjectTrust(ctx, dir2, func() ([]byte, error) {
+		return os.ReadFile(target)
+	})
+	must(t, err)
+	check(t, string(got) == "renamed-trust", "inotify IN_MOVED_TO wake mismatch")
+
+	// 3. Respects context cancellation cleanly.
+	dir3 := t.TempDir()
+	cancelCtx, cancelNow := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancelNow()
+	_, err = waitForNativeProjectTrust(cancelCtx, dir3, func() ([]byte, error) {
+		return nil, errors.New("not ready")
+	})
+	check(t, err != nil, "waitForNativeProjectTrust did not fail on timeout")
+}
+
+func TestWaitForNativeSourceReadyPipeAndRebind(t *testing.T) {
+	// 1. Immediate 1-byte signal returns nil.
+	r, w, err := os.Pipe()
+	must(t, err)
+	defer r.Close()
+	_, err = w.Write([]byte{1})
+	must(t, err)
+	_ = w.Close()
+	must(t, waitForNativeSourceReady(t.Context(), r))
+
+	// 2. Early EOF without byte returns error immediately.
+	r2, w2, err := os.Pipe()
+	must(t, err)
+	defer r2.Close()
+	_ = w2.Close()
+	check(t, waitForNativeSourceReady(t.Context(), r2) != nil, "early EOF accepted as ready")
+
+	// 3. Context cancellation unblocks cleanly.
+	r3, w3, err := os.Pipe()
+	must(t, err)
+	defer w3.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	check(t, waitForNativeSourceReady(ctx, r3) != nil, "canceled pipe wait succeeded")
+
+	// 4. nativeSourceOwner.Rebind updates workspaceID and epoch cleanly.
+	owner := &nativeSourceOwner{workspaceID: "ws-old"}
+	owner.epoch.Store(1)
+	owner.ready.Store(true)
+	must(t, owner.Rebind("ws-new", 4))
+	check(t, owner.workspaceID == "ws-new" && owner.epoch.Load() == 4, "owner Rebind did not update identity")
+	check(t, owner.Rebind("INVALID_WS", 5) != nil && owner.Rebind("ws-new", 0) != nil, "owner Rebind accepted invalid identity")
 }

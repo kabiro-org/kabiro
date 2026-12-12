@@ -572,3 +572,85 @@ func TestNativeProjectRejectsNonRuntimeAndTransportAuthority(t *testing.T) {
 		check(t, err != nil, "Project received non-runtime or retired authority")
 	}
 }
+
+func TestNativeProjectV2DecodeAndDynamicByActorEnvironment(t *testing.T) {
+	workRaw := `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"entry-work-v2","kabiroCA":"ca-pem","workspaceFolder":"/workspace/project","preparation":{"command":["bun","install"]}}`
+	workEntry, err := decodeNativeProject(workRaw)
+	must(t, err)
+	check(t, workEntry.Version == 2 && workEntry.ProjectID == "proj-alpha" && workEntry.Container == "work" && workEntry.Preparation != nil, "v2 work decode mismatch")
+
+	svcRaw := `{"version":2,"projectId":"proj-alpha","container":"postgres","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"entry-pg-v2","kabiroCA":"ca-pem","command":["postgres","-c","listen_addresses=127.0.0.1"]}`
+	svcEntry, err := decodeNativeProject(svcRaw)
+	must(t, err)
+	check(t, svcEntry.Version == 2 && svcEntry.Container == "postgres" && len(svcEntry.Command) == 3, "v2 service decode mismatch")
+
+	for _, bad := range []struct {
+		name, raw string
+	}{
+		{"unsupported-version", `{"version":3,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project"}`},
+		{"unknown-v1-field-in-v2", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project","childToken":"forbidden"}`},
+		{"public-ws-scheme", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"ws://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project"}`},
+		{"work-missing-workspace", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok"}`},
+		{"work-with-command", `{"version":2,"projectId":"proj-alpha","container":"work","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","workspaceFolder":"/workspace/project","command":["sh"]}`},
+		{"service-with-prep", `{"version":2,"projectId":"proj-alpha","container":"postgres","controlUrl":"wss://kabiro.example/internal/runtime-connect","entryToken":"tok","command":["postgres"],"preparation":{"command":["echo"]}}`},
+		{"trailing-json", workRaw + " {}"},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			_, err := decodeNativeProject(bad.raw)
+			check(t, err != nil, "invalid v2 native project accepted")
+		})
+	}
+
+	const actorUID = "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31"
+	envVersion := uint64(3)
+	a := validAssignment()
+	a.RepositoryIdentity = "proj-alpha"
+	a.EnvironmentVersion = &envVersion
+	a.WorkspaceFolder = "/workspace/project"
+	a.RemoteWorkspaceFolder = "/workspace/project"
+	a.Processes = []Process{{Name: "app", Command: []string{"bun", "run", "dev"}}}
+
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/runtime-environment/by-actor" ||
+			r.Header.Get("Authorization") != "Bearer entry-work-v2" ||
+			r.Header.Get("X-Kabiro-Project-ID") != "proj-alpha" ||
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID ||
+			r.Header.Get("X-Kabiro-Runtime-Container") != "work" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		json.NewEncoder(w).Encode(runtimeEnvironmentByActorResponse{
+			Environment: runtimeEnvironment{
+				Version: envVersion,
+				Bundle:  environmentBundle{Variables: []environmentVariable{{Name: "APP_ENV", Value: "preview", Runtime: true}}},
+			},
+			Assignment: a,
+			ChildToken: "dynamic-child-token",
+		})
+	}))
+	defer srv.Close()
+
+	workEntry.ControlURL = strings.Replace(srv.URL, "https://", "wss://", 1) + "/internal/runtime-connect"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got, err := readNativeProjectEnvironmentByActor(ctx, workEntry, actorUID, srv.Client())
+	must(t, err)
+	check(t, calls.Load() == 2 && got.ChildToken == "dynamic-child-token" && got.Assignment.RuntimeAttemptID == a.RuntimeAttemptID && len(got.Environment.Bundle.Variables) == 1, "by-actor response mismatch")
+
+	// Reject service container receiving a childToken.
+	badSvcSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(runtimeEnvironmentByActorResponse{
+			Environment: runtimeEnvironment{Version: 1},
+			ChildToken:  "forbidden-service-child-token",
+		})
+	}))
+	defer badSvcSrv.Close()
+	svcEntry.ControlURL = strings.Replace(badSvcSrv.URL, "https://", "wss://", 1)
+	_, err = readNativeProjectEnvironmentByActor(ctx, svcEntry, actorUID, badSvcSrv.Client())
+	check(t, err != nil, "service container accepted childToken from by-actor")
+}
