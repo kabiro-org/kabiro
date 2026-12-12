@@ -9,7 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
-import { t } from "../i18n/client";
+import { ensureI18nNamespaces, t } from "../i18n/client";
 import { CopyButton, PaneBoundary } from "../ui/feedback";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
@@ -30,9 +30,13 @@ import { TiledDesktopSplit, WindowHeader } from "./window-header";
 const AssistantPanel = lazy(async () => ({
   default: (await import("./assistant-panel")).AssistantPanel,
 }));
-const SettingsWorkspace = lazy(async () => ({
-  default: (await import("./settings-workspace")).SettingsWorkspace,
-}));
+const SettingsWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("settingsCore", "settingsOps"),
+    import("./settings-workspace"),
+  ]);
+  return { default: mod.SettingsWorkspace };
+});
 
 const IDLE_PREFETCH_DELAY_MS = 1_200;
 const SPLIT_HYSTERESIS_PX = 32;

@@ -307,6 +307,49 @@ describe("createBackgroundJobs", () => {
       await jobs.close();
     }
   });
+
+  test.each([
+    {
+      name: "all tasks return false (idle backoff engages)",
+      outcomes: [false, false, false] as const,
+      expectBackoff: true,
+    },
+    {
+      name: "one task returns true (stays at fast cadence)",
+      outcomes: [false, true, false] as const,
+      expectBackoff: false,
+    },
+    {
+      name: "one task returns undefined / void (un-instrumented lane never stalls)",
+      outcomes: [false, undefined, false] as const,
+      expectBackoff: false,
+    },
+  ])("lane backoff respects task outcomes: $name", async ({ outcomes, expectBackoff }) => {
+    const jobs = createBackgroundJobs();
+    let ticks = 0;
+    try {
+      jobs.lane(
+        15,
+        outcomes.map((outcome, index) => ({
+          failure: `task-${index} failed`,
+          run: async () => {
+            if (index === 0) ticks++;
+            return outcome;
+          },
+        })),
+        true,
+        { maxIdleDelayMs: 160 },
+      );
+      await Bun.sleep(240);
+      if (expectBackoff) {
+        expect(ticks).toBeLessThanOrEqual(7);
+      } else {
+        expect(ticks).toBeGreaterThanOrEqual(10);
+      }
+    } finally {
+      await jobs.close();
+    }
+  });
 });
 
 describe("startKabiroLifecycle", () => {

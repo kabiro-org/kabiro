@@ -8,38 +8,65 @@ import {
   restoreKnowledgePage,
 } from "../../platform/server-functions/knowledge";
 import { serverCall } from "../../platform/server-functions/result";
-import { t } from "../i18n/client";
+import { ensureI18nNamespaces, t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { KeepMounted } from "../ui/workspace-chrome";
 import { resolveLocalConnectContext } from "./desktop-modals";
 import { type DocumentWindowModel, useDesktopWorkspace } from "./kabiro-view-models";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./runtime-navigation";
 
-const EpicProposalWorkspace = lazy(async () => ({
-  default: (await import("../../planning/tickets/epic-proposal-workspace")).EpicProposalWorkspace,
-}));
-const TicketDraftWorkspace = lazy(async () => ({
-  default: (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
-}));
-const TicketWorkspace = lazy(async () => ({
-  default: (await import("../../planning/tickets/ticket-workspace")).TicketWorkspace,
-}));
-const TrashWorkspace = lazy(async () => ({
-  default: (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
-}));
-const InboxWorkspace = lazy(async () => ({
-  default: (await import("../../planning/inbox/workspace")).InboxWorkspace,
-}));
-const KnowledgeWorkspace = lazy(async () => ({
-  default: (await import("../../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
-}));
+const EpicProposalWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("tickets"),
+    import("../../planning/tickets/epic-proposal-workspace"),
+  ]);
+  return { default: mod.EpicProposalWorkspace };
+});
+const TicketDraftWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("tickets"),
+    import("../../planning/tickets/ticket-draft-workspace"),
+  ]);
+  return { default: mod.TicketDraftWorkspace };
+});
+const TicketWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("tickets", "knowledge", "workspace"),
+    import("../../planning/tickets/ticket-workspace"),
+  ]);
+  return { default: mod.TicketWorkspace };
+});
+const TrashWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("tickets"),
+    import("../../planning/tickets/trash-workspace"),
+  ]);
+  return { default: mod.TrashWorkspace };
+});
+const InboxWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("knowledge", "tickets"),
+    import("../../planning/inbox/workspace"),
+  ]);
+  return { default: mod.InboxWorkspace };
+});
+const KnowledgeWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("knowledge", "tickets"),
+    import("../../planning/knowledge/knowledge-workspace"),
+  ]);
+  return { default: mod.KnowledgeWorkspace };
+});
 const AgentsWorkspace = lazy(async () => ({
   default: (await import("../../agents/studio/agents-workspace")).AgentsWorkspace,
 }));
-const SystemStudioWorkspace = lazy(async () => ({
-  default: (await import("../../coding/system-topology/system-studio-workspace"))
-    .SystemStudioWorkspace,
-}));
+const SystemStudioWorkspace = lazy(async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("settingsOps"),
+    import("../../coding/system-topology/system-studio-workspace"),
+  ]);
+  return { default: mod.SystemStudioWorkspace };
+});
 
 export function prefetchTicketWorkspace(): void {
   void TicketWorkspace.preload().catch(() => {});

@@ -14,7 +14,7 @@ import {
 } from "../../platform/server-functions/workspaces";
 import { plainErrorMessage, untilReachable } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { t } from "../i18n/client";
+import { ensureI18nNamespaces, t } from "../i18n/client";
 import type { DesktopMutation } from "./contracts";
 
 interface RuntimeNavigationDependencies {
@@ -309,9 +309,20 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
 }
 
 // One loader per developer-only chunk, shared by the lazy components and the idle prefetch.
-export const loadRuntimeWorkspace = () => import("../../coding/runtime/runtime-workspace");
-export const loadDeveloperIDEWorkspace = () =>
-  import("../../coding/workspace/developer-ide-workspace");
+export const loadRuntimeWorkspace = async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("workspace"),
+    import("../../coding/runtime/runtime-workspace"),
+  ]);
+  return mod;
+};
+export const loadDeveloperIDEWorkspace = async () => {
+  const [, mod] = await Promise.all([
+    ensureI18nNamespaces("workspace"),
+    import("../../coding/workspace/developer-ide-workspace"),
+  ]);
+  return mod;
+};
 
 export const LazyRuntimeWorkspaceTabs = lazy(async () => ({
   default: (await loadRuntimeWorkspace()).RuntimeWorkspaceTabs,

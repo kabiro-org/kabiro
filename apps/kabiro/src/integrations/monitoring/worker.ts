@@ -141,8 +141,9 @@ export function createMonitoringWorker(
       .limit(limit);
   }
 
-  async function sweep() {
-    if (closed || sweeping) return;
+  async function sweep(): Promise<boolean> {
+    if (closed) return false;
+    if (sweeping) return true;
     sweeping = true;
     try {
       const expired = await expireStaleDiagnoses(database);
@@ -179,6 +180,7 @@ export function createMonitoringWorker(
           )
           .catch(reportFailure("Production trace retention cleanup"));
       }
+      return expired.length > 0 || projects.length > 0 || running.size > 0;
     } finally {
       sweeping = false;
     }

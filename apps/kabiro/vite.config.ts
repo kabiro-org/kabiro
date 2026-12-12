@@ -66,7 +66,14 @@ export default defineConfig(() => ({
                   name: "framework-vendor",
                   test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
                 },
-                { name: "i18n-en", test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\// },
+                {
+                  name: "i18n-en",
+                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\/(?:common|desktop|voice)\.ts$/,
+                },
+                {
+                  name: "i18n-de",
+                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/de\/(?:common|desktop|voice)\.ts$/,
+                },
               ],
             },
           },

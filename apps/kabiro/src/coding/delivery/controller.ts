@@ -316,11 +316,13 @@ export function createDeliveryController(
     }
   }
 
-  async function reconcileAll() {
-    if (closed || reconcilingAll) return;
+  async function reconcileAll(): Promise<boolean> {
+    if (closed) return false;
+    if (reconcilingAll) return true;
     reconcilingAll = true;
     try {
       const changes = await listReconcilableChanges(db);
+      if (changes.length === 0) return false;
       // Let blocked work release its slot before the next independent candidate
       // competes for it. Overlapping sweeps cannot repeatedly starve that candidate.
       const projects = new Map<string, string[]>();
@@ -331,6 +333,7 @@ export function createDeliveryController(
           for (const id of ids) await reconcile(id);
         }),
       );
+      return true;
     } finally {
       reconcilingAll = false;
     }

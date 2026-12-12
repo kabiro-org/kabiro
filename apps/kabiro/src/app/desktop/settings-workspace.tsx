@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { type Component, createSignal, For, latest, lazy, Show, untrack } from "solid-js";
 import type { UserProfileSnapshot } from "../../platform/access/profile-settings";
 import { rememberSettingsReturn } from "../../platform/access/settings-return";
-import { t } from "../i18n/client";
+import { ensureI18nNamespaces, type LazyI18nNamespace, t } from "../i18n/client";
 import { PaneBoundary } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
@@ -22,39 +22,70 @@ type Category =
   | "security"
   | "repositories";
 
-function definePanel<P extends object>(load: () => Promise<Component<P>>) {
+function definePanel<P extends object>(
+  namespaces: readonly LazyI18nNamespace[],
+  load: () => Promise<Component<P>>,
+) {
+  const loadWithI18n = async () => {
+    const [, component] = await Promise.all([ensureI18nNamespaces(...namespaces), load()]);
+    return component;
+  };
   return {
-    View: lazy(async () => ({ default: await load() })),
-    preload: () => void load().catch(() => {}),
+    View: lazy(async () => ({ default: await loadWithI18n() })),
+    preload: () => void loadWithI18n().catch(() => {}),
   };
 }
 
 const PANELS = {
   repositories: definePanel(
+    ["settingsCore", "settingsOps"],
     async () =>
       (await import("../../integrations/repository-mirrors/settings")).RepositoryMirrorSettings,
   ),
-  models: definePanel(async () => (await import("../../agents/models/settings")).ModelSettings),
-  skills: definePanel(async () => (await import("../../agents/skills/library")).SkillLibrary),
+  models: definePanel(
+    ["settingsCore"],
+    async () => (await import("../../agents/models/settings")).ModelSettings,
+  ),
+  skills: definePanel(
+    ["settingsCore", "settingsOps", "knowledge"],
+    async () => (await import("../../agents/skills/library")).SkillLibrary,
+  ),
   releases: definePanel(
+    ["settingsCore", "settingsOps"],
     async () => (await import("../../coding/releases/settings")).ReleaseSettings,
   ),
-  mcp: definePanel(async () => (await import("../../integrations/mcp/library")).MCPLibrary),
+  mcp: definePanel(
+    ["settingsCore", "settingsOps", "knowledge"],
+    async () => (await import("../../integrations/mcp/library")).MCPLibrary,
+  ),
   monitoring: definePanel(
+    ["settingsCore", "settingsOps"],
     async () => (await import("../../integrations/monitoring/settings")).MonitoringSettings,
   ),
   security: definePanel(
+    ["settingsCore"],
     async () => (await import("../../platform/access/security-settings")).SecuritySettings,
   ),
-  usage: definePanel(async () => (await import("../../agents/learning/settings")).LearningSettings),
-  limits: definePanel(async () => (await import("../../platform/usage/settings")).UsageSettings),
+  usage: definePanel(
+    ["settingsCore", "knowledge"],
+    async () => (await import("../../agents/learning/settings")).LearningSettings,
+  ),
+  limits: definePanel(
+    ["settingsCore"],
+    async () => (await import("../../platform/usage/settings")).UsageSettings,
+  ),
   environment: definePanel(
+    ["settingsCore"],
     async () => (await import("../../coding/environments/settings")).EnvironmentSettings,
   ),
   setup: definePanel(
+    ["settingsCore"],
     async () => (await import("../../platform/setup/settings")).ProjectSetupSettings,
   ),
-  people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
+  people: definePanel(
+    ["settingsCore"],
+    async () => (await import("../../platform/access/settings")).AccessSettings,
+  ),
 };
 
 export function prefetchDefaultSettingsPanel(

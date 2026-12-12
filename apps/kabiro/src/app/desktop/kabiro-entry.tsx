@@ -21,10 +21,33 @@ import { installGlassMotion, resolvedTheme } from "../ui/theme";
 import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
+const AUTH_HINT_KEY = "kabiro:auth-hint";
 
 const AuthenticatedKabiro = lazy(async () => ({
   default: (await import("./kabiro")).AuthenticatedKabiro,
 }));
+
+function writeAuthHint(authenticated: boolean) {
+  try {
+    window.localStorage.setItem(AUTH_HINT_KEY, authenticated ? "1" : "0");
+  } catch {
+    // Ignore storage errors (private browsing / disabled storage).
+  }
+}
+
+function shouldPreloadAuthenticatedDesktop(pathname: string, isMcpAuth: boolean): boolean {
+  if (isMcpAuth) return false;
+  if (/^\/(sign-in|reset-password)(\/|$)/.test(pathname)) return false;
+  if (pathname !== "/" && pathname !== "") return true;
+  try {
+    const hint = window.localStorage.getItem(AUTH_HINT_KEY);
+    if (hint === "1") return true;
+    if (hint === "0") return false;
+    return readCachedDesktopBackground() !== undefined;
+  } catch {
+    return false;
+  }
+}
 
 const CHUNK_RELOAD_PATTERN =
   /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i;
@@ -93,6 +116,7 @@ function OpeningFallback(props: {
   async function handleSignOut() {
     if (signingOut()) return;
     setSigningOut(true);
+    writeAuthHint(false);
     try {
       await fetch("/api/auth/sign-out", { method: "POST", credentials: "same-origin" });
     } catch {
@@ -152,7 +176,14 @@ export function Kabiro() {
   resolvedTheme();
   onCleanup(installGlassMotion());
   const authorization = mcpAuthorizationQuery(window.location.href);
-  const bootstrap = createMemo(() => loadBootstrap());
+  if (shouldPreloadAuthenticatedDesktop(window.location.pathname, Boolean(authorization))) {
+    void AuthenticatedKabiro.preload().catch(() => {});
+  }
+  const bootstrap = createMemo(async () => {
+    const value = await loadBootstrap();
+    writeAuthHint(Boolean(value.session));
+    return value;
+  });
   const [error, setError] = createSignal("");
   let bootRetryAttempts = 0;
   let bootBackoffMS = 1_500;

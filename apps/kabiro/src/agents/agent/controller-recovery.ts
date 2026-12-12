@@ -635,16 +635,18 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
     for (const turn of pending) activity.run(execute(turn.id));
   }
 
-  async function recoverRetainedStops() {
-    if (activity.isClosed()) return;
+  async function recoverRetainedStops(): Promise<boolean> {
+    if (activity.isClosed()) return false;
     const stopped = await database.client<{ changeID: string }[]>`
       SELECT session.id AS "changeID" FROM kabiro.change session
       JOIN kabiro.runtime_attempt attempt ON attempt.id=session.session_runtime_attempt_id
       WHERE session.session_stop_pending AND attempt.state IN ('failed','cleanup-failed','stopped','paused')`;
     for (const session of stopped) activity.run(reconcileStop(session.changeID));
+    return stopped.length > 0;
   }
 
-  async function dispatchReadyPending() {
+  async function dispatchReadyPending(): Promise<boolean> {
+    if (activity.isClosed()) return false;
     activity.run(archives.savePending());
     const pending = await database.client<
       Array<{ id: string }>
@@ -661,6 +663,7 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
         AND (turn.owner_token IS NULL OR turn.owner_expires_at<=clock_timestamp())
       ORDER BY turn.created_at LIMIT 16`;
     for (const turn of pending) activity.run(execute(turn.id));
+    return pending.length > 0;
   }
 
   return {

@@ -88,14 +88,15 @@ export function startKabiroLifecycle(
       { failure: "Delivery observation failed", run: () => deliveryController.sweep() },
       {
         failure: "Retained Build admission failed",
-        run: async () => agentController?.dispatchReadyPending(),
+        run: async () => (agentController ? agentController.dispatchReadyPending() : false),
       },
       {
         failure: "Retained Stop settlement is unavailable",
-        run: async () => agentController?.recoverRetainedStops(),
+        run: async () => (agentController ? agentController.recoverRetainedStops() : false),
       },
     ],
     true,
+    { maxIdleDelayMs: 30_000 },
   );
   jobs.lane(
     10_000,

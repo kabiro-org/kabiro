@@ -125,10 +125,10 @@ function createStopReconciler(
   now: () => number = () => Date.now(),
 ) {
   const backoff = new Map<string, StopBackoffEntry>();
-  let continuingStops: Promise<void> | undefined;
-  return function reconcileStops() {
+  let continuingStops: Promise<boolean> | undefined;
+  return function reconcileStops(): Promise<boolean> {
     if (continuingStops) return continuingStops;
-    const work = (async () => {
+    const work = (async (): Promise<boolean> => {
       const currentTime = now();
       const skipped = collectSkippedStopIDs(backoff, currentTime);
       const predicates = [
@@ -148,6 +148,7 @@ function createStopReconciler(
       for (const stop of stops) {
         await runStopRecovery(stop.id, backoff, recoverAttempt, now);
       }
+      return stops.length > 0;
     })();
     continuingStops = work;
     void work

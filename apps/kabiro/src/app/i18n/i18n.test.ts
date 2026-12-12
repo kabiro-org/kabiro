@@ -1,13 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ensureI18nNamespaces,
   formatCurrency,
   formatDate,
   formatNumber,
   formatPlural,
+  isI18nNamespaceLoaded,
+  type LazyI18nNamespace,
   loadLocaleDictionary,
   normalizeLocaleTag,
+  resetI18nCacheForTest,
   resolveLocalePreference,
   setLocalePreference,
+  type TranslationKey,
   t,
   translateErrorCode,
 } from "./client";
@@ -84,4 +89,147 @@ describe("i18n runtime", () => {
     // Reset back to English so other tests in the process see default locale
     await setLocalePreference("en");
   });
+
+  const LAZY_NAMESPACE_CASES: ReadonlyArray<{
+    readonly ns: LazyI18nNamespace;
+    readonly key: TranslationKey;
+    readonly enExpected: string;
+    readonly deExpected: string;
+    readonly untouched: LazyI18nNamespace;
+  }> = [
+    {
+      ns: "settingsCore",
+      key: "settingsCore.navEnvironments",
+      enExpected: enDictionary.settingsCore.navEnvironments,
+      deExpected: deDictionary.settingsCore.navEnvironments,
+      untouched: "workspace",
+    },
+    {
+      ns: "settingsOps",
+      key: "settingsOps.backToLibrary",
+      enExpected: enDictionary.settingsOps.backToLibrary,
+      deExpected: deDictionary.settingsOps.backToLibrary,
+      untouched: "knowledge",
+    },
+    {
+      ns: "tickets",
+      key: "tickets.blockBulletList",
+      enExpected: enDictionary.tickets.blockBulletList,
+      deExpected: deDictionary.tickets.blockBulletList,
+      untouched: "settingsOps",
+    },
+    {
+      ns: "knowledge",
+      key: "knowledge.wikiBrowsePages",
+      enExpected: enDictionary.knowledge.wikiBrowsePages,
+      deExpected: deDictionary.knowledge.wikiBrowsePages,
+      untouched: "settingsCore",
+    },
+    {
+      ns: "workspace",
+      key: "workspace.ideOpeningYourWorkspace",
+      enExpected: enDictionary.workspace.ideOpeningYourWorkspace,
+      deExpected: deDictionary.workspace.ideOpeningYourWorkspace,
+      untouched: "tickets",
+    },
+  ];
+
+  test.each(LAZY_NAMESPACE_CASES)(
+    "lazily loads $ns on demand and reloads it across en ↔ de switches without pulling $untouched",
+    async ({ ns, key, enExpected, deExpected, untouched }) => {
+      resetI18nCacheForTest("core");
+      try {
+        expect(isI18nNamespaceLoaded("en", "common")).toBe(true);
+        expect(isI18nNamespaceLoaded("en", "desktop")).toBe(true);
+        expect(isI18nNamespaceLoaded("en", "voice")).toBe(true);
+        expect(isI18nNamespaceLoaded("en", ns)).toBe(false);
+        expect(isI18nNamespaceLoaded("de", ns)).toBe(false);
+
+        await ensureI18nNamespaces(ns);
+        expect(isI18nNamespaceLoaded("en", ns)).toBe(true);
+        expect(isI18nNamespaceLoaded("en", untouched)).toBe(false);
+        expect(t(key)).toBe(enExpected);
+
+        // Switching EN -> DE reloads active namespaces for DE while leaving unrequested ones unloaded.
+        await setLocalePreference("de");
+        expect(isI18nNamespaceLoaded("de", "common")).toBe(true);
+        expect(isI18nNamespaceLoaded("de", ns)).toBe(true);
+        expect(isI18nNamespaceLoaded("de", untouched)).toBe(false);
+        expect(t(key)).toBe(deExpected);
+        expect(deExpected).not.toBe(enExpected);
+
+        // Switching DE -> EN restores EN immediately from cache.
+        await setLocalePreference("en");
+        expect(t(key)).toBe(enExpected);
+      } finally {
+        resetI18nCacheForTest("full");
+      }
+    },
+  );
+
+  test.each([
+    {
+      label: "settings bundle",
+      namespaces: ["settingsCore", "settingsOps"] as const,
+      checks: [
+        [
+          "settingsCore.navEnvironments",
+          enDictionary.settingsCore.navEnvironments,
+          deDictionary.settingsCore.navEnvironments,
+        ],
+        [
+          "settingsOps.backToLibrary",
+          enDictionary.settingsOps.backToLibrary,
+          deDictionary.settingsOps.backToLibrary,
+        ],
+      ] as ReadonlyArray<readonly [TranslationKey, string, string]>,
+    },
+    {
+      label: "wiki + tickets bundle",
+      namespaces: ["knowledge", "tickets"] as const,
+      checks: [
+        [
+          "knowledge.wikiBrowsePages",
+          enDictionary.knowledge.wikiBrowsePages,
+          deDictionary.knowledge.wikiBrowsePages,
+        ],
+        [
+          "tickets.blockBulletList",
+          enDictionary.tickets.blockBulletList,
+          deDictionary.tickets.blockBulletList,
+        ],
+      ] as ReadonlyArray<readonly [TranslationKey, string, string]>,
+    },
+  ])(
+    "loads $label directly when already in German and keeps parity when switching back to English",
+    async ({ namespaces, checks }) => {
+      resetI18nCacheForTest("core");
+      try {
+        await setLocalePreference("de");
+        for (const ns of namespaces) {
+          expect(isI18nNamespaceLoaded("de", ns)).toBe(false);
+          expect(isI18nNamespaceLoaded("en", ns)).toBe(false);
+        }
+
+        await ensureI18nNamespaces(...namespaces);
+        for (const ns of namespaces) {
+          expect(isI18nNamespaceLoaded("de", ns)).toBe(true);
+          expect(isI18nNamespaceLoaded("en", ns)).toBe(false);
+        }
+        for (const [key, , deExpected] of checks) {
+          expect(t(key)).toBe(deExpected);
+        }
+
+        await setLocalePreference("en");
+        for (const ns of namespaces) {
+          expect(isI18nNamespaceLoaded("en", ns)).toBe(true);
+        }
+        for (const [key, enExpected] of checks) {
+          expect(t(key)).toBe(enExpected);
+        }
+      } finally {
+        resetI18nCacheForTest("full");
+      }
+    },
+  );
 });
